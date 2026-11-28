@@ -19,7 +19,7 @@ registerHooks({
     if (url === 'oc2-test:native-window') return { format: 'module', shortCircuit: true, source: 'export const getCurrentWindow = () => globalThis.__guardNative' }
     if (url === 'oc2-test:native-event') return { format: 'module', shortCircuit: true, source: 'export const listen = async (event, handler) => { const events = globalThis.__guardEvents; events.set(event, handler); return () => events.delete(event) }' }
     if (url.endsWith('/src/i18n.ts')) return { format: 'module', shortCircuit: true, source: 'export const locale = { value: "zh-CN" }' }
-    if (url.endsWith('/src/useNotify.ts')) return { format: 'module', shortCircuit: true, source: 'export const useNotify = () => ({error: text => globalThis.__guardNotices.push(text)})' }
+    if (url.endsWith('/src/useNotify.ts')) return { format: 'module', shortCircuit: true, source: 'const notify = text => globalThis.__guardNotices.push(text); export const useNotify = () => ({error: notify, warning: notify})' }
     if (url.endsWith('/src/locale/backend.ts')) return { format: 'module', shortCircuit: true, source: `
       export const backendMessageOf = reason => reason instanceof Error ? reason.message : String(reason)
       export const backendPayloadOf = reason => ({tag: backendMessageOf(reason).split('?')[0]})
@@ -29,7 +29,7 @@ registerHooks({
       export const api = {
         exitApp: () => globalThis.__guardExit(),
         applyStagedAppUpdate: () => globalThis.__guardApplyUpdate(),
-        openAppUpdateReleaseAndExit: (version, destination) => globalThis.__guardDownloadUpdate(version, destination),
+        openAppUpdateWebsiteAndExit: version => globalThis.__guardDownloadUpdate(version),
       }
     ` }
     return next(url, context)
@@ -124,12 +124,12 @@ test('a required update waits for locked MOD preparation or execution before off
     fixture.changeState.value = { phase }
     assert.equal(fixture.updatePromptOpen.value, false, phase)
     assert.equal(appUpdateBlocksOperations(), true, phase)
-    await fixture.updateExit('download')
+    await fixture.updateExit('website')
   }
   assert.deepEqual(downloads, [])
   fixture.changeState.value = { phase: 'failed' }
   assert.equal(fixture.updatePromptOpen.value, true)
-  await fixture.updateExit('download')
+  await fixture.updateExit('website')
   assert.deepEqual(downloads, [offer.version])
 })
 
@@ -338,7 +338,7 @@ test('batch preparation, displaying completion and execution block native close 
  fixture.changeState.value=null
 })
 
-test('downloads allow ordinary close; ready apply shares dirty confirmation and busy gates', async t => {
+test('a confirmed download cannot be skipped by closing; ready apply shares dirty confirmation and busy gates', async t => {
   t.after(resetUpdate)
   const choice = deferred()
   const handoff = deferred()
@@ -347,12 +347,15 @@ test('downloads allow ordinary close; ready apply shares dirty confirmation and 
   assert.equal(finishAppUpdateCheck(offerResult), 'fixture')
   await fixture.emitClose().pending
   await fixture.updateExit('apply')
-  assert.equal(fixture.state.exits, 1)
+  assert.equal(fixture.state.exits, 0)
   assert.equal(fixture.state.applies, 0)
+  assert.deepEqual(globalThis.__guardNotices, ['update.waitForDownload'])
   fixture.dispose()
   finishBackgroundAppUpdate({ update: offer })
   assert.equal(appUpdateState.stage, 'ready')
   const guarded = await setup(t, { confirm: () => choice.promise, apply: () => handoff.promise })
+  await guarded.emitClose().pending
+  assert.equal(guarded.state.exits, 0, 'the ready prompt cannot be skipped before deferring')
   guarded.changeState.value = { phase: 'executing' }
   await guarded.updateExit('apply')
   assert.equal(guarded.state.confirms, 0)
@@ -433,10 +436,10 @@ test('administrator install respects draft confirmation and unsafe targets keep 
   await fixture.updateExit('apply')
   assert.equal(fixture.state.applies, 1, 'unsafe installation is no longer available')
 
-  const opening = fixture.updateExit('download')
+  const opening = fixture.updateExit('website')
   await tick()
-  assert.equal(appUpdateState.stage, 'openingRelease')
-  await fixture.updateExit('download')
+  assert.equal(appUpdateState.stage, 'openingWebsite')
+  await fixture.updateExit('website')
   await fixture.emitClose().pending
   assert.deepEqual(downloads, [offer.version], 'one browser IPC for concurrent clicks')
   browser.reject(new Error('no browser'))
@@ -445,17 +448,17 @@ test('administrator install respects draft confirmation and unsafe targets keep 
   assert.equal(appUpdateState.error, 'no browser')
   assert.equal(fixture.listeners.size, 1)
   assert.equal(fixture.state.exits, 0)
-  await fixture.updateExit('download')
+  await fixture.updateExit('website')
   assert.equal(appUpdateState.stage, 'handoff')
   assert.deepEqual(downloads, [offer.version, offer.version])
 })
 
-test('local application failure leaves the version-bound manual destinations and permits retry through either', async t => {
+test('local application failure keeps the official website action available after a browser error', async t => {
   t.after(resetUpdate)
   const downloads = []
   const fixture = await setup(t, { dirty: false, apply: async () => { throw 'update.installFailedManual' },
-    download: async (version, destination) => {
-      downloads.push([version, destination])
+    download: async version => {
+      downloads.push(version)
       if (downloads.length === 1) throw 'no browser'
     },
   })
@@ -469,8 +472,8 @@ test('local application failure leaves the version-bound manual destinations and
   await fixture.updateExit('website')
   assert.equal(appUpdateState.stage, 'stageFailed')
   assert.equal(appUpdateState.error, 'no browser')
-  await fixture.updateExit('download')
-  assert.deepEqual(downloads, [[offer.version, 'website'], [offer.version, undefined]])
+  await fixture.updateExit('website')
+  assert.deepEqual(downloads, [offer.version, offer.version])
   assert.equal(appUpdateState.stage, 'handoff')
 })
 
@@ -514,13 +517,13 @@ test('a failed scheduled installation requires manual update and cannot close th
   await fixture.emitClose().pending
   assert.equal(appUpdateState.stage, 'stageFailed')
   assert.equal(appUpdateState.deferred, false)
-  await fixture.updateExit('download')
+  await fixture.updateExit('website')
   assert.equal(appUpdateState.resolvingExitBlock, true)
   assert.equal(appUpdateBlocksOperations(), false)
   await fixture.emitClose().pending
   assert.equal(fixture.state.exits, 1)
   assert.equal(appUpdateState.resolvingExitBlock, false)
-  await fixture.updateExit('download')
+  await fixture.updateExit('website')
   assert.deepEqual(downloads, [offer.version, offer.version])
   assert.equal(appUpdateState.stage, 'handoff')
 })

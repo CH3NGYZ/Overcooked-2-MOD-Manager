@@ -126,11 +126,7 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
         drop(source_file);
         drop(attempt_lock);
         drop(installer_slot);
-        if administrator {
-            restart::show_restricted_install_failure(&attempt);
-        } else {
-            restart::offer_manual_update(&attempt, Some(&error.to_string()));
-        }
+        restart::offer_manual_update(&attempt, Some(&error.to_string()), administrator);
         return Err(start_error(error));
     }
     let (outcome, details) = if administrator {

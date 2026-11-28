@@ -2,7 +2,7 @@ use super::{
     installer, installer_directory, lock_file, matches_installed_version, payload::Payload, wide,
 };
 use crate::app_update::receipt::{Attempt, Outcome};
-use crate::app_update::recovery_links::{OFFICIAL_WEBSITE, official_release_url};
+use crate::app_update::recovery_links::OFFICIAL_WEBSITE;
 use crate::app_update::staged::native_message as message;
 use crate::elevation::{owned_handle, raw};
 use crate::manager_data::native_notice_language;
@@ -30,14 +30,13 @@ use windows::Win32::UI::Controls::{
 };
 use windows::core::{PCWSTR, w};
 
-const RELEASE_BUTTON: i32 = 100;
-const WEBSITE_BUTTON: i32 = 101;
+const WEBSITE_BUTTON: i32 = 100;
 
 pub(super) fn after_install(
     attempt: &Attempt,
     outcome: Outcome,
     payload: Option<&Payload>,
-    protected: bool,
+    administrator: bool,
     original: Option<&Original>,
 ) -> Result<(), String> {
     match outcome {
@@ -50,11 +49,7 @@ pub(super) fn after_install(
             return Ok(());
         }
         Outcome::Failed => {
-            if protected {
-                show_restricted_install_failure(attempt);
-            } else {
-                offer_manual_update(attempt, None);
-            }
+            offer_manual_update(attempt, None, administrator);
             return Err("update.installFailedManual".into());
         }
         Outcome::Installed if attempt.restart => {}
@@ -206,14 +201,17 @@ impl Original {
     }
 }
 
-pub(super) fn offer_manual_update(attempt: &Attempt, error: Option<&str>) {
+pub(super) fn offer_manual_update(attempt: &Attempt, error: Option<&str>, administrator: bool) {
     let locale = native_notice_language(None);
     let title = message("installFailedManual", &locale);
-    let release = official_release_url(&attempt.version);
     let diagnostic =
         crate::display_path::display_path(&attempt.work_path().join(installer::WINDOWS_RESULT));
     let detail = error.map_or(diagnostic.clone(), |error| format!("{error}\n{diagnostic}"));
-    let mut body = format!("{detail}\n\n{release}\n{OFFICIAL_WEBSITE}");
+    let mut body = format!("{detail}\n\n{OFFICIAL_WEBSITE}");
+    if administrator {
+        show_notice(&format!("{title}\n\n{body}"), MB_OK | MB_ICONERROR);
+        return;
+    }
     loop {
         let button = match manual_dialog(title, &body, &locale) {
             Ok(button) => button,
@@ -223,10 +221,10 @@ pub(super) fn offer_manual_update(attempt: &Attempt, error: Option<&str>) {
                 return;
             }
         };
-        let Some(url) = download_url(button, &release) else {
+        if button != WEBSITE_BUTTON {
             return;
-        };
-        let Err(error) = shell_open::open_web_page(url, WebPageKind::Release) else {
+        }
+        let Err(error) = shell_open::open_web_page(OFFICIAL_WEBSITE, WebPageKind::Release) else {
             return;
         };
         eprintln!("OC2 update supervisor: could not open the update page: {error}");
@@ -237,43 +235,18 @@ pub(super) fn offer_manual_update(attempt: &Attempt, error: Option<&str>) {
         });
         let failed = message("downloadPageOpenFailed", &locale)
             .replace("{reason}", reason.as_deref().unwrap_or(&error));
-        body = format!("{failed}\n\n{detail}\n\n{release}\n{OFFICIAL_WEBSITE}");
-    }
-}
-
-pub(super) fn show_restricted_install_failure(attempt: &Attempt) {
-    let locale = native_notice_language(None);
-    let diagnostic =
-        crate::display_path::display_path(&attempt.work_path().join(installer::WINDOWS_RESULT));
-    show_notice(
-        &format!("{}\n\n{diagnostic}", message("adminInstallFailed", &locale)),
-        MB_OK | MB_ICONERROR,
-    );
-}
-
-fn download_url(button: i32, release: &str) -> Option<&str> {
-    match button {
-        RELEASE_BUTTON => Some(release),
-        WEBSITE_BUTTON => Some(OFFICIAL_WEBSITE),
-        _ => None,
+        body = format!("{failed}\n\n{detail}\n\n{OFFICIAL_WEBSITE}");
     }
 }
 
 fn manual_dialog(title: &str, body: &str, locale: &str) -> windows::core::Result<i32> {
     let title = wide(OsStr::new(title));
     let body = wide(OsStr::new(body));
-    let release = wide(OsStr::new(message("openReleasePage", locale)));
     let website = wide(OsStr::new(message("openWebsite", locale)));
-    let buttons = [
-        TASKDIALOG_BUTTON {
-            nButtonID: RELEASE_BUTTON,
-            pszButtonText: PCWSTR(release.as_ptr()),
-        },
-        TASKDIALOG_BUTTON {
-            nButtonID: WEBSITE_BUTTON,
-            pszButtonText: PCWSTR(website.as_ptr()),
-        },
-    ];
+    let button = TASKDIALOG_BUTTON {
+        nButtonID: WEBSITE_BUTTON,
+        pszButtonText: PCWSTR(website.as_ptr()),
+    };
     let config = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         pszWindowTitle: w!("OC2 MOD Manager"),
@@ -282,33 +255,14 @@ fn manual_dialog(title: &str, body: &str, locale: &str) -> windows::core::Result
         },
         pszMainInstruction: PCWSTR(title.as_ptr()),
         pszContent: PCWSTR(body.as_ptr()),
-        cButtons: buttons.len() as u32,
-        pButtons: buttons.as_ptr(),
-        nDefaultButton: RELEASE_BUTTON,
+        cButtons: 1,
+        pButtons: &button,
+        nDefaultButton: WEBSITE_BUTTON,
         ..Default::default()
     };
     let mut selected = 0;
     unsafe { TaskDialogIndirect(&config, Some(&mut selected), None, None)? };
     Ok(selected)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_manual_buttons_select_distinct_official_destinations() {
-        let release = official_release_url("99.1.0");
-        assert_eq!(
-            download_url(RELEASE_BUTTON, &release),
-            Some(release.as_str())
-        );
-        assert_eq!(
-            download_url(WEBSITE_BUTTON, &release),
-            Some(OFFICIAL_WEBSITE)
-        );
-        assert_eq!(download_url(0, &release), None);
-    }
 }
 
 fn show_notice(body: &str, flags: u32) -> i32 {

@@ -453,7 +453,7 @@ pub fn run() {
             commands::update::check_app_update,
             commands::update::stage_app_update,
             commands::update::defer_staged_app_update,
-            commands::update::open_app_update_release_and_exit,
+            commands::update::open_app_update_website_and_exit,
             commands::system::apply_staged_app_update,
         ])
         .build(context)

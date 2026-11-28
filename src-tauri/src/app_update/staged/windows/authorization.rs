@@ -1,5 +1,5 @@
 use super::{
-    Attempt, ManagerProcess, Outcome, PermissionRoute, SIGNATURE_FILE, UNAVAILABLE, administrator,
+    Attempt, INSTALLER_BUSY, INSTALLER_BUSY_EXIT, ManagerProcess, Outcome, PermissionRoute, SIGNATURE_FILE, UNAVAILABLE, administrator,
     ensure_process, installer, installer_directory, lock_file, package_path, read_signature,
     spawn_supervisor, start_error, validated_destination, write_new,
 };
@@ -71,7 +71,13 @@ pub(super) fn request(
     )
     .map_err(start_error)?;
     let mut code = 0;
-    if unsafe { GetExitCodeProcess(raw(&child), &mut code) } == 0 || code != 0 {
+    if unsafe { GetExitCodeProcess(raw(&child), &mut code) } == 0 {
+        return Err(administrator::refused(io::Error::last_os_error()));
+    }
+    if code == INSTALLER_BUSY_EXIT as u32 {
+        return Err(INSTALLER_BUSY.into());
+    }
+    if code != 0 {
         return Err(administrator::refused(format!(
             "Windows authorization did not accept the update: {code}"
         )));

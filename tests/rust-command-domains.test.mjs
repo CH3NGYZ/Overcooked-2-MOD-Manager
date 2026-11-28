@@ -21,7 +21,7 @@ test('commands root only declares domains; registered IPC points at the real imp
   assert.ok(paths.some(([, domain, name]) => domain === 'system' && name === 'apply_staged_app_update'))
   assert.ok(paths.some(([, domain, name]) => domain === 'update' && name === 'get_app_distribution'))
   assert.ok(paths.some(([, domain, name]) => domain === 'download' && name === 'control_download_race'))
-  for (const name of ['stage_app_update', 'open_app_update_website', 'open_app_update_release_and_exit']) {
+  for (const name of ['stage_app_update', 'open_app_update_website', 'open_app_update_website_and_exit']) {
     assert.ok(paths.some(([, domain, actual]) => domain === 'update' && actual === name))
   }
   assert.ok(!paths.some(([, domain, name]) => domain === 'update' && name === 'install_app_update'))

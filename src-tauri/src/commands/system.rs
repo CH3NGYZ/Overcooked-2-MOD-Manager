@@ -56,9 +56,8 @@ pub(super) enum ExitAction {
         restart: bool,
         locale: Option<String>,
     },
-    OpenRecoveryPage {
+    OpenRecoveryWebsite {
         version: String,
-        url: String,
     },
 }
 
@@ -69,7 +68,11 @@ impl ExitAction {
         installation: Option<Installation>,
     ) -> Result<(), String> {
         if matches!(self, Self::Quit) {
-            return Ok(());
+            return if offer.is_none() || installation == Some(Installation::RebootRequired) {
+                Ok(())
+            } else {
+                Err("update.requiredToContinue".into())
+            };
         }
         let offer = offer.ok_or("update.stagedUnavailable")?;
         if let Some(status @ (Installation::Applying | Installation::RebootRequired)) = installation
@@ -83,7 +86,7 @@ impl ExitAction {
             Self::ApplyUpdate { .. } => {
                 installation.map_or(Ok(()), |status| Err(status.update_block_reason().into()))
             }
-            Self::OpenRecoveryPage { version, .. } if version != &offer.version => {
+            Self::OpenRecoveryWebsite { version } if version != &offer.version => {
                 Err("update.stagedUnavailable".into())
             }
             _ => Ok(()),
@@ -99,19 +102,22 @@ pub(super) async fn request_user_exit(
     tauri::async_runtime::spawn_blocking(move || {
         let _exit = archive::begin_app_update()?;
         let closing = state.app_updates.closing()?;
-        let action = if matches!(action, ExitAction::Quit) && closing.installs_on_quit()? {
+        let offer = state.app_updates.offer()?;
+        let installation = if offer.is_some() {
+            receipt::status(UpdateTarget::current()?).map(|installation| installation.status)
+        } else {
+            None
+        };
+        let action = if matches!(action, ExitAction::Quit)
+            && installation != Some(Installation::RebootRequired)
+            && closing.installs_on_quit()?
+        {
             ExitAction::ApplyUpdate {
                 restart: false,
                 locale: None,
             }
         } else {
             action
-        };
-        let offer = state.app_updates.offer()?;
-        let installation = if offer.is_some() && !matches!(action, ExitAction::Quit) {
-            receipt::status(UpdateTarget::current()?).map(|installation| installation.status)
-        } else {
-            None
         };
         action.validate(offer.as_ref(), installation)?;
         let compression = crate::level_sets::recompress::quiesce_for_exit();
@@ -129,9 +135,12 @@ pub(super) async fn request_user_exit(
                     .ready(&offer.version)?
                     .handoff(&app, restart, locale.as_deref())?;
             }
-            ExitAction::OpenRecoveryPage { url, .. } => {
-                crate::shell_open::open_web_page(&url, crate::shell_open::WebPageKind::Release)?;
-                log::info!("系统已接受打开更新页面的请求，关闭当前管理器");
+            ExitAction::OpenRecoveryWebsite { .. } => {
+                crate::shell_open::open_web_page(
+                    crate::app_update::recovery_links::OFFICIAL_WEBSITE,
+                    crate::shell_open::WebPageKind::Release,
+                )?;
+                log::info!("系统已接受打开官网的请求，关闭当前管理器");
             }
         }
         closing.discard_ready();
@@ -274,23 +283,20 @@ mod exit_tests {
     }
 
     #[test]
-    fn normal_quit_does_not_require_a_staged_update() {
-        let offer = offer(AppUpdateInstallMode::Deferred);
+    fn normal_quit_cannot_skip_a_confirmed_update() {
         assert!(ExitAction::Quit.validate(None, None).is_ok());
-        assert!(ExitAction::Quit.validate(Some(&offer), None).is_ok());
-        assert!(
-            ExitAction::Quit
-                .validate(Some(&offer), Some(Installation::RebootRequired))
-                .is_ok()
-        );
+        for mode in [AppUpdateInstallMode::Deferred, AppUpdateInstallMode::Administrator, AppUpdateInstallMode::Manual] {
+            let offer = offer(mode);
+            assert_eq!(ExitAction::Quit.validate(Some(&offer), None).unwrap_err(), "update.requiredToContinue");
+            assert!(ExitAction::Quit.validate(Some(&offer), Some(Installation::RebootRequired)).is_ok());
+        }
     }
 
     #[test]
     fn pending_installation_blocks_another_installer_but_failed_installation_allows_manual_exit() {
         let offer = offer(AppUpdateInstallMode::Deferred);
-        let release = ExitAction::OpenRecoveryPage {
+        let website = ExitAction::OpenRecoveryWebsite {
             version: offer.version.clone(),
-            url: crate::app_update::recovery_links::OFFICIAL_WEBSITE.into(),
         };
         for action in [
             &ExitAction::ApplyUpdate {
@@ -301,7 +307,7 @@ mod exit_tests {
                 restart: false,
                 locale: None,
             },
-            &release,
+            &website,
         ] {
             assert_eq!(
                 action
@@ -320,18 +326,18 @@ mod exit_tests {
             "update.installFailedManual"
         );
         assert!(
-            release
+            website
                 .validate(Some(&offer), Some(Installation::Failed))
                 .is_ok()
         );
         assert!(
-            release
+            website
                 .validate(Some(&offer), Some(Installation::RestartFailed))
                 .is_ok()
         );
-        assert!(release.validate(None, None).is_err());
+        assert!(website.validate(None, None).is_err());
         assert!(
-            release
+            website
                 .validate(
                     Some(&AppUpdateInfo {
                         version: "99.2.0".into(),

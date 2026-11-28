@@ -51,6 +51,8 @@ const rows = computed(() => {
   }
   if (appUpdateState.resolvingExitBlock && appUpdateState.error) {
     rows.push({ label: t('update.exitBlocked'), value: backendMessageOf(appUpdateState.error) })
+  } else if (stagedForExit.value && appUpdateState.error) {
+    rows.push({ label: t('update.status'), value: backendMessageOf(appUpdateState.error) })
   }
   return rows
 })

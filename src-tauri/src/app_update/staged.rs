@@ -85,19 +85,29 @@ impl AppUpdates {
         Ok(Closing(self))
     }
 
-    pub(crate) fn defer(&self, version: &str, mode: AppUpdateInstallMode) -> Result<(), String> {
+    pub(crate) fn defer(
+        &self,
+        version: &str,
+        mode: AppUpdateInstallMode,
+        approve: impl FnOnce(&StagedInstaller) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let staged = {
+            let slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
+            let ready = slot.deferrable(version, mode)?;
+            if ready.install_on_quit {
+                return Ok(());
+            }
+            Arc::clone(ready)
+        };
+        approve(&staged)?;
         let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        if slot.closing {
-            return Err(IN_PROGRESS.into());
-        }
-        slot.check_staging(version)?;
-        let Slot { offer, ready, .. } = &mut *slot;
-        let offer = offer.as_ref().ok_or(UNAVAILABLE)?;
-        let ready = ready.as_mut().ok_or(UNAVAILABLE)?;
-        if offer.install_mode != mode || !matches_package(offer, &ready.info) {
+        if !Arc::ptr_eq(slot.deferrable(version, mode)?, &staged) {
             return Err(UNAVAILABLE.into());
         }
-        Arc::get_mut(ready).ok_or(IN_PROGRESS)?.install_on_quit = true;
+        drop(staged);
+        Arc::get_mut(slot.ready.as_mut().ok_or(UNAVAILABLE)?)
+            .ok_or(IN_PROGRESS)?
+            .install_on_quit = true;
         Ok(())
     }
 
@@ -147,6 +157,25 @@ fn matches_package(offer: &AppUpdateInfo, staged: &AppUpdateInfo) -> bool {
 }
 
 impl Slot {
+    fn deferrable(
+        &self,
+        version: &str,
+        mode: AppUpdateInstallMode,
+    ) -> Result<&Arc<StagedInstaller>, String> {
+        if self.closing {
+            return Err(IN_PROGRESS.into());
+        }
+        let offer = self.offer.as_ref().ok_or(UNAVAILABLE)?;
+        let ready = self.ready.as_ref().ok_or(UNAVAILABLE)?;
+        if offer.version != version
+            || offer.install_mode != mode
+            || !matches_package(offer, &ready.info)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(ready)
+    }
+
     fn consider_offer(&mut self, candidate: Option<AppUpdateInfo>, accept_same_version: bool) {
         if let Some(candidate) = candidate
             && let Ok(version) = semver::Version::parse(&candidate.version)
@@ -280,6 +309,29 @@ impl StagedInstaller {
         })
     }
 
+    pub(crate) fn confirm(
+        &self,
+        app: &AppHandle,
+        locale: Option<&str>,
+        on_quit: bool,
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.info.install_mode == AppUpdateInstallMode::Administrator {
+            let locale = crate::manager_data::native_notice_language(locale);
+            if !windows::administrator::confirm(
+                app,
+                &locale,
+                &self.info.version,
+                self.prepared.destination(),
+                on_quit,
+            )? {
+                return Err("update.adminInstallCancelled".into());
+            }
+        }
+        let _ = (app, locale, on_quit);
+        Ok(())
+    }
+
     pub(crate) fn handoff(
         &self,
         app: &AppHandle,
@@ -290,21 +342,16 @@ impl StagedInstaller {
         if !mode.stages_installer() || self.info.install_mode != mode {
             return Err(UNAVAILABLE.into());
         }
+        if restart {
+            self.confirm(app, locale, false)?;
+        } else if !self.install_on_quit {
+            return Err(UNAVAILABLE.into());
+        }
         #[cfg(windows)]
         if mode == AppUpdateInstallMode::Administrator {
-            let locale = crate::manager_data::native_notice_language(locale);
-            if !windows::administrator::confirm(
-                app,
-                &locale,
-                &self.info.version,
-                self.prepared.destination(),
-            )? {
-                return Err("update.adminInstallCancelled".into());
-            }
             let attempt = self.prepared.begin_restricted_attempt(restart)?;
             return self.start_windows(&attempt);
         }
-        let _ = locale;
         let attempt = Attempt::begin(
             self.prepared.source(),
             self.prepared.destination(),
@@ -326,19 +373,7 @@ impl StagedInstaller {
     #[cfg(windows)]
     fn start_windows(&self, attempt: &Attempt) -> Result<(), String> {
         if let Err(error) = self.prepared.start(attempt) {
-            let outcome = if self.info.install_mode == AppUpdateInstallMode::Administrator
-                || matches!(
-                    error.as_str(),
-                    UNAVAILABLE
-                        | IN_PROGRESS
-                        | "update.adminInstallCancelled"
-                        | "update.adminInstallUnavailable"
-                ) {
-                Outcome::Abandoned
-            } else {
-                Outcome::Failed
-            };
-            attempt.record_outcome(outcome)?;
+            attempt.record_outcome(Outcome::Abandoned)?;
             return Err(error);
         }
         Ok(())

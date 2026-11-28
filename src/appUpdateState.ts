@@ -2,10 +2,10 @@ import { readonly, shallowReactive } from 'vue'
 import type { AppDistribution, AppUpdateCheckResult, AppUpdateInfo, DownloadProgress } from './types.ts'
 
 export type UpdateStage = 'idle' | 'checking' | 'current' | 'checkFailed' | 'downloading' | 'stageFailed'
-  | 'ready' | 'deferring' | 'applying' | 'openingRelease' | 'openingWebsite' | 'exitingForReboot' | 'handoff' | 'systemReboot' | 'systemApplying' | 'restartFailed'
-export type UpdateExitAction = 'apply' | 'download' | 'website' | 'reboot'
+  | 'ready' | 'deferring' | 'applying' | 'openingWebsite' | 'exitingForReboot' | 'handoff' | 'systemReboot' | 'systemApplying' | 'restartFailed'
+export type UpdateExitAction = 'apply' | 'website' | 'reboot'
 
-const exitStages = { apply: 'applying', download: 'openingRelease', website: 'openingWebsite', reboot: 'exitingForReboot' } as const
+const exitStages = { apply: 'applying', website: 'openingWebsite', reboot: 'exitingForReboot' } as const
 const pendingExitStages: readonly UpdateStage[] = Object.values(exitStages)
 
 const state = shallowReactive<{
@@ -32,7 +32,7 @@ export function stagesInstaller(update: AppUpdateInfo): boolean {
 export function isRequiredAppUpdate(): boolean {
   return state.distribution !== 'microsoft_store' && !!state.update
     && (['stageFailed', 'systemApplying', 'systemReboot'].includes(state.stage)
-      || (state.stage === 'ready' && !stagesInstaller(state.update)))
+      || (state.stage === 'ready' && !state.deferred))
 }
 
 export function appUpdateExitInProgress(): boolean {
@@ -41,7 +41,7 @@ export function appUpdateExitInProgress(): boolean {
 
 export function appUpdateBlocksOperations(allowRequiredUpdate = false): boolean {
   return state.stage === 'handoff' || state.stage === 'deferring' || appUpdateExitInProgress()
-    || (!allowRequiredUpdate && !state.resolvingExitBlock && isRequiredAppUpdate())
+    || (!allowRequiredUpdate && !state.resolvingExitBlock && state.stage !== 'ready' && isRequiredAppUpdate())
 }
 
 export function presentAppUpdate(): void {
@@ -55,7 +55,7 @@ export function setAppDistribution(distribution: AppDistribution): void {
 }
 
 export function canCheckAppUpdate(): boolean {
-  return !state.recheckingStatus && ['idle', 'current', 'checkFailed', 'systemReboot', 'systemApplying', 'restartFailed'].includes(state.stage)
+  return !state.recheckingStatus && ['idle', 'current', 'checkFailed', 'stageFailed', 'systemReboot', 'systemApplying', 'restartFailed'].includes(state.stage)
 }
 
 export function beginAppUpdateCheck(): boolean {
@@ -85,9 +85,9 @@ export function finishAppUpdateCheck(result?: AppUpdateCheckResult): string | un
   if (result.installation_status === 'reboot_required') state.stage = 'systemReboot'
   else if (result.installation_status === 'applying') state.stage = 'systemApplying'
   else if (!update) state.stage = result.installation_status === 'restart_failed' ? 'restartFailed' : 'current'
-  else if (update.install_mode === 'downloadAndExit') setReadyUpdate(update)
+  else if (update.install_mode === 'downloadAndExit') finishPreparationWithError('update.adminInstallUnavailable')
   else if (result.installation_status === 'restart_failed' || result.recovery_required) {
-    finishPreparationWithError(result.recovery_required ? 'update.installFailedManual' : 'update.restartFailed')
+    finishPreparationWithError('update.installFailedManual')
   } else if (stagesInstaller(update) && update.source_channel) return startBackgroundAppUpdate(update.source_channel)
   else finishPreparationWithError('update.manualUpdateRequired')
 }
@@ -133,9 +133,7 @@ function setReadyUpdate(update: AppUpdateInfo): void {
 export function canExitForAppUpdate(action: UpdateExitAction): boolean {
   if (state.distribution === 'microsoft_store' || !state.update || state.recheckingStatus) return false
   if (action === 'reboot') return state.stage === 'systemReboot'
-  if (action === 'download' || action === 'website') {
-    return state.stage === 'stageFailed' || (state.stage === 'ready' && !stagesInstaller(state.update))
-  }
+  if (action === 'website') return state.stage === 'stageFailed'
   return state.stage === 'ready' && stagesInstaller(state.update)
 }
 
@@ -147,7 +145,12 @@ export function beginDeferringAppUpdate(): string | undefined {
 
 export function finishDeferringAppUpdate(error?: string, tag = error): void {
   if (state.stage !== 'deferring') return
-  if (error) finishPreparationWithError(error, tag)
+  if (tag === 'update.adminInstallCancelled') state.stage = 'ready'
+  else if (tag === 'update.inProgress') {
+    state.stage = 'ready'
+    state.error = error ?? tag
+  }
+  else if (error) finishPreparationWithError(error, tag)
   else {
     state.stage = 'ready'
     state.deferred = true
@@ -178,6 +181,11 @@ export function finishAppUpdateExit(previousStage: UpdateStage, error?: string, 
   if (tag === 'update.adminInstallCancelled') {
     state.stage = previousStage
     state.notesRequested = !state.deferred
+    return
+  }
+  if (previousStage === 'ready' && tag === 'update.inProgress') {
+    state.stage = 'ready'
+    state.error = error
     return
   }
   if (tag === 'assetBundle.recoveryPending' || tag === 'modChanges.recoveryRequired' || tag === 'levelSet.recoveryRequired') {

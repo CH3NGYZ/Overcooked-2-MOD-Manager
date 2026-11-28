@@ -52,8 +52,12 @@ export function useAppCloseGuard() {
   async function requestExit(action?: UpdateExitAction) {
     const fromUpdate = action !== undefined
     if (disposed || closing || appCloseBlocked(fromUpdate)) return
-    if (!fromUpdate && appUpdateState.resolvingExitBlock && isRequiredAppUpdate()) {
+    if (!fromUpdate && isRequiredAppUpdate()) {
       presentAppUpdate()
+      return
+    }
+    if (!fromUpdate && appUpdateState.stage === 'downloading') {
+      message.warning('update.waitForDownload')
       return
     }
     if (action && !canExitForAppUpdate(action)) return
@@ -71,12 +75,13 @@ export function useAppCloseGuard() {
       confirmingClose.value = false
       // A route change, save or update may start while its dialog is open.
       if (disposed || appCloseBlocked(fromUpdate) || guard !== pageGuards.at(-1) || guard?.blocked(fromUpdate)) return
+      if (!fromUpdate && (appUpdateState.stage === 'downloading' || isRequiredAppUpdate())) return
       if (action) {
         previousStage = appUpdateState.stage
         if (!chosenUpdate || chosenUpdate !== appUpdateState.update || !beginAppUpdateExit(action)) return
         startedUpdateExit = true
-        if (action === 'download' || action === 'website') {
-          await api.openAppUpdateReleaseAndExit(chosenUpdate.version, action === 'website' ? 'website' : undefined)
+        if (action === 'website') {
+          await api.openAppUpdateWebsiteAndExit(chosenUpdate.version)
         }
         else if (action === 'reboot') await api.exitApp()
         else await api.applyStagedAppUpdate(locale.value)

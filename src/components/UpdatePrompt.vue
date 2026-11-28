@@ -16,16 +16,15 @@ const stage = computed(() => appUpdateState.stage)
 const error = computed(() => appUpdateState.error)
 const stagedUpdate = computed(() => !!update.value && stagesInstaller(update.value) && ['ready', 'deferring', 'applying'].includes(stage.value))
 const administratorUpdate = computed(() => stagedUpdate.value && update.value?.install_mode === 'administrator')
-const showDownload = computed(() => canExitForAppUpdate('download') || ['openingRelease', 'openingWebsite'].includes(stage.value))
+const showDownload = computed(() => stage.value === 'stageFailed' || stage.value === 'openingWebsite')
 const showLater = computed(() => stagedUpdate.value && stage.value !== 'applying')
 const showApply = computed(() => canExitForAppUpdate('apply') || stage.value === 'applying')
 const showReboot = computed(() => ['systemReboot', 'exitingForReboot'].includes(stage.value))
-const showStatusCheck = computed(() => ['systemApplying', 'systemReboot'].includes(stage.value))
+const showStatusCheck = computed(() => ['stageFailed', 'systemApplying', 'systemReboot'].includes(stage.value))
 const status = computed(() => {
   switch (stage.value) {
     case 'systemReboot': case 'exitingForReboot': return t('update.rebootRequired')
     case 'systemApplying': return t('update.waitForInstaller')
-    case 'openingRelease': return t('update.openingReleasePage')
     case 'openingWebsite': return t('update.openingWebsite')
     case 'applying': return t('update.applyingUpdate')
     default: return ''
@@ -42,7 +41,6 @@ const status = computed(() => {
         <h2>{{ t('dialogs.versionAvailable', { version: 'v' + update?.version }) }}</h2>
         <span v-if="update" class="version-line muted">v{{ update.current_version }} → v{{ update.version }}</span>
       </div>
-      <p v-if="update?.install_mode === 'downloadAndExit' && !showStatusCheck" data-testid="app-update-permission-info">{{ t('update.adminInstallUnavailable') }}</p>
       <p v-if="showDownload">{{ t('update.downloadAndExitHelp') }}</p>
       <p v-if="administratorUpdate" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
       <p v-else-if="stagedUpdate">{{ t('update.installOnExitHelp') }}</p>
@@ -56,11 +54,8 @@ const status = computed(() => {
           data-testid="app-update-check-again" @click="checkForAppUpdate()">{{ t('update.checkAgain') }}</NButton>
         <NButton v-if="showReboot" type="primary" :loading="stage === 'exitingForReboot'" :disabled="!canExitForAppUpdate('reboot')"
           data-testid="app-update-quit-to-reboot" @click="emit('update-exit', 'reboot')">{{ t('update.quitToRestart') }}</NButton>
-        <NButton v-if="showDownload" secondary :loading="stage === 'openingWebsite'" :disabled="!canExitForAppUpdate('website')"
+        <NButton v-if="showDownload" type="primary" :loading="stage === 'openingWebsite'" :disabled="!canExitForAppUpdate('website')"
           data-testid="app-update-website" @click="emit('update-exit', 'website')">{{ t('update.goToWebsite') }}</NButton>
-        <NButton v-if="showDownload" :type="showApply ? 'default' : 'primary'"
-          :secondary="showApply" :loading="stage === 'openingRelease'" :disabled="!canExitForAppUpdate('download')"
-          data-testid="app-update-manual" @click="emit('update-exit', 'download')">{{ t('dialogs.openReleasePage') }}</NButton>
         <NButton v-if="showLater" secondary :loading="stage === 'deferring'"
           :disabled="stage !== 'ready'" data-testid="app-update-install-later" @click="deferAppUpdate()">{{ t('update.installLater') }}</NButton>
         <NButton v-if="showApply || stage === 'deferring'" type="primary" :loading="stage === 'applying'" :disabled="!canExitForAppUpdate('apply')"

@@ -57,6 +57,22 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    #[cfg(test)]
+    pub(super) fn test_fixture() -> Self {
+        let work = tempfile::tempdir().unwrap();
+        let source = work.path().join(MANAGER_EXECUTABLE);
+        Self {
+            work,
+            protected_root: None,
+            digest: String::new(),
+            signature: String::new(),
+            destination: source.clone(),
+            source,
+            kind: "exe",
+            version: "99.1.0".into(),
+        }
+    }
+
     pub(crate) fn prepare(
         download: VerifiedInstallerDownload,
         info: &AppUpdateInfo,

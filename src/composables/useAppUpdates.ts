@@ -6,6 +6,7 @@ import {
 } from '../appUpdateState.ts'
 import { appModalOpen } from '../dialogBusy'
 import { backendMessageOf, backendPayloadOf } from '../locale/backend'
+import { locale } from '../i18n'
 import { useModChanges } from '../modChanges/store'
 import { isChangePlanLocked } from '../modChanges/workflow'
 import { api } from '../services/tauri'
@@ -16,7 +17,7 @@ export function useAppUpdatePromptOpen() {
   const changes = useModChanges()
   return computed(() => {
     if (appUpdateState.resolvingExitBlock || isChangePlanLocked(changes.state.value?.phase)) return false
-    if (isRequiredAppUpdate() || appUpdateState.stage === 'deferring') return true
+    if (appUpdateState.stage === 'deferring' || (appUpdateState.stage !== 'ready' && isRequiredAppUpdate())) return true
     if (appUpdateExitInProgress()) {
       return appUpdateState.stage !== 'applying' || appUpdateState.notesRequested
     }
@@ -53,7 +54,7 @@ export async function deferAppUpdate(): Promise<void> {
   const version = beginDeferringAppUpdate()
   if (!version) return
   try {
-    await api.deferStagedAppUpdate(version)
+    await api.deferStagedAppUpdate(version, locale.value)
     finishDeferringAppUpdate()
   } catch (reason) {
     const error = typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : backendMessageOf(reason)

@@ -345,6 +345,10 @@ fn change_and_exit(
     let _reset = ResetGuard;
     // Share the updater's atomic exclusion so an update cannot begin mid-reset.
     let _updater = check_step("获取更新互斥门禁", crate::archive::begin_app_update())?;
+    let _closing = state.app_updates.closing()?;
+    if state.app_updates.offer()?.is_some() {
+        return Err("update.requiredToContinue".into());
+    }
     let paths = check_step("定位当前数据根", storage::ResetPaths::current())?;
     let executable = check_step(
         "定位当前管理器程序",

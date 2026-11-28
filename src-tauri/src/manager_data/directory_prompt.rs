@@ -23,6 +23,7 @@ use windows::{
                 FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
                 SIGDN_FILESYSPATH,
             },
+            WindowsAndMessaging::IDCANCEL,
         },
     },
     core::{HRESULT, PCWSTR, w},
@@ -35,11 +36,12 @@ static MESSAGES: LazyLock<serde_json::Value> = LazyLock::new(|| {
     .expect("bundled configuration directory translations")
 });
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Issue {
     Unsafe,
     InvalidSelection,
     Unavailable,
+    InvalidReplacement,
     RecoveryBlocked,
 }
 
@@ -55,92 +57,125 @@ fn message(key: &str, language: &str) -> &'static str {
         .expect("complete configuration directory translations")
 }
 
+const PICK_FOLDER: i32 = 100;
+const RETRY: i32 = 101;
+const START_FRESH: i32 = 102;
+
 impl Issue {
-    fn copy(self) -> (&'static str, &'static str, Option<&'static str>) {
+    fn copy(self) -> (&'static str, &'static str, &'static [(i32, &'static str)]) {
         match self {
-            Self::Unsafe => ("unsafeTitle", "unsafeBody", Some("choose")),
-            Self::InvalidSelection => ("invalidTitle", "invalidBody", Some("choose")),
-            Self::Unavailable => ("unavailableTitle", "unavailableBody", Some("retry")),
-            Self::RecoveryBlocked => ("recoveryTitle", "recoveryBody", None),
+            Self::Unsafe => ("unsafeTitle", "unsafeBody", &[(PICK_FOLDER, "choose")]),
+            Self::InvalidSelection => ("invalidTitle", "invalidBody", &[(PICK_FOLDER, "choose")]),
+            Self::Unavailable => (
+                "unavailableTitle",
+                "unavailableBody",
+                &[(RETRY, "retry"), (PICK_FOLDER, "chooseAnother")],
+            ),
+            Self::InvalidReplacement => (
+                "invalidTitle",
+                "invalidReplacementBody",
+                &[(PICK_FOLDER, "chooseAnother"), (RETRY, "retry")],
+            ),
+            Self::RecoveryBlocked => ("recoveryTitle", "recoveryBody", &[]),
         }
     }
 }
 
-const CONFIRM: i32 = 100;
-
-pub(super) fn choose(source: Option<&Path>, issue: Issue) -> Choice {
+pub(super) fn choose(source: &Path, issue: Issue) -> Choice {
     let language = notice::system_language().unwrap_or("en");
-    let (title, body, action) = issue.copy();
+    let (title, body, actions) = issue.copy();
     let title = message(title, language);
-    let body = match source {
-        Some(path) => format!("{}\n\n{}", message(body, language), display_path(path)),
-        None => message(body, language).to_owned(),
-    };
-    let Some(action) = action else {
+    let body = format!("{}\n\n{}", message(body, language), display_path(source));
+    if actions.is_empty() {
         handoff::show_error(&format!("{title}\n\n{body}"));
         return Choice::Cancel;
+    }
+    let picker_title = if matches!(issue, Issue::Unavailable | Issue::InvalidReplacement) {
+        "chooseAnother"
+    } else {
+        "choose"
     };
-    let action = message(action, language);
-    match confirm(title, &body, action) {
-        Ok(true) => (),
-        Ok(false) => return Choice::Cancel,
-        Err(error) => {
-            eprintln!(
-                "Could not show configuration directory prompt: {}",
-                error.code()
-            );
-            handoff::show_error(&format!("{title}\n\n{body}"));
-            return Choice::Cancel;
+    loop {
+        match show(title, &body, actions, actions[0].0, language) {
+            PICK_FOLDER => match pick_folder(message(picker_title, language)) {
+                Ok(path) => return Choice::Directory(path),
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => (),
+                Err(error) => {
+                    eprintln!(
+                        "Could not open configuration directory picker: {}",
+                        error.code()
+                    );
+                    handoff::show_error(message("pickerFailed", language));
+                    return Choice::Cancel;
+                }
+            },
+            RETRY => return Choice::Retry,
+            _ => return Choice::Cancel,
         }
     }
-    match issue {
-        Issue::Unsafe | Issue::InvalidSelection => match pick_folder(action) {
-            Ok(path) => Choice::Directory(path),
-            Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Choice::Cancel,
-            Err(error) => {
-                eprintln!(
-                    "Could not open configuration directory picker: {}",
-                    error.code()
-                );
-                handoff::show_error(message("pickerFailed", language));
-                Choice::Cancel
-            }
-        },
-        Issue::Unavailable => Choice::Retry,
-        Issue::RecoveryBlocked => Choice::Cancel,
-    }
+}
+
+pub(super) fn confirm_fresh(root: &Path) -> bool {
+    let language = notice::system_language().unwrap_or("en");
+    let title = message("freshTitle", language);
+    let body = format!(
+        "{}\n\n{}",
+        message("freshBody", language),
+        display_path(root)
+    );
+    show(
+        title,
+        &body,
+        &[(START_FRESH, "startFresh")],
+        IDCANCEL.0,
+        language,
+    ) == START_FRESH
 }
 
 fn wide(value: &str) -> Vec<u16> {
     OsStr::new(value).encode_wide().chain(Some(0)).collect()
 }
 
-fn confirm(title: &str, body: &str, action: &str) -> windows::core::Result<bool> {
-    let title = wide(title);
-    let body = wide(body);
-    let action = wide(action);
-    let button = TASKDIALOG_BUTTON {
-        nButtonID: CONFIRM,
-        pszButtonText: PCWSTR(action.as_ptr()),
-    };
+fn show(title: &str, body: &str, actions: &[(i32, &str)], default: i32, language: &str) -> i32 {
+    let title_wide = wide(title);
+    let body_wide = wide(body);
+    let labels: Vec<_> = actions
+        .iter()
+        .map(|(_, key)| wide(message(key, language)))
+        .collect();
+    let buttons: Vec<_> = actions
+        .iter()
+        .zip(&labels)
+        .map(|((id, _), label)| TASKDIALOG_BUTTON {
+            nButtonID: *id,
+            pszButtonText: PCWSTR(label.as_ptr()),
+        })
+        .collect();
     let config = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         pszWindowTitle: w!("OC2 MOD Manager"),
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,
         },
-        pszMainInstruction: PCWSTR(title.as_ptr()),
-        pszContent: PCWSTR(body.as_ptr()),
+        pszMainInstruction: PCWSTR(title_wide.as_ptr()),
+        pszContent: PCWSTR(body_wide.as_ptr()),
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
         dwCommonButtons: TDCBF_CANCEL_BUTTON,
-        cButtons: 1,
-        pButtons: &button,
-        nDefaultButton: CONFIRM,
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: default,
         ..Default::default()
     };
     let mut selected = 0;
-    unsafe { TaskDialogIndirect(&config, Some(&mut selected), None, None)? };
-    Ok(selected == CONFIRM)
+    if let Err(error) = unsafe { TaskDialogIndirect(&config, Some(&mut selected), None, None) } {
+        eprintln!(
+            "Could not show configuration directory prompt: {}",
+            error.code()
+        );
+        handoff::show_error(&format!("{title}\n\n{body}"));
+        return IDCANCEL.0;
+    }
+    selected
 }
 
 struct Apartment;

@@ -31,7 +31,7 @@ pub(crate) use availability::repository_source_is_available;
 pub(crate) use availability::validate_repository_platform;
 pub use availability::validate_repository_region;
 pub use availability::validate_repository_source_region;
-#[cfg(test)]
+#[cfg(any(test, windows))]
 pub(crate) use defaults::default_config;
 pub(crate) use defaults::default_ui_zoom;
 pub(crate) use identity::export_key;

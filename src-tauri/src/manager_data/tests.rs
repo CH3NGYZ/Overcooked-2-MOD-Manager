@@ -4,6 +4,102 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires interactive Windows desktop and an isolated startup fixture directory"]
+fn startup_reselection_native_fixture() {
+    use crate::{config, user_paths};
+
+    let supplied = std::env::var_os("OC2_STARTUP_TEST_FIXTURE").expect("isolated fixture path");
+    let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join(".tmp/startup-reselection");
+    let parent = fs::canonicalize(parent).unwrap();
+    let base = fs::canonicalize(supplied).unwrap();
+    let relative = base
+        .strip_prefix(&parent)
+        .expect("fixture must stay in workspace");
+    let mut components = relative.iter();
+    let run = components.next().unwrap().to_str().unwrap();
+    assert!(run.strip_prefix("native-").is_some_and(|suffix| {
+        suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }));
+    let case = components.next().unwrap().to_str().unwrap();
+    assert!(matches!(case, "existing" | "empty" | "cancel") && components.next().is_none());
+    let root = |name: &str| {
+        let parent = base.join(name);
+        fs::create_dir(&parent).unwrap();
+        let dir = parent.join("OC2ModManager");
+        fs::create_dir(&dir).unwrap();
+        dir
+    };
+    let source = root("source");
+    let existing = root("existing");
+    let empty = root("empty");
+    let invalid = root("invalid");
+    let bootstrap = base.join("bootstrap");
+    fs::create_dir(&bootstrap).unwrap();
+    let location = bootstrap.join("data-location.json");
+    let mut saved = config::default_config();
+    saved.game.path = base.join("fixture-game").to_string_lossy().into_owned();
+    fs::write(
+        existing.join("config.toml"),
+        toml::to_string(&saved).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        invalid.join("config.toml"),
+        b"invalid config; must be preserved",
+    )
+    .unwrap();
+    let original = format!("Original data on unavailable volume ({case})");
+    fs::write(source.join("keep.txt"), &original).unwrap();
+    user_paths::write_location_at(&location, &source).unwrap();
+    let offline = base.join("offline-volume");
+    fs::rename(source.parent().unwrap(), &offline).unwrap();
+    let original_pointer = fs::read(&location).unwrap();
+
+    let session = super::initialize_at(&location).unwrap();
+    let (root, configured_game_path) = if case == "cancel" {
+        assert!(session.is_none());
+        assert_eq!(fs::read(&location).unwrap(), original_pointer);
+        (None, None)
+    } else {
+        let expected = if case == "existing" { existing } else { empty };
+        assert!(session.as_ref().unwrap().skip_legacy_migration);
+        let root = user_paths::root().unwrap();
+        assert_eq!(fs::canonicalize(&root).unwrap(), expected);
+        let config = config::ConfigService::new().unwrap();
+        let game_path = config.load().unwrap().game.path;
+        assert!(config.config_path().is_file());
+        if case == "existing" {
+            assert_eq!(game_path, saved.game.path);
+        } else {
+            assert_eq!(game_path, config::default_config().game.path);
+        }
+        (Some(root), Some(game_path))
+    };
+    assert_eq!(
+        fs::read_to_string(offline.join("OC2ModManager").join("keep.txt")).unwrap(),
+        original
+    );
+    let output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(base.join("receipt.json"))
+        .unwrap();
+    serde_json::to_writer(
+        output,
+        &serde_json::json!({
+            "started": session.is_some(),
+            "root": root,
+            "configuredGamePath": configured_game_path,
+        }),
+    )
+    .unwrap();
+}
+
 fn fixture() -> (tempfile::TempDir, ResetPaths) {
     let temp = tempfile::tempdir().unwrap();
     let paths = ResetPaths::new(&temp.path().join("OC2ModManager")).unwrap();

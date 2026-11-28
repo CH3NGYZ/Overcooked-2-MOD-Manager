@@ -86,14 +86,17 @@ fn completed_reset_token(record: Option<&storage::ResetRecord>, root: &Path) -> 
 /// Shared startup ownership preserves the existing single-instance plugin:
 /// ordinary secondary launches still reach its callback instead of silently exiting.
 pub(crate) fn initialize() -> Result<Option<DataSession>, String> {
+    initialize_at(&crate::user_paths::location_file()?)
+}
+
+fn initialize_at(location: &Path) -> Result<Option<DataSession>, String> {
     loop {
-        let location = crate::user_paths::location_file()?;
         #[cfg(windows)]
-        let Some(directory) = startup_directory::select(&location)? else {
+        let Some(directory) = startup_directory::select(location)? else {
             return Ok(None);
         };
         #[cfg(not(windows))]
-        let directory = crate::user_paths::locate_root(&location)?;
+        let directory = crate::user_paths::locate_root(location)?;
         let paths =
             storage::ResetPaths::with_control(&directory.path, location.parent().ok_or(UNSAFE)?)?;
         let lock = paths.open_lock()?;
@@ -103,14 +106,14 @@ pub(crate) fn initialize() -> Result<Option<DataSession>, String> {
             #[cfg(windows)]
             Err(error) if startup_directory::is_unavailable(&error) => {
                 drop(lock);
-                if startup_directory::retry(&directory.path) {
+                if startup_directory::Failure::LegacyLock(&directory).prompt(location)? {
                     continue;
                 }
                 return Ok(None);
             }
             Err(error) => return Err(error),
         };
-        if !crate::user_paths::locate_root(&location).is_ok_and(|current| current == directory) {
+        if !crate::user_paths::locate_root(location).is_ok_and(|current| current == directory) {
             continue;
         }
         let (record, record_error) = match paths.record() {
@@ -151,18 +154,17 @@ pub(crate) fn initialize() -> Result<Option<DataSession>, String> {
         // Only a completed clear deliberately leaves the selected root absent.
         let completed_reset_token = completed_reset_token(record.as_ref(), &paths.root);
         let root_dir = directory.custom.then(|| directory.path.is_dir());
-        let missing_custom = root_dir == Some(false) && completed_reset_token.is_none();
         #[cfg(windows)]
-        if missing_custom || startup_directory::probe_writable(&directory.path).is_err() {
+        if startup_directory::not_writable(&directory, completed_reset_token.is_some()) {
             drop(legacy_lock);
             drop(lock);
-            if startup_directory::retry(&directory.path) {
+            if startup_directory::Failure::DataRoot(&directory).prompt(location)? {
                 continue;
             }
             return Ok(None);
         }
         #[cfg(not(windows))]
-        if missing_custom {
+        if root_dir == Some(false) && completed_reset_token.is_none() {
             return Err("config.directoryUnavailable".into());
         }
 

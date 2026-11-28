@@ -5,6 +5,8 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+const JOURNAL_FILE: &str = ".OC2ModManager-reset.json";
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ResetPhase {
@@ -95,7 +97,7 @@ impl ResetPaths {
     }
 
     pub(super) fn journal(&self) -> PathBuf {
-        self.parent.join(".OC2ModManager-reset.json")
+        self.parent.join(JOURNAL_FILE)
     }
 
     pub(super) fn ready(&self, token: uuid::Uuid) -> PathBuf {
@@ -127,7 +129,11 @@ impl ResetPaths {
     }
 
     pub(super) fn record(&self) -> Result<Option<ResetRecord>, String> {
-        let path = self.journal();
+        Self::read_record_at(&self.parent)
+    }
+
+    pub(super) fn read_record_at(control: &Path) -> Result<Option<ResetRecord>, String> {
+        let path = control.join(JOURNAL_FILE);
         reject_link_if_present(&path)?;
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(failed),
@@ -195,9 +201,7 @@ impl ResetPaths {
 
     pub(super) fn protect(&self, path: &Path) -> Result<(), String> {
         let protected = crate::game::resolve_existing_ancestor(path).map_err(failed)?;
-        let root = normalized(&self.root);
-        let protected = normalized(&protected);
-        if protected.starts_with(&root) || root.starts_with(&protected) {
+        if overlaps(&self.root, &protected) {
             return Err(UNSAFE.into());
         }
         Ok(())
@@ -269,6 +273,12 @@ impl ResetPaths {
         }
         Ok(())
     }
+}
+
+pub(super) fn overlaps(left: &Path, right: &Path) -> bool {
+    let left = normalized(left);
+    let right = normalized(right);
+    left.starts_with(&right) || right.starts_with(&left)
 }
 
 pub(super) fn normalized(path: &Path) -> PathBuf {

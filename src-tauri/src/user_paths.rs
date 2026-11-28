@@ -28,7 +28,11 @@ pub(crate) struct DataRoot {
 pub(crate) enum DataRootError {
     Location(String),
     #[cfg(windows)]
-    Directory(PathBuf, DirectoryProblem),
+    Directory {
+        requested: PathBuf,
+        custom: bool,
+        problem: DirectoryProblem,
+    },
 }
 
 impl From<DataRootError> for String {
@@ -36,7 +40,7 @@ impl From<DataRootError> for String {
         match error {
             DataRootError::Location(error) => error,
             #[cfg(windows)]
-            DataRootError::Directory(_, _) => ROOT_UNAVAILABLE.into(),
+            DataRootError::Directory { .. } => ROOT_UNAVAILABLE.into(),
         }
     }
 }
@@ -118,8 +122,14 @@ pub(crate) fn locate_root_with_default(
         .map_err(DataRootError::Location)?;
     #[cfg(windows)]
     let (path, documents_alias) = {
-        let (path, redirected) = windows_data_root(&requested, !custom, true)
-            .map_err(|error| DataRootError::Directory(requested.clone(), error))?;
+        let (path, redirected) =
+            windows_data_root(&requested, !custom, true).map_err(|problem| {
+                DataRootError::Directory {
+                    requested: requested.clone(),
+                    custom,
+                    problem,
+                }
+            })?;
         (path, redirected.then_some(requested))
     };
     #[cfg(not(windows))]

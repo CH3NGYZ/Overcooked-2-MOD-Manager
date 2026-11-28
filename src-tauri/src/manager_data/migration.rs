@@ -1,7 +1,9 @@
 //! Exit-time migration reuses the installer transaction's verified tree copier.
 //! The fixed control journal remains accessible when either data volume is offline.
 use super::check_step;
-use super::storage::{ResetPaths, ResetPhase, ResetRecord, normalized, reject_link_if_present};
+use super::storage::{
+    ResetPaths, ResetPhase, ResetRecord, normalized, overlaps, reject_link_if_present,
+};
 use crate::mod_changes::transaction::{self, Fingerprint};
 #[cfg(test)]
 use std::fs;
@@ -11,12 +13,6 @@ const UNSAFE: &str = "tools.migrateDataUnsafe";
 
 fn failed(error: impl std::fmt::Display) -> String {
     crate::locale_tag::with_params("tools.migrateDataFailed", &[("reason", &error.to_string())])
-}
-
-fn overlaps(left: &Path, right: &Path) -> bool {
-    let left = normalized(left);
-    let right = normalized(right);
-    left.starts_with(&right) || right.starts_with(&left)
 }
 
 fn checked(path: &Path) -> Result<PathBuf, String> {

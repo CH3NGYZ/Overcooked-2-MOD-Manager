@@ -226,13 +226,16 @@ pub async fn stage_app_update(
     on_update: tauri::ipc::Channel<archive::DownloadProgress>,
 ) -> Result<AppUpdateInfo, String> {
     let target = UpdateTarget::current()?;
-    if current_install_mode(target).await? != AppUpdateInstallMode::Deferred {
+    let mode = current_install_mode(target).await?;
+    if !mode.stages_installer() {
         return Err("update.formatUnsupported".into());
     }
     let info = state
         .app_updates
         .offer()?
-        .filter(|offer| offer.source_channel.as_deref() == Some(channel.as_str()))
+        .filter(|offer| {
+            offer.install_mode == mode && offer.source_channel.as_deref() == Some(channel.as_str())
+        })
         .ok_or("update.stagedUnavailable")?;
     if let Some(status) = installation_status(target).await? {
         return Err(status.status.update_block_reason().into());
@@ -255,7 +258,7 @@ pub async fn stage_app_update(
     }
     let staged = tauri::async_runtime::spawn_blocking(move || {
         let staged = StagedInstaller::prepare(download, info)?;
-        if target.install_mode() != AppUpdateInstallMode::Deferred {
+        if target.install_mode() != mode {
             return Err("update.formatUnsupported".into());
         }
         Ok::<_, String>(staged)

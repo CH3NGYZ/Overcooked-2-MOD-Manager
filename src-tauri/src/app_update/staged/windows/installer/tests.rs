@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn classifies_installer_result_separately_from_program_launch() {
+    let classify =
+        |kind, exit, report, installed| super::classify(kind, exit, report, installed, false);
     assert_eq!(
         classify("exe", Some(0), Ok(Some("installed")), true),
         Outcome::Installed
@@ -37,6 +39,26 @@ fn classifies_installer_result_separately_from_program_launch() {
     assert_eq!(
         classify("msi", Some(3010), Ok(None), false),
         Outcome::RebootRequired
+    );
+}
+
+#[test]
+fn restricted_nsis_requires_both_receipt_and_version() {
+    assert_eq!(
+        classify("exe", Some(0), Ok(None), true, true),
+        Outcome::Failed
+    );
+    assert_eq!(
+        classify("exe", Some(0), Ok(Some("installed")), false, true),
+        Outcome::Failed
+    );
+    assert_eq!(
+        classify("exe", Some(0), Ok(Some("installed")), true, true),
+        Outcome::Installed
+    );
+    assert_eq!(
+        classify("msi", Some(0), Ok(None), true, true),
+        Outcome::Failed
     );
 }
 
@@ -100,7 +122,7 @@ fn nsis_accepts_the_v1_receipt_only_for_the_target_attempt() {
 
 #[test]
 fn resolves_the_system_msi_launcher() {
-    let launcher = system_msiexec().unwrap();
+    let launcher = system_directory().unwrap().join("msiexec.exe");
     assert!(launcher.is_absolute());
     assert!(launcher.is_file());
     assert_eq!(launcher.file_name().unwrap(), "msiexec.exe");

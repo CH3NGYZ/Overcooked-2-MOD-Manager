@@ -100,7 +100,7 @@ impl Attempt {
         )
     }
 
-    fn create(
+    pub(super) fn create(
         root: &Path,
         source: &Path,
         destination: &Path,
@@ -136,7 +136,7 @@ impl Attempt {
         Self::read_at(&attempts_dir()?, id)
     }
 
-    fn read_at(root: &Path, id: Uuid) -> Result<Self, String> {
+    pub(super) fn read_at(root: &Path, id: Uuid) -> Result<Self, String> {
         let work = root.join(id.to_string());
         let attempt = Self {
             work: work.clone(),
@@ -238,12 +238,26 @@ fn read_status(target: UpdateTarget) -> Result<Option<InstallationState>, String
     #[cfg(windows)]
     let applying = super::staged::windows::installation_in_progress();
     #[cfg(windows)]
-    if crate::is_elevated() {
-        return Ok(applying.then(|| InstallationState::unbound(Installation::Applying)));
-    }
     let recorded = (|| {
+        #[cfg(windows)]
+        let protected_root = if crate::is_elevated() {
+            let Some(root) = super::staged::windows::administrator::protected_root(false)? else {
+                return Ok(None);
+            };
+            Some(root)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let root = if let Some(root) = &protected_root {
+            root.path().to_owned()
+        } else {
+            attempts_dir()?
+        };
+        #[cfg(not(windows))]
+        let root = attempts_dir()?;
         inspect(
-            &attempts_dir()?,
+            &root,
             &std::env::current_exe().map_err(receipt_error)?,
             target.kind,
             &version(env!("CARGO_PKG_VERSION"))?,

@@ -74,6 +74,28 @@ test('only a successful, version-bound defer schedules installation on normal ex
   assert.equal(state.appUpdateState.stage, 'handoff')
 })
 
+test('administrator update stages in-app and never schedules installation on ordinary exit', async () => {
+  const state = await fresh()
+  const update = { ...offer, install_mode: 'administrator' }
+  state.beginAppUpdateCheck()
+  assert.equal(state.finishAppUpdateCheck(result({ update })), 'github-direct')
+  assert.equal(state.canExitForAppUpdate('apply'), false)
+  state.finishBackgroundAppUpdate({ update })
+  assert.equal(state.canExitForAppUpdate('download'), false)
+  assert.equal(state.canExitForAppUpdate('apply'), true)
+  assert.equal(state.appUpdateState.notesRequested, true)
+  assert.equal(state.beginAppUpdateExit('apply'), true)
+  state.finishAppUpdateExit('ready', 'update.adminInstallCancelled')
+  assert.equal(state.appUpdateState.stage, 'ready')
+  assert.equal(state.appUpdateState.error, '')
+  state.dismissAdministratorUpdate()
+  assert.equal(state.appUpdateState.notesRequested, false)
+  assert.equal(state.appUpdateBlocksOperations(), false)
+  assert.equal(state.beginDeferringAppUpdate(), undefined)
+  assert.equal(state.beginDeferredAppUpdateExit(), false)
+  assert.equal(state.canExitForAppUpdate('apply'), true)
+})
+
 test('download, signature and defer failures leave only mandatory manual destinations', async () => {
   for (const error of ['offline', 'update.verifyFailed', 'update.stagedUnavailable']) {
     const state = await fresh()
@@ -258,7 +280,7 @@ test('one application modal owns update actions; the title bar owns background p
   assert.match(prompt, /:show="appUpdatePromptOpen && !confirmingClose" :closable="false" :mask-closable="false"/)
   assert.match(prompt, /<AppUpdateNotes :update="update"/)
   assert.match(source('src/components/AppUpdateNotes.vue'), /<MarkdownBody v-if="entry.notes"[^>]+:source="entry.notes"/)
-  assert.match(prompt, /v-if="showLater"[^>]*[\s\S]*?data-testid="app-update-install-later" @click="deferAppUpdate"/)
+  assert.match(prompt, /v-if="showLater"[^>]*[\s\S]*?data-testid="app-update-install-later" @click="administratorUpdate \? dismissAdministratorUpdate\(\) : deferAppUpdate\(\)"/)
   assert.match(prompt, /data-testid="app-update-manual" @click="emit\('update-exit', 'download'\)"/)
   assert.match(prompt, /data-testid="app-update-website" @click="emit\('update-exit', 'website'\)"/)
   assert.match(prompt, /data-testid="app-update-quit-to-reboot" @click="emit\('update-exit', 'reboot'\)"/)

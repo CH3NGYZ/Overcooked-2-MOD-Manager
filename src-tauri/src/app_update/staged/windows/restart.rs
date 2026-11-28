@@ -107,6 +107,16 @@ pub(super) fn offer_manual_update(attempt: &Attempt, error: Option<&str>) {
     }
 }
 
+pub(super) fn show_restricted_install_failure(attempt: &Attempt) {
+    let locale = native_notice_language(None);
+    let diagnostic =
+        crate::display_path::display_path(&attempt.work_path().join(installer::WINDOWS_RESULT));
+    show_notice(
+        &format!("{}\n\n{diagnostic}", message("adminInstallFailed", &locale)),
+        MB_OK | MB_ICONERROR,
+    );
+}
+
 fn download_url(button: i32, release: &str) -> Option<&str> {
     match button {
         RELEASE_BUTTON => Some(release),

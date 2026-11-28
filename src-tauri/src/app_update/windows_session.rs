@@ -29,6 +29,7 @@ static DESKTOP_CALL_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) enum PermissionRoute {
     User,
     RestartAsUser,
+    Administrator,
     ManualDownload,
 }
 
@@ -49,16 +50,32 @@ pub(crate) fn permission_route() -> io::Result<PermissionRoute> {
         return Ok(PermissionRoute::ManualDownload);
     }
     let Some(desktop) = Desktop::open()? else {
-        return Ok(PermissionRoute::ManualDownload);
+        return Ok(PermissionRoute::Administrator);
     };
     Ok(elevated_route(&current, &desktop.identity))
 }
 
 fn elevated_route(current: &Identity, desktop: &Identity) -> PermissionRoute {
-    if current.administrator() && desktop.ordinary() && current.same_interactive_user(desktop) {
+    if !current.administrator() || !current.same_interactive_user(desktop) {
+        PermissionRoute::ManualDownload
+    } else if desktop.ordinary() {
         PermissionRoute::RestartAsUser
+    } else if desktop.administrator() {
+        PermissionRoute::Administrator
     } else {
         PermissionRoute::ManualDownload
+    }
+}
+
+pub(in crate::app_update) fn verify_administrator_owner(owner: &OwnedHandle) -> io::Result<()> {
+    let current = Token::current()?.identity()?;
+    let owner = Token::of(raw(owner))?.identity()?;
+    if current.administrator() && owner.administrator() && current.same_interactive_user(&owner) {
+        Ok(())
+    } else {
+        Err(denied(
+            "The update owner is not the matching interactive administrator",
+        ))
     }
 }
 

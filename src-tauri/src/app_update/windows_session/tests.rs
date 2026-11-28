@@ -32,7 +32,7 @@ fn nonmatching_accounts_and_nonordinary_desktops_offer_only_download() {
         identity("S-1-5-21-1", 0, 0x2000, false, false),
         identity("S-1-5-21-1", 7, 0x1000, false, false),
         identity("S-1-5-21-1", 7, 0x2100, false, false),
-        identity("S-1-5-21-1", 7, 0x3000, true, true),
+        identity("S-1-5-21-2", 7, 0x3000, true, true),
         ui_access,
     ] {
         assert_eq!(
@@ -40,4 +40,13 @@ fn nonmatching_accounts_and_nonordinary_desktops_offer_only_download() {
             PermissionRoute::ManualDownload
         );
     }
+}
+
+#[test]
+fn same_account_high_integrity_desktop_offers_restricted_administrator_route() {
+    let admin = identity("S-1-5-21-1", 7, 0x3000, true, true);
+    assert_eq!(
+        elevated_route(&admin, &admin),
+        PermissionRoute::Administrator
+    );
 }

@@ -52,7 +52,7 @@ fn exit_validates_before_cancel_and_waits_for_the_download_to_release_its_slot()
         scope.spawn(move || drop(download));
         assert!(closing.wait_for_download(Duration::from_secs(5)).unwrap());
     });
-    assert!(matches!(closing.take_ready("99.1.0"), Err(error) if error == UNAVAILABLE));
+    assert!(matches!(closing.ready("99.1.0"), Err(error) if error == UNAVAILABLE));
     drop(closing);
     assert!(!start(&updates).cancelled());
 }

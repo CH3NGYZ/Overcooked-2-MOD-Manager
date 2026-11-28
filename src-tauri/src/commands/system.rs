@@ -37,11 +37,15 @@ pub async fn exit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
 pub async fn apply_staged_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
+    locale: Option<String>,
 ) -> Result<(), String> {
     request_user_exit(
         app,
         state.inner().clone(),
-        ExitAction::ApplyUpdate { restart: true },
+        ExitAction::ApplyUpdate {
+            restart: true,
+            locale,
+        },
     )
     .await
 }
@@ -50,6 +54,7 @@ pub(super) enum ExitAction {
     Quit,
     ApplyUpdate {
         restart: bool,
+        locale: Option<String>,
     },
     OpenRecoveryPage {
         version: String,
@@ -74,7 +79,10 @@ impl ExitAction {
             return Err(status.update_block_reason().into());
         }
         match self {
-            Self::ApplyUpdate { .. } if offer.install_mode != AppUpdateInstallMode::Deferred => {
+            Self::ApplyUpdate { restart, .. }
+                if !offer.install_mode.stages_installer()
+                    || (!restart && offer.install_mode != AppUpdateInstallMode::Deferred) =>
+            {
                 Err("update.stagedUnavailable".into())
             }
             Self::ApplyUpdate { .. } => {
@@ -101,7 +109,10 @@ pub(super) async fn request_user_exit(
         let _exit = archive::begin_app_update()?;
         let closing = state.app_updates.closing()?;
         let action = if matches!(action, ExitAction::Quit) && closing.installs_on_quit()? {
-            ExitAction::ApplyUpdate { restart: false }
+            ExitAction::ApplyUpdate {
+                restart: false,
+                locale: None,
+            }
         } else {
             action
         };
@@ -120,10 +131,12 @@ pub(super) async fn request_user_exit(
         }
         match action {
             ExitAction::Quit => {}
-            ExitAction::ApplyUpdate { restart } => {
+            ExitAction::ApplyUpdate { restart, locale } => {
                 crate::mod_changes::guard::ensure_recovered(&state)?;
                 let offer = offer.as_ref().ok_or("update.stagedUnavailable")?;
-                closing.take_ready(&offer.version)?.handoff(&app, restart)?;
+                closing
+                    .ready(&offer.version)?
+                    .handoff(&app, restart, locale.as_deref())?;
             }
             ExitAction::OpenRecoveryPage { url, .. } => {
                 crate::shell_open::open_web_page(&url, crate::shell_open::WebPageKind::Release)?;
@@ -313,8 +326,14 @@ mod exit_tests {
             url: crate::app_update::recovery_links::OFFICIAL_WEBSITE.into(),
         };
         for action in [
-            &ExitAction::ApplyUpdate { restart: true },
-            &ExitAction::ApplyUpdate { restart: false },
+            &ExitAction::ApplyUpdate {
+                restart: true,
+                locale: None,
+            },
+            &ExitAction::ApplyUpdate {
+                restart: false,
+                locale: None,
+            },
             &release,
         ] {
             assert_eq!(
@@ -325,9 +344,12 @@ mod exit_tests {
             );
         }
         assert_eq!(
-            ExitAction::ApplyUpdate { restart: false }
-                .validate(Some(&offer), Some(Installation::Failed))
-                .unwrap_err(),
+            ExitAction::ApplyUpdate {
+                restart: false,
+                locale: None
+            }
+            .validate(Some(&offer), Some(Installation::Failed))
+            .unwrap_err(),
             "update.installFailedManual"
         );
         assert!(
@@ -358,10 +380,34 @@ mod exit_tests {
     fn manual_only_offer_cannot_execute_a_staged_installer() {
         let offer = offer(AppUpdateInstallMode::DownloadAndExit);
         assert_eq!(
-            ExitAction::ApplyUpdate { restart: true }
-                .validate(Some(&offer), None)
-                .unwrap_err(),
+            ExitAction::ApplyUpdate {
+                restart: true,
+                locale: None
+            }
+            .validate(Some(&offer), None)
+            .unwrap_err(),
             "update.stagedUnavailable"
+        );
+    }
+
+    #[test]
+    fn administrator_only_accepts_explicit_apply() {
+        let offer = offer(AppUpdateInstallMode::Administrator);
+        assert!(
+            ExitAction::ApplyUpdate {
+                restart: true,
+                locale: None
+            }
+            .validate(Some(&offer), None)
+            .is_ok()
+        );
+        assert!(
+            ExitAction::ApplyUpdate {
+                restart: false,
+                locale: None
+            }
+            .validate(Some(&offer), None)
+            .is_err()
         );
     }
 }

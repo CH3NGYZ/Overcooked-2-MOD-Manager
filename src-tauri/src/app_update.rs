@@ -80,7 +80,22 @@ impl UpdateTarget {
                         _ => Manual,
                     },
                     Ok(PermissionRoute::RestartAsUser) => AppUpdateInstallMode::RestartAsUser,
-                    Ok(PermissionRoute::ManualDownload) => AppUpdateInstallMode::DownloadAndExit,
+                    Ok(PermissionRoute::Administrator)
+                        if self.kind == "exe" && bundle == Some(BundleType::Nsis) =>
+                    {
+                        if staged::windows::administrator::eligible() {
+                            AppUpdateInstallMode::Administrator
+                        } else {
+                            AppUpdateInstallMode::DownloadAndExit
+                        }
+                    }
+                    Ok(route) => {
+                        log::info!(
+                            "[update] Windows 权限路线不支持自动安装：{route:?}，格式={}",
+                            self.kind
+                        );
+                        AppUpdateInstallMode::DownloadAndExit
+                    }
                     Err(error) => {
                         log::warn!("[update] 无法确认 Windows 更新权限：{error}");
                         if crate::is_elevated() {

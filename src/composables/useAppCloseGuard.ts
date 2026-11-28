@@ -9,6 +9,7 @@ import {
 import { useModChanges } from '../modChanges/store'
 import { isChangePlanLocked } from '../modChanges/workflow'
 import { backendMessageOf, backendPayloadOf } from '../locale/backend'
+import { locale } from '../i18n'
 import { isTauri } from '../runtime'
 import { api } from '../services/tauri'
 import { useNotify } from '../useNotify'
@@ -79,7 +80,7 @@ export function useAppCloseGuard() {
         }
         else if (action === 'reboot') await api.exitApp()
         else if (chosenUpdate.install_mode === 'restartAsUser') await api.restartUpdateAsUser()
-        else await api.applyStagedAppUpdate()
+        else await api.applyStagedAppUpdate(locale.value)
       } else {
         previousStage = appUpdateState.stage
         startedUpdateExit = beginDeferredAppUpdateExit()

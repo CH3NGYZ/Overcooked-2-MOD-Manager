@@ -16,6 +16,7 @@ use winapi::{
     },
     um::{
         errhandlingapi::SetLastError,
+        minwinbase::SECURITY_ATTRIBUTES,
         processthreadsapi::{GetCurrentProcess, GetProcessTimes, OpenProcess},
         synchapi::{
             CreateEventW, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -87,14 +88,22 @@ pub(crate) struct HandoffEvents {
 
 impl HandoffEvents {
     pub(crate) fn named(token: uuid::Uuid, create: bool) -> io::Result<Self> {
-        fn event(name: String, create: bool, access: u32) -> io::Result<OwnedHandle> {
+        Self::with_security(token, create, null_mut())
+    }
+
+    pub(crate) fn with_security(
+        token: uuid::Uuid,
+        create: bool,
+        security: *mut SECURITY_ATTRIBUTES,
+    ) -> io::Result<Self> {
+        let event = |name: String, access| -> io::Result<OwnedHandle> {
             let name = wide(OsStr::new(&name));
             if !create {
                 return owned_handle(unsafe { OpenEventW(access, 0, name.as_ptr()) });
             }
             let (handle, already_exists) = unsafe {
                 SetLastError(0);
-                let handle = CreateEventW(null_mut(), 1, 0, name.as_ptr());
+                let handle = CreateEventW(security, 1, 0, name.as_ptr());
                 let already_exists = !handle.is_null()
                     && io::Error::last_os_error().raw_os_error()
                         == Some(ERROR_ALREADY_EXISTS as i32);
@@ -108,12 +117,12 @@ impl HandoffEvents {
                 ));
             }
             Ok(handle)
-        }
+        };
 
         let prefix = format!(r"Local\OC2ModManager-Restart-{token}");
         Ok(Self {
-            ready: event(format!("{prefix}-Ready"), create, EVENT_MODIFY_STATE)?,
-            proceed: event(format!("{prefix}-Proceed"), create, SYNCHRONIZE)?,
+            ready: event(format!("{prefix}-Ready"), EVENT_MODIFY_STATE)?,
+            proceed: event(format!("{prefix}-Proceed"), SYNCHRONIZE)?,
         })
     }
 

@@ -1,4 +1,4 @@
-use super::{lock_file, matches_installed_version};
+use super::{administrator, lock_file, matches_installed_version};
 use crate::app_update::receipt::{Attempt, Outcome};
 use crate::app_update::{deferred_nsis_args, installer_directory};
 use crate::{file_metadata, shell_open};
@@ -29,11 +29,12 @@ pub(super) fn apply_and_observe(
     attempt: &Attempt,
     package: &Path,
     owner_pid: u32,
+    restricted: bool,
 ) -> (Outcome, String) {
     let msi_log = attempt.work_path().join(MSI_LOG);
     let exit = match attempt.installer_type.as_str() {
-        "exe" => run_nsis(&attempt.source, package, owner_pid),
-        "msi" => run_msi(&attempt.destination, package, &msi_log),
+        "exe" => run_nsis(&attempt.source, package, owner_pid, restricted),
+        "msi" if !restricted => run_msi(&attempt.destination, package, &msi_log),
         _ => Err(io::Error::other("unsupported installer format")),
     };
     let nsis_report = if attempt.installer_type == "exe" {
@@ -56,6 +57,7 @@ pub(super) fn apply_and_observe(
         exit.as_ref().ok().copied(),
         nsis_report.as_ref().map(Option::as_deref),
         target_is_installed,
+        restricted,
     );
     let details = format!(
         "version={} format={} exit={exit:?} nsis_report={nsis_report:?} destination_matches={target_is_installed} outcome={outcome:?}",
@@ -79,21 +81,35 @@ fn classify(
     exit: Option<u32>,
     nsis_report: Result<Option<&str>, &io::Error>,
     installed: bool,
+    restricted: bool,
 ) -> Outcome {
     match (kind, exit, nsis_report, installed) {
-        ("msi", Some(1641 | 3010), _, _) => Outcome::RebootRequired,
-        ("msi", Some(0), _, true) | ("exe", Some(0), Ok(None | Some("installed")), true) => {
+        ("msi", Some(1641 | 3010), _, _) if !restricted => Outcome::RebootRequired,
+        ("msi", Some(0), _, true) | ("exe", Some(0), Ok(None), true) if !restricted => {
             Outcome::Installed
         }
+        ("exe", Some(0), Ok(Some("installed")), true) => Outcome::Installed,
         _ => Outcome::Failed,
     }
 }
 
-fn run_nsis(source: &Path, package: &Path, owner_pid: u32) -> io::Result<u32> {
+fn run_nsis(source: &Path, package: &Path, owner_pid: u32, restricted: bool) -> io::Result<u32> {
     let directory = installer_directory(source).map_err(io::Error::other)?;
-    let ordinary = deferred_nsis_args(directory, owner_pid);
-    Command::new(package)
-        .raw_arg(ordinary)
+    let (mut command, arguments) = if restricted {
+        let work = package
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing update work directory"))?;
+        let mut arguments = OsString::from("/S /UPDATE /OC2InstallOnly /D=");
+        arguments.push(directory);
+        (administrator::command(package, work)?, arguments)
+    } else {
+        (
+            Command::new(package),
+            deferred_nsis_args(directory, owner_pid),
+        )
+    };
+    command
+        .raw_arg(arguments)
         .status()?
         .code()
         .map(|code| code as u32)
@@ -114,7 +130,7 @@ fn run_msi(destination: &Path, package: &Path, log: &Path) -> io::Result<u32> {
         .custom_flags(winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT)
         .open(log)?;
     super::check_type(&_log, false)?;
-    let executable = system_msiexec()?;
+    let executable = system_directory()?.join(OsStr::new("msiexec.exe"));
     let args = msi_parameters(destination, package, log)?;
     let working_dir = executable
         .parent()
@@ -162,7 +178,7 @@ fn quote_path(path: &Path) -> io::Result<OsString> {
     Ok(OsString::from_wide(&wide))
 }
 
-fn system_msiexec() -> io::Result<PathBuf> {
+pub(super) fn system_directory() -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
@@ -172,7 +188,7 @@ fn system_msiexec() -> io::Result<PathBuf> {
     if length == 0 || length >= path.len() {
         return Err(io::Error::last_os_error());
     }
-    Ok(PathBuf::from(OsString::from_wide(&path[..length])).join(OsStr::new("msiexec.exe")))
+    Ok(PathBuf::from(OsString::from_wide(&path[..length])))
 }
 
 fn read_nsis_outcome(

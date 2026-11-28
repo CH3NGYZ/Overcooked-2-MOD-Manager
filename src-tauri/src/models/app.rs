@@ -51,9 +51,16 @@ pub struct AppUpdateInfo {
 #[serde(rename_all = "camelCase")]
 pub enum AppUpdateInstallMode {
     Deferred,
+    Administrator,
     RestartAsUser,
     DownloadAndExit,
     Manual,
+}
+
+impl AppUpdateInstallMode {
+    pub(crate) fn stages_installer(self) -> bool {
+        matches!(self, Self::Deferred | Self::Administrator)
+    }
 }
 
 impl AppUpdateInfo {

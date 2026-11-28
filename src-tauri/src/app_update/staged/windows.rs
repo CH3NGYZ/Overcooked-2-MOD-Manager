@@ -1,10 +1,15 @@
 use crate::app_update::download::VerifiedInstallerDownload;
 use crate::app_update::receipt::{Attempt, Outcome};
-use crate::app_update::windows_session::{PermissionRoute, permission_route};
+use crate::app_update::windows_session::{
+    PermissionRoute, permission_route, verify_administrator_owner,
+};
 use crate::app_update::{UpdateTarget, installer_directory, verify_download};
 use crate::elevation::{HandoffEvents, ManagerProcess, owned_handle, wait_for, wide};
 use crate::update_migration::{MANAGER_EXECUTABLE, update_executable};
-use crate::{archive, file_metadata, models::AppUpdateInfo};
+use crate::{
+    archive, file_metadata,
+    models::{AppUpdateInfo, AppUpdateInstallMode},
+};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
@@ -24,10 +29,13 @@ use winapi::um::winnt::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
 };
 
+pub(in crate::app_update) mod administrator;
 mod installer;
+mod protected;
 mod restart;
 
 const FLAG: &str = "--oc2-update-supervisor";
+const ADMIN_FLAG: &str = "--oc2-restricted-update-supervisor";
 const SUPERVISOR_FILE: &str = "update-supervisor.exe";
 const SIGNATURE_FILE: &str = "update.signature";
 const WAIT_MS: u32 = 30_000;
@@ -38,6 +46,7 @@ const INSTALLER_SLOT: &str = r"Global\OC2ModManager-Standalone-Installer";
 
 pub(crate) struct Prepared {
     work: TempDir,
+    protected_root: Option<protected::Root>,
     digest: String,
     signature: String,
     source: PathBuf,
@@ -55,21 +64,29 @@ impl Prepared {
         if kind != info.installer_type {
             return Err("update.manifestPlatformMismatch".into());
         }
-        ensure_user_process()?;
+        let administrator = info.install_mode == AppUpdateInstallMode::Administrator;
+        ensure_process(administrator)?;
         let source = std::env::current_exe().map_err(stage_error)?;
         let destination = validated_destination(&source, kind)?;
         let size = download.bytes.len();
-        let work = tempfile::Builder::new()
-            .prefix("OC2ModManager-update-")
-            .tempdir()
-            .map_err(stage_error)?;
+        let protected_root = if administrator {
+            let _target = administrator::target(&source, &destination)?;
+            Some(administrator::protected_root(true)?.ok_or(UNAVAILABLE)?)
+        } else {
+            None
+        };
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("OC2ModManager-update-");
+        let work = match &protected_root {
+            Some(root) => builder.tempdir_in(root.path()),
+            None => builder.tempdir(),
+        }
+        .map_err(stage_error)?;
         let digest = archive::sha256_reader(download.bytes.as_slice()).map_err(stage_error)?;
         let path = package_path(work.path(), kind)?;
         write_new(&path, &mut download.bytes.as_slice()).map_err(stage_error)?;
         let _locked = lock_verified(work.path(), &path, &digest).map_err(stage_error)?;
-        if !installer::supports_background(&path, kind) {
-            return Err("update.deferredUnsupported".into());
-        }
+        verify_installer_format(&path, kind, &info.version, administrator)?;
         log::info!(
             "更新已暂存：版本={}，格式={kind}，字节数={}，当前程序={}，安装目标={}",
             info.version,
@@ -79,6 +96,7 @@ impl Prepared {
         );
         Ok(Self {
             work,
+            protected_root,
             digest,
             signature: info.installer_signature.clone(),
             source,
@@ -96,8 +114,21 @@ impl Prepared {
         &self.destination
     }
 
+    pub(crate) fn begin_restricted_attempt(&self) -> Result<Attempt, String> {
+        let root = self.protected_root.as_ref().ok_or(UNAVAILABLE)?;
+        Attempt::create(
+            root.path(),
+            &self.source,
+            &self.destination,
+            &self.version,
+            self.kind,
+            false,
+        )
+    }
+
     pub(crate) fn start(&self, attempt: &Attempt) -> Result<(), String> {
-        ensure_user_process()?;
+        let administrator = self.protected_root.is_some();
+        ensure_process(administrator)?;
         let staged_work = self.work.path();
         let current = std::env::current_exe().map_err(start_error)?;
         if current != self.source
@@ -106,9 +137,13 @@ impl Prepared {
             || attempt.destination != self.destination
             || attempt.version != self.version
             || attempt.installer_type != self.kind
+            || (administrator && attempt.restart)
         {
             return Err(UNAVAILABLE.into());
         }
+        let mut target = administrator
+            .then(|| administrator::target(&current, &self.destination))
+            .transpose()?;
         let work = attempt.work_path();
         let _work_lock = lock_directory(work).map_err(start_error)?;
         let path = package_path(staged_work, self.kind)?;
@@ -118,21 +153,45 @@ impl Prepared {
                 UNAVAILABLE
             })?;
         package.rewind().map_err(start_error)?;
-        write_new(&package_path(work, self.kind)?, &mut package).map_err(start_error)?;
+        let installed_package = package_path(work, self.kind)?;
+        write_new(&installed_package, &mut package).map_err(start_error)?;
+        let _installed_package_lock =
+            lock_verified(work, &installed_package, &self.digest).map_err(start_error)?;
         write_new(&work.join(SIGNATURE_FILE), &mut self.signature.as_bytes())
             .map_err(start_error)?;
 
         let helper = work.join(SUPERVISOR_FILE);
-        let mut source = lock_file(&current).map_err(start_error)?;
-        let source_digest = archive::sha256_reader(&source).map_err(start_error)?;
+        let mut ordinary_source;
+        let source = match &mut target {
+            Some(target) => &mut target.image,
+            None => {
+                ordinary_source = lock_file(&current).map_err(start_error)?;
+                &mut ordinary_source
+            }
+        };
+        let source_digest = archive::sha256_reader(&*source).map_err(start_error)?;
         source.rewind().map_err(start_error)?;
-        write_new(&helper, &mut source).map_err(start_error)?;
+        write_new(&helper, source).map_err(start_error)?;
         let (_helper_dir, _helper_lock) =
             lock_verified(work, &helper, &source_digest).map_err(start_error)?;
         let owner = ManagerProcess::current().map_err(start_error)?;
-        let events = HandoffEvents::named(attempt.id, true).map_err(start_error)?;
-        let mut child = Command::new(&helper)
-            .arg(FLAG)
+        let (events, mut command) = if administrator {
+            let descriptor = protected::Descriptor::new(protected::EVENTS).map_err(start_error)?;
+            let events =
+                HandoffEvents::with_security(attempt.id, true, &mut descriptor.attributes())
+                    .map_err(start_error)?;
+            (
+                events,
+                administrator::command(&helper, work).map_err(start_error)?,
+            )
+        } else {
+            (
+                HandoffEvents::named(attempt.id, true).map_err(start_error)?,
+                Command::new(&helper),
+            )
+        };
+        let mut child = command
+            .arg(if administrator { ADMIN_FLAG } else { FLAG })
             .arg(owner.pid.to_string())
             .arg(owner.created.to_string())
             .arg(attempt.id.to_string())
@@ -156,14 +215,16 @@ impl Prepared {
 
 pub(crate) fn run_if_requested() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new(FLAG)) {
-        return;
-    }
+    let administrator = match args.next().as_deref().and_then(OsStr::to_str) {
+        Some(ADMIN_FLAG) => true,
+        Some(FLAG) => false,
+        _ => return,
+    };
     let result = (|| {
         let owner =
             ManagerProcess::parse(args.next(), args.next()).map_err(|error| error.to_string())?;
         let id = parse_attempt_id(args.next(), args.next()).map_err(|error| error.to_string())?;
-        run_supervisor(&owner, id)
+        run_supervisor(&owner, id, administrator)
     })();
     if let Err(error) = &result {
         eprintln!("OC2 update supervisor: {error}");
@@ -194,9 +255,17 @@ fn parse_attempt_id(id: Option<OsString>, extra: Option<OsString>) -> io::Result
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid update attempt"))
 }
 
-fn run_supervisor(owner: &ManagerProcess, id: Uuid) -> Result<(), String> {
-    ensure_user_process()?;
-    let attempt = Attempt::read(id)?;
+fn run_supervisor(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Result<(), String> {
+    ensure_process(administrator)?;
+    let root = if administrator {
+        Some(administrator::protected_root(false)?.ok_or(UNAVAILABLE)?)
+    } else {
+        None
+    };
+    let attempt = match &root {
+        Some(root) => Attempt::read_at(root.path(), id)?,
+        None => Attempt::read(id)?,
+    };
     let work = attempt.work_path();
     let _work_lock = lock_directory(work).map_err(start_error)?;
     let attempt_lock = attempt.lock_work()?;
@@ -205,12 +274,24 @@ fn run_supervisor(owner: &ManagerProcess, id: Uuid) -> Result<(), String> {
         || UpdateTarget::current()?.kind != attempt.installer_type
         || attempt.source_version != env!("CARGO_PKG_VERSION")
         || validated_destination(&attempt.source, &attempt.installer_type)? != attempt.destination
+        || (administrator && (attempt.restart || attempt.installer_type != "exe"))
     {
         return Err(UNAVAILABLE.into());
     }
     let owner_handle = owner.open(&attempt.source).map_err(start_error)?;
+    if administrator {
+        verify_administrator_owner(&owner_handle).map_err(start_error)?;
+    }
     let installer_slot = InstallerSlot::enter()?;
-    let source_file = lock_file(&attempt.source).map_err(start_error)?;
+    let (source_file, _target_directories) = if administrator {
+        let administrator::Target {
+            image,
+            _directories,
+        } = administrator::target(&attempt.source, &attempt.destination)?;
+        (image, _directories)
+    } else {
+        (lock_file(&attempt.source).map_err(start_error)?, Vec::new())
+    };
     if !matches_installed_version(&attempt.source, &attempt.source_version) {
         return Err(UNAVAILABLE.into());
     }
@@ -228,9 +309,12 @@ fn run_supervisor(owner: &ManagerProcess, id: Uuid) -> Result<(), String> {
     package.read_to_end(&mut bytes).map_err(start_error)?;
     verify_download(&bytes, &signature, &attempt.version)?;
     drop(bytes);
-    if !installer::supports_background(&path, &attempt.installer_type) {
-        return Err("update.deferredUnsupported".into());
-    }
+    verify_installer_format(
+        &path,
+        &attempt.installer_type,
+        &attempt.version,
+        administrator,
+    )?;
 
     HandoffEvents::named(id, false)
         .and_then(|events| events.wait_for_commit(WAIT_MS))
@@ -246,13 +330,32 @@ fn run_supervisor(owner: &ManagerProcess, id: Uuid) -> Result<(), String> {
         drop(source_file);
         drop(attempt_lock);
         drop(installer_slot);
-        restart::offer_manual_update(&attempt, Some(&error.to_string()));
+        if administrator {
+            restart::show_restricted_install_failure(&attempt);
+        } else {
+            restart::offer_manual_update(&attempt, Some(&error.to_string()));
+        }
         return Err(start_error(error));
     }
     drop(source_file);
-    let outcome = finish_install(&attempt, path, owner.pid, package, attempt_lock);
+    let outcome = finish_install(
+        &attempt,
+        path,
+        owner.pid,
+        package,
+        attempt_lock,
+        administrator,
+    );
     drop(owner_handle);
     drop(installer_slot);
+    if administrator {
+        return if outcome == Outcome::Installed {
+            Ok(())
+        } else {
+            restart::show_restricted_install_failure(&attempt);
+            Err("update.installFailedManual".into())
+        };
+    }
     restart::after_install(&attempt, outcome)
 }
 
@@ -302,8 +405,9 @@ fn finish_install(
     owner_pid: u32,
     package_lock: File,
     attempt_lock: File,
+    administrator: bool,
 ) -> Outcome {
-    let (outcome, details) = installer::apply_and_observe(attempt, &path, owner_pid);
+    let (outcome, details) = installer::apply_and_observe(attempt, &path, owner_pid, administrator);
     drop(package_lock);
     let receipt_error = attempt.record_outcome(outcome).err();
     if let Some(error) = &receipt_error {
@@ -411,11 +515,31 @@ fn check_type(file: &File, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn ensure_user_process() -> Result<(), String> {
-    if permission_route().ok() != Some(PermissionRoute::User) {
+fn ensure_process(administrator: bool) -> Result<(), String> {
+    let expected = if administrator {
+        PermissionRoute::Administrator
+    } else {
+        PermissionRoute::User
+    };
+    if permission_route().ok() != Some(expected) {
         return Err("update.deferredUnsupported".into());
     }
     Ok(())
+}
+
+fn verify_installer_format(
+    path: &Path,
+    kind: &str,
+    version: &str,
+    administrator: bool,
+) -> Result<(), String> {
+    if administrator {
+        administrator::verify_package(path, kind, version)
+    } else if installer::supports_background(path, kind) {
+        Ok(())
+    } else {
+        Err("update.deferredUnsupported".into())
+    }
 }
 
 fn stage_error(error: io::Error) -> String {

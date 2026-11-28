@@ -25,10 +25,14 @@ const state = shallowReactive<{
 
 export const appUpdateState = readonly(state)
 
+function stagesInstaller(update: AppUpdateInfo): boolean {
+  return update.install_mode === 'deferred' || update.install_mode === 'administrator'
+}
+
 export function isRequiredAppUpdate(): boolean {
   return state.distribution !== 'microsoft_store' && !!state.update
     && (['stageFailed', 'systemApplying', 'systemReboot'].includes(state.stage)
-      || (state.stage === 'ready' && state.update.install_mode !== 'deferred'))
+      || (state.stage === 'ready' && !stagesInstaller(state.update)))
 }
 
 export function appUpdateExitInProgress(): boolean {
@@ -84,7 +88,7 @@ export function finishAppUpdateCheck(result?: AppUpdateCheckResult): string | un
   else if (update.install_mode === 'restartAsUser' || update.install_mode === 'downloadAndExit') setReadyUpdate(update)
   else if (result.installation_status === 'restart_failed' || result.recovery_required) {
     finishPreparationWithError(result.recovery_required ? 'update.installFailedManual' : 'update.restartFailed')
-  } else if (update.install_mode === 'deferred' && update.source_channel) return startBackgroundAppUpdate(update.source_channel)
+  } else if (stagesInstaller(update) && update.source_channel) return startBackgroundAppUpdate(update.source_channel)
   else finishPreparationWithError('update.manualUpdateRequired')
 }
 
@@ -122,7 +126,7 @@ function setReadyUpdate(update: AppUpdateInfo): void {
   if (update.install_mode === 'manual') finishPreparationWithError('update.manualUpdateRequired')
   else {
     state.stage = 'ready'
-    state.notesRequested = update.install_mode === 'deferred' && !state.deferred
+    state.notesRequested = stagesInstaller(update) && !state.deferred
   }
 }
 
@@ -130,9 +134,13 @@ export function canExitForAppUpdate(action: UpdateExitAction): boolean {
   if (state.distribution === 'microsoft_store' || !state.update || state.recheckingStatus) return false
   if (action === 'reboot') return state.stage === 'systemReboot'
   if (action === 'download' || action === 'website') {
-    return state.stage === 'stageFailed' || (state.stage === 'ready' && state.update.install_mode !== 'deferred')
+    return state.stage === 'stageFailed' || (state.stage === 'ready' && !stagesInstaller(state.update))
   }
-  return state.stage === 'ready' && (state.update?.install_mode === 'deferred' || state.update?.install_mode === 'restartAsUser')
+  return state.stage === 'ready' && (stagesInstaller(state.update) || state.update.install_mode === 'restartAsUser')
+}
+
+export function dismissAdministratorUpdate(): void {
+  if (state.stage === 'ready' && state.update?.install_mode === 'administrator') state.notesRequested = false
 }
 
 export function beginDeferringAppUpdate(): string | undefined {
@@ -169,6 +177,11 @@ export function finishAppUpdateExit(previousStage: UpdateStage, error?: string, 
   if (!pendingExitStages.includes(state.stage)) return
   if (error === undefined) {
     state.stage = 'handoff'
+    return
+  }
+  if (tag === 'update.adminInstallCancelled') {
+    state.stage = previousStage
+    state.notesRequested = true
     return
   }
   if (tag === 'assetBundle.recoveryPending' || tag === 'modChanges.recoveryRequired' || tag === 'levelSet.recoveryRequired') {

@@ -59,14 +59,21 @@ fn exit_validates_before_cancel_and_waits_for_the_download_to_release_its_slot()
 
 #[test]
 fn quit_installation_cannot_be_deferred_before_staging() {
-    let updates = AppUpdates::default();
-    assert!(matches!(updates.defer("99.1.0"), Err(error) if error == UNAVAILABLE));
-    confirm(&updates, "99.1.0");
-    let _download = start(&updates);
-    assert!(matches!(updates.defer("99.1.0"), Err(error) if error == UNAVAILABLE));
-    let closing = updates.closing().unwrap();
-    assert!(matches!(updates.defer("99.1.0"), Err(error) if error == IN_PROGRESS));
-    assert!(!closing.installs_on_quit().unwrap());
+    for mode in [
+        AppUpdateInstallMode::Deferred,
+        AppUpdateInstallMode::Administrator,
+    ] {
+        let updates = AppUpdates::default();
+        assert!(matches!(updates.defer("99.1.0", mode), Err(error) if error == UNAVAILABLE));
+        updates
+            .confirm_offer(Some(offer("99.1.0")), None, mode)
+            .unwrap();
+        let _download = start(&updates);
+        assert!(matches!(updates.defer("99.1.0", mode), Err(error) if error == UNAVAILABLE));
+        let closing = updates.closing().unwrap();
+        assert!(matches!(updates.defer("99.1.0", mode), Err(error) if error == IN_PROGRESS));
+        assert!(!closing.installs_on_quit().unwrap());
+    }
 }
 
 #[test]

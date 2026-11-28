@@ -79,10 +79,7 @@ impl ExitAction {
             return Err(status.update_block_reason().into());
         }
         match self {
-            Self::ApplyUpdate { restart, .. }
-                if !offer.install_mode.stages_installer()
-                    || (!restart && offer.install_mode != AppUpdateInstallMode::Deferred) =>
-            {
+            Self::ApplyUpdate { .. } if !offer.install_mode.stages_installer() => {
                 Err("update.stagedUnavailable".into())
             }
             Self::ApplyUpdate { .. } => {
@@ -391,24 +388,21 @@ mod exit_tests {
     }
 
     #[test]
-    fn administrator_only_accepts_explicit_apply() {
+    fn administrator_accepts_immediate_and_deferred_apply() {
         let offer = offer(AppUpdateInstallMode::Administrator);
-        assert!(
-            ExitAction::ApplyUpdate {
-                restart: true,
-                locale: None
-            }
-            .validate(Some(&offer), None)
-            .is_ok()
-        );
-        assert!(
-            ExitAction::ApplyUpdate {
-                restart: false,
-                locale: None
-            }
-            .validate(Some(&offer), None)
-            .is_err()
-        );
+        for restart in [true, false] {
+            let action = ExitAction::ApplyUpdate {
+                restart,
+                locale: None,
+            };
+            assert!(action.validate(Some(&offer), None).is_ok());
+            assert_eq!(
+                action
+                    .validate(Some(&offer), Some(Installation::RebootRequired))
+                    .unwrap_err(),
+                "update.rebootRequired"
+            );
+        }
     }
 }
 

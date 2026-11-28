@@ -85,17 +85,18 @@ impl AppUpdates {
         Ok(Closing(self))
     }
 
-    pub(crate) fn defer(&self, version: &str) -> Result<(), String> {
+    pub(crate) fn defer(&self, version: &str, mode: AppUpdateInstallMode) -> Result<(), String> {
         let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
         if slot.closing {
             return Err(IN_PROGRESS.into());
         }
-        if !slot.offer.as_ref().is_some_and(|offer| {
-            offer.install_mode == AppUpdateInstallMode::Deferred && offer.version == version
-        }) {
+        slot.check_staging(version)?;
+        let Slot { offer, ready, .. } = &mut *slot;
+        let offer = offer.as_ref().ok_or(UNAVAILABLE)?;
+        let ready = ready.as_mut().ok_or(UNAVAILABLE)?;
+        if offer.install_mode != mode || !matches_package(offer, &ready.info) {
             return Err(UNAVAILABLE.into());
         }
-        let ready = slot.ready.as_mut().ok_or(UNAVAILABLE)?;
         Arc::get_mut(ready).ok_or(IN_PROGRESS)?.install_on_quit = true;
         Ok(())
     }

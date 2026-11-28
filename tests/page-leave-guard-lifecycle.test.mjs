@@ -18,6 +18,7 @@ registerHooks({
     if (url === 'oc2-test:dialog-list') return { format: 'module', shortCircuit: true, source: 'export const useDialogReactiveList = () => ({value:[]})' }
     if (url === 'oc2-test:native-window') return { format: 'module', shortCircuit: true, source: 'export const getCurrentWindow = () => globalThis.__guardNative' }
     if (url === 'oc2-test:native-event') return { format: 'module', shortCircuit: true, source: 'export const listen = async (event, handler) => { const events = globalThis.__guardEvents; events.set(event, handler); return () => events.delete(event) }' }
+    if (url.endsWith('/src/i18n.ts')) return { format: 'module', shortCircuit: true, source: 'export const locale = { value: "zh-CN" }' }
     if (url.endsWith('/src/useNotify.ts')) return { format: 'module', shortCircuit: true, source: 'export const useNotify = () => ({error: text => globalThis.__guardNotices.push(text)})' }
     if (url.endsWith('/src/locale/backend.ts')) return { format: 'module', shortCircuit: true, source: `
       export const backendMessageOf = reason => reason instanceof Error ? reason.message : String(reason)
@@ -249,6 +250,34 @@ test('failed map recovery preserves the window and listener; the next close can 
   assert.equal(fixture.state.subscriptions, 1)
   assert.equal(fixture.listeners.size, 1)
   assert.deepEqual(globalThis.__guardNotices, ['assetBundle.recoveryPending'])
+})
+
+test('normal close requests a deferred administrator install and keeps it pending if declined', async t => {
+  resetUpdate()
+  t.after(resetUpdate)
+  let attempts = 0
+  const fixture = await setup(t, { dirty: false, exit: async () => {
+    assert.equal(appUpdateState.stage, 'applying')
+    if (++attempts === 1) throw new Error('update.adminInstallCancelled')
+  } })
+  const update = { ...offer, install_mode: 'administrator' }
+  beginAppUpdateCheck()
+  finishAppUpdateCheck({ ...offerResult, update })
+  finishBackgroundAppUpdate({ update })
+  assert.equal(beginDeferringAppUpdate(), update.version)
+  finishDeferringAppUpdate()
+
+  const first = fixture.emitClose()
+  assert.equal(first.prevented, 1)
+  await first.pending
+  assert.equal(appUpdateState.stage, 'ready')
+  assert.equal(appUpdateState.deferred, true)
+  assert.equal(fixture.updatePromptOpen.value, false)
+  assert.equal(fixture.listeners.size, 1)
+  await fixture.emitClose().pending
+  assert.equal(fixture.state.exits, 2)
+  assert.equal(fixture.state.applies, 0)
+  assert.equal(appUpdateState.stage, 'handoff')
 })
 
 test('unmount while listener registration is pending cleans the late native subscription', async t => {

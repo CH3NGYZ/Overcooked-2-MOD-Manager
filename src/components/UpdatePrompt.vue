@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NButton } from 'naive-ui'
-import { appUpdateState, canCheckAppUpdate, canExitForAppUpdate, dismissAdministratorUpdate, type UpdateExitAction } from '../appUpdateState'
+import { appUpdateState, canCheckAppUpdate, canExitForAppUpdate, stagesInstaller, type UpdateExitAction } from '../appUpdateState'
 import { checkForAppUpdate, deferAppUpdate, useAppUpdatePromptOpen } from '../composables/useAppUpdates'
 import { t } from '../i18n'
 import { translateBackendMessage } from '../locale/backend'
@@ -15,11 +15,11 @@ const update = computed(() => appUpdateState.update)
 const stage = computed(() => appUpdateState.stage)
 const asUser = computed(() => update.value?.install_mode === 'restartAsUser' && ['ready', 'applying'].includes(stage.value))
 const error = computed(() => appUpdateState.error)
-const normalUpdate = computed(() => update.value?.install_mode === 'deferred' && ['ready', 'deferring', 'applying'].includes(stage.value))
-const administratorUpdate = computed(() => update.value?.install_mode === 'administrator' && ['ready', 'applying'].includes(stage.value))
+const stagedUpdate = computed(() => !!update.value && stagesInstaller(update.value) && ['ready', 'deferring', 'applying'].includes(stage.value))
+const administratorUpdate = computed(() => stagedUpdate.value && update.value?.install_mode === 'administrator')
 const showDownload = computed(() => canExitForAppUpdate('download') || ['openingRelease', 'openingWebsite'].includes(stage.value)
   || (stage.value === 'applying' && asUser.value))
-const showLater = computed(() => (normalUpdate.value || administratorUpdate.value) && stage.value !== 'applying')
+const showLater = computed(() => stagedUpdate.value && stage.value !== 'applying')
 const showApply = computed(() => canExitForAppUpdate('apply') || stage.value === 'applying')
 const showReboot = computed(() => ['systemReboot', 'exitingForReboot'].includes(stage.value))
 const showStatusCheck = computed(() => ['systemApplying', 'systemReboot'].includes(stage.value))
@@ -50,8 +50,8 @@ const status = computed(() => {
         {{ t('update.restartAsUserUnavailable') }}
       </p>
       <p v-if="showDownload">{{ t('update.downloadAndExitHelp') }}</p>
-      <p v-if="normalUpdate">{{ t('update.installOnExitHelp') }}</p>
       <p v-if="administratorUpdate" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
+      <p v-else-if="stagedUpdate">{{ t('update.installOnExitHelp') }}</p>
       <p v-if="error" class="update-error" role="alert">{{ translateBackendMessage(error) }}</p>
       <p v-if="status" role="status">{{ status }}</p>
       <AppUpdateNotes :update="update" />
@@ -68,7 +68,7 @@ const status = computed(() => {
           :secondary="showApply" :loading="stage === 'openingRelease'" :disabled="!canExitForAppUpdate('download')"
           data-testid="app-update-manual" @click="emit('update-exit', 'download')">{{ t('dialogs.openReleasePage') }}</NButton>
         <NButton v-if="showLater" secondary :loading="stage === 'deferring'"
-          :disabled="stage !== 'ready'" data-testid="app-update-install-later" @click="administratorUpdate ? dismissAdministratorUpdate() : deferAppUpdate()">{{ t('update.installLater') }}</NButton>
+          :disabled="stage !== 'ready'" data-testid="app-update-install-later" @click="deferAppUpdate()">{{ t('update.installLater') }}</NButton>
         <NButton v-if="showApply || stage === 'deferring'" type="primary" :loading="stage === 'applying'" :disabled="!canExitForAppUpdate('apply')"
           data-testid="app-update-install-now" @click="emit('update-exit', 'apply')">{{ t(asUser ? 'update.restartAsUserAction' : 'update.applyNow') }}</NButton>
       </div>

@@ -25,7 +25,7 @@ const state = shallowReactive<{
 
 export const appUpdateState = readonly(state)
 
-function stagesInstaller(update: AppUpdateInfo): boolean {
+export function stagesInstaller(update: AppUpdateInfo): boolean {
   return update.install_mode === 'deferred' || update.install_mode === 'administrator'
 }
 
@@ -139,12 +139,8 @@ export function canExitForAppUpdate(action: UpdateExitAction): boolean {
   return state.stage === 'ready' && (stagesInstaller(state.update) || state.update.install_mode === 'restartAsUser')
 }
 
-export function dismissAdministratorUpdate(): void {
-  if (state.stage === 'ready' && state.update?.install_mode === 'administrator') state.notesRequested = false
-}
-
 export function beginDeferringAppUpdate(): string | undefined {
-  if (state.stage !== 'ready' || state.update?.install_mode !== 'deferred' || state.resolvingExitBlock) return
+  if (state.stage !== 'ready' || !state.update || !stagesInstaller(state.update) || state.resolvingExitBlock) return
   state.stage = 'deferring'
   return state.update.version
 }
@@ -181,7 +177,7 @@ export function finishAppUpdateExit(previousStage: UpdateStage, error?: string, 
   }
   if (tag === 'update.adminInstallCancelled') {
     state.stage = previousStage
-    state.notesRequested = true
+    state.notesRequested = !state.deferred
     return
   }
   if (tag === 'assetBundle.recoveryPending' || tag === 'modChanges.recoveryRequired' || tag === 'levelSet.recoveryRequired') {

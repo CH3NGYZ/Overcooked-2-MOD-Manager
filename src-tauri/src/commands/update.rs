@@ -274,13 +274,14 @@ pub async fn defer_staged_app_update(
     version: String,
 ) -> Result<(), String> {
     let target = UpdateTarget::current()?;
-    if current_install_mode(target).await? != AppUpdateInstallMode::Deferred {
+    let mode = current_install_mode(target).await?;
+    if !mode.stages_installer() {
         return Err("update.formatUnsupported".into());
     }
     if let Some(status) = installation_status(target).await? {
         return Err(status.status.update_block_reason().into());
     }
-    state.app_updates.defer(&version)
+    state.app_updates.defer(&version, mode)
 }
 
 #[tauri::command]

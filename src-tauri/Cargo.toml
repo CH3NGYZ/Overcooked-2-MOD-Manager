@@ -119,6 +119,7 @@ winapi = { version = "0.3", features = [
     "knownfolders",
     "sddl",
     "synchapi",
+    "userenv",
     "winuser",
     "winver",
     "winnls",

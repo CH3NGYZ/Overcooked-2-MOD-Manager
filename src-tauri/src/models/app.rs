@@ -52,7 +52,6 @@ pub struct AppUpdateInfo {
 pub enum AppUpdateInstallMode {
     Deferred,
     Administrator,
-    RestartAsUser,
     DownloadAndExit,
     Manual,
 }

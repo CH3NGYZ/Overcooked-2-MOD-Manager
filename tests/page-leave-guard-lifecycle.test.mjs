@@ -30,7 +30,6 @@ registerHooks({
         exitApp: () => globalThis.__guardExit(),
         applyStagedAppUpdate: () => globalThis.__guardApplyUpdate(),
         openAppUpdateReleaseAndExit: (version, destination) => globalThis.__guardDownloadUpdate(version, destination),
-        restartUpdateAsUser: () => globalThis.__guardRestartUpdate(),
       }
     ` }
     return next(url, context)
@@ -53,14 +52,13 @@ const host = createRenderer({
 globalThis.window = new EventTarget()
 window.__TAURI_INTERNALS__ = { metadata: {} }
 
-async function setup(t, { dirty = true, busy = false, confirm = async () => false, registration, exit, apply, download, restart, guarded = true } = {}) {
+async function setup(t, { dirty = true, busy = false, confirm = async () => false, registration, exit, apply, download, guarded = true } = {}) {
   const changeState = globalThis.__guardChangeState = shallowRef(null)
   const state = { dirty: shallowRef(dirty), busy: shallowRef(busy), confirms: 0, cancels: 0, stops: 0, closes: 0, exits: 0, applies: 0, subscriptions: 0 }
   const listeners = new Set()
   globalThis.__guardNotices = []
   const events = globalThis.__guardEvents = new Map()
   globalThis.__guardDownloadUpdate = download
-  globalThis.__guardRestartUpdate = restart
   const native = {
     async onCloseRequested(callback) {
       state.subscriptions++
@@ -403,19 +401,20 @@ test('system quit shares the draft guard, and its event listener is disposed', a
   assert.equal(fixture.events.size, 0)
 })
 
-test('only explicit elevated-update actions can exit; retries retain page confirmation and the native listener', async t => {
+test('administrator install respects draft confirmation and unsafe targets keep the native listener', async t => {
   t.after(resetUpdate)
   const browser = deferred()
   const downloads = []
-  let restarts = 0
   let allowLeave = false
   const fixture = await setup(t, {
     confirm: async () => allowLeave,
-    restart: async () => { restarts++; throw 'update.restartAsUserUnavailable?reason=Access%20denied' },
+    apply: async () => { throw 'update.adminInstallUnavailable' },
     download: version => { downloads.push(version); return downloads.length === 1 ? browser.promise : undefined },
   })
   assert.equal(beginAppUpdateCheck(), true)
-  assert.equal(finishAppUpdateCheck({ ...offerResult, update: { ...offer, install_mode: 'restartAsUser' } }), undefined)
+  const update = { ...offer, install_mode: 'administrator' }
+  finishAppUpdateCheck({ ...offerResult, update })
+  finishBackgroundAppUpdate({ update })
   await fixture.emitClose().pending
   fixture.events.get('app-quit-requested')()
   await tick()
@@ -423,17 +422,16 @@ test('only explicit elevated-update actions can exit; retries retain page confir
   assert.ok(isNavigationFailure(await fixture.router.push('/away')))
 
   await fixture.updateExit('apply')
-  assert.equal(restarts, 0, 'declining draft confirmation does not dispatch relaunch')
+  assert.equal(fixture.state.applies, 0, 'declining draft confirmation does not dispatch installation')
   assert.equal(appUpdateState.stage, 'ready')
   allowLeave = true
   await fixture.updateExit('apply')
-  assert.equal(restarts, 1)
+  assert.equal(fixture.state.applies, 1)
   assert.equal(appUpdateState.stage, 'stageFailed')
-  assert.equal(appUpdateState.error, 'update.restartAsUserUnavailable?reason=Access%20denied')
+  assert.equal(appUpdateState.error, 'update.adminInstallUnavailable')
   assert.deepEqual(globalThis.__guardNotices, [], 'action errors appear in the modal')
   await fixture.updateExit('apply')
-  assert.equal(restarts, 1, 'unsafe relaunch is no longer available')
-  assert.equal(fixture.state.applies, 0, 'no installer is invoked in the elevated window')
+  assert.equal(fixture.state.applies, 1, 'unsafe installation is no longer available')
 
   const opening = fixture.updateExit('download')
   await tick()

@@ -79,7 +79,6 @@ export function useAppCloseGuard() {
           await api.openAppUpdateReleaseAndExit(chosenUpdate.version, action === 'website' ? 'website' : undefined)
         }
         else if (action === 'reboot') await api.exitApp()
-        else if (chosenUpdate.install_mode === 'restartAsUser') await api.restartUpdateAsUser()
         else await api.applyStagedAppUpdate(locale.value)
       } else {
         previousStage = appUpdateState.stage

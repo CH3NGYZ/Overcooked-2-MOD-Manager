@@ -85,7 +85,7 @@ export function finishAppUpdateCheck(result?: AppUpdateCheckResult): string | un
   if (result.installation_status === 'reboot_required') state.stage = 'systemReboot'
   else if (result.installation_status === 'applying') state.stage = 'systemApplying'
   else if (!update) state.stage = result.installation_status === 'restart_failed' ? 'restartFailed' : 'current'
-  else if (update.install_mode === 'restartAsUser' || update.install_mode === 'downloadAndExit') setReadyUpdate(update)
+  else if (update.install_mode === 'downloadAndExit') setReadyUpdate(update)
   else if (result.installation_status === 'restart_failed' || result.recovery_required) {
     finishPreparationWithError(result.recovery_required ? 'update.installFailedManual' : 'update.restartFailed')
   } else if (stagesInstaller(update) && update.source_channel) return startBackgroundAppUpdate(update.source_channel)
@@ -136,7 +136,7 @@ export function canExitForAppUpdate(action: UpdateExitAction): boolean {
   if (action === 'download' || action === 'website') {
     return state.stage === 'stageFailed' || (state.stage === 'ready' && !stagesInstaller(state.update))
   }
-  return state.stage === 'ready' && (stagesInstaller(state.update) || state.update.install_mode === 'restartAsUser')
+  return state.stage === 'ready' && stagesInstaller(state.update)
 }
 
 export function beginDeferringAppUpdate(): string | undefined {

@@ -36,54 +36,24 @@ Var OC2UpdateOutcome
 !macroend
 
 !macro OC2_DEFERRED_UPDATE_FUNCTIONS
-Function OC2InstallOnly
+Function OC2ExtractUpdate
   ${GetParameters} $R0
-  ${GetOptions} $R0 "/OC2InstallOnly" $R1
+  ${GetOptions} $R0 "/OC2ExtractUpdate" $R1
   ${If} ${Errors}
     Return
   ${EndIf}
-  StrCpy $OC2DeferredUpdate 1
-  StrCpy $OC2RestartAfterUpdate 0
-  !ifdef OC2_RESTRICTED_UPDATE
-  ${If} $R1 != ""
-  ${OrIfNot} ${Silent}
-    Goto oc2_install_only_refused
+  !ifdef OC2_UPDATE_PAYLOAD
+  ${If} $R0 == "/S /OC2ExtractUpdate"
+  ${AndIf} ${Silent}
+  ${AndIfNot} ${FileExists} "$EXEDIR\update-main.exe"
+    ClearErrors
+    File "/oname=$EXEDIR\update-main.exe" "${MAINBINARYSRCPATH}"
+    ${IfNot} ${Errors}
+      SetErrorLevel 0
+      Quit
+    ${EndIf}
   ${EndIf}
-  ${GetOptions} $R0 "/UPDATE" $R1
-  ${If} ${Errors}
-  ${OrIf} $R1 != ""
-    Goto oc2_install_only_refused
-  ${EndIf}
-  ${GetOptions} $R0 "/OC2AutoLaunch" $R1
-  ${IfNot} ${Errors}
-    Goto oc2_install_only_refused
-  ${EndIf}
-  ${If} $INSTDIR == ""
-  ${OrIf} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-  ${OrIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    Goto oc2_install_only_refused
-  ${EndIf}
-  Call OC2CheckDeferredTarget
-  ClearErrors
-  !insertmacro OC2_STAGE_MAIN_BINARY
-  System::Call 'advapi32::GetNamedSecurityInfoW(w "$INSTDIR\${MAINBINARYNAME}.exe", i 1, i 5, *p .R0, p 0, *p .R1, p 0, *p .R2) i.R3'
-  ${If} $R3 = 0
-    System::Call 'advapi32::SetNamedSecurityInfoW(w "$OC2StagedMain", i 1, i 0x80000005, p R0, p 0, p R1, p 0) i.R3'
-    System::Call 'kernel32::LocalFree(p R2)'
-  ${EndIf}
-  ${If} $R3 != 0
-    Delete "$OC2StagedMain"
-    !insertmacro OC2_UPDATE_RESULT "preserve_target_access_failed"
-    SetErrorLevel 1
-    Quit
-  ${EndIf}
-  Call OC2ReplaceDeferredMain
-  !insertmacro OC2_UPDATE_RESULT "installed"
-  SetErrorLevel 0
-  Quit
   !endif
-  oc2_install_only_refused:
-  !insertmacro OC2_UPDATE_RESULT "restricted_update_refused"
   SetErrorLevel 1
   Quit
 FunctionEnd

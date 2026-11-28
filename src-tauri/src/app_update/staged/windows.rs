@@ -1,10 +1,8 @@
 use crate::app_update::download::VerifiedInstallerDownload;
 use crate::app_update::receipt::{Attempt, Outcome};
-use crate::app_update::windows_session::{
-    PermissionRoute, permission_route, verify_administrator_owner,
-};
-use crate::app_update::{UpdateTarget, installer_directory, verify_download};
-use crate::elevation::{HandoffEvents, ManagerProcess, owned_handle, wait_for, wide};
+use crate::app_update::windows_session::{PermissionRoute, permission_route};
+use crate::app_update::{UpdateTarget, installer_directory};
+use crate::elevation::{HandoffEvents, ManagerProcess, owned_handle, wide};
 use crate::update_migration::{MANAGER_EXECUTABLE, update_executable};
 use crate::{
     archive, file_metadata,
@@ -30,9 +28,12 @@ use winapi::um::winnt::{
 };
 
 pub(in crate::app_update) mod administrator;
+mod authorization;
 mod installer;
+mod payload;
 mod protected;
 mod restart;
+mod supervisor;
 
 const FLAG: &str = "--oc2-update-supervisor";
 const ADMIN_FLAG: &str = "--oc2-restricted-update-supervisor";
@@ -70,7 +71,7 @@ impl Prepared {
         let destination = validated_destination(&source, kind)?;
         let size = download.bytes.len();
         let protected_root = if administrator {
-            let _target = administrator::target(&source, &destination)?;
+            let _target = administrator::target(&source, &destination, env!("CARGO_PKG_VERSION"))?;
             Some(administrator::protected_root(true)?.ok_or(UNAVAILABLE)?)
         } else {
             None
@@ -114,7 +115,7 @@ impl Prepared {
         &self.destination
     }
 
-    pub(crate) fn begin_restricted_attempt(&self) -> Result<Attempt, String> {
+    pub(crate) fn begin_restricted_attempt(&self, restart: bool) -> Result<Attempt, String> {
         let root = self.protected_root.as_ref().ok_or(UNAVAILABLE)?;
         Attempt::create(
             root.path(),
@@ -122,7 +123,7 @@ impl Prepared {
             &self.destination,
             &self.version,
             self.kind,
-            false,
+            restart,
         )
     }
 
@@ -137,12 +138,11 @@ impl Prepared {
             || attempt.destination != self.destination
             || attempt.version != self.version
             || attempt.installer_type != self.kind
-            || (administrator && attempt.restart)
         {
             return Err(UNAVAILABLE.into());
         }
-        let mut target = administrator
-            .then(|| administrator::target(&current, &self.destination))
+        let _target = administrator
+            .then(|| administrator::target(&current, &self.destination, &attempt.source_version))
             .transpose()?;
         let work = attempt.work_path();
         let _work_lock = lock_directory(work).map_err(start_error)?;
@@ -155,76 +155,111 @@ impl Prepared {
         package.rewind().map_err(start_error)?;
         let installed_package = package_path(work, self.kind)?;
         write_new(&installed_package, &mut package).map_err(start_error)?;
-        let _installed_package_lock =
+        let installed_package_lock =
             lock_verified(work, &installed_package, &self.digest).map_err(start_error)?;
         write_new(&work.join(SIGNATURE_FILE), &mut self.signature.as_bytes())
             .map_err(start_error)?;
 
-        let helper = work.join(SUPERVISOR_FILE);
-        let mut ordinary_source;
-        let source = match &mut target {
-            Some(target) => &mut target.image,
-            None => {
-                ordinary_source = lock_file(&current).map_err(start_error)?;
-                &mut ordinary_source
-            }
-        };
-        let source_digest = archive::sha256_reader(&*source).map_err(start_error)?;
-        source.rewind().map_err(start_error)?;
-        write_new(&helper, source).map_err(start_error)?;
-        let (_helper_dir, _helper_lock) =
-            lock_verified(work, &helper, &source_digest).map_err(start_error)?;
         let owner = ManagerProcess::current().map_err(start_error)?;
-        let (events, mut command) = if administrator {
-            let descriptor = protected::Descriptor::new(protected::EVENTS).map_err(start_error)?;
-            let events =
-                HandoffEvents::with_security(attempt.id, true, &mut descriptor.attributes())
-                    .map_err(start_error)?;
-            (
-                events,
-                administrator::command(&helper, work).map_err(start_error)?,
-            )
-        } else {
-            (
-                HandoffEvents::named(attempt.id, true).map_err(start_error)?,
-                Command::new(&helper),
-            )
-        };
-        let mut child = command
-            .arg(if administrator { ADMIN_FLAG } else { FLAG })
-            .arg(owner.pid.to_string())
-            .arg(owner.created.to_string())
-            .arg(attempt.id.to_string())
-            .current_dir(work)
-            .spawn()
-            .map_err(start_error)?;
-        if let Err(error) = events.commit_when_ready(child.as_raw_handle().cast(), WAIT_MS) {
-            return Err(handoff_error(&mut child, error));
+        if !administrator
+            && self.kind == "exe"
+            && self.source == self.destination
+            && authorization::required(&self.source).map_err(start_error)?
+        {
+            let result = authorization::request(attempt, &owner, &self.digest);
+            if result.is_ok() {
+                let _ = attempt.record_outcome(Outcome::Abandoned);
+            }
+            drop(installed_package_lock);
+            let _ = fs::remove_file(installed_package);
+            return result;
         }
-        log::info!(
-            "已交接 Windows 更新：尝试={}，旧进程={}，辅助进程={}，目标版本={}，重启={}",
-            attempt.id,
-            owner.pid,
-            child.id(),
-            attempt.version,
-            attempt.restart
-        );
-        Ok(())
+        spawn_supervisor(attempt, &owner, administrator, &installed_package)
     }
+}
+
+fn spawn_supervisor(
+    attempt: &Attempt,
+    owner: &ManagerProcess,
+    administrator: bool,
+    package: &Path,
+) -> Result<(), String> {
+    let work = attempt.work_path();
+    let helper = work.join(SUPERVISOR_FILE);
+    let digest = if administrator {
+        let payload =
+            payload::Payload::extract(package, &attempt.version, true).map_err(start_error)?;
+        let digest = payload.copy_to(&helper).map_err(start_error)?;
+        drop(payload);
+        fs::remove_file(work.join(payload::PAYLOAD)).map_err(start_error)?;
+        digest
+    } else {
+        let mut source = lock_file(&attempt.source).map_err(start_error)?;
+        let digest = archive::sha256_reader(&source).map_err(start_error)?;
+        source.rewind().map_err(start_error)?;
+        write_new(&helper, &mut source).map_err(start_error)?;
+        digest
+    };
+    let (_helper_dir, _helper_lock) = lock_verified(work, &helper, &digest).map_err(start_error)?;
+    let (events, mut command) = if administrator {
+        let descriptor = protected::Descriptor::new(protected::EVENTS).map_err(start_error)?;
+        let events = HandoffEvents::with_security(attempt.id, true, &mut descriptor.attributes())
+            .map_err(start_error)?;
+        (
+            events,
+            administrator::command(&helper, work).map_err(start_error)?,
+        )
+    } else {
+        (
+            HandoffEvents::named(attempt.id, true).map_err(start_error)?,
+            Command::new(&helper),
+        )
+    };
+    let mut child = command
+        .arg(if administrator { ADMIN_FLAG } else { FLAG })
+        .arg(owner.pid.to_string())
+        .arg(owner.created.to_string())
+        .arg(attempt.id.to_string())
+        .current_dir(work)
+        .spawn()
+        .map_err(start_error)?;
+    if let Err(error) = events.commit_when_ready(child.as_raw_handle().cast(), WAIT_MS) {
+        return Err(handoff_error(&mut child, error));
+    }
+    log::info!(
+        "已交接 Windows 更新：尝试={}，旧进程={}，辅助进程={}，目标版本={}，重启={}",
+        attempt.id,
+        owner.pid,
+        child.id(),
+        attempt.version,
+        attempt.restart
+    );
+    Ok(())
 }
 
 pub(crate) fn run_if_requested() {
     let mut args = std::env::args_os().skip(1);
-    let administrator = match args.next().as_deref().and_then(OsStr::to_str) {
-        Some(ADMIN_FLAG) => true,
-        Some(FLAG) => false,
+    let flag = match args.next().as_deref().and_then(OsStr::to_str) {
+        Some(ADMIN_FLAG) => ADMIN_FLAG,
+        Some(FLAG) => FLAG,
+        Some(authorization::FLAG) => authorization::FLAG,
         _ => return,
     };
     let result = (|| {
         let owner =
             ManagerProcess::parse(args.next(), args.next()).map_err(|error| error.to_string())?;
-        let id = parse_attempt_id(args.next(), args.next()).map_err(|error| error.to_string())?;
-        run_supervisor(&owner, id, administrator)
+        let id = parse_attempt_id(args.next()).map_err(|error| error.to_string())?;
+        if flag == authorization::FLAG {
+            let approval = args
+                .next()
+                .filter(|_| args.next().is_none())
+                .ok_or(UNAVAILABLE)?;
+            authorization::relay(&owner, id, approval.to_str().ok_or(UNAVAILABLE)?)
+        } else if args.next().is_some() {
+            Err(UNAVAILABLE.into())
+        } else {
+            supervisor::run(&owner, id, flag == ADMIN_FLAG)
+        }
     })();
     if let Err(error) = &result {
         eprintln!("OC2 update supervisor: {error}");
@@ -249,114 +284,10 @@ fn handoff_error(child: &mut std::process::Child, error: io::Error) -> String {
     start_error(error)
 }
 
-fn parse_attempt_id(id: Option<OsString>, extra: Option<OsString>) -> io::Result<Uuid> {
+fn parse_attempt_id(id: Option<OsString>) -> io::Result<Uuid> {
     id.and_then(|id| Uuid::parse_str(id.to_str()?).ok())
-        .filter(|id| id.get_version_num() == 4 && extra.is_none())
+        .filter(|id| id.get_version_num() == 4)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid update attempt"))
-}
-
-fn run_supervisor(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Result<(), String> {
-    ensure_process(administrator)?;
-    let root = if administrator {
-        Some(administrator::protected_root(false)?.ok_or(UNAVAILABLE)?)
-    } else {
-        None
-    };
-    let attempt = match &root {
-        Some(root) => Attempt::read_at(root.path(), id)?,
-        None => Attempt::read(id)?,
-    };
-    let work = attempt.work_path();
-    let _work_lock = lock_directory(work).map_err(start_error)?;
-    let attempt_lock = attempt.lock_work()?;
-    let current = std::env::current_exe().map_err(start_error)?;
-    if !same_file::is_same_file(&current, work.join(SUPERVISOR_FILE)).map_err(start_error)?
-        || UpdateTarget::current()?.kind != attempt.installer_type
-        || attempt.source_version != env!("CARGO_PKG_VERSION")
-        || validated_destination(&attempt.source, &attempt.installer_type)? != attempt.destination
-        || (administrator && (attempt.restart || attempt.installer_type != "exe"))
-    {
-        return Err(UNAVAILABLE.into());
-    }
-    let owner_handle = owner.open(&attempt.source).map_err(start_error)?;
-    if administrator {
-        verify_administrator_owner(&owner_handle).map_err(start_error)?;
-    }
-    let installer_slot = InstallerSlot::enter()?;
-    let (source_file, _target_directories) = if administrator {
-        let administrator::Target {
-            image,
-            _directories,
-        } = administrator::target(&attempt.source, &attempt.destination)?;
-        (image, _directories)
-    } else {
-        (lock_file(&attempt.source).map_err(start_error)?, Vec::new())
-    };
-    if !matches_installed_version(&attempt.source, &attempt.source_version) {
-        return Err(UNAVAILABLE.into());
-    }
-    let source_digest = archive::sha256_reader(&source_file).map_err(start_error)?;
-    if archive::sha256_reader(lock_file(&current).map_err(start_error)?).map_err(start_error)?
-        != source_digest
-    {
-        return Err(UNAVAILABLE.into());
-    }
-
-    let path = package_path(work, &attempt.installer_type)?;
-    let mut package = lock_file(&path).map_err(start_error)?;
-    let signature = read_signature(work)?;
-    let mut bytes = Vec::new();
-    package.read_to_end(&mut bytes).map_err(start_error)?;
-    verify_download(&bytes, &signature, &attempt.version)?;
-    drop(bytes);
-    verify_installer_format(
-        &path,
-        &attempt.installer_type,
-        &attempt.version,
-        administrator,
-    )?;
-
-    HandoffEvents::named(id, false)
-        .and_then(|events| events.wait_for_commit(WAIT_MS))
-        .map_err(start_error)?;
-    if let Err(error) = wait_for(&owner_handle, WAIT_MS, "The previous manager did not exit") {
-        let receipt_error = attempt.record_outcome(Outcome::Failed).err();
-        installer::write_diagnostic(
-            &attempt,
-            installer::WINDOWS_RESULT,
-            &format!("outcome=Failed handoff_error={error} receipt_error={receipt_error:?}"),
-        );
-        drop(package);
-        drop(source_file);
-        drop(attempt_lock);
-        drop(installer_slot);
-        if administrator {
-            restart::show_restricted_install_failure(&attempt);
-        } else {
-            restart::offer_manual_update(&attempt, Some(&error.to_string()));
-        }
-        return Err(start_error(error));
-    }
-    drop(source_file);
-    let outcome = finish_install(
-        &attempt,
-        path,
-        owner.pid,
-        package,
-        attempt_lock,
-        administrator,
-    );
-    drop(owner_handle);
-    drop(installer_slot);
-    if administrator {
-        return if outcome == Outcome::Installed {
-            Ok(())
-        } else {
-            restart::show_restricted_install_failure(&attempt);
-            Err("update.installFailedManual".into())
-        };
-    }
-    restart::after_install(&attempt, outcome)
 }
 
 struct InstallerSlot {
@@ -397,30 +328,6 @@ impl InstallerSlot {
 
 pub(in crate::app_update) fn installation_in_progress() -> bool {
     InstallerSlot::visible(OsStr::new(INSTALLER_SLOT))
-}
-
-fn finish_install(
-    attempt: &Attempt,
-    path: PathBuf,
-    owner_pid: u32,
-    package_lock: File,
-    attempt_lock: File,
-    administrator: bool,
-) -> Outcome {
-    let (outcome, details) = installer::apply_and_observe(attempt, &path, owner_pid, administrator);
-    drop(package_lock);
-    let receipt_error = attempt.record_outcome(outcome).err();
-    if let Some(error) = &receipt_error {
-        eprintln!("OC2 update supervisor: could not write installation receipt: {error}");
-    }
-    let cleanup_error = fs::remove_file(&path).err();
-    installer::write_diagnostic(
-        attempt,
-        installer::WINDOWS_RESULT,
-        &format!("{details} receipt_error={receipt_error:?} cleanup_error={cleanup_error:?}"),
-    );
-    drop(attempt_lock);
-    outcome
 }
 
 fn matches_installed_version(path: &Path, expected: &str) -> bool {
@@ -533,9 +440,9 @@ fn verify_installer_format(
     version: &str,
     administrator: bool,
 ) -> Result<(), String> {
-    if administrator {
-        administrator::verify_package(path, kind, version)
-    } else if installer::supports_background(path, kind) {
+    if kind == "exe" {
+        payload::verify_package(path, version)
+    } else if !administrator && kind == "msi" {
         Ok(())
     } else {
         Err("update.deferredUnsupported".into())

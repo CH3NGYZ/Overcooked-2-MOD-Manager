@@ -301,7 +301,7 @@ impl StagedInstaller {
             )? {
                 return Err("update.adminInstallCancelled".into());
             }
-            let attempt = self.prepared.begin_restricted_attempt()?;
+            let attempt = self.prepared.begin_restricted_attempt(restart)?;
             return self.start_windows(&attempt);
         }
         let _ = locale;
@@ -327,8 +327,13 @@ impl StagedInstaller {
     fn start_windows(&self, attempt: &Attempt) -> Result<(), String> {
         if let Err(error) = self.prepared.start(attempt) {
             let outcome = if self.info.install_mode == AppUpdateInstallMode::Administrator
-                || matches!(error.as_str(), UNAVAILABLE | IN_PROGRESS)
-            {
+                || matches!(
+                    error.as_str(),
+                    UNAVAILABLE
+                        | IN_PROGRESS
+                        | "update.adminInstallCancelled"
+                        | "update.adminInstallUnavailable"
+                ) {
                 Outcome::Abandoned
             } else {
                 Outcome::Failed

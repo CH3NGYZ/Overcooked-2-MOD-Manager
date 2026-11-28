@@ -60,8 +60,6 @@ pub(super) enum ExitAction {
         version: String,
         url: String,
     },
-    #[cfg(windows)]
-    RestartAsUser,
 }
 
 impl ExitAction {
@@ -87,10 +85,6 @@ impl ExitAction {
             }
             Self::OpenRecoveryPage { version, .. } if version != &offer.version => {
                 Err("update.stagedUnavailable".into())
-            }
-            #[cfg(windows)]
-            Self::RestartAsUser if offer.install_mode != AppUpdateInstallMode::RestartAsUser => {
-                Err("update.restartAsUserUnavailable".into())
             }
             _ => Ok(()),
         }
@@ -139,36 +133,12 @@ pub(super) async fn request_user_exit(
                 crate::shell_open::open_web_page(&url, crate::shell_open::WebPageKind::Release)?;
                 log::info!("系统已接受打开更新页面的请求，关闭当前管理器");
             }
-            #[cfg(windows)]
-            ExitAction::RestartAsUser => {
-                crate::mod_changes::guard::ensure_recovered(&state)?;
-                restart_for_update()?;
-            }
         }
         closing.discard_ready();
         exit_process(&app)
     })
     .await
     .map_err(|error| error.to_string())?
-}
-
-#[cfg(windows)]
-fn restart_for_update() -> Result<(), String> {
-    use crate::app_update::windows_session::{self, RelaunchError};
-
-    if let Err(error) = windows_session::launch_unelevated() {
-        log::warn!("普通权限更新未能交接，保留当前窗口：{error}");
-        let tag = match error {
-            RelaunchError::Unavailable(_) => "update.restartAsUserUnavailable",
-            RelaunchError::Failed(_) => "update.restartAsUserFailed",
-        };
-        return Err(crate::locale_tag::with_params(
-            tag,
-            &[("reason", &error.to_string())],
-        ));
-    }
-    log::info!("普通权限实例已应答，退出当前管理器以交接启动");
-    Ok(())
 }
 
 fn exit_process(app: &AppHandle) -> ! {

@@ -13,12 +13,10 @@ defineProps<{ confirmingClose: boolean }>()
 const appUpdatePromptOpen = useAppUpdatePromptOpen()
 const update = computed(() => appUpdateState.update)
 const stage = computed(() => appUpdateState.stage)
-const asUser = computed(() => update.value?.install_mode === 'restartAsUser' && ['ready', 'applying'].includes(stage.value))
 const error = computed(() => appUpdateState.error)
 const stagedUpdate = computed(() => !!update.value && stagesInstaller(update.value) && ['ready', 'deferring', 'applying'].includes(stage.value))
 const administratorUpdate = computed(() => stagedUpdate.value && update.value?.install_mode === 'administrator')
-const showDownload = computed(() => canExitForAppUpdate('download') || ['openingRelease', 'openingWebsite'].includes(stage.value)
-  || (stage.value === 'applying' && asUser.value))
+const showDownload = computed(() => canExitForAppUpdate('download') || ['openingRelease', 'openingWebsite'].includes(stage.value))
 const showLater = computed(() => stagedUpdate.value && stage.value !== 'applying')
 const showApply = computed(() => canExitForAppUpdate('apply') || stage.value === 'applying')
 const showReboot = computed(() => ['systemReboot', 'exitingForReboot'].includes(stage.value))
@@ -29,7 +27,7 @@ const status = computed(() => {
     case 'systemApplying': return t('update.waitForInstaller')
     case 'openingRelease': return t('update.openingReleasePage')
     case 'openingWebsite': return t('update.openingWebsite')
-    case 'applying': return t(asUser.value ? 'update.reopeningAsUser' : 'update.applyingUpdate')
+    case 'applying': return t('update.applyingUpdate')
     default: return ''
   }
 })
@@ -44,11 +42,7 @@ const status = computed(() => {
         <h2>{{ t('dialogs.versionAvailable', { version: 'v' + update?.version }) }}</h2>
         <span v-if="update" class="version-line muted">v{{ update.current_version }} → v{{ update.version }}</span>
       </div>
-      <p v-if="asUser && !showStatusCheck" data-testid="app-update-permission-info">{{ t('update.restartAsUserHelp') }}</p>
-      <p v-else-if="update?.install_mode === 'downloadAndExit' && !showStatusCheck"
-        data-testid="app-update-permission-info">
-        {{ t('update.restartAsUserUnavailable') }}
-      </p>
+      <p v-if="update?.install_mode === 'downloadAndExit' && !showStatusCheck" data-testid="app-update-permission-info">{{ t('update.adminInstallUnavailable') }}</p>
       <p v-if="showDownload">{{ t('update.downloadAndExitHelp') }}</p>
       <p v-if="administratorUpdate" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
       <p v-else-if="stagedUpdate">{{ t('update.installOnExitHelp') }}</p>
@@ -70,7 +64,7 @@ const status = computed(() => {
         <NButton v-if="showLater" secondary :loading="stage === 'deferring'"
           :disabled="stage !== 'ready'" data-testid="app-update-install-later" @click="deferAppUpdate()">{{ t('update.installLater') }}</NButton>
         <NButton v-if="showApply || stage === 'deferring'" type="primary" :loading="stage === 'applying'" :disabled="!canExitForAppUpdate('apply')"
-          data-testid="app-update-install-now" @click="emit('update-exit', 'apply')">{{ t(asUser ? 'update.restartAsUserAction' : 'update.applyNow') }}</NButton>
+          data-testid="app-update-install-now" @click="emit('update-exit', 'apply')">{{ t('update.applyNow') }}</NButton>
       </div>
     </template>
   </AppModal>

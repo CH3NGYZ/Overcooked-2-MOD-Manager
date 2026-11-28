@@ -398,6 +398,7 @@ fn cleanup(attempt: Attempt, lock: File) {
             "update-result.txt",
             "update-msi.log",
             "update-supervisor.exe",
+            "update-main.exe",
             "update.signature",
             "windows-install-result.txt",
             "windows-restart-result.txt",

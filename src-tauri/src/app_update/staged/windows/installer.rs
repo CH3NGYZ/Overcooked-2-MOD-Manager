@@ -1,4 +1,4 @@
-use super::{administrator, lock_file, matches_installed_version};
+use super::{lock_file, matches_installed_version, payload::Payload};
 use crate::app_update::receipt::{Attempt, Outcome};
 use crate::app_update::{deferred_nsis_args, installer_directory};
 use crate::{file_metadata, shell_open};
@@ -29,12 +29,12 @@ pub(super) fn apply_and_observe(
     attempt: &Attempt,
     package: &Path,
     owner_pid: u32,
-    restricted: bool,
+    payload: Option<&Payload>,
 ) -> (Outcome, String) {
     let msi_log = attempt.work_path().join(MSI_LOG);
     let exit = match attempt.installer_type.as_str() {
-        "exe" => run_nsis(&attempt.source, package, owner_pid, restricted),
-        "msi" if !restricted => run_msi(&attempt.destination, package, &msi_log),
+        "exe" => run_nsis(&attempt.source, package, owner_pid),
+        "msi" => run_msi(&attempt.destination, package, &msi_log),
         _ => Err(io::Error::other("unsupported installer format")),
     };
     let nsis_report = if attempt.installer_type == "exe" {
@@ -50,14 +50,16 @@ pub(super) fn apply_and_observe(
     } else {
         Ok(None)
     };
-    let target_is_installed = lock_file(&attempt.destination)
-        .is_ok_and(|_lock| matches_installed_version(&attempt.destination, &attempt.version));
+    let target_is_installed = match payload {
+        Some(payload) => payload.verify_installed(&attempt.destination).is_ok(),
+        None => lock_file(&attempt.destination)
+            .is_ok_and(|_lock| matches_installed_version(&attempt.destination, &attempt.version)),
+    };
     let outcome = classify(
         &attempt.installer_type,
         exit.as_ref().ok().copied(),
         nsis_report.as_ref().map(Option::as_deref),
         target_is_installed,
-        restricted,
     );
     let details = format!(
         "version={} format={} exit={exit:?} nsis_report={nsis_report:?} destination_matches={target_is_installed} outcome={outcome:?}",
@@ -81,35 +83,20 @@ fn classify(
     exit: Option<u32>,
     nsis_report: Result<Option<&str>, &io::Error>,
     installed: bool,
-    restricted: bool,
 ) -> Outcome {
     match (kind, exit, nsis_report, installed) {
-        ("msi", Some(1641 | 3010), _, _) if !restricted => Outcome::RebootRequired,
-        ("msi", Some(0), _, true) | ("exe", Some(0), Ok(None), true) if !restricted => {
+        ("msi", Some(1641 | 3010), _, _) => Outcome::RebootRequired,
+        ("msi", Some(0), _, true) | ("exe", Some(0), Ok(Some("installed")), true) => {
             Outcome::Installed
         }
-        ("exe", Some(0), Ok(Some("installed")), true) => Outcome::Installed,
         _ => Outcome::Failed,
     }
 }
 
-fn run_nsis(source: &Path, package: &Path, owner_pid: u32, restricted: bool) -> io::Result<u32> {
+fn run_nsis(source: &Path, package: &Path, owner_pid: u32) -> io::Result<u32> {
     let directory = installer_directory(source).map_err(io::Error::other)?;
-    let (mut command, arguments) = if restricted {
-        let work = package
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing update work directory"))?;
-        let mut arguments = OsString::from("/S /UPDATE /OC2InstallOnly /D=");
-        arguments.push(directory);
-        (administrator::command(package, work)?, arguments)
-    } else {
-        (
-            Command::new(package),
-            deferred_nsis_args(directory, owner_pid),
-        )
-    };
-    command
-        .raw_arg(arguments)
+    Command::new(package)
+        .raw_arg(deferred_nsis_args(directory, owner_pid))
         .status()?
         .code()
         .map(|code| code as u32)

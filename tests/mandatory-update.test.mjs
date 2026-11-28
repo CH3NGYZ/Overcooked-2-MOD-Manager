@@ -74,9 +74,9 @@ test('only a successful, version-bound defer schedules installation on normal ex
   assert.equal(state.appUpdateState.stage, 'handoff')
 })
 
-test('administrator update stays pending after scheduling and after declining confirmation on quit', async () => {
+for (const mode of ['administrator', 'deferred']) test(`${mode} update stays pending after declining installation or Windows authorization`, async () => {
   const state = await fresh()
-  const update = { ...offer, install_mode: 'administrator' }
+  const update = { ...offer, install_mode: mode }
   state.beginAppUpdateCheck()
   assert.equal(state.finishAppUpdateCheck(result({ update })), 'github-direct')
   assert.equal(state.canExitForAppUpdate('apply'), false)
@@ -243,26 +243,27 @@ test('an installer that starts before handoff blocks both manual destinations un
   assert.equal(state.canCheckAppUpdate(), true)
 })
 
-test('permission-routed offers skip staging and ordinary failed receipts do not replace their actions', async () => {
-  for (const mode of ['restartAsUser', 'downloadAndExit']) {
+test('download-and-exit offers skip staging and unrelated failed receipts do not replace their actions', async () => {
+  const mode = 'downloadAndExit'
     const state = await fresh()
     state.beginAppUpdateCheck()
     assert.equal(state.finishAppUpdateCheck(result({ update: { ...offer, install_mode: mode }, recovery_required: true })), undefined)
     assert.equal(state.appUpdateState.stage, 'ready')
     assert.equal(state.appUpdateState.update.install_mode, mode)
-    assert.equal(state.canExitForAppUpdate('apply'), mode === 'restartAsUser')
+    assert.equal(state.canExitForAppUpdate('apply'), false)
     assert.equal(state.canExitForAppUpdate('download'), true)
     assert.equal(state.appUpdateBlocksOperations(), true)
-  }
 })
 
-test('browser or handshake failure keeps the modal; an unsafe relaunch leaves only manual downloads', async () => {
-  for (const tag of ['update.restartAsUserFailed', 'update.restartAsUserUnavailable']) {
+test('browser or untrusted install target leaves the modal open with manual download actions', async () => {
+  {
+    const tag = 'update.adminInstallUnavailable'
     const state = await fresh()
     state.beginAppUpdateCheck()
-    state.finishAppUpdateCheck(result({ update: { ...offer, install_mode: 'restartAsUser' } }))
+    state.finishAppUpdateCheck(result())
+    state.finishBackgroundAppUpdate({ update: verified })
     assert.equal(state.beginAppUpdateExit('apply'), true)
-    const error = `${tag}?reason=Unable%20to%20reopen`
+    const error = tag
     state.finishAppUpdateExit('ready', error, tag)
     assert.equal(state.appUpdateState.error, error)
     assert.equal(state.appUpdateState.stage, 'stageFailed')

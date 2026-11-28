@@ -18,7 +18,7 @@ export function useAppUpdatePromptOpen() {
     if (appUpdateState.resolvingExitBlock || isChangePlanLocked(changes.state.value?.phase)) return false
     if (isRequiredAppUpdate() || appUpdateState.stage === 'deferring') return true
     if (appUpdateExitInProgress()) {
-      return appUpdateState.stage !== 'applying' || appUpdateState.notesRequested || appUpdateState.update?.install_mode === 'restartAsUser'
+      return appUpdateState.stage !== 'applying' || appUpdateState.notesRequested
     }
     return appUpdateState.stage === 'ready' && appUpdateState.notesRequested && !appModalOpen.value && !dialogs.value.length
       && !demoActive.value && !changes.state.value

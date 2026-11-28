@@ -35,7 +35,7 @@ use winapi::um::winnt::{
 };
 
 const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
-const PRIVATE: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)";
+pub(super) const PRIVATE: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)";
 pub(super) const EVENTS: &str = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)";
 
 pub(crate) struct Root {
@@ -65,7 +65,7 @@ pub(super) fn root(create: bool) -> io::Result<Option<Root>> {
     let path = unsafe { wide_string(raw) };
     unsafe { CoTaskMemFree(raw.cast()) };
     let program_files = PathBuf::from(path?);
-    let mut directories = pin_directories(&program_files)?;
+    let mut directories = pin_directories(&program_files, None)?;
     let path = program_files.join("OC2ModManager-UpdateAttempts");
     if create {
         let descriptor = Descriptor::new(PRIVATE)?;
@@ -82,7 +82,7 @@ pub(super) fn root(create: bool) -> io::Result<Option<Root>> {
             }
         }
     }
-    match pin(&path, true, false, true) {
+    match pin(&path, true, false, true, None) {
         Ok(handle) => directories.push(handle),
         Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -93,7 +93,7 @@ pub(super) fn root(create: bool) -> io::Result<Option<Root>> {
     }))
 }
 
-pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
+pub(super) fn pin_directories(path: &Path, account: Option<&str>) -> io::Result<Vec<File>> {
     let mut chain = path.ancestors().collect::<Vec<_>>();
     chain.reverse();
     let root = chain.first().filter(|root| {
@@ -116,7 +116,7 @@ pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
     }
     let handles = chain
         .into_iter()
-        .map(|part| pin(part, true, part != path, false))
+        .map(|part| pin(part, true, part != path, false, account))
         .collect::<io::Result<Vec<_>>>()?;
     let directory = handles
         .last()
@@ -146,8 +146,8 @@ pub(super) fn pin_directories(path: &Path) -> io::Result<Vec<File>> {
     Ok(handles)
 }
 
-pub(super) fn pin_file(path: &Path) -> io::Result<File> {
-    let file = pin(path, false, false, false)?;
+pub(super) fn pin_file(path: &Path, account: Option<&str>) -> io::Result<File> {
+    let file = pin(path, false, false, false, account)?;
     let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), info.as_mut_ptr()) } == 0 {
         return Err(io::Error::last_os_error());
@@ -158,7 +158,13 @@ pub(super) fn pin_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn pin(path: &Path, directory: bool, ancestor: bool, private: bool) -> io::Result<File> {
+fn pin(
+    path: &Path,
+    directory: bool,
+    ancestor: bool,
+    private: bool,
+    account: Option<&str>,
+) -> io::Result<File> {
     let access = if directory {
         READ_CONTROL | FILE_READ_ATTRIBUTES
     } else {
@@ -177,11 +183,11 @@ fn pin(path: &Path, directory: bool, ancestor: bool, private: bool) -> io::Resul
         .share_mode(sharing)
         .open(path)?;
     super::check_type(&file, directory)?;
-    verify_acl(&file, ancestor, private)?;
+    verify_acl(&file, ancestor, private, account)?;
     Ok(file)
 }
 
-fn verify_acl(file: &File, ancestor: bool, private: bool) -> io::Result<()> {
+fn verify_acl(file: &File, ancestor: bool, private: bool, account: Option<&str>) -> io::Result<()> {
     let (mut owner, mut dacl) = (null_mut(), null_mut());
     let mut descriptor = Descriptor(null_mut());
     let status = unsafe {
@@ -199,7 +205,7 @@ fn verify_acl(file: &File, ancestor: bool, private: bool) -> io::Result<()> {
     if status != 0 {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
-    if owner.is_null() || dacl.is_null() || !trusted(owner, private) {
+    if owner.is_null() || dacl.is_null() || !trusted(owner, private, account) {
         return Err(denied("Update path owner or DACL is not trusted"));
     }
     if private {
@@ -248,9 +254,10 @@ fn verify_acl(file: &File, ancestor: bool, private: bool) -> io::Result<()> {
         }
         let creator =
             inherit_only && !private && unsafe { IsWellKnownSid(sid, WinCreatorOwnerSid) } != 0;
-        if !creator && !trusted(sid, private) && (private || writable(ace.Mask, ancestor)) {
+        if !creator && !trusted(sid, private, account) && (private || writable(ace.Mask, ancestor))
+        {
             return Err(denied(
-                "Update path can be modified without administrator permissions",
+                "Update path can be modified by an unrelated account",
             ));
         }
     }
@@ -277,7 +284,7 @@ fn writable(mask: u32, ancestor: bool) -> bool {
     mask & writes != 0
 }
 
-fn trusted(sid: PSID, private: bool) -> bool {
+fn trusted(sid: PSID, private: bool, account: Option<&str>) -> bool {
     if unsafe {
         IsWellKnownSid(sid, WinLocalSystemSid) != 0
             || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
@@ -288,7 +295,8 @@ fn trusted(sid: PSID, private: bool) -> bool {
     if private || unsafe { ConvertSidToStringSidW(sid, &mut string) } == 0 || string.is_null() {
         return false;
     }
-    let trusted = unsafe { wide_string(string) }.is_ok_and(|sid| sid == TRUSTED_INSTALLER);
+    let trusted = unsafe { wide_string(string) }
+        .is_ok_and(|sid| sid == TRUSTED_INSTALLER || account == Some(sid.as_str()));
     unsafe { LocalFree(string.cast()) };
     trusted
 }
@@ -351,8 +359,18 @@ mod tests {
         assert!(Descriptor::new(PRIVATE).is_ok());
         assert!(Descriptor::new(EVENTS).is_ok());
         let user_dir = tempfile::tempdir().unwrap();
-        assert!(pin_directories(user_dir.path()).is_err());
-        assert!(pin_directories(Path::new(r"\\server\share")).is_err());
+        assert!(pin_directories(user_dir.path(), None).is_err());
+        assert!(pin_directories(Path::new(r"\\server\share"), None).is_err());
+    }
+
+    #[test]
+    fn a_per_user_update_target_is_accepted_only_for_its_own_account() {
+        let user_dir = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+        let account = crate::app_update::windows_session::current_account().unwrap();
+        if let Err(error) = pin_directories(user_dir.path(), Some(&account)) {
+            panic!("Could not verify the per-user installation directory: {error}");
+        }
+        assert!(pin_directories(user_dir.path(), Some("S-1-5-7")).is_err());
     }
 
     #[test]

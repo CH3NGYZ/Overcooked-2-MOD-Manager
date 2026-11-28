@@ -285,27 +285,6 @@ pub async fn defer_staged_app_update(
 }
 
 #[tauri::command]
-pub async fn restart_update_as_user(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        super::system::request_user_exit(
-            app,
-            state.inner().clone(),
-            super::system::ExitAction::RestartAsUser,
-        )
-        .await
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (app, state);
-        Err("update.restartAsUserUnavailable".into())
-    }
-}
-
-#[tauri::command]
 pub async fn open_app_update_release_and_exit(
     app: AppHandle,
     state: State<'_, AppState>,

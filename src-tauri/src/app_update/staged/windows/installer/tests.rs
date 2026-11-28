@@ -2,8 +2,6 @@ use super::*;
 
 #[test]
 fn classifies_installer_result_separately_from_program_launch() {
-    let classify =
-        |kind, exit, report, installed| super::classify(kind, exit, report, installed, false);
     assert_eq!(
         classify("exe", Some(0), Ok(Some("installed")), true),
         Outcome::Installed
@@ -16,7 +14,7 @@ fn classifies_installer_result_separately_from_program_launch() {
         classify("exe", Some(0), Ok(Some("installed")), false),
         Outcome::Failed
     );
-    assert_eq!(classify("exe", Some(0), Ok(None), true), Outcome::Installed);
+    assert_eq!(classify("exe", Some(0), Ok(None), true), Outcome::Failed);
     assert_eq!(classify("exe", Some(1), Ok(None), true), Outcome::Failed);
     assert_eq!(classify("exe", Some(0), Ok(None), false), Outcome::Failed);
     assert_eq!(
@@ -39,26 +37,6 @@ fn classifies_installer_result_separately_from_program_launch() {
     assert_eq!(
         classify("msi", Some(3010), Ok(None), false),
         Outcome::RebootRequired
-    );
-}
-
-#[test]
-fn restricted_nsis_requires_both_receipt_and_version() {
-    assert_eq!(
-        classify("exe", Some(0), Ok(None), true, true),
-        Outcome::Failed
-    );
-    assert_eq!(
-        classify("exe", Some(0), Ok(Some("installed")), false, true),
-        Outcome::Failed
-    );
-    assert_eq!(
-        classify("exe", Some(0), Ok(Some("installed")), true, true),
-        Outcome::Installed
-    );
-    assert_eq!(
-        classify("msi", Some(0), Ok(None), true, true),
-        Outcome::Failed
     );
 }
 

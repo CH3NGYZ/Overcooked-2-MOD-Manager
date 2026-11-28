@@ -45,13 +45,13 @@ test('migration and ordinary installer success honor the deferred restart choice
   assert.match(hooks, /\$\{If\} \$OC2RestartAfterUpdate = 1\n\s*ClearErrors\n\s*Exec/)
 })
 
-test('restricted administrator installation returns before normal installer processing', () => {
+test('authenticated payload extraction returns before normal installer processing', () => {
   const deferred = readFileSync(deferredPath, 'utf8').replace(/\r\n/g, '\n')
-  assert.match(installer, /\{\{#unless resources\}\}\s*\{\{#unless binaries\}\}\s*!if "\$\{INSTALLMODE\}" == "currentUser"\s*!define OC2_RESTRICTED_UPDATE\s*VIAddVersionKey \/LANG=1033 "OC2RestrictedInstall" "1"/)
-  assert.match(fn('.onInit'), /Function .onInit\n\s*Call OC2InstallOnly\n\s*Call OC2WaitForUpdateOwner/)
-  const restricted = fn('OC2InstallOnly', deferred)
-  assert.match(restricted, /Call OC2CheckDeferredTarget[\s\S]*?!insertmacro OC2_STAGE_MAIN_BINARY[\s\S]*?SetNamedSecurityInfoW[\s\S]*?Call OC2ReplaceDeferredMain[\s\S]*?"installed"[\s\S]*?Quit/)
-  assert.doesNotMatch(restricted, /Exec|WriteReg|CreateShortCut|NSIS_HOOK|MUI_LANGDLL_DISPLAY|Call OC2ValidateInstallDirectory/)
+  assert.match(installer, /\{\{#unless resources\}\}\s*\{\{#unless binaries\}\}\s*!if "\$\{INSTALLMODE\}" == "currentUser"\s*!define OC2_UPDATE_PAYLOAD\s*VIAddVersionKey \/LANG=1033 "OC2UpdatePayload" "1"/)
+  assert.match(fn('.onInit'), /Function .onInit\n\s*Call OC2ExtractUpdate\n\s*Call OC2WaitForUpdateOwner/)
+  const extraction = fn('OC2ExtractUpdate', deferred)
+  assert.match(extraction, /\/oname=\$EXEDIR\\update-main\.exe[\s\S]*?SetErrorLevel 0[\s\S]*?Quit/)
+  assert.doesNotMatch(extraction, /Exec|INSTDIR|WriteReg|CreateShortCut|NSIS_HOOK|MUI_LANGDLL_DISPLAY/)
   const wait = fn('OC2WaitForUpdateOwner', deferred)
   assert.match(wait, /GetOptions\} \$R0 "\/OC2AdminDeferred" \$R2\n\s*\$\{IfNot\} \$\{Errors\}\n\s*Goto oc2_update_wait_failed\n\s*\$\{EndIf\}\n\s*\$\{GetOptions\} \$R0 "\/OC2WaitForPid"/)
 })
@@ -93,7 +93,7 @@ ${marker}
 !define MAINBINARYSRCPATH "${quote(newBinary)}"
 !define VERSION "2.4.1"
 !define OC2_UPDATE_EXIT_WAIT_MS 2000
-!define OC2_RESTRICTED_UPDATE
+!define OC2_UPDATE_PAYLOAD
 !define PLACEHOLDER_INSTALL_DIR "placeholder\occupant"
 Var UpdateMode
 !include "${quote(deferredPath)}"
@@ -102,7 +102,7 @@ Function .onInit
   \${If} $INSTDIR == ""
     StrCpy $INSTDIR "$EXEDIR"
   \${EndIf}
-  Call OC2InstallOnly
+  Call OC2ExtractUpdate
   Call OC2WaitForUpdateOwner
   !insertmacro MUI_LANGDLL_DISPLAY
   \${If} $OC2DeferredUpdate = 1
@@ -256,22 +256,20 @@ class Occupant {
     assert.deepEqual(readFileSync(occupant), oldBytes)
   }
 
-  const beforeRestricted = contents()
-  const restrictedArgs = (target, extra = []) => ['/S', '/UPDATE', '/OC2InstallOnly', ...extra, `/D=${target}`]
-  const verbatim = { windowsVerbatimArguments: true }
-  const uninstaller = join(installDirectory, 'uninstall.exe')
-  writeFileSync(uninstaller, oldBytes)
-  assert.equal(run(executable, restrictedArgs(installDirectory, ['/OC2AutoLaunch']), verbatim).status, 1)
-  assert.equal(run(executable, restrictedArgs(runtime), verbatim).status, 1)
-  const restrictedLocked = await launchOccupant()
-  assert.equal(run(executable, restrictedArgs(directory), verbatim).status, 1)
+  const beforeExtraction = contents()
+  const payload = join(directory, 'update-main.exe')
+  assert.equal(run(executable, ['/S', '/OC2ExtractUpdate', '/OC2AutoLaunch']).status, 1)
+  assert.equal(run(executable, ['/OC2ExtractUpdate']).status, 1)
+  assert.equal(existsSync(payload), false)
+  const active = await launchOccupant()
+  assert.equal(run(executable, ['/S', '/OC2ExtractUpdate']).status, 0)
+  assert.deepEqual(readFileSync(payload), newBytes)
+  writeFileSync(payload, 'preexisting payload')
+  assert.equal(run(executable, ['/S', '/OC2ExtractUpdate']).status, 1)
+  assert.equal(readFileSync(payload, 'utf8'), 'preexisting payload')
   assert.deepEqual(readFileSync(occupant), oldBytes)
-  assert.equal(restrictedLocked.child.exitCode, null)
-  restrictedLocked.stop()
-  assert.equal((await restrictedLocked.closed)[0], 0)
-  assert.equal(run(executable, restrictedArgs(installDirectory), verbatim).status, 0)
-  assert.equal(readFileSync(receiptPath, 'utf16le').replace(/^\uFEFF/, '').trimEnd(), `2.4.1|installed|${installDirectory}|restart=0`)
-  assert.deepEqual(readFileSync(installedBinary), newBytes)
-  assert.deepEqual(readFileSync(uninstaller), oldBytes)
-  assert.equal(contents(), beforeRestricted, 'the restricted route never continues to the ordinary .onInit or UI')
+  assert.equal(active.child.exitCode, null)
+  active.stop()
+  assert.equal((await active.closed)[0], 0)
+  assert.equal(contents(), beforeExtraction, 'extraction never runs the ordinary installer or UI')
 })

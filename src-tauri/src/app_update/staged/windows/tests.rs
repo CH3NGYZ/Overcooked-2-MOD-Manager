@@ -23,13 +23,9 @@ fn staged_installer_is_locked_against_write_and_rename() {
 #[test]
 fn validates_only_declared_attempt_tokens() {
     let id = Uuid::new_v4();
-    assert_eq!(
-        parse_attempt_id(Some(id.to_string().into()), None).unwrap(),
-        id
-    );
-    assert!(parse_attempt_id(Some(id.to_string().into()), Some("extra".into())).is_err());
-    assert!(parse_attempt_id(Some(Uuid::nil().to_string().into()), None).is_err());
-    assert!(parse_attempt_id(Some("C:\\outside".into()), None).is_err());
+    assert_eq!(parse_attempt_id(Some(id.to_string().into())).unwrap(), id);
+    assert!(parse_attempt_id(Some(Uuid::nil().to_string().into())).is_err());
+    assert!(parse_attempt_id(Some("C:\\outside".into())).is_err());
 }
 
 #[test]

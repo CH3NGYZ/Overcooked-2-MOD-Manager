@@ -1,17 +1,29 @@
-use super::{installer, installer_directory, lock_file, matches_installed_version, wide};
+use super::{
+    installer, installer_directory, lock_file, matches_installed_version, payload::Payload, wide,
+};
 use crate::app_update::receipt::{Attempt, Outcome};
 use crate::app_update::recovery_links::{OFFICIAL_WEBSITE, official_release_url};
 use crate::app_update::staged::native_message as message;
+use crate::elevation::{owned_handle, raw};
 use crate::manager_data::native_notice_language;
 use crate::shell_open::{self, WebPageKind};
 use std::ffi::OsStr;
 use std::io;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::process::Command;
+use std::ptr::null_mut;
 use winapi::shared::winerror::WAIT_TIMEOUT;
+use winapi::um::processthreadsapi::{
+    CreateProcessW, GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use winapi::um::securitybaseapi::DuplicateTokenEx;
 use winapi::um::synchapi::WaitForSingleObject;
-use winapi::um::winbase::WAIT_OBJECT_0;
+use winapi::um::userenv::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use winapi::um::winbase::{CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, WAIT_OBJECT_0};
+use winapi::um::winnt::{
+    SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+};
 use winapi::um::winuser::{MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TaskDialogIndirect,
@@ -21,7 +33,13 @@ use windows::core::{PCWSTR, w};
 const RELEASE_BUTTON: i32 = 100;
 const WEBSITE_BUTTON: i32 = 101;
 
-pub(super) fn after_install(attempt: &Attempt, outcome: Outcome) -> Result<(), String> {
+pub(super) fn after_install(
+    attempt: &Attempt,
+    outcome: Outcome,
+    payload: Option<&Payload>,
+    protected: bool,
+    original: Option<&Original>,
+) -> Result<(), String> {
     match outcome {
         Outcome::RebootRequired => {
             let locale = native_notice_language(None);
@@ -32,13 +50,18 @@ pub(super) fn after_install(attempt: &Attempt, outcome: Outcome) -> Result<(), S
             return Ok(());
         }
         Outcome::Failed => {
-            offer_manual_update(attempt, None);
+            if protected {
+                show_restricted_install_failure(attempt);
+            } else {
+                offer_manual_update(attempt, None);
+            }
             return Err("update.installFailedManual".into());
         }
         Outcome::Installed if attempt.restart => {}
         _ => return Ok(()),
     }
-    let Err(error) = restart_verified(&attempt.destination, &attempt.version) else {
+    let Err(error) = restart_verified(&attempt.destination, &attempt.version, payload, original)
+    else {
         return Ok(());
     };
     let receipt_error = attempt.record_outcome(Outcome::RestartFailed).err();
@@ -56,19 +79,130 @@ pub(super) fn after_install(attempt: &Attempt, outcome: Outcome) -> Result<(), S
     Err(error)
 }
 
-fn restart_verified(path: &Path, version: &str) -> Result<(), String> {
-    let _locked = lock_file(path).map_err(|error| error.to_string())?;
+fn restart_verified(
+    path: &Path,
+    version: &str,
+    payload: Option<&Payload>,
+    original: Option<&Original>,
+) -> Result<(), String> {
+    let _locked = match payload {
+        Some(payload) => payload.verify_installed(path),
+        None => lock_file(path),
+    }
+    .map_err(|error| error.to_string())?;
     if !matches_installed_version(path, version) {
         return Err(format!("Program does not match expected version {version}"));
     }
-    let mut child = Command::new(path)
-        .current_dir(installer_directory(path)?)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    match unsafe { WaitForSingleObject(child.as_raw_handle().cast(), 1000) } {
+    let process = if let Some(original) = original {
+        super::administrator::verify_entries(installer_directory(path)?)?;
+        original.launch(path)
+    } else {
+        Command::new(path)
+            .current_dir(installer_directory(path)?)
+            .spawn()
+            .map(OwnedHandle::from)
+    }
+    .map_err(|error| error.to_string())?;
+    match unsafe { WaitForSingleObject(raw(&process), 1000) } {
         WAIT_TIMEOUT => Ok(()),
-        WAIT_OBJECT_0 => Err(format!("Manager exited during startup: {:?}", child.wait())),
+        WAIT_OBJECT_0 => {
+            let mut code = 0;
+            if unsafe { GetExitCodeProcess(raw(&process), &mut code) } == 0 {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            Err(format!("Manager exited during startup: {code}"))
+        }
         _ => Err(io::Error::last_os_error().to_string()),
+    }
+}
+
+pub(super) struct Original {
+    token: OwnedHandle,
+    ordinary: bool,
+}
+
+impl Original {
+    pub(super) fn capture(owner: &OwnedHandle, ordinary: bool) -> io::Result<Self> {
+        let mut token = null_mut();
+        if unsafe { OpenProcessToken(raw(owner), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = owned_handle(token)?;
+        let mut primary = null_mut();
+        if unsafe {
+            DuplicateTokenEx(
+                raw(&token),
+                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
+                null_mut(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut primary,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            token: owned_handle(primary)?,
+            ordinary,
+        })
+    }
+
+    fn launch(&self, path: &Path) -> io::Result<OwnedHandle> {
+        struct Environment(winapi::shared::minwindef::LPVOID);
+        impl Drop for Environment {
+            fn drop(&mut self) {
+                unsafe { DestroyEnvironmentBlock(self.0) };
+            }
+        }
+        let system = wide(installer::system_directory()?.as_os_str());
+        let application = wide(path.as_os_str());
+        let mut arguments = wide(OsStr::new(&format!("\"{}\"", path.display())));
+        let mut environment = null_mut();
+        if unsafe { CreateEnvironmentBlock(&mut environment, raw(&self.token), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let environment = Environment(environment);
+        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        startup.cb = std::mem::size_of_val(&startup) as u32;
+        let mut desktop = wide(OsStr::new(r"winsta0\default"));
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut child: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let result = if self.ordinary {
+            unsafe {
+                CreateProcessWithTokenW(
+                    raw(&self.token),
+                    0,
+                    application.as_ptr(),
+                    arguments.as_mut_ptr(),
+                    CREATE_UNICODE_ENVIRONMENT,
+                    environment.0,
+                    system.as_ptr(),
+                    &mut startup,
+                    &mut child,
+                )
+            }
+        } else {
+            unsafe {
+                CreateProcessW(
+                    application.as_ptr(),
+                    arguments.as_mut_ptr(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                    CREATE_UNICODE_ENVIRONMENT,
+                    environment.0,
+                    system.as_ptr(),
+                    &mut startup,
+                    &mut child,
+                )
+            }
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _thread = owned_handle(child.hThread)?;
+        owned_handle(child.hProcess)
     }
 }
 

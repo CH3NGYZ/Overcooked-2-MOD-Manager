@@ -79,7 +79,6 @@ impl UpdateTarget {
                         }
                         _ => Manual,
                     },
-                    Ok(PermissionRoute::RestartAsUser) => AppUpdateInstallMode::RestartAsUser,
                     Ok(PermissionRoute::Administrator)
                         if self.kind == "exe" && bundle == Some(BundleType::Nsis) =>
                     {

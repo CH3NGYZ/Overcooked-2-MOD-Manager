@@ -1,5 +1,5 @@
-use super::{installer, lock_file, matches_installed_version, protected, validated_destination};
-use crate::app_update::{installer_directory, staged::native_message};
+use super::{installer, matches_installed_version, protected, validated_destination};
+use crate::app_update::{installer_directory, staged::native_message, windows_session};
 use crate::elevation::wide;
 use crate::update_migration::MANAGER_EXECUTABLE;
 use std::ffi::OsStr;
@@ -18,7 +18,7 @@ pub(in crate::app_update) fn eligible() -> bool {
     let check = || -> Result<(), String> {
         let source = std::env::current_exe().map_err(refused)?;
         let destination = validated_destination(&source, "exe")?;
-        target(&source, &destination)?;
+        target(&source, &destination, env!("CARGO_PKG_VERSION"))?;
         protected_root(false)?;
         Ok(())
     };
@@ -38,7 +38,17 @@ pub(super) struct Target {
     pub(super) _directories: Vec<File>,
 }
 
-pub(super) fn target(source: &Path, destination: &Path) -> Result<Target, String> {
+pub(super) fn target(source: &Path, destination: &Path, version: &str) -> Result<Target, String> {
+    let account = windows_session::current_account().map_err(refused)?;
+    checked_target(source, destination, version, Some(&account))
+}
+
+pub(super) fn checked_target(
+    source: &Path,
+    destination: &Path,
+    version: &str,
+    account: Option<&str>,
+) -> Result<Target, String> {
     let directory = installer_directory(source)?;
     if source != destination
         || source.file_name() != Some(OsStr::new(MANAGER_EXECUTABLE))
@@ -48,17 +58,23 @@ pub(super) fn target(source: &Path, destination: &Path) -> Result<Target, String
             "Restricted update requires the existing main EXE at an in-place NSIS target",
         ));
     }
-    let directories = protected::pin_directories(directory).map_err(refused)?;
-    let image = protected::pin_file(source).map_err(refused)?;
+    let directories = protected::pin_directories(directory, account).map_err(refused)?;
+    let image = protected::pin_file(source, account).map_err(refused)?;
     let uninstall = directory.join(UNINSTALLER);
-    let _uninstaller = protected::pin_file(&uninstall).map_err(refused)?;
-    if !matches_installed_version(source, env!("CARGO_PKG_VERSION"))
-        || !registered(directory, &uninstall)
-    {
+    let _uninstaller = protected::pin_file(&uninstall, account).map_err(refused)?;
+    if !matches_installed_version(source, version) || !registered(directory, &uninstall) {
         return Err(refused(
             "Current version or NSIS registration does not match the running installation",
         ));
     }
+    verify_entries(directory)?;
+    Ok(Target {
+        image,
+        _directories: directories,
+    })
+}
+
+pub(super) fn verify_entries(directory: &Path) -> Result<(), String> {
     for entry in fs::read_dir(directory).map_err(refused)? {
         let name = entry.map_err(refused)?.file_name();
         if name != MANAGER_EXECUTABLE && !name.eq_ignore_ascii_case(UNINSTALLER) {
@@ -67,10 +83,7 @@ pub(super) fn target(source: &Path, destination: &Path) -> Result<Target, String
             ));
         }
     }
-    Ok(Target {
-        image,
-        _directories: directories,
-    })
+    Ok(())
 }
 
 fn registered(directory: &Path, uninstall: &Path) -> bool {
@@ -115,19 +128,6 @@ pub(super) fn command(executable: &Path, work: &Path) -> io::Result<Command> {
         .env("TEMP", work)
         .env("TMP", work);
     Ok(command)
-}
-
-pub(super) fn verify_package(path: &Path, kind: &str, version: &str) -> Result<(), String> {
-    let _package = lock_file(path).map_err(refused)?;
-    if kind != "exe"
-        || !installer::supports_background(path, kind)
-        || !matches_installed_version(path, version)
-        || crate::file_metadata::read_version_string(path, "OC2RestrictedInstall").as_deref()
-            != Some("1")
-    {
-        return Err("update.deferredUnsupported".into());
-    }
-    Ok(())
 }
 
 pub(in crate::app_update) fn confirm(

@@ -52,21 +52,28 @@ fn exit_validates_before_cancel_and_waits_for_the_download_to_release_its_slot()
         scope.spawn(move || drop(download));
         assert!(closing.wait_for_download(Duration::from_secs(5)).unwrap());
     });
-    assert!(matches!(closing.take_ready("99.1.0"), Err(error) if error == UNAVAILABLE));
+    assert!(matches!(closing.ready("99.1.0"), Err(error) if error == UNAVAILABLE));
     drop(closing);
     assert!(!start(&updates).cancelled());
 }
 
 #[test]
 fn quit_installation_cannot_be_deferred_before_staging() {
-    let updates = AppUpdates::default();
-    assert!(matches!(updates.defer("99.1.0"), Err(error) if error == UNAVAILABLE));
-    confirm(&updates, "99.1.0");
-    let _download = start(&updates);
-    assert!(matches!(updates.defer("99.1.0"), Err(error) if error == UNAVAILABLE));
-    let closing = updates.closing().unwrap();
-    assert!(matches!(updates.defer("99.1.0"), Err(error) if error == IN_PROGRESS));
-    assert!(!closing.installs_on_quit().unwrap());
+    for mode in [
+        AppUpdateInstallMode::Deferred,
+        AppUpdateInstallMode::Administrator,
+    ] {
+        let updates = AppUpdates::default();
+        assert!(matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE));
+        updates
+            .confirm_offer(Some(offer("99.1.0")), None, mode)
+            .unwrap();
+        let _download = start(&updates);
+        assert!(matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE));
+        let closing = updates.closing().unwrap();
+        assert!(matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == IN_PROGRESS));
+        assert!(!closing.installs_on_quit().unwrap());
+    }
 }
 
 #[test]
@@ -148,4 +155,55 @@ fn staged_identity_requires_the_same_signed_package_as_the_confirmed_offer() {
         ..staged.clone()
     };
     assert!(!matches_package(&manual, &staged));
+}
+
+#[cfg(windows)]
+fn publish_fixture(updates: &AppUpdates, mode: AppUpdateInstallMode, signature: &str) -> AppUpdateInfo {
+    let info = updates
+        .confirm_offer(
+            Some(AppUpdateInfo { installer_signature: signature.into(), ..offer("99.1.0") }),
+            None,
+            mode,
+        )
+        .unwrap()
+        .unwrap();
+    start(updates)
+        .publish(StagedInstaller {
+            info,
+            prepared: Prepared::test_fixture(),
+            install_on_quit: false,
+        })
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn cancel_does_not_schedule_the_administrator_update_but_confirm_does() {
+    let updates = AppUpdates::default();
+    let mode = AppUpdateInstallMode::Administrator;
+    let info = publish_fixture(&updates, mode, "verified-a");
+    assert!(matches!(updates.defer(&info.version, AppUpdateInstallMode::Deferred, |_| panic!()), Err(error) if error == UNAVAILABLE));
+    let cancelled = "update.adminInstallCancelled";
+    assert_eq!(updates.defer(&info.version, mode, |_| Err(cancelled.into())), Err(cancelled.into()));
+    assert!(!updates.closing().unwrap().installs_on_quit().unwrap());
+    updates.defer(&info.version, mode, |stage| {
+        assert!(matches_package(&info, &stage.info));
+        Ok(())
+    }).unwrap();
+    assert!(updates.closing().unwrap().installs_on_quit().unwrap());
+    updates.defer(&info.version, mode, |_| panic!("same package already approved")).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn changed_package_cannot_inherit_administrator_confirmation_even_at_the_same_version() {
+    let updates = AppUpdates::default();
+    let mode = AppUpdateInstallMode::Administrator;
+    let first = publish_fixture(&updates, mode, "verified-a");
+    let defer = updates.defer(&first.version, mode, |_| {
+        publish_fixture(&updates, mode, "verified-b");
+        Ok(())
+    });
+    assert_eq!(defer, Err(UNAVAILABLE.into()));
+    assert!(!updates.closing().unwrap().installs_on_quit().unwrap());
 }

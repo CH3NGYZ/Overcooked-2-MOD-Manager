@@ -23,6 +23,9 @@ Var OC2UpdateOutcome
       ${EndIf}
     ${EndIf}
     ${If} ${Errors}
+      ${If} $OC2StagedMain != ""
+        Delete "$OC2StagedMain"
+      ${EndIf}
       !insertmacro OC2_UPDATE_RESULT "stage_executable_failed"
       SetErrorLevel 1
       Abort
@@ -33,6 +36,28 @@ Var OC2UpdateOutcome
 !macroend
 
 !macro OC2_DEFERRED_UPDATE_FUNCTIONS
+Function OC2ExtractUpdate
+  ${GetParameters} $R0
+  ${GetOptions} $R0 "/OC2ExtractUpdate" $R1
+  ${If} ${Errors}
+    Return
+  ${EndIf}
+  !ifdef OC2_UPDATE_PAYLOAD
+  ${If} $R0 == "/S /OC2ExtractUpdate"
+  ${AndIf} ${Silent}
+  ${AndIfNot} ${FileExists} "$EXEDIR\update-main.exe"
+    ClearErrors
+    File "/oname=$EXEDIR\update-main.exe" "${MAINBINARYSRCPATH}"
+    ${IfNot} ${Errors}
+      SetErrorLevel 0
+      Quit
+    ${EndIf}
+  ${EndIf}
+  !endif
+  SetErrorLevel 1
+  Quit
+FunctionEnd
+
 Function OC2WriteUpdateResult
   Push $0
   ClearErrors
@@ -143,6 +168,7 @@ FunctionEnd
 Function OC2ReplaceDeferredMain
   System::Call 'kernel32::MoveFileExW(w "$OC2StagedMain", w "$INSTDIR\${MAINBINARYNAME}.exe", i 9) i.R0'
   ${If} $R0 = 0
+    Delete "$OC2StagedMain"
     !insertmacro OC2_UPDATE_RESULT "replace_executable_failed"
     SetErrorLevel 1
     Abort

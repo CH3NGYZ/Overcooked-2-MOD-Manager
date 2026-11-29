@@ -226,13 +226,16 @@ pub async fn stage_app_update(
     on_update: tauri::ipc::Channel<archive::DownloadProgress>,
 ) -> Result<AppUpdateInfo, String> {
     let target = UpdateTarget::current()?;
-    if current_install_mode(target).await? != AppUpdateInstallMode::Deferred {
+    let mode = current_install_mode(target).await?;
+    if !mode.stages_installer() {
         return Err("update.formatUnsupported".into());
     }
     let info = state
         .app_updates
         .offer()?
-        .filter(|offer| offer.source_channel.as_deref() == Some(channel.as_str()))
+        .filter(|offer| {
+            offer.install_mode == mode && offer.source_channel.as_deref() == Some(channel.as_str())
+        })
         .ok_or("update.stagedUnavailable")?;
     if let Some(status) = installation_status(target).await? {
         return Err(status.status.update_block_reason().into());
@@ -255,7 +258,7 @@ pub async fn stage_app_update(
     }
     let staged = tauri::async_runtime::spawn_blocking(move || {
         let staged = StagedInstaller::prepare(download, info)?;
-        if target.install_mode() != AppUpdateInstallMode::Deferred {
+        if target.install_mode() != mode {
             return Err("update.formatUnsupported".into());
         }
         Ok::<_, String>(staged)
@@ -267,75 +270,42 @@ pub async fn stage_app_update(
 
 #[tauri::command]
 pub async fn defer_staged_app_update(
-    state: State<'_, AppState>,
-    version: String,
-) -> Result<(), String> {
-    let target = UpdateTarget::current()?;
-    if current_install_mode(target).await? != AppUpdateInstallMode::Deferred {
-        return Err("update.formatUnsupported".into());
-    }
-    if let Some(status) = installation_status(target).await? {
-        return Err(status.status.update_block_reason().into());
-    }
-    state.app_updates.defer(&version)
-}
-
-#[tauri::command]
-pub async fn restart_update_as_user(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        super::system::request_user_exit(
-            app,
-            state.inner().clone(),
-            super::system::ExitAction::RestartAsUser,
-        )
-        .await
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (app, state);
-        Err("update.restartAsUserUnavailable".into())
-    }
-}
-
-#[tauri::command]
-pub async fn open_app_update_release_and_exit(
     app: AppHandle,
     state: State<'_, AppState>,
     version: String,
-    destination: Option<UpdateDestination>,
+    locale: Option<String>,
 ) -> Result<(), String> {
-    let target = UpdateTarget::current()?;
-    let offer = state
-        .app_updates
-        .offer()?
-        .filter(|offer| offer.version == version)
-        .ok_or("update.stagedUnavailable")?;
-    let url = match destination.unwrap_or_default() {
-        UpdateDestination::Release => {
-            let config = state.config.load_or_default();
-            recovery_links::installer_release_url(installer_region(&config.region), target, &offer)
-                .await
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _update = archive::begin_app_update()?;
+        let target = UpdateTarget::current()?;
+        let mode = target.install_mode();
+        if !mode.stages_installer() {
+            return Err("update.formatUnsupported".into());
         }
-        UpdateDestination::Website => recovery_links::OFFICIAL_WEBSITE.into(),
-    };
+        if let Some(status) = receipt::status(target) {
+            return Err(status.status.update_block_reason().into());
+        }
+        state.app_updates.defer(&version, mode, |staged| {
+            staged.confirm(&app, locale.as_deref(), true)
+        })
+    })
+    .await
+    .map_err(|_| "update.stageFailed")?
+}
+
+#[tauri::command]
+pub async fn open_app_update_website_and_exit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version: String,
+) -> Result<(), String> {
     super::system::request_user_exit(
         app,
         state.inner().clone(),
-        super::system::ExitAction::OpenRecoveryPage { version, url },
+        super::system::ExitAction::OpenRecoveryWebsite { version },
     )
     .await
-}
-
-#[derive(Default, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateDestination {
-    #[default]
-    Release,
-    Website,
 }
 
 #[tauri::command]

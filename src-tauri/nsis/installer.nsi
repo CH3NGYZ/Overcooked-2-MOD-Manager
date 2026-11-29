@@ -96,6 +96,14 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "OC2DeferredUpdate" "1"
+{{#unless resources}}
+{{#unless binaries}}
+!if "${INSTALLMODE}" == "currentUser"
+!define OC2_UPDATE_PAYLOAD
+VIAddVersionKey /LANG=1033 "OC2UpdatePayload" "1"
+!endif
+{{/unless}}
+{{/unless}}
 
 # additional plugins
 !addplugindir "${ADDITIONALPLUGINSPATH}"
@@ -564,6 +572,7 @@ FunctionEnd
 !insertmacro OC2_DEFERRED_UPDATE_FUNCTIONS
 
 Function .onInit
+  Call OC2ExtractUpdate
   Call OC2WaitForUpdateOwner
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode

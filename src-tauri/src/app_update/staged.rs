@@ -48,7 +48,7 @@ pub(crate) struct AppUpdates {
 #[derive(Default)]
 struct Slot {
     download: Option<Arc<AtomicBool>>,
-    ready: Option<StagedInstaller>,
+    ready: Option<Arc<StagedInstaller>>,
     offer: Option<AppUpdateInfo>,
     closing: bool,
 }
@@ -61,7 +61,7 @@ pub(crate) enum DownloadStart<'a> {
 impl AppUpdates {
     pub(crate) fn start_download(&self, version: &str) -> Result<DownloadStart<'_>, String> {
         let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        slot.check_deferred(version)?;
+        slot.check_staging(version)?;
         if slot.closing || slot.download.is_some() {
             return Err(IN_PROGRESS.into());
         }
@@ -85,14 +85,29 @@ impl AppUpdates {
         Ok(Closing(self))
     }
 
-    pub(crate) fn defer(&self, version: &str) -> Result<(), String> {
+    pub(crate) fn defer(
+        &self,
+        version: &str,
+        mode: AppUpdateInstallMode,
+        approve: impl FnOnce(&StagedInstaller) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let staged = {
+            let slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
+            let ready = slot.deferrable(version, mode)?;
+            if ready.install_on_quit {
+                return Ok(());
+            }
+            Arc::clone(ready)
+        };
+        approve(&staged)?;
         let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        if slot.closing {
-            return Err(IN_PROGRESS.into());
+        if !Arc::ptr_eq(slot.deferrable(version, mode)?, &staged) {
+            return Err(UNAVAILABLE.into());
         }
-        slot.check_deferred(version)?;
-        let ready = slot.ready.as_mut().ok_or(UNAVAILABLE)?;
-        ready.install_on_quit = true;
+        drop(staged);
+        Arc::get_mut(slot.ready.as_mut().ok_or(UNAVAILABLE)?)
+            .ok_or(IN_PROGRESS)?
+            .install_on_quit = true;
         Ok(())
     }
 
@@ -110,7 +125,7 @@ impl AppUpdates {
         slot.consider_offer(receipt_offer, false);
         if let Some(offer) = &mut slot.offer {
             offer.install_mode = match mode {
-                AppUpdateInstallMode::Deferred if !offer.has_signed_package() => {
+                mode if mode.stages_installer() && !offer.has_signed_package() => {
                     AppUpdateInstallMode::Manual
                 }
                 mode => mode,
@@ -132,7 +147,8 @@ impl AppUpdates {
 }
 
 fn matches_package(offer: &AppUpdateInfo, staged: &AppUpdateInfo) -> bool {
-    offer.install_mode == AppUpdateInstallMode::Deferred
+    offer.install_mode.stages_installer()
+        && offer.install_mode == staged.install_mode
         && offer.version == staged.version
         && offer.installer_type == staged.installer_type
         && offer.installer_name == staged.installer_name
@@ -141,6 +157,25 @@ fn matches_package(offer: &AppUpdateInfo, staged: &AppUpdateInfo) -> bool {
 }
 
 impl Slot {
+    fn deferrable(
+        &self,
+        version: &str,
+        mode: AppUpdateInstallMode,
+    ) -> Result<&Arc<StagedInstaller>, String> {
+        if self.closing {
+            return Err(IN_PROGRESS.into());
+        }
+        let offer = self.offer.as_ref().ok_or(UNAVAILABLE)?;
+        let ready = self.ready.as_ref().ok_or(UNAVAILABLE)?;
+        if offer.version != version
+            || offer.install_mode != mode
+            || !matches_package(offer, &ready.info)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(ready)
+    }
+
     fn consider_offer(&mut self, candidate: Option<AppUpdateInfo>, accept_same_version: bool) {
         if let Some(candidate) = candidate
             && let Ok(version) = semver::Version::parse(&candidate.version)
@@ -157,10 +192,12 @@ impl Slot {
         }
     }
 
-    fn check_deferred(&self, version: &str) -> Result<(), String> {
-        if self.offer.as_ref().is_some_and(|offer| {
-            offer.install_mode == AppUpdateInstallMode::Deferred && offer.version == version
-        }) {
+    fn check_staging(&self, version: &str) -> Result<(), String> {
+        if self
+            .offer
+            .as_ref()
+            .is_some_and(|offer| offer.install_mode.stages_installer() && offer.version == version)
+        {
             Ok(())
         } else {
             Err(UNAVAILABLE.into())
@@ -191,7 +228,7 @@ impl StageGuard<'_> {
             return Err(UNAVAILABLE.into());
         }
         let info = staged.info.clone();
-        slot.ready = Some(staged);
+        slot.ready = Some(Arc::new(staged));
         Ok(info)
     }
 }
@@ -229,10 +266,10 @@ impl Closing<'_> {
         Ok(slot.download.is_none())
     }
 
-    pub(crate) fn take_ready(&self, version: &str) -> Result<StagedInstaller, String> {
-        let mut slot = self.0.slot.lock().map_err(|_| "lock.poisoned")?;
-        slot.check_deferred(version)?;
-        slot.ready.take().ok_or_else(|| UNAVAILABLE.into())
+    pub(crate) fn ready(&self, version: &str) -> Result<Arc<StagedInstaller>, String> {
+        let slot = self.0.slot.lock().map_err(|_| "lock.poisoned")?;
+        slot.check_staging(version)?;
+        slot.ready.clone().ok_or_else(|| UNAVAILABLE.into())
     }
 
     pub(crate) fn discard_ready(&self) {
@@ -261,7 +298,7 @@ impl StagedInstaller {
         download: VerifiedInstallerDownload,
         info: AppUpdateInfo,
     ) -> Result<Self, String> {
-        if info.install_mode != AppUpdateInstallMode::Deferred {
+        if !info.install_mode.stages_installer() {
             return Err(UNAVAILABLE.into());
         }
         let prepared = Prepared::prepare(download, &info)?;
@@ -272,11 +309,48 @@ impl StagedInstaller {
         })
     }
 
-    pub(crate) fn handoff(self, app: &AppHandle, restart: bool) -> Result<(), String> {
-        if self.info.install_mode != AppUpdateInstallMode::Deferred
-            || UpdateTarget::current()?.install_mode() != AppUpdateInstallMode::Deferred
-        {
+    pub(crate) fn confirm(
+        &self,
+        app: &AppHandle,
+        locale: Option<&str>,
+        on_quit: bool,
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        if self.info.install_mode == AppUpdateInstallMode::Administrator {
+            let locale = crate::manager_data::native_notice_language(locale);
+            if !windows::administrator::confirm(
+                app,
+                &locale,
+                &self.info.version,
+                self.prepared.destination(),
+                on_quit,
+            )? {
+                return Err("update.adminInstallCancelled".into());
+            }
+        }
+        let _ = (app, locale, on_quit);
+        Ok(())
+    }
+
+    pub(crate) fn handoff(
+        &self,
+        app: &AppHandle,
+        restart: bool,
+        locale: Option<&str>,
+    ) -> Result<(), String> {
+        let mode = UpdateTarget::current()?.install_mode();
+        if !mode.stages_installer() || self.info.install_mode != mode {
             return Err(UNAVAILABLE.into());
+        }
+        if restart {
+            self.confirm(app, locale, false)?;
+        } else if !self.install_on_quit {
+            return Err(UNAVAILABLE.into());
+        }
+        #[cfg(windows)]
+        if mode == AppUpdateInstallMode::Administrator {
+            let attempt = self.prepared.begin_restricted_attempt(restart)?;
+            return self.start_windows(&attempt);
         }
         let attempt = Attempt::begin(
             self.prepared.source(),
@@ -288,21 +362,21 @@ impl StagedInstaller {
         #[cfg(windows)]
         {
             let _ = app;
-            if let Err(error) = self.prepared.start(&attempt) {
-                let outcome = if matches!(error.as_str(), UNAVAILABLE | IN_PROGRESS) {
-                    Outcome::Abandoned
-                } else {
-                    Outcome::Failed
-                };
-                attempt.record_outcome(outcome)?;
-                return Err(error);
-            }
-            Ok(())
+            self.start_windows(&attempt)
         }
         #[cfg(target_os = "macos")]
         {
             self.prepared.apply(app, &attempt)
         }
+    }
+
+    #[cfg(windows)]
+    fn start_windows(&self, attempt: &Attempt) -> Result<(), String> {
+        if let Err(error) = self.prepared.start(attempt) {
+            attempt.record_outcome(Outcome::Abandoned)?;
+            return Err(error);
+        }
+        Ok(())
     }
 }
 

@@ -1,4 +1,4 @@
-use super::{lock_file, matches_installed_version};
+use super::{lock_file, matches_installed_version, payload::Payload};
 use crate::app_update::receipt::{Attempt, Outcome};
 use crate::app_update::{deferred_nsis_args, installer_directory};
 use crate::{file_metadata, shell_open};
@@ -29,6 +29,7 @@ pub(super) fn apply_and_observe(
     attempt: &Attempt,
     package: &Path,
     owner_pid: u32,
+    payload: Option<&Payload>,
 ) -> (Outcome, String) {
     let msi_log = attempt.work_path().join(MSI_LOG);
     let exit = match attempt.installer_type.as_str() {
@@ -49,8 +50,11 @@ pub(super) fn apply_and_observe(
     } else {
         Ok(None)
     };
-    let target_is_installed = lock_file(&attempt.destination)
-        .is_ok_and(|_lock| matches_installed_version(&attempt.destination, &attempt.version));
+    let target_is_installed = match payload {
+        Some(payload) => payload.verify_installed(&attempt.destination).is_ok(),
+        None => lock_file(&attempt.destination)
+            .is_ok_and(|_lock| matches_installed_version(&attempt.destination, &attempt.version)),
+    };
     let outcome = classify(
         &attempt.installer_type,
         exit.as_ref().ok().copied(),
@@ -82,7 +86,7 @@ fn classify(
 ) -> Outcome {
     match (kind, exit, nsis_report, installed) {
         ("msi", Some(1641 | 3010), _, _) => Outcome::RebootRequired,
-        ("msi", Some(0), _, true) | ("exe", Some(0), Ok(None | Some("installed")), true) => {
+        ("msi", Some(0), _, true) | ("exe", Some(0), Ok(Some("installed")), true) => {
             Outcome::Installed
         }
         _ => Outcome::Failed,
@@ -91,9 +95,8 @@ fn classify(
 
 fn run_nsis(source: &Path, package: &Path, owner_pid: u32) -> io::Result<u32> {
     let directory = installer_directory(source).map_err(io::Error::other)?;
-    let ordinary = deferred_nsis_args(directory, owner_pid);
     Command::new(package)
-        .raw_arg(ordinary)
+        .raw_arg(deferred_nsis_args(directory, owner_pid))
         .status()?
         .code()
         .map(|code| code as u32)
@@ -114,7 +117,7 @@ fn run_msi(destination: &Path, package: &Path, log: &Path) -> io::Result<u32> {
         .custom_flags(winapi::um::winbase::FILE_FLAG_OPEN_REPARSE_POINT)
         .open(log)?;
     super::check_type(&_log, false)?;
-    let executable = system_msiexec()?;
+    let executable = system_directory()?.join(OsStr::new("msiexec.exe"));
     let args = msi_parameters(destination, package, log)?;
     let working_dir = executable
         .parent()
@@ -162,7 +165,7 @@ fn quote_path(path: &Path) -> io::Result<OsString> {
     Ok(OsString::from_wide(&wide))
 }
 
-fn system_msiexec() -> io::Result<PathBuf> {
+pub(super) fn system_directory() -> io::Result<PathBuf> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
@@ -172,7 +175,7 @@ fn system_msiexec() -> io::Result<PathBuf> {
     if length == 0 || length >= path.len() {
         return Err(io::Error::last_os_error());
     }
-    Ok(PathBuf::from(OsString::from_wide(&path[..length])).join(OsStr::new("msiexec.exe")))
+    Ok(PathBuf::from(OsString::from_wide(&path[..length])))
 }
 
 fn read_nsis_outcome(

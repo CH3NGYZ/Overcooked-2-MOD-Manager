@@ -9,6 +9,7 @@ import {
 import { useModChanges } from '../modChanges/store'
 import { isChangePlanLocked } from '../modChanges/workflow'
 import { backendMessageOf, backendPayloadOf } from '../locale/backend'
+import { locale } from '../i18n'
 import { isTauri } from '../runtime'
 import { api } from '../services/tauri'
 import { useNotify } from '../useNotify'
@@ -51,8 +52,12 @@ export function useAppCloseGuard() {
   async function requestExit(action?: UpdateExitAction) {
     const fromUpdate = action !== undefined
     if (disposed || closing || appCloseBlocked(fromUpdate)) return
-    if (!fromUpdate && appUpdateState.resolvingExitBlock && isRequiredAppUpdate()) {
+    if (!fromUpdate && isRequiredAppUpdate()) {
       presentAppUpdate()
+      return
+    }
+    if (!fromUpdate && appUpdateState.stage === 'downloading') {
+      message.warning('update.waitForDownload')
       return
     }
     if (action && !canExitForAppUpdate(action)) return
@@ -70,16 +75,16 @@ export function useAppCloseGuard() {
       confirmingClose.value = false
       // A route change, save or update may start while its dialog is open.
       if (disposed || appCloseBlocked(fromUpdate) || guard !== pageGuards.at(-1) || guard?.blocked(fromUpdate)) return
+      if (!fromUpdate && (appUpdateState.stage === 'downloading' || isRequiredAppUpdate())) return
       if (action) {
         previousStage = appUpdateState.stage
         if (!chosenUpdate || chosenUpdate !== appUpdateState.update || !beginAppUpdateExit(action)) return
         startedUpdateExit = true
-        if (action === 'download' || action === 'website') {
-          await api.openAppUpdateReleaseAndExit(chosenUpdate.version, action === 'website' ? 'website' : undefined)
+        if (action === 'website') {
+          await api.openAppUpdateWebsiteAndExit(chosenUpdate.version)
         }
         else if (action === 'reboot') await api.exitApp()
-        else if (chosenUpdate.install_mode === 'restartAsUser') await api.restartUpdateAsUser()
-        else await api.applyStagedAppUpdate()
+        else await api.applyStagedAppUpdate(locale.value)
       } else {
         previousStage = appUpdateState.stage
         startedUpdateExit = beginDeferredAppUpdateExit()

@@ -97,6 +97,8 @@ windows = { version = "0.62.2", features = [
 ] }
 winreg = "0.55"
 winapi = { version = "0.3", features = [
+    "accctrl",
+    "aclapi",
     "combaseapi",
     "dpapi",
     "errhandlingapi",
@@ -117,6 +119,7 @@ winapi = { version = "0.3", features = [
     "knownfolders",
     "sddl",
     "synchapi",
+    "userenv",
     "winuser",
     "winver",
     "winnls",

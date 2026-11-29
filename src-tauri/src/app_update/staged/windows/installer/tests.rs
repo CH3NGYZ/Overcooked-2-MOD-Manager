@@ -14,7 +14,7 @@ fn classifies_installer_result_separately_from_program_launch() {
         classify("exe", Some(0), Ok(Some("installed")), false),
         Outcome::Failed
     );
-    assert_eq!(classify("exe", Some(0), Ok(None), true), Outcome::Installed);
+    assert_eq!(classify("exe", Some(0), Ok(None), true), Outcome::Failed);
     assert_eq!(classify("exe", Some(1), Ok(None), true), Outcome::Failed);
     assert_eq!(classify("exe", Some(0), Ok(None), false), Outcome::Failed);
     assert_eq!(
@@ -100,7 +100,7 @@ fn nsis_accepts_the_v1_receipt_only_for_the_target_attempt() {
 
 #[test]
 fn resolves_the_system_msi_launcher() {
-    let launcher = system_msiexec().unwrap();
+    let launcher = system_directory().unwrap().join("msiexec.exe");
     assert!(launcher.is_absolute());
     assert!(launcher.is_file());
     assert_eq!(launcher.file_name().unwrap(), "msiexec.exe");

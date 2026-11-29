@@ -431,12 +431,10 @@ export const api = {
   announcements: (language: Locale, fresh: boolean) => invoke<AnnouncementSnapshot | null>('get_announcements', { language, fresh }),
   stageAppUpdate: (channel: string, onProgress: DownloadProgressHandler) =>
     invokeDownload<AppUpdateInfo | null>('stage_app_update', { channel }, onProgress),
-  applyStagedAppUpdate: () => invoke<void>('apply_staged_app_update'),
-  deferStagedAppUpdate: (version: string) => invoke<void>('defer_staged_app_update', { version }),
-  restartUpdateAsUser: () => invoke<void>('restart_update_as_user'),
+  applyStagedAppUpdate: (locale: string) => invoke<void>('apply_staged_app_update', { locale }),
+  deferStagedAppUpdate: (version: string, locale: string) => invoke<void>('defer_staged_app_update', { version, locale }),
   openAppUpdateWebsite: () => invoke<void>('open_app_update_website'),
-  openAppUpdateReleaseAndExit: (version: string, destination?: 'website') =>
-    invoke<void>('open_app_update_release_and_exit', { version, destination }),
+  openAppUpdateWebsiteAndExit: (version: string) => invoke<void>('open_app_update_website_and_exit', { version }),
   chooseGameDirectory: () => open({ multiple: false, directory: true }),
   /** 选择要导入的地图 ZIP。 */
   chooseLevelSetZip: () => open({

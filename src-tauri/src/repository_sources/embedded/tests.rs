@@ -1,8 +1,9 @@
-use super::super::transport::load_document;
+use super::super::document::normalize_source_nickname;
+use super::super::transport::{load_document, package_document_path};
 use super::*;
 
 #[test]
-fn mod_index_has_one_closed_resource_tree_and_no_legacy_runtime_entry() {
+fn mod_index_covers_bundled_mod_documents_without_legacy_runtime_entry() {
     assert_eq!(BUILTIN_INDEX, "mods.toml");
     assert!(
         crate::models::DataProvider::Github
@@ -28,17 +29,27 @@ fn mod_index_has_one_closed_resource_tree_and_no_legacy_runtime_entry() {
         .filter_map(|(path, _)| path.starts_with("mods/").then_some(*path))
         .collect();
     let mut declared_documents = HashSet::new();
+    let mut pending = Vec::new();
     for source in index.repository_sources {
         // Source IDs remain stable while file locations change.
         assert!(source.id.starts_with("repositories-"));
         assert!(source.url.starts_with("mods/mods-"));
         assert!(declared_documents.insert(source.url.clone()));
-        let child = SourceLocation::parse(&source.url)
+        pending.push(source.url);
+    }
+    while let Some(path) = pending.pop() {
+        let child = SourceLocation::parse(&path)
             .unwrap()
             .bundled_document()
-            .unwrap();
-        assert!(!child.repositories.is_empty(), "{}", source.url);
-        assert!(child.repository_sources.is_empty(), "{}", source.url);
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert!(!child.repositories.is_empty(), "{path}");
+        for source in child.repository_sources {
+            let location = SourceLocation::parse(&source.url).unwrap();
+            if let Some(path) = package_document_path(&location) {
+                assert!(declared_documents.insert(path.clone()), "{path}");
+                pending.push(path);
+            }
+        }
     }
     // Source catalogs change independently of application code. Assert the
     // closed resource tree rather than a particular catalog's item count.
@@ -193,6 +204,12 @@ async fn builtin_index_loads_only_declared_sources_and_relative_repository_docum
         for repository in &mut declared_child.repositories {
             crate::config::normalize_repository_i18n(repository).unwrap();
         }
+        for source in &mut declared_child.repository_sources {
+            normalize_source_nickname(source).unwrap();
+            source.url = SourceLocation::resolve(&source.url, Some(&child_location))
+                .unwrap()
+                .address();
+        }
         let child = load_document(
             &child_location,
             &Default::default(),
@@ -229,12 +246,12 @@ async fn builtin_index_loads_only_declared_sources_and_relative_repository_docum
             child
                 .repository_sources
                 .iter()
-                .map(|source| (&source.id, &source.nickname))
+                .map(|source| (&source.id, &source.nickname, &source.url))
                 .collect::<Vec<_>>(),
             declared_child
                 .repository_sources
                 .iter()
-                .map(|source| (&source.id, &source.nickname))
+                .map(|source| (&source.id, &source.nickname, &source.url))
                 .collect::<Vec<_>>(),
             "{}",
             source.url

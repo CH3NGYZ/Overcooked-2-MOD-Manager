@@ -45,7 +45,7 @@ registerHooks({
       '/src/tutorial/demo.ts': `export const demoActive=globalThis.__storeUpdateSettings.demoActive;
         export const withDemoConfig=v=>v,withDemoDiyLevelTarget=v=>v,withDemoGame=v=>v,withDemoMods=v=>v`,
       '/src/useNotify.ts': `export const useNotify=()=>({success:v=>globalThis.__storeUpdateSettings.notices.push(['success',v]),error:v=>globalThis.__storeUpdateSettings.notices.push(['error',v])})`,
-      '/src/i18n.ts': 'export const t=key=>key',
+      '/src/i18n.ts': 'import {ref} from "vue";export const locale=ref("en");export const t=key=>key',
       '/src/theme.ts': 'export const tagColorFor=()=>({})',
       '/src/crossLink.ts': 'export const FOCUS_QUERY="focus"',
       '/src/gameRuntime.ts': 'export const displayPath=v=>v',

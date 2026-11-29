@@ -65,7 +65,7 @@ const NON_TAG = new Set([
   // 测试用的示例文件名
   'bundled.example', 'disabled.example', 'fast.example', 'first.example',
   'invalid.example', 'raw.example', 'release.example', 'remote.example',
-  'second.example', 'selected.example', 'slow.example', 'halfwritten.json.tmp',
+  'second.example', 'selected.example', 'slow.example', 'halfwritten.json.tmp', 'stage.tmp',
   // 暖暖目录监听应忽略的原子写盘临时文件名，不是用户错误 tag。
   'prefer.txt.tmp',
   'dll.disabled',

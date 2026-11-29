@@ -156,7 +156,16 @@ fn restores_saved_data_to_new_package_and_preserves_whole_old_maps() {
     fs::create_dir(fixture.new_package.join("savefiles")).unwrap();
     let archived = fixture.backup();
     let before = Fingerprint::capture(&archived.plugins).unwrap();
-    restore_data(&archived, &fixture.staged_plugins, &fixture.new_package).unwrap();
+    restore_saves(
+        archived.save_files.as_deref().unwrap(),
+        &fixture.new_package.join(SAVE_FILES),
+    )
+    .unwrap();
+    restore_levels(
+        archived.levels.as_deref().unwrap(),
+        &fixture.new_package.join(LEVELS),
+    )
+    .unwrap();
     assert_eq!(
         fs::read(fixture.new_package.join("savefiles/slot.save")).unwrap(),
         b"progress"
@@ -205,7 +214,13 @@ fn restore_refuses_to_replace_existing_saves_or_a_different_type_of_map_entry() 
     );
     let archived = fixture.backup();
     let before = Fingerprint::capture(&fixture.new_package).unwrap();
-    assert!(restore_data(&archived, &fixture.staged_plugins, &fixture.new_package).is_err());
+    assert!(
+        restore_saves(
+            archived.save_files.as_deref().unwrap(),
+            &fixture.new_package.join(SAVE_FILES)
+        )
+        .is_err()
+    );
     assert_eq!(Fingerprint::capture(&fixture.new_package).unwrap(), before);
 
     let fixture = Fixture::new();
@@ -217,7 +232,13 @@ fn restore_refuses_to_replace_existing_saves_or_a_different_type_of_map_entry() 
     write(&fixture.new_package, "levels/ambiguous", b"unexpected file");
     let archived = fixture.backup();
     let before = Fingerprint::capture(&fixture.new_package).unwrap();
-    assert!(restore_data(&archived, &fixture.staged_plugins, &fixture.new_package).is_err());
+    assert!(
+        restore_levels(
+            archived.levels.as_deref().unwrap(),
+            &fixture.new_package.join(LEVELS)
+        )
+        .is_err()
+    );
     assert_eq!(Fingerprint::capture(&fixture.new_package).unwrap(), before);
 }
 

@@ -140,7 +140,7 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
     let state = AppState::with_config(ConfigService::for_test(root.join("current-data")));
     state.config.save(&config).unwrap();
     let original_config = fs::read(state.config.config_path()).unwrap();
-    let staged = install(&state, &workspace).await.unwrap();
+    let staged = install(&state, &workspace, config, |_| {}).await.unwrap();
 
     let manifests = archive::read_manifests(&staged.manifests_dir);
     assert_eq!(server.request_count(), 3);
@@ -235,7 +235,7 @@ async fn failed_staging_download_keeps_original_game_and_manifests_untouched() {
     let game_before = Fingerprint::capture(&game).unwrap();
     let data_before = Fingerprint::capture(&data).unwrap();
 
-    let error = install(&state, &workspace)
+    let error = install(&state, &workspace, state.config.load().unwrap(), |_| {})
         .await
         .err()
         .expect("mismatched SHA-256 must prevent the isolated install");

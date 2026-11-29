@@ -217,40 +217,24 @@ pub(crate) fn copy_tree(
     transaction::stage_tree(source, target, expected)
 }
 
-pub(crate) fn restore_data(
-    backup: &RepairTrees,
-    staged_plugins: &Path,
-    new_package_root: &Path,
-) -> Result<(), String> {
-    ensure_copy_paths_disjoint(&backup.plugins, staged_plugins)?;
-    ensure_package_root(staged_plugins, new_package_root)?;
-    if let Some(source) = &backup.save_files {
-        let target = new_package_root.join(SAVE_FILES);
-        let expected = Fingerprint::capture(source)?;
-        if nonempty_directory(target.clone())?.is_some() {
-            return Err(file_check::report(
+pub(super) fn restore_saves(source: &Path, target: &Path) -> Result<(), String> {
+    let expected = Fingerprint::capture(source)?;
+    if nonempty_directory(target.to_path_buf())?.is_some() {
+        return Err(file_check::report(STAGED_WRITE, target, file_check::EXISTS));
+    }
+    match fs::remove_dir(target) {
+        Ok(()) => (),
+        Err(error) if error.kind() == ErrorKind::NotFound => (),
+        Err(error) => {
+            return Err(file_check::report_io(
                 STAGED_WRITE,
-                &target,
-                file_check::EXISTS,
+                target,
+                error,
+                file_check::WRITE,
             ));
         }
-        match fs::remove_dir(&target) {
-            Ok(()) => (),
-            Err(error) if error.kind() == ErrorKind::NotFound => (),
-            Err(error) => {
-                return Err(file_check::report_io(
-                    STAGED_WRITE,
-                    &target,
-                    error,
-                    file_check::WRITE,
-                ));
-            }
-        }
-        copy_tree(source, &target, &expected)?;
     }
-    if let Some(source) = &backup.levels {
-        restore_levels(source, &new_package_root.join(LEVELS))?;
-    }
+    copy_tree(source, target, &expected)?;
     Ok(())
 }
 
@@ -275,7 +259,8 @@ pub(super) fn omit_disabled_samples(
     Ok(())
 }
 
-fn restore_levels(source: &Path, target: &Path) -> Result<(), String> {
+pub(super) fn restore_levels(source: &Path, target: &Path) -> Result<(), String> {
+    ensure_copy_paths_disjoint(source, target)?;
     let expected = Fingerprint::capture(source)?;
     if Fingerprint::capture(target)? == Fingerprint::Missing {
         copy_tree(source, target, &expected)?;

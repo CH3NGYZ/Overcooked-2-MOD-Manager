@@ -4,22 +4,16 @@ import { NAlert, NButton, NCheckbox, NSpin } from 'naive-ui'
 import { ref } from 'vue'
 import { useDiyMaintenance, type DiyMaintenanceMode } from '../../composables/useDiyMaintenance'
 import { usePageLeaveGuard } from '../../composables/usePageLeaveGuard'
-import type { DiyRepairStage } from '../../diyMaintenanceTypes'
 import { t } from '../../i18n'
 import { backendMessageOf, translateBackendMessage } from '../../locale/backend'
 import { api } from '../../services/tauri'
 import { useNotify } from '../../useNotify'
 import AppModal from '../AppModal.vue'
+import DiyRepairPlan from './DiyRepairPlan.vue'
 
 const mode = defineModel<DiyMaintenanceMode | null>('mode', { required: true })
-const { activeMode, preview, inspecting, working, stage, skipSaves, skipLevels, backupPath, done, error, canApply, inspect, apply } = useDiyMaintenance(mode)
+const { activeMode, preview, inspecting, working, progress, skipSaves, skipLevels, backupPath, done, error, canApply, inspect, apply } = useDiyMaintenance(mode)
 const notify = useNotify()
-const stageLabel: Record<DiyRepairStage, string> = {
-  preparing: 'tools.diyPreparingRepair',
-  backing_up: 'tools.diyBackingUpPlugins',
-  installing: 'tools.diyInstalling',
-  restoring: 'tools.diyRestoring',
-}
 
 usePageLeaveGuard({ busy: working, dirty: ref(false), confirm: async () => true })
 
@@ -39,11 +33,11 @@ async function openBackup(path: string) {
 
 <template>
   <AppModal :show="mode !== null" :title="t(activeMode === 'repair' ? 'tools.diyRepair' : 'tools.diySaveBackup')"
-    max-width="min(620px, 92vw)" :closable="!working" :mask-closable="false" card-class="diy-maintenance-dialog"
+    :max-width="activeMode === 'repair' ? 'min(840px, 95%)' : 'min(620px, 95%)'" :closable="!working" :mask-closable="false" card-class="diy-maintenance-dialog"
     @update:show="close">
-    <div v-if="inspecting || working" class="diy-maintenance-working" role="status" aria-live="polite">
+    <div v-if="inspecting || (working && activeMode === 'backup')" class="diy-maintenance-working" role="status" aria-live="polite">
       <NSpin size="small" />
-      <span>{{ inspecting ? t('tools.diyInspecting') : t(activeMode === 'repair' ? stageLabel[stage] : 'tools.diyBackingUpSaves') }}</span>
+      <span>{{ t(inspecting ? 'tools.diyInspecting' : 'tools.diyBackingUpSaves') }}</span>
     </div>
     <template v-else-if="done || error">
       <NAlert v-if="done" type="success" :bordered="false" data-testid="diy-maintenance-success">
@@ -60,18 +54,14 @@ async function openBackup(path: string) {
         </div>
       </dl>
     </template>
-    <template v-else-if="preview">
+    <template v-else-if="preview && !working">
       <NAlert v-if="preview.game_running" type="warning" :bordered="false" data-testid="diy-maintenance-game-running">
         {{ translateBackendMessage('game.running') }}
       </NAlert>
       <NAlert v-if="activeMode === 'repair'" type="warning" :bordered="false" data-testid="diy-maintenance-repair-warning">
         {{ t('tools.diyRepairWarning') }}
       </NAlert>
-      <dl v-if="activeMode === 'repair' || preview.diy_level" class="diy-maintenance-paths">
-        <div v-if="activeMode === 'repair'">
-          <dt>{{ t('tools.diyPluginsPath') }}</dt>
-          <dd class="mono">{{ preview.plugins_directory }}</dd>
-        </div>
+      <dl v-if="activeMode === 'backup' && preview.diy_level" class="diy-maintenance-paths">
         <div v-if="preview.diy_level">
           <dt>DIYLevel <span v-if="preview.diy_level.version" class="mono">{{ preview.diy_level.version }}</span></dt>
           <dd class="mono">{{ preview.diy_level.dll_path }}</dd>
@@ -79,10 +69,6 @@ async function openBackup(path: string) {
         <div v-if="preview.diy_level?.savefiles_path">
           <dt>{{ t('tools.diySavesPath') }}</dt>
           <dd class="mono">{{ preview.diy_level.savefiles_path }}</dd>
-        </div>
-        <div v-if="activeMode === 'repair' && preview.diy_level?.levels_path">
-          <dt>{{ t('tools.diyLevelsPath') }}</dt>
-          <dd class="mono">{{ preview.diy_level.levels_path }}</dd>
         </div>
       </dl>
       <template v-if="activeMode === 'repair'">
@@ -95,6 +81,8 @@ async function openBackup(path: string) {
         {{ t('tools.diySavesMissing') }}
       </NAlert>
     </template>
+    <DiyRepairPlan v-if="activeMode === 'repair' && preview" :preview="preview" :progress="progress"
+      :skip-saves="skipSaves" :skip-levels="skipLevels" />
 
     <template v-if="!working" #footer>
       <div class="diy-maintenance-actions">

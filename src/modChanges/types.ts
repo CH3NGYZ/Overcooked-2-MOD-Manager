@@ -170,6 +170,7 @@ export interface EvaluationSubject { repository_id?: string; tag?: string; map_i
 export interface ChangeExecutionResult { ok: boolean; message: string; replan_available: boolean }
 export interface ChangeExecutionOutcome extends ChangeExecutionResult { progress: ChangeExecutionProgress }
 export type ChangeExecutionStage = 'applying' | 'processed' | 'applied' | 'failed' | 'rolled_back' | 'not_applied'
+export type ChangeRowStage = ChangeExecutionStage | 'queued' | 'prepared' | 'downloading' | 'verifying' | 'preparationFailed' | 'blocked'
 /** Changes since the previous update of this execute call, keyed by the trusted action's target. */
 export interface ChangeExecutionProgress {
   plan_id: string

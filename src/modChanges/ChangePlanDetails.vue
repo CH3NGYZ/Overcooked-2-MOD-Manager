@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, useTemplateRef, type DeepReadonly } from 'vue'
-import { ArrowUndoOutline, CheckmarkOutline, CloseOutline, EllipsisHorizontal } from '@vicons/ionicons5'
-import { NSpin, NTag } from 'naive-ui'
+import { NTag } from 'naive-ui'
 import { useHorizontalOverflow } from '../composables/useHorizontalOverflow'
 import { locale, t } from '../i18n'
 import { DEPENDENCY_ISSUE_TEXT } from '../modRelations'
 import { formatVersionSpec } from '../versionSpec'
+import ChangeRowStatus from './ChangeRowStatus.vue'
 import { changeReasonText } from './messages'
 import { changePlanDetails, type ChangePlanNames } from './presentation'
-import type { ChangeExecutionStage, ChangePlan, ChangePreparationProgress, DiagnosticStep } from './types'
+import type { ChangeExecutionStage, ChangePlan, ChangePreparationProgress, ChangeRowStage, DiagnosticStep } from './types'
 
 const { plan, progress, execution, names, preparationComplete } = defineProps<{
   plan: DeepReadonly<ChangePlan>
@@ -24,30 +24,18 @@ const listFormat = computed(() => new Intl.ListFormat(locale.value, { style: 'sh
 type Row = ReturnType<typeof changePlanDetails>['rows'][number]
 type Reason = NonNullable<Row['reasons']>[number]
 type Edge = NonNullable<NonNullable<Row['diagnostic']>['edge']>
-const stageLabels = {
-  queued: 'modChanges.item.queued', prepared: 'modChanges.item.prepared',
-  applying: 'modChanges.apply.applying', processed: 'modChanges.apply.processed',
-  applied: 'modChanges.apply.applied', failed: 'modChanges.apply.failed',
-  rolled_back: 'modChanges.apply.rolledBack', not_applied: 'modChanges.apply.notApplied',
-  downloading: 'modChanges.item.downloading', verifying: 'modChanges.item.verifying', preparationFailed: 'modChanges.item.failed',
-} as const
-
 const rows = computed(() => details.value.rows.map(row => {
   const terminal = row.diagnostic?.terminal
   if (terminal) {
     const reason = diagnosticReason(terminal)
-    return { ...row, terminalReason: reason, status: { stage: 'blocked', label: t('modChanges.diagnostic.blocked', { reason }), icon: 'error' } }
+    return { ...row, terminalReason: reason, stage: 'blocked' as const }
   }
-  if (plan.status !== 'ready' || (!row.statusKey && !row.preparationStage)) return { ...row, terminalReason: undefined, status: undefined }
+  if (plan.status !== 'ready' || (!row.statusKey && !row.preparationStage)) return { ...row, terminalReason: undefined, stage: undefined }
   const applying = row.statusKey ? execution.get(row.statusKey) : undefined
   const prepared = row.preparationStage
-  const stage = applying ?? (preparationComplete && row.waitsForPackage ? 'prepared'
+  const stage: ChangeRowStage = applying ?? (preparationComplete && row.waitsForPackage ? 'prepared'
     : prepared === 'failed' ? 'preparationFailed' : prepared === 'ready' ? 'prepared' : prepared ?? 'queued')
-  const icon = stage === 'failed' || stage === 'preparationFailed' ? 'error'
-    : stage === 'applying' || stage === 'downloading' || stage === 'verifying' ? 'spinner'
-    : stage === 'applied' || stage === 'processed' || stage === 'prepared' ? 'check'
-    : stage === 'rolled_back' ? 'undo' : 'dots'
-  return { ...row, terminalReason: undefined, status: { stage, label: t(stageLabels[stage]), icon } }
+  return { ...row, terminalReason: undefined, stage }
 }))
 
 function diagnosticReason({ state, reason, relation }: DeepReadonly<DiagnosticStep>) {
@@ -122,14 +110,8 @@ function describeCondition(reason: Reason) {
             <span v-if="row.category" class="details-category-label">{{ t(`modChanges.category.${row.category}`) }}</span>
           </td>
           <td class="plan-row-status">
-            <span v-if="row.status" class="row-status-icon" role="img" :aria-label="row.status.label"
-              :title="row.status.label" :data-change-stage="row.status.stage" :data-change-icon="row.status.icon">
-              <NSpin v-if="row.status.icon === 'spinner'" :size="16" aria-hidden="true" />
-              <CloseOutline v-else-if="row.status.icon === 'error'" width="16" height="16" aria-hidden="true" />
-              <CheckmarkOutline v-else-if="row.status.icon === 'check'" width="16" height="16" aria-hidden="true" />
-              <ArrowUndoOutline v-else-if="row.status.icon === 'undo'" width="16" height="16" aria-hidden="true" />
-              <EllipsisHorizontal v-else width="16" height="16" aria-hidden="true" />
-            </span>
+            <ChangeRowStatus v-if="row.stage" :stage="row.stage"
+              :label="row.terminalReason && t('modChanges.diagnostic.blocked', { reason: row.terminalReason })" />
           </td>
           <th scope="row" class="details-item" :style="row.diagnostic?.depth ? { '--diagnostic-indent': `${Math.min(row.diagnostic.depth, 4) * 9}px` } : undefined">
             <span v-if="row.retired" class="details-member" :title="row.member?.path">{{ row.label || t('modChanges.unnamedItem') }}</span>
@@ -195,10 +177,7 @@ function describeCondition(reason: Reason) {
 .details-table .is-child .details-item { padding-inline-start: 24px; }
 .details-table .is-child :is(.details-operation, .details-category, .plan-row-status, .details-item, .details-version, .details-reason) { padding-block: 3px; }
 .is-child .details-item, .is-child .details-reason { color: var(--oc2-text-2); }
-.row-status-icon { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; min-height: 16px; color: var(--oc2-accent); }
-.row-status-icon[data-change-icon='error'], .diagnostic-blocked { color: var(--oc2-danger, #e5484d); }
-.row-status-icon:is([data-change-icon='dots'], [data-change-icon='undo']) { color: var(--oc2-text-2); }
-.diagnostic-blocked { display: block; margin-top: 3px; }
+.diagnostic-blocked { display: block; margin-top: 3px; color: var(--oc2-danger, #e5484d); }
 .diagnostic-start th, .diagnostic-start td { background: var(--oc2-sunken); }
 .diagnostic-path { display: block; }
 .details-table:has(.diagnostic-start) :is(th, td) { padding-block: 5px; }
@@ -208,7 +187,4 @@ function describeCondition(reason: Reason) {
 .reason-list { list-style: none; padding: 0; margin: 0; }
 .details-empty { margin: 0; }
 .reason-list li + li { margin-top: 4px; }
-@media (prefers-reduced-motion: reduce) {
-  .row-status-icon :deep(.n-base-loading__container), .row-status-icon :deep(svg *) { animation: none !important; }
-}
 </style>

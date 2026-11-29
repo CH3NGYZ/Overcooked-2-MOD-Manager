@@ -1,3 +1,5 @@
+import type { ChangeExecutionStage, ChangePreparationItem } from './modChanges/types'
+
 export interface DiyMaintenancePreview {
   game_directory: string
   plugins_directory: string
@@ -9,6 +11,7 @@ export interface DiyMaintenancePreview {
   } | null
   game_running: boolean
   revision: string
+  repair_packages: ChangePreparationItem[] | null
 }
 
 export interface DiyRepairRequest {
@@ -17,12 +20,18 @@ export interface DiyRepairRequest {
   skip_missing_levels: boolean
 }
 
-export type DiyRepairStage = 'preparing' | 'backing_up' | 'installing' | 'restoring'
+export type DiyRepairStep = 'backup' | 'download' | 'remove' | 'install' | 'saves' | 'levels'
+
+export interface DiyRepairProgress {
+  steps: Partial<Record<DiyRepairStep, ChangeExecutionStage>>
+  packages: ChangePreparationItem[]
+}
 
 export interface DiyRepairResult {
   ok: boolean
   message: string
   backup_path: string | null
+  progress: DiyRepairProgress
 }
 
 export interface DiySaveBackupResult {

@@ -1,16 +1,21 @@
 use crate::{
     app_state::AppState,
-    diy_maintenance::{self, Preview, RepairRequest, RepairResult, SaveBackupResult, Stage},
+    diy_maintenance::{
+        self, Preview, RepairProgress, RepairRequest, RepairResult, SaveBackupResult,
+    },
 };
 use tauri::{AppHandle, Emitter, State, ipc::Channel};
 
 #[tauri::command]
-pub(crate) async fn inspect_diy_maintenance(state: State<'_, AppState>) -> Result<Preview, String> {
+pub(crate) async fn inspect_diy_maintenance(
+    state: State<'_, AppState>,
+    repair: bool,
+) -> Result<Preview, String> {
     let state = state.inner().clone();
     let cache = state.repository_cache.clone().lock_owned().await;
     tauri::async_runtime::spawn_blocking(move || {
         let _cache = cache;
-        diy_maintenance::inspect(&state)
+        diy_maintenance::inspect(&state, repair)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -21,12 +26,12 @@ pub(crate) async fn repair_diy_levels(
     app: AppHandle,
     state: State<'_, AppState>,
     request: RepairRequest,
-    on_update: Channel<Stage>,
+    on_update: Channel<RepairProgress>,
 ) -> Result<RepairResult, String> {
-    let result = diy_maintenance::repair(state.inner().clone(), request, move |stage| {
-        let _ = on_update.send(stage);
+    let result = diy_maintenance::repair(state.inner().clone(), request, move |progress| {
+        let _ = on_update.send(progress);
     })
-    .await?;
+    .await;
     if result.ok {
         let _ = app.emit(
             "mod-changes-applied",

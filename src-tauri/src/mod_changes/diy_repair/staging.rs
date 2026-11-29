@@ -5,7 +5,8 @@ use crate::{
         model::{RootIntent, SolveStatus},
         mutations::{self, InstallRecords},
         planning, preparation,
-        session::{PlanRequest, PlanSession, RootRequest, SessionLease},
+        progress::{ChangePreparationProgress, ItemStage, PreparationItem},
+        session::{ChangePlan, PlanRequest, PlanSession, RootRequest, SessionLease},
         transaction::{Mutation, RootKind, TransactionPath, TransactionRoots, validate_path},
     },
     models::{
@@ -67,35 +68,41 @@ pub(crate) struct StagedInstall {
     pub(crate) manifests_dir: PathBuf,
 }
 
-pub(crate) async fn install(state: &AppState, workspace: &Path) -> Result<StagedInstall, String> {
-    let (selection, config) = {
-        let _cache = state.repository_cache.lock().await;
-        let selection = state.config.data_selection();
-        let config = state.config.load().map_err(|error| error.to_string())?;
-        if state.config.data_selection() != selection {
-            return Err("modChanges.targetChanged".into());
-        }
-        (selection, config)
-    };
+pub(crate) fn preview(
+    state: &AppState,
+    workspace: &Path,
+    config: AppConfig,
+) -> Result<Vec<PreparationItem>, String> {
+    let (_, plan) = isolated_plan(state, workspace, config)?;
+    Ok(packages(&plan))
+}
+
+pub(crate) async fn install(
+    state: &AppState,
+    workspace: &Path,
+    config: AppConfig,
+    report: impl Fn(ChangePreparationProgress) + Send + Sync + 'static,
+) -> Result<StagedInstall, String> {
+    let selection = state.config.data_selection();
     let real = state.clone();
     let workspace = workspace.to_path_buf();
-    let (_lease, isolated, plan_id) = tauri::async_runtime::spawn_blocking(move || {
+    let (_lease, isolated, initial_plan) = tauri::async_runtime::spawn_blocking(move || {
         let lease = SessionLease::creating(&real)?;
-        let (isolated, request) = isolated_plan(&real, &workspace, config)?;
-        let plan = planning::create(&isolated, request)?;
-        if plan.result.status != SolveStatus::Ready {
-            return Err(INVALID_PACKAGE.into());
-        }
-        Ok::<_, String>((lease, isolated, plan.plan_id))
+        let (isolated, plan) = isolated_plan(&real, &workspace, config)?;
+        Ok::<_, String>((lease, isolated, plan))
     })
     .await
     .map_err(|error| error.to_string())??;
 
-    let prepared = preparation::prepare(isolated.clone(), plan_id, |_| {}).await;
+    let prepared =
+        preparation::prepare(isolated.clone(), initial_plan.plan_id.clone(), report).await;
     let plan = prepared
         .plan
         .filter(|plan| plan.prepared && plan.result.status == SolveStatus::Ready)
         .ok_or_else(|| prepared.error.unwrap_or_else(|| INVALID_PACKAGE.into()))?;
+    if package_keys(&plan) != package_keys(&initial_plan) {
+        return Err("modChanges.targetChanged".into());
+    }
 
     let real = state.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -129,7 +136,7 @@ fn isolated_plan(
     state: &AppState,
     workspace: &Path,
     mut config: AppConfig,
-) -> Result<(AppState, PlanRequest), String> {
+) -> Result<(AppState, ChangePlan), String> {
     let framework_id = DIYLEVEL.resolve(&config)?.id.clone();
     let web_id = WEB.resolve(&config)?.id.clone();
     config.repositories.retain(|repo| {
@@ -137,30 +144,32 @@ fn isolated_plan(
             && (!repo.plugin_guid.eq_ignore_ascii_case(WEB.guid) || repo.id == web_id)
     });
     let web = WEB.resolve(&config)?;
-    let chosen = candidates::for_repository(web, None, false, &config)
+    let choices = candidates::for_repository(web, None, false, &config);
+    if choices.is_empty() {
+        return Err("source.noInstallableRelease".into());
+    }
+    let mut choices = choices
         .into_iter()
-        .find(|candidate| candidate.installable)
-        .ok_or("source.noInstallableRelease")?;
-    if !chosen.relations.iter().any(|owned| {
-        let relation = &owned.relation;
-        relation.kind == RelationKind::Requires
-            && !relation.optional
-            && relation.guid.eq_ignore_ascii_case(DIYLEVEL.guid)
-    }) {
+        .filter(|candidate| {
+            candidate.installable
+                && candidate.relations.iter().any(|owned| {
+                    let relation = &owned.relation;
+                    relation.kind == RelationKind::Requires
+                        && !relation.optional
+                        && relation.guid.eq_ignore_ascii_case(DIYLEVEL.guid)
+                })
+        })
+        .collect::<Vec<_>>();
+    if choices.is_empty() {
         return Err("modChanges.missingMetadata".into());
     }
-    let request = PlanRequest {
-        roots: vec![RootRequest {
-            intent: RootIntent {
-                node_id: format!("mod:{web_id}"),
-                candidate_id: Some(chosen.id),
-                enabled: true,
-                member_key: None,
-            },
-            asset_name: None,
-        }],
-        ..Default::default()
-    };
+    choices.sort_by(|left, right| {
+        crate::releases::compare_release_versions(
+            right.tag.as_deref().unwrap_or_default(),
+            left.tag.as_deref().unwrap_or_default(),
+        )
+        .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     validate_path(workspace)?;
     let workspace = fs::canonicalize(workspace).map_err(|error| error.to_string())?;
@@ -170,7 +179,64 @@ fn isolated_plan(
     fs::create_dir(&data).map_err(|error| error.to_string())?;
     config.game.path = game.to_str().ok_or(INVALID_PACKAGE)?.into();
     let isolated = AppState::with_config(state.config.for_isolated_mod_install(data, config));
-    Ok((isolated, request))
+    let framework_node = format!("mod:{framework_id}");
+    for chosen in choices {
+        let plan = planning::create(
+            &isolated,
+            PlanRequest {
+                roots: vec![RootRequest {
+                    intent: RootIntent {
+                        node_id: format!("mod:{web_id}"),
+                        candidate_id: Some(chosen.id),
+                        enabled: true,
+                        member_key: None,
+                    },
+                    asset_name: None,
+                }],
+                ..Default::default()
+            },
+        )?;
+        if plan.result.status == SolveStatus::Ready
+            && plan
+                .result
+                .actions
+                .iter()
+                .any(|action| action.node_id == framework_node && action.to_candidate_id.is_some())
+        {
+            return Ok((isolated, plan));
+        }
+    }
+    Err(INVALID_PACKAGE.into())
+}
+
+fn packages(plan: &ChangePlan) -> Vec<PreparationItem> {
+    plan.result
+        .actions
+        .iter()
+        .filter_map(|action| {
+            let candidate_id = action.to_candidate_id.clone()?;
+            let node = plan
+                .nodes
+                .iter()
+                .find(|node| node.node_id == action.node_id)?;
+            Some(PreparationItem {
+                node_id: node.node_id.clone(),
+                candidate_id,
+                label: node.label.clone(),
+                tag: action.to_tag.clone(),
+                stage: ItemStage::Queued,
+                download: None,
+            })
+        })
+        .collect()
+}
+
+fn package_keys(plan: &ChangePlan) -> BTreeSet<(&str, &str)> {
+    plan.result
+        .actions
+        .iter()
+        .filter_map(|action| Some((action.node_id.as_str(), action.to_candidate_id.as_deref()?)))
+        .collect()
 }
 
 fn staged_mutations(

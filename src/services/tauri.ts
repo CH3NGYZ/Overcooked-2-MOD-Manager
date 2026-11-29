@@ -3,7 +3,7 @@ import type { ChangeRequest, ChangePlan, ChangeInstallNote, ChangePreparationOut
 import { ChangePreparationError } from '../modChanges/types'
 import type { TransactionRecoveryEntry } from '../modChanges/transactionRecoveryTypes'
 import type { AnnouncementSnapshot } from '../announcements/types'
-import type { DiyMaintenancePreview, DiyRepairRequest, DiyRepairResult, DiyRepairStage, DiySaveBackupResult } from '../diyMaintenanceTypes'
+import type { DiyMaintenancePreview, DiyRepairProgress, DiyRepairRequest, DiyRepairResult, DiySaveBackupResult } from '../diyMaintenanceTypes'
 import type { LocalModSnapshot, ChefEditorOpen, ChefEditorSnapshot, ChefDraft, ChefValidation, ChefFilesChanged } from '../diychef/types'
 import type { ChefPreviewScene } from '../diychef/preview/types'
 import type { PublishProvider } from '../types'
@@ -377,9 +377,9 @@ export const api = {
   openDiyLevelDirectory: () => invoke<OperationResult>('open_diy_level_directory'),
   /** 备份 DIYLevel 目录（只含 `BepInEx/plugins/OC2DIYLevel`）。 */
   backupDiyLevel: () => invoke<OperationResult>('backup_diy_level'),
-  inspectDiyMaintenance: () => invoke<DiyMaintenancePreview>('inspect_diy_maintenance'),
-  repairDiyLevels: async (request: DiyRepairRequest, onProgress: (stage: DiyRepairStage) => void) => {
-    const onUpdate = new Channel<DiyRepairStage>()
+  inspectDiyMaintenance: (repair: boolean) => invoke<DiyMaintenancePreview>('inspect_diy_maintenance', { repair }),
+  repairDiyLevels: async (request: DiyRepairRequest, onProgress: (progress: DiyRepairProgress) => void) => {
+    const onUpdate = new Channel<DiyRepairProgress>()
     onUpdate.onmessage = onProgress
     try {
       return await invoke<DiyRepairResult>('repair_diy_levels', { request, onUpdate })

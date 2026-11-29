@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod manifests;
+mod progress;
 mod registry;
 mod repair;
 mod storage;
 
+pub(crate) use progress::RepairProgress;
 pub(crate) use repair::repair;
 
 const TARGET_CHANGED: &str = "modChanges.targetChanged";
@@ -29,6 +31,7 @@ pub(crate) struct Preview {
     diy_level: Option<DiyLevel>,
     game_running: bool,
     revision: String,
+    repair_packages: Option<Vec<crate::mod_changes::progress::PreparationItem>>,
 }
 
 #[derive(Serialize)]
@@ -46,20 +49,12 @@ pub(crate) struct RepairRequest {
     skip_missing_levels: bool,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Stage {
-    Preparing,
-    BackingUp,
-    Installing,
-    Restoring,
-}
-
 #[derive(Serialize)]
 pub(crate) struct RepairResult {
     pub ok: bool,
     message: String,
     backup_path: Option<String>,
+    progress: RepairProgress,
 }
 
 #[derive(Serialize)]
@@ -73,6 +68,7 @@ struct Scene {
     level: Option<DiyLevel>,
     revision: String,
     scope: String,
+    config: crate::models::AppConfig,
 }
 
 fn current_game(config: &crate::models::AppConfig) -> Result<PathBuf, String> {
@@ -142,18 +138,34 @@ fn scene(state: &AppState) -> Result<Scene, String> {
         level,
         revision,
         scope,
+        config,
     })
 }
 
-pub(crate) fn inspect(state: &AppState) -> Result<Preview, String> {
-    let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
-    let scene = scene(state)?;
+pub(crate) fn inspect(state: &AppState, repair: bool) -> Result<Preview, String> {
+    let scene = {
+        let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
+        scene(state)?
+    };
+    let game_running = game::is_game_running(&scene.roots.game_root);
+    let repair_packages = if repair && !game_running {
+        let workspace = repair::workspace()?;
+        let path = game::resolve_existing_ancestor(workspace.path())?;
+        Some(crate::mod_changes::diy_repair::staging::preview(
+            state,
+            &path,
+            scene.config,
+        )?)
+    } else {
+        None
+    };
     Ok(Preview {
         game_directory: display_path(&scene.roots.game_root),
         plugins_directory: display_path(&scene.trees.plugins),
         diy_level: scene.level,
-        game_running: game::is_game_running(&scene.roots.game_root),
+        game_running,
         revision: scene.revision,
+        repair_packages,
     })
 }
 

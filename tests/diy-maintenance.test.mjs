@@ -26,6 +26,11 @@ const saves = 'D:/OC2/BepInEx/plugins/OC2DIYLevel/savefiles'
 const levels = 'D:/OC2/BepInEx/plugins/OC2DIYLevel/levels'
 const repairBackup = 'E:/OC2ModManager/backups/diy-repair/fixture'
 const saveBackup = 'E:/OC2ModManager/backups/DIYLevelSaves.backup-20261130125000-fixture'
+const packages = [
+  { node_id: 'mod:diy', candidate_id: 'diy-v0.11.1', label: 'DIYLevel', tag: 'v0.11.1', stage: 'queued' },
+  { node_id: 'mod:web', candidate_id: 'web-v4.0.0', label: 'DIYLevelRuntimeWLoader', tag: 'v4.0.0', stage: 'queued' },
+]
+const committed = { steps: { backup: 'applied', download: 'applied', install: 'applied' }, packages: [] }
 const preview = (savefilesPath = saves, levelsPath = levels, gameRunning = false) => ({
   game_directory: 'D:/OC2',
   plugins_directory: 'D:/OC2/BepInEx/plugins',
@@ -35,12 +40,13 @@ const preview = (savefilesPath = saves, levelsPath = levels, gameRunning = false
   },
   game_running: gameRunning,
   revision: 'observed-disk-revision',
+  repair_packages: packages,
 })
 
 function mount(suite, inspect = async () => preview()) {
   const calls = []
   boundary.inspectDiyMaintenance = () => { calls.push(['inspect']); return inspect() }
-  boundary.repairDiyLevels = async request => { calls.push(['repair', request]); return { ok: true, message: '', backup_path: repairBackup } }
+  boundary.repairDiyLevels = async request => { calls.push(['repair', request]); return { ok: true, message: '', backup_path: repairBackup, progress: committed } }
   boundary.backupDiySavefiles = async revision => { calls.push(['backup', revision]); return { backup_path: saveBackup } }
   const scope = effectScope()
   suite.after(() => scope.stop())
@@ -123,12 +129,14 @@ test('repair sends one call, ignores present items’ skip flags, and preserves 
   assert.deepEqual(calls, [['inspect'], ['repair', {
     revision: 'observed-disk-revision', skip_missing_savefiles: false, skip_missing_levels: true,
   }]])
-  reportProgress('installing')
-  assert.equal(state.stage.value, 'installing')
-  finishRepair({ ok: false, message: 'recovery-required', backup_path: repairBackup })
+  const live = { steps: { backup: 'applied', download: 'applying' }, packages: [{ ...packages[0], stage: 'downloading' }] }
+  const failed = { steps: { backup: 'applied', install: 'failed', remove: 'rolled_back' }, packages }
+  reportProgress(live)
+  assert.deepEqual(state.progress.value, live)
+  finishRepair({ ok: false, message: 'recovery-required', backup_path: repairBackup, progress: failed })
   await operation
-  reportProgress('restoring')
-  assert.equal(state.stage.value, 'installing')
+  reportProgress(live)
+  assert.deepEqual(state.progress.value, failed)
   assert.equal(state.working.value, false)
   assert.equal(state.done.value, false)
   assert.equal(state.canApply.value, false)
@@ -194,6 +202,8 @@ test('repair and backup entries share one group and the modal blocks normal depa
   assert.match(modal, /:closable="!working" :mask-closable="false"/)
   assert.match(modal, /<template v-if="!working" #footer>/)
   assert.match(modal, /@click="openBackup\(backupPath\)"/)
+  assert.match(modal, /<DiyRepairPlan v-if="activeMode === 'repair' && preview"[^>]+:progress="progress"/)
+  assert.match(source('../src/components/tools/DiyRepairPlan.vue'), /oc2-detail-table[\s\S]+<ChangeRowStatus/)
 })
 
 test('maintenance labels cover all supported languages', () => {

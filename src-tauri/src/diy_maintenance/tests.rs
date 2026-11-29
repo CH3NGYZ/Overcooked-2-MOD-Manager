@@ -1,7 +1,9 @@
 use super::{
-    repair::{preflight, verify_target, write_repair},
+    progress::{BACKUP, DOWNLOAD, INSTALL, LEVELS, REMOVE, Reporter, SAVES},
+    repair::{backup_plugins, preflight, verify_target, write_repair},
     *,
 };
+use crate::mod_changes::application_progress::Stage;
 use crate::{archive, config::ConfigService, mod_changes::diy_repair::staging::StagedInstall};
 use std::{fs, sync::atomic::Ordering};
 
@@ -111,7 +113,7 @@ fn old_framework(fixture: &Fixture) {
 
 fn request_for(state: &AppState, saves: bool, levels: bool) -> RepairRequest {
     RepairRequest {
-        revision: inspect(state).unwrap().revision,
+        revision: inspect(state, false).unwrap().revision,
         skip_missing_savefiles: saves,
         skip_missing_levels: levels,
     }
@@ -128,7 +130,7 @@ fn saves_use_highest_local_dll_and_keep_original_and_multiple_timestamped_backup
         &mods::plugin_blob(plugin_target::DIYLEVEL_GUID, "DIYLevel", "0.11.0"),
     );
     put(&newer, "savefiles/latest", b"latest saves");
-    let preview = inspect(&fixture.state).unwrap();
+    let preview = inspect(&fixture.state, false).unwrap();
     let level = preview.diy_level.unwrap();
     assert_eq!(level.version.as_deref(), Some("0.11.0"));
     assert_eq!(
@@ -185,7 +187,7 @@ fn orphaned_data_is_not_treated_as_absent() {
         &format!("{OLD}/savefiles/slot.json"),
         b"orphaned save",
     );
-    let error = inspect(&fixture.state).err().unwrap();
+    let error = inspect(&fixture.state, false).err().unwrap();
     assert_eq!(
         crate::locale_tag::diagnostic_tag(&error),
         "tools.diyUnlocatedData"
@@ -201,9 +203,13 @@ fn repair_clears_old_plugins_and_only_consumes_restored_trees_from_its_backup() 
     let request = request_for(state, false, false);
     let saves = PathBuf::from(backup_saves(state, &request.revision).unwrap().backup_path);
     let initial = preflight(state, &request).unwrap();
-    let result = write_repair(state, &initial, &fixture.staged, |_| {}).unwrap();
-    assert!(result.ok, "{}", result.message);
-    let backup = PathBuf::from(result.backup_path.unwrap());
+    let backup = backup_plugins(state, &initial).unwrap();
+    let progress = Reporter::new(|_| {});
+    write_repair(state, &initial, &fixture.staged, &backup, &progress).unwrap();
+    for step in [REMOVE, INSTALL, SAVES, LEVELS] {
+        assert_eq!(progress.finish(true).steps[step], Stage::Applied);
+    }
+    let backup = backup.path;
     let repaired = fixture.game.join(NEW);
     assert_eq!(
         fs::read(repaired.join("savefiles/slot.json")).unwrap(),
@@ -271,14 +277,22 @@ fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
     let initial = preflight(state, &request_for(state, false, false)).unwrap();
     let original = Fingerprint::capture(&initial.trees.plugins).unwrap();
     let old_manifest = fs::read(state.config.manifests_dir().join("old.toml")).unwrap();
-    let result = write_repair(state, &initial, &fixture.staged, |stage| {
-        if matches!(stage, Stage::Restoring) {
-            state.game_running_for_test.store(true, Ordering::Relaxed);
+    let backup = backup_plugins(state, &initial).unwrap();
+    let observed = state.clone();
+    let progress = Reporter::new(move |value| {
+        if value.steps.get(REMOVE) == Some(&Stage::Processed)
+            && value.steps.get(SAVES) == Some(&Stage::Applying)
+        {
+            observed
+                .game_running_for_test
+                .store(true, Ordering::Relaxed);
         }
-    })
-    .unwrap();
-    assert!(!result.ok);
-    assert_eq!(result.message, "game.running");
+    });
+    let error = write_repair(state, &initial, &fixture.staged, &backup, &progress).unwrap_err();
+    assert_eq!(error, "game.running");
+    for step in [REMOVE, INSTALL, SAVES, LEVELS] {
+        assert_eq!(progress.finish(false).steps[step], Stage::RolledBack);
+    }
     assert_eq!(
         Fingerprint::capture(&initial.trees.plugins).unwrap(),
         original
@@ -286,7 +300,7 @@ fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
     let manifests = state.config.manifests_dir();
     assert_eq!(fs::read(manifests.join("old.toml")).unwrap(), old_manifest);
     assert!(!manifests.join("new.toml").exists());
-    let backup = PathBuf::from(result.backup_path.unwrap());
+    let backup = backup.path;
     assert_eq!(
         fs::read(backup.join("plugins/OldFramework/savefiles/slot.json")).unwrap(),
         b"preserved save"
@@ -325,10 +339,11 @@ async fn exact_published_diy_repair_replaces_plugins_and_restores_player_data() 
             .unwrap()
             .backup_path,
     );
-    let result = repair(fixture.state.clone(), request, |_| {})
-        .await
-        .unwrap();
+    let result = repair(fixture.state.clone(), request, |_| {}).await;
     assert!(result.ok, "{}", result.message);
+    for step in [BACKUP, DOWNLOAD, REMOVE, INSTALL, SAVES, LEVELS] {
+        assert_eq!(result.progress.steps[step], Stage::Applied);
+    }
     let backup = PathBuf::from(result.backup_path.unwrap());
     assert_eq!(server.request_count(), 5);
     let final_scene = scene(&fixture.state).unwrap();

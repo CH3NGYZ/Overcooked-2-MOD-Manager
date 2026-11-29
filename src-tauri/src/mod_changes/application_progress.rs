@@ -4,13 +4,13 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub(super) struct ItemKey {
-    pub(super) node_id: String,
+pub(crate) struct ItemKey {
+    pub(crate) node_id: String,
     pub(super) member_key: Option<String>,
 }
 
 impl ItemKey {
-    pub(super) fn new(node_id: &str, member_key: Option<&str>) -> Self {
+    pub(crate) fn new(node_id: &str, member_key: Option<&str>) -> Self {
         Self {
             node_id: node_id.into(),
             member_key: member_key.map(str::to_owned),
@@ -39,7 +39,7 @@ impl OwnedMutation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Stage {
+pub(crate) enum Stage {
     Applying,
     Processed,
     Applied,
@@ -49,16 +49,16 @@ enum Stage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-struct ItemProgress {
+pub(crate) struct ItemProgress {
     #[serde(flatten)]
-    key: ItemKey,
-    stage: Stage,
+    pub(crate) key: ItemKey,
+    pub(crate) stage: Stage,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ChangeApplicationProgress {
     plan_id: String,
-    items: Vec<ItemProgress>,
+    pub(crate) items: Vec<ItemProgress>,
 }
 
 impl ChangeApplicationProgress {
@@ -95,7 +95,7 @@ pub(crate) struct ChangeApplicationOutcome {
     pub progress: ChangeApplicationProgress,
 }
 
-pub(super) struct Recorder<'a, F> {
+pub(crate) struct Recorder<'a, F> {
     plan_id: &'a str,
     report: F,
     records: Vec<BTreeSet<ItemKey>>,
@@ -105,7 +105,7 @@ pub(super) struct Recorder<'a, F> {
 }
 
 impl<'a, F: FnMut(ChangeApplicationProgress)> Recorder<'a, F> {
-    pub(super) fn new(
+    pub(crate) fn new(
         plan_id: &'a str,
         visible: impl IntoIterator<Item = ItemKey>,
         mut records: Vec<BTreeSet<ItemKey>>,
@@ -129,7 +129,7 @@ impl<'a, F: FnMut(ChangeApplicationProgress)> Recorder<'a, F> {
         }
     }
 
-    pub(super) fn observe(&mut self, event: RecordProgress) {
+    pub(crate) fn observe(&mut self, event: RecordProgress) {
         match event {
             RecordProgress::Applying(index) => {
                 let keys = self.records[index]
@@ -156,7 +156,7 @@ impl<'a, F: FnMut(ChangeApplicationProgress)> Recorder<'a, F> {
         }
     }
 
-    pub(super) fn failed(&mut self, rollback_confirmed: bool) {
+    pub(crate) fn failed(&mut self, rollback_confirmed: bool) {
         if let Some(index) = self.failed_record.take() {
             let failed: Vec<_> = self.records[index].iter().cloned().collect();
             for key in &failed {

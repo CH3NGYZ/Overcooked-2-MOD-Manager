@@ -49,3 +49,23 @@ fn does_not_overwrite_a_renamed_manager() {
         matches!(validated_destination(&renamed, "exe"), Err(reason) if reason == "update.formatUnsupported")
     );
 }
+
+#[test]
+fn successful_exit_installation_never_tries_to_reopen() {
+    use crate::app_update::receipt::Outcome;
+
+    let work = tempfile::tempdir().unwrap();
+    let source = work.path().join(MANAGER_EXECUTABLE);
+    let attempt = Attempt::create(work.path(), &source, &source, "99.1.0", "exe", false).unwrap();
+    for administrator in [false, true] {
+        restart::after_install(
+            &attempt,
+            Outcome::Installed,
+            None,
+            administrator,
+            Err("no restart token"),
+            &|_| panic!("an exit installation must not record a restart failure"),
+        )
+        .unwrap();
+    }
+}

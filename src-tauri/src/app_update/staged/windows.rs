@@ -1,5 +1,5 @@
 use crate::app_update::download::VerifiedInstallerDownload;
-use crate::app_update::receipt::{Attempt, Outcome};
+use crate::app_update::receipt::Attempt;
 use crate::app_update::windows_session::{PermissionRoute, permission_route};
 use crate::app_update::{UpdateTarget, installer_directory};
 use crate::elevation::{HandoffEvents, ManagerProcess, owned_handle, wide};
@@ -183,9 +183,6 @@ impl Prepared {
             && authorization::required(&self.source).map_err(start_error)?
         {
             let result = authorization::request(attempt, &owner, &self.digest);
-            if result.is_ok() {
-                let _ = attempt.record_outcome(Outcome::Abandoned);
-            }
             drop(installed_package_lock);
             let _ = fs::remove_file(installed_package);
             return result;

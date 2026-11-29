@@ -34,8 +34,16 @@ mod tests {
     #[test]
     fn release_history_only_accepts_canonical_stable_versions() {
         let releases = release_list_url(InstallerRegion::International);
-        assert_eq!(official_release_url("2.4.8"), format!("{releases}/tag/v2.4.8"));
-        for input in ["2.4.8-beta.1", "2.4.8+dev", "2.4.8/../../other", "https://example.org"] {
+        assert_eq!(
+            official_release_url("2.4.8"),
+            format!("{releases}/tag/v2.4.8")
+        );
+        for input in [
+            "2.4.8-beta.1",
+            "2.4.8+dev",
+            "2.4.8/../../other",
+            "https://example.org",
+        ] {
             assert_eq!(official_release_url(input), releases);
         }
     }

@@ -264,6 +264,12 @@ test('normal close requests a deferred administrator install and keeps it pendin
   finishBackgroundAppUpdate({ update })
   assert.equal(beginDeferringAppUpdate(), update.version)
   finishDeferringAppUpdate()
+  assert.equal(fixture.updatePromptOpen.value, false)
+  assert.equal(appUpdateBlocksOperations(), false)
+  await fixture.router.push('/away')
+  assert.equal(fixture.router.currentRoute.value.path, '/away')
+  assert.equal(fixture.state.exits, 0)
+  assert.equal(fixture.state.applies, 0)
 
   const first = fixture.emitClose()
   assert.equal(first.prevented, 1)

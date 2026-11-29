@@ -172,3 +172,80 @@ fn mac_bundle_identity_applies_even_if_the_executable_name_changes() {
     assert_eq!(fixture.inspect(&renamed, "app", "99.2.0", boot), None);
     assert!(!fixture.attempt.work.exists());
 }
+
+#[cfg(windows)]
+#[test]
+fn elevated_handoff_preserves_a_separate_ordinary_receipt_for_both_restart_choices() {
+    for restart in [false, true] {
+        let fixture = Fixture::new("exe");
+        let ordinary_root = fixture.attempt.work.parent().unwrap();
+        let request = Attempt::create(
+            ordinary_root,
+            &fixture.source,
+            &fixture.destination,
+            "99.1.1",
+            "exe",
+            restart,
+        )
+        .unwrap();
+        let protected_root = ordinary_root.with_file_name("protected");
+        let elevated = Attempt::create_elevated_handoff(&protected_root, &request).unwrap();
+        let elevated = Attempt::read_at(&protected_root, elevated.id).unwrap();
+        assert_ne!(elevated.id, request.id);
+        assert_eq!(elevated.restart, restart);
+        assert!(Attempt::create_elevated_handoff(&protected_root, &elevated).is_err());
+        let original = elevated.original_handoff_at(ordinary_root).unwrap();
+        assert_eq!(original.id, request.id);
+
+        fixture.attempt.record_outcome(Outcome::Abandoned).unwrap();
+        let lock = original.lock_work().unwrap();
+        assert_eq!(
+            fixture.inspect(&fixture.source, "exe", "99.0.0", request.boot_time),
+            Some(InstallationState {
+                status: Installation::Applying,
+                version: Some(Version::new(99, 1, 1)),
+            })
+        );
+        drop(lock);
+        assert_eq!(
+            fixture.inspect(&fixture.source, "exe", "99.0.0", request.boot_time),
+            Some(InstallationState {
+                status: Installation::Failed,
+                version: Some(Version::new(99, 1, 1)),
+            })
+        );
+        let outcome = if restart {
+            Outcome::RestartFailed
+        } else {
+            Outcome::Failed
+        };
+        original.record_outcome(outcome).unwrap();
+        assert_eq!(elevated.outcome().unwrap(), Outcome::Pending);
+        assert_eq!(
+            fixture.inspect(&fixture.source, "exe", "99.0.0", request.boot_time),
+            Some(InstallationState {
+                status: if restart {
+                    Installation::RestartFailed
+                } else {
+                    Installation::Failed
+                },
+                version: Some(Version::new(99, 1, 1)),
+            })
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn elevated_handoff_refuses_a_substituted_ordinary_record() {
+    let fixture = Fixture::new("exe");
+    let ordinary_root = fixture.attempt.work.parent().unwrap();
+    let protected_root = ordinary_root.with_file_name("protected");
+    let elevated = Attempt::create_elevated_handoff(&protected_root, &fixture.attempt).unwrap();
+    let mut malicious = Attempt::read_at(ordinary_root, fixture.attempt.id).unwrap();
+    malicious.destination = fixture.destination.with_file_name("unbound.exe");
+    write_json(&malicious.work.join(ATTEMPT), &malicious, true).unwrap();
+
+    assert!(elevated.original_handoff_at(ordinary_root).is_err());
+    assert_eq!(malicious.outcome().unwrap(), Outcome::Pending);
+}

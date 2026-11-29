@@ -1,5 +1,6 @@
 use super::{
-    installer, installer_directory, lock_file, matches_installed_version, payload::Payload, wide,
+    installer, installer_directory, lock_file, matches_installed_version, payload::Payload,
+    protected, wide,
 };
 use crate::app_update::receipt::{Attempt, Outcome};
 use crate::app_update::recovery_links::OFFICIAL_WEBSITE;
@@ -17,7 +18,7 @@ use winapi::shared::winerror::WAIT_TIMEOUT;
 use winapi::um::processthreadsapi::{
     CreateProcessW, GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
 };
-use winapi::um::securitybaseapi::DuplicateTokenEx;
+use winapi::um::securitybaseapi::{DuplicateTokenEx, ImpersonateLoggedOnUser, RevertToSelf};
 use winapi::um::synchapi::WaitForSingleObject;
 use winapi::um::userenv::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use winapi::um::winbase::{CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, WAIT_OBJECT_0};
@@ -37,7 +38,8 @@ pub(super) fn after_install(
     outcome: Outcome,
     payload: Option<&Payload>,
     administrator: bool,
-    original: Option<&Original>,
+    original: Result<Option<&Original>, &str>,
+    record: &impl Fn(Outcome) -> Result<(), String>,
 ) -> Result<(), String> {
     match outcome {
         Outcome::RebootRequired => {
@@ -55,11 +57,13 @@ pub(super) fn after_install(
         Outcome::Installed if attempt.restart => {}
         _ => return Ok(()),
     }
-    let Err(error) = restart_verified(&attempt.destination, &attempt.version, payload, original)
-    else {
+    let result = original.map_err(str::to_owned).and_then(|original| {
+        restart_verified(&attempt.destination, &attempt.version, payload, original)
+    });
+    let Err(error) = result else {
         return Ok(());
     };
-    let receipt_error = attempt.record_outcome(Outcome::RestartFailed).err();
+    let receipt_error = record(Outcome::RestartFailed).err();
     installer::write_diagnostic(
         attempt,
         "windows-restart-result.txt",
@@ -80,6 +84,19 @@ fn restart_verified(
     payload: Option<&Payload>,
     original: Option<&Original>,
 ) -> Result<(), String> {
+    let directory = installer_directory(path)?;
+    let _protected_target = original
+        .filter(|original| matches!(original, Original::Administrator))
+        .map(|_| {
+            Ok::<_, io::Error>((
+                protected::pin_directories(directory, None)?,
+                protected::pin_file(path, None)?,
+            ))
+        })
+        .transpose()
+        .map_err(|error| {
+            format!("The installed program cannot be reopened as administrator: {error}")
+        })?;
     let _locked = match payload {
         Some(payload) => payload.verify_installed(path),
         None => lock_file(path),
@@ -89,11 +106,10 @@ fn restart_verified(
         return Err(format!("Program does not match expected version {version}"));
     }
     let process = if let Some(original) = original {
-        super::administrator::verify_entries(installer_directory(path)?)?;
         original.launch(path)
     } else {
         Command::new(path)
-            .current_dir(installer_directory(path)?)
+            .current_dir(directory)
             .spawn()
             .map(OwnedHandle::from)
     }
@@ -111,13 +127,13 @@ fn restart_verified(
     }
 }
 
-pub(super) struct Original {
-    token: OwnedHandle,
-    ordinary: bool,
+pub(super) enum Original {
+    Administrator,
+    Ordinary(OwnedHandle),
 }
 
 impl Original {
-    pub(super) fn capture(owner: &OwnedHandle, ordinary: bool) -> io::Result<Self> {
+    pub(super) fn capture_ordinary(owner: &OwnedHandle) -> io::Result<Self> {
         let mut token = null_mut();
         if unsafe { OpenProcessToken(raw(owner), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
@@ -137,10 +153,29 @@ impl Original {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self {
-            token: owned_handle(primary)?,
-            ordinary,
-        })
+        Ok(Self::Ordinary(owned_handle(primary)?))
+    }
+
+    pub(super) fn with_ordinary_user<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Self::Ordinary(token) = self else {
+            return Err("The original manager token was not an ordinary-user token".into());
+        };
+        if unsafe { ImpersonateLoggedOnUser(raw(token)) } == 0 {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        struct Revert;
+        impl Drop for Revert {
+            fn drop(&mut self) {
+                if unsafe { RevertToSelf() } == 0 {
+                    std::process::abort();
+                }
+            }
+        }
+        let _revert = Revert;
+        action()
     }
 
     fn launch(&self, path: &Path) -> io::Result<OwnedHandle> {
@@ -153,8 +188,12 @@ impl Original {
         let system = wide(installer::system_directory()?.as_os_str());
         let application = wide(path.as_os_str());
         let mut arguments = wide(OsStr::new(&format!("\"{}\"", path.display())));
+        let token = match self {
+            Self::Administrator => null_mut(),
+            Self::Ordinary(token) => raw(token),
+        };
         let mut environment = null_mut();
-        if unsafe { CreateEnvironmentBlock(&mut environment, raw(&self.token), 0) } == 0 {
+        if unsafe { CreateEnvironmentBlock(&mut environment, token, 0) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let environment = Environment(environment);
@@ -163,10 +202,10 @@ impl Original {
         let mut desktop = wide(OsStr::new(r"winsta0\default"));
         startup.lpDesktop = desktop.as_mut_ptr();
         let mut child: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        let result = if self.ordinary {
-            unsafe {
+        let result = match self {
+            Self::Ordinary(_) => unsafe {
                 CreateProcessWithTokenW(
-                    raw(&self.token),
+                    token,
                     0,
                     application.as_ptr(),
                     arguments.as_mut_ptr(),
@@ -176,21 +215,23 @@ impl Original {
                     &mut startup,
                     &mut child,
                 )
-            }
-        } else {
-            unsafe {
-                CreateProcessW(
-                    application.as_ptr(),
-                    arguments.as_mut_ptr(),
-                    null_mut(),
-                    null_mut(),
-                    0,
-                    CREATE_UNICODE_ENVIRONMENT,
-                    environment.0,
-                    system.as_ptr(),
-                    &mut startup,
-                    &mut child,
-                )
+            },
+            Self::Administrator => {
+                let mut restricted = unsafe { restrict_system_path(environment.0, &system) };
+                unsafe {
+                    CreateProcessW(
+                        application.as_ptr(),
+                        arguments.as_mut_ptr(),
+                        null_mut(),
+                        null_mut(),
+                        0,
+                        CREATE_UNICODE_ENVIRONMENT,
+                        restricted.as_mut_ptr().cast(),
+                        system.as_ptr(),
+                        &mut startup,
+                        &mut child,
+                    )
+                }
             }
         };
         if result == 0 {
@@ -198,6 +239,70 @@ impl Original {
         }
         let _thread = owned_handle(child.hThread)?;
         owned_handle(child.hProcess)
+    }
+}
+
+unsafe fn restrict_system_path(
+    block: winapi::shared::minwindef::LPVOID,
+    system: &[u16],
+) -> Vec<u16> {
+    let mut current = block.cast::<u16>();
+    let mut result = Vec::new();
+    let path_name = wide(OsStr::new("PATH="));
+    let path_name = &path_name[..path_name.len() - 1];
+    loop {
+        let length = (0..).find(|&offset| unsafe { *current.add(offset) == 0 });
+        let Some(length) = length.filter(|length| *length != 0) else {
+            break;
+        };
+        let entry = unsafe { std::slice::from_raw_parts(current, length + 1) };
+        if entry.get(..path_name.len()).is_some_and(|prefix| {
+            prefix.iter().zip(path_name).all(|(left, right)| {
+                u8::try_from(*left).is_ok_and(|left| left.eq_ignore_ascii_case(&(*right as u8)))
+            })
+        }) {
+            result.extend_from_slice(path_name);
+            result.extend_from_slice(system);
+        } else {
+            result.extend_from_slice(entry);
+        }
+        current = unsafe { current.add(length + 1) };
+    }
+    if result.is_empty() {
+        result.push(0);
+    }
+    result.push(0);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn administrator_does_not_reopen_from_a_personal_installation_directory() {
+        let personal = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+        let image = personal
+            .path()
+            .join(crate::update_migration::MANAGER_EXECUTABLE);
+        std::fs::write(&image, b"not a PE image").unwrap();
+
+        let error =
+            restart_verified(&image, "99.1.0", None, Some(&Original::Administrator)).unwrap_err();
+        assert!(error.starts_with("The installed program cannot be reopened as administrator:"));
+    }
+
+    #[test]
+    fn administrator_search_path_is_limited_to_the_system_directory() {
+        let mut block = "Path=C:\\writable\0SystemRoot=C:\\Windows\0\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let system = wide(OsStr::new(r"C:\Windows\System32"));
+        let restricted = unsafe { restrict_system_path(block.as_mut_ptr().cast(), &system) };
+        let expected = "PATH=C:\\Windows\\System32\0SystemRoot=C:\\Windows\0\0"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        assert_eq!(restricted, expected);
     }
 }
 

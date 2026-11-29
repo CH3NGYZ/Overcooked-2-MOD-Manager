@@ -139,7 +139,11 @@ pub(in crate::app_update) fn confirm(
 ) -> Result<bool, String> {
     let window = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
     let owner = window.hwnd().map_err(refused)?;
-    let key = if on_quit { "adminInstallOnQuitConfirm" } else { "adminInstallConfirm" };
+    let key = if on_quit {
+        "adminInstallOnQuitConfirm"
+    } else {
+        "adminInstallConfirm"
+    };
     let body = native_message(key, locale)
         .replace("{version}", version)
         .replace("{path}", &crate::display_path::display_path(destination));

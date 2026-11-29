@@ -64,14 +64,20 @@ fn quit_installation_cannot_be_deferred_before_staging() {
         AppUpdateInstallMode::Administrator,
     ] {
         let updates = AppUpdates::default();
-        assert!(matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE));
+        assert!(
+            matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE)
+        );
         updates
             .confirm_offer(Some(offer("99.1.0")), None, mode)
             .unwrap();
         let _download = start(&updates);
-        assert!(matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE));
+        assert!(
+            matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE)
+        );
         let closing = updates.closing().unwrap();
-        assert!(matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == IN_PROGRESS));
+        assert!(
+            matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == IN_PROGRESS)
+        );
         assert!(!closing.installs_on_quit().unwrap());
     }
 }
@@ -158,10 +164,17 @@ fn staged_identity_requires_the_same_signed_package_as_the_confirmed_offer() {
 }
 
 #[cfg(windows)]
-fn publish_fixture(updates: &AppUpdates, mode: AppUpdateInstallMode, signature: &str) -> AppUpdateInfo {
+fn publish_fixture(
+    updates: &AppUpdates,
+    mode: AppUpdateInstallMode,
+    signature: &str,
+) -> AppUpdateInfo {
     let info = updates
         .confirm_offer(
-            Some(AppUpdateInfo { installer_signature: signature.into(), ..offer("99.1.0") }),
+            Some(AppUpdateInfo {
+                installer_signature: signature.into(),
+                ..offer("99.1.0")
+            }),
             None,
             mode,
         )
@@ -182,16 +195,27 @@ fn cancel_does_not_schedule_the_administrator_update_but_confirm_does() {
     let updates = AppUpdates::default();
     let mode = AppUpdateInstallMode::Administrator;
     let info = publish_fixture(&updates, mode, "verified-a");
-    assert!(matches!(updates.defer(&info.version, AppUpdateInstallMode::Deferred, |_| panic!()), Err(error) if error == UNAVAILABLE));
+    assert!(
+        matches!(updates.defer(&info.version, AppUpdateInstallMode::Deferred, |_| panic!()), Err(error) if error == UNAVAILABLE)
+    );
     let cancelled = "update.adminInstallCancelled";
-    assert_eq!(updates.defer(&info.version, mode, |_| Err(cancelled.into())), Err(cancelled.into()));
+    assert_eq!(
+        updates.defer(&info.version, mode, |_| Err(cancelled.into())),
+        Err(cancelled.into())
+    );
     assert!(!updates.closing().unwrap().installs_on_quit().unwrap());
-    updates.defer(&info.version, mode, |stage| {
-        assert!(matches_package(&info, &stage.info));
-        Ok(())
-    }).unwrap();
+    updates
+        .defer(&info.version, mode, |stage| {
+            assert!(matches_package(&info, &stage.info));
+            Ok(())
+        })
+        .unwrap();
     assert!(updates.closing().unwrap().installs_on_quit().unwrap());
-    updates.defer(&info.version, mode, |_| panic!("same package already approved")).unwrap();
+    updates
+        .defer(&info.version, mode, |_| {
+            panic!("same package already approved")
+        })
+        .unwrap();
 }
 
 #[cfg(windows)]

@@ -1,9 +1,9 @@
 use super::{
-    Attempt, InstallerSlot, Outcome, PermissionRoute, SUPERVISOR_FILE, UNAVAILABLE, WAIT_MS,
-    administrator, ensure_process, installer, lock_directory, lock_file, matches_installed_version,
-    package_path, payload, read_signature, restart, start_error, validated_destination,
-    verify_installer_format,
+    Attempt, InstallerSlot, PermissionRoute, SUPERVISOR_FILE, UNAVAILABLE, WAIT_MS, administrator,
+    ensure_process, installer, lock_directory, lock_file, matches_installed_version, package_path,
+    payload, read_signature, restart, start_error, validated_destination, verify_installer_format,
 };
+use crate::app_update::receipt::Outcome;
 use crate::app_update::windows_session::owner_route;
 use crate::app_update::{UpdateTarget, verify_download};
 use crate::archive;
@@ -48,10 +48,19 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
         return Err(UNAVAILABLE.into());
     }
     let elevated_only_for_install = administrator && owner_route == PermissionRoute::User;
-    let original = (administrator && attempt.restart)
-        .then(|| restart::Original::capture(&owner_handle, elevated_only_for_install))
-        .transpose()
-        .map_err(start_error)?;
+    if elevated_only_for_install != attempt.ordinary_attempt.is_some() {
+        return Err(UNAVAILABLE.into());
+    }
+    let original = if elevated_only_for_install {
+        restart::Original::capture_ordinary(&owner_handle)
+            .map(Some)
+            .map_err(|error| format!("Could not capture the original manager token: {error}"))
+    } else {
+        Ok(administrator.then_some(restart::Original::Administrator))
+    };
+    if let Err(error) = &original {
+        eprintln!("OC2 update supervisor: {error}");
+    }
     let installer_slot = InstallerSlot::enter()?;
     let (source_file, _target_directories) = if administrator {
         let administrator::Target {
@@ -115,8 +124,32 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
     HandoffEvents::named(id, false)
         .and_then(|events| events.wait_for_commit(WAIT_MS))
         .map_err(start_error)?;
+    let ordinary = original
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .filter(|_| elevated_only_for_install);
+    let _ordinary_lock = ordinary.and_then(|original| {
+        original
+            .with_ordinary_user(|| attempt.original_handoff()?.lock_work())
+            .inspect_err(|error| {
+                eprintln!("OC2 update supervisor: could not lock the original receipt: {error}");
+            })
+            .ok()
+    });
+    let record = |outcome| {
+        let result = attempt.record_outcome(outcome);
+        if let Some(original) = ordinary {
+            if let Err(error) =
+                original.with_ordinary_user(|| attempt.original_handoff()?.record_outcome(outcome))
+            {
+                eprintln!("OC2 update supervisor: could not publish the original receipt: {error}");
+            }
+        }
+        result
+    };
     if let Err(error) = wait_for(&owner_handle, WAIT_MS, "The previous manager did not exit") {
-        let receipt_error = attempt.record_outcome(Outcome::Failed).err();
+        let receipt_error = record(Outcome::Failed).err();
         installer::write_diagnostic(
             &attempt,
             installer::WINDOWS_RESULT,
@@ -150,7 +183,7 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
         drop(source_file);
         installer::apply_and_observe(&attempt, &path, owner.pid, extracted.as_ref())
     };
-    finish_install(&attempt, path, package, attempt_lock, outcome, &details);
+    finish_install(&attempt, path, package, outcome, &details, &record);
     drop(owner_handle);
     drop(installer_slot);
     let result = restart::after_install(
@@ -158,8 +191,13 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
         outcome,
         extracted.as_ref(),
         administrator,
-        original.as_ref(),
+        original
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(String::as_str),
+        &record,
     );
+    drop(attempt_lock);
     drop(extracted);
     let _ = fs::remove_file(work.join(payload::PAYLOAD));
     result
@@ -169,12 +207,12 @@ fn finish_install(
     attempt: &Attempt,
     path: PathBuf,
     package_lock: File,
-    attempt_lock: File,
     outcome: Outcome,
     details: &str,
+    record: &impl Fn(Outcome) -> Result<(), String>,
 ) {
     drop(package_lock);
-    let receipt_error = attempt.record_outcome(outcome).err();
+    let receipt_error = record(outcome).err();
     if let Some(error) = &receipt_error {
         eprintln!("OC2 update supervisor: could not write installation receipt: {error}");
     }
@@ -184,5 +222,4 @@ fn finish_install(
         installer::WINDOWS_RESULT,
         &format!("{details} receipt_error={receipt_error:?} cleanup_error={cleanup_error:?}"),
     );
-    drop(attempt_lock);
 }

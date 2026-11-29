@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { LOCALE_CODES } from '../src/locale/types.ts'
+import { update as updateMessages } from '../src/locale/update.ts'
+import nativeMessages from '../src/locale/updateNative.json' with { type: 'json' }
 
 const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const offer = { version: '9.9.9', current_version: '2.4.2', install_mode: 'deferred', source_channel: 'github-direct' }
@@ -346,6 +349,25 @@ test('one application modal owns update actions; the title bar owns background p
   assert.match(title, /<AppUpdateStatus @update-exit="emit\('update-exit', \$event\)"\s*\/>\s*<AnnouncementStatus\b[^>]+\/>\s*<LevelCompressionStatus \/>\s*<RecycleBinStatus \/>/)
   assert.match(title, /\.titlebar--mac \.toolbar-group \{ flex-direction: row-reverse; \}/)
   assert.match(source('src/components/LevelCompressionStatus.vue'), /<TitleBarProgressTable\b/)
+})
+
+test('update prompts distinguish immediate reopening from installation on quit and preserve native target details', () => {
+  const { adminInstallHelp, installOnExitHelp } = updateMessages
+  const { adminInstallConfirm, adminInstallOnQuitConfirm } = nativeMessages
+  for (const translations of [adminInstallHelp, installOnExitHelp, adminInstallConfirm, adminInstallOnQuitConfirm]) {
+    assert.deepEqual(Object.keys(translations).sort(), [...LOCALE_CODES].sort())
+    for (const locale of LOCALE_CODES) assert.ok(translations[locale].trim(), locale)
+  }
+  for (const locale of LOCALE_CODES) {
+    for (const translations of [adminInstallConfirm, adminInstallOnQuitConfirm]) {
+      assert.match(translations[locale], /v\{version\}/, locale)
+      assert.match(translations[locale], /\n\n[^\n]*\{path\}$/, locale)
+    }
+  }
+  assert.match(installOnExitHelp['zh-CN'], /立即更新.*尝试重开管理器.*稍后更新.*继续使用.*正常退出时再安装.*不重开/)
+  assert.match(adminInstallHelp['zh-CN'], /已验签.*只替换主程序.*尝试以原账户和权限重开.*继续使用.*正常退出时再安装.*不重开/)
+  assert.match(adminInstallConfirm['zh-CN'], /尝试以原账户和权限重开/)
+  assert.match(adminInstallOnQuitConfirm['zh-CN'], /正常退出时.*不会重开/)
 })
 
 test('manual download uses a version-bound IPC and only exits after accepting the official website', () => {

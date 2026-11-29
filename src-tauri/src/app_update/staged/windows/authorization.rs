@@ -1,8 +1,9 @@
 use super::{
-    Attempt, INSTALLER_BUSY, INSTALLER_BUSY_EXIT, ManagerProcess, Outcome, PermissionRoute, SIGNATURE_FILE, UNAVAILABLE, administrator,
-    ensure_process, installer, installer_directory, lock_file, package_path, read_signature,
-    spawn_supervisor, start_error, validated_destination, write_new,
+    Attempt, INSTALLER_BUSY, INSTALLER_BUSY_EXIT, ManagerProcess, PermissionRoute, SIGNATURE_FILE,
+    UNAVAILABLE, administrator, ensure_process, installer, installer_directory, lock_file,
+    package_path, read_signature, spawn_supervisor, start_error, validated_destination, write_new,
 };
+use crate::app_update::receipt::Outcome;
 use crate::app_update::{verify_download, windows_session::owner_route};
 use crate::elevation::{raw, wait_for};
 use crate::shell_open;
@@ -118,14 +119,7 @@ pub(super) fn relay(owner: &ManagerProcess, id: Uuid, approval: &str) -> Result<
     }
     verify_download(&bytes, &signature, &request.version)?;
     let root = administrator::protected_root(true)?.ok_or(UNAVAILABLE)?;
-    let attempt = Attempt::create(
-        root.path(),
-        &current,
-        &current,
-        &request.version,
-        "exe",
-        request.restart,
-    )?;
+    let attempt = Attempt::create_elevated_handoff(root.path(), &request)?;
     let result = (|| {
         let package = package_path(attempt.work_path(), "exe")?;
         write_new(&package, &mut bytes.as_slice()).map_err(start_error)?;

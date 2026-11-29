@@ -5,7 +5,7 @@ use crate::app_update::{
 };
 use crate::archive;
 use crate::game;
-use crate::models::{AppUpdateInfo, AppUpdateInstallMode, OperationResult};
+use crate::models::{AppUpdateInfo, OperationResult};
 use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, State};
@@ -274,6 +274,7 @@ mod permission_diagnostics_tests {
 #[cfg(test)]
 mod exit_tests {
     use super::*;
+    use crate::models::AppUpdateInstallMode;
 
     fn offer(mode: AppUpdateInstallMode) -> AppUpdateInfo {
         serde_json::from_value(serde_json::json!({
@@ -285,10 +286,21 @@ mod exit_tests {
     #[test]
     fn normal_quit_cannot_skip_a_confirmed_update() {
         assert!(ExitAction::Quit.validate(None, None).is_ok());
-        for mode in [AppUpdateInstallMode::Deferred, AppUpdateInstallMode::Administrator, AppUpdateInstallMode::Manual] {
+        for mode in [
+            AppUpdateInstallMode::Deferred,
+            AppUpdateInstallMode::Administrator,
+            AppUpdateInstallMode::Manual,
+        ] {
             let offer = offer(mode);
-            assert_eq!(ExitAction::Quit.validate(Some(&offer), None).unwrap_err(), "update.requiredToContinue");
-            assert!(ExitAction::Quit.validate(Some(&offer), Some(Installation::RebootRequired)).is_ok());
+            assert_eq!(
+                ExitAction::Quit.validate(Some(&offer), None).unwrap_err(),
+                "update.requiredToContinue"
+            );
+            assert!(
+                ExitAction::Quit
+                    .validate(Some(&offer), Some(Installation::RebootRequired))
+                    .is_ok()
+            );
         }
     }
 

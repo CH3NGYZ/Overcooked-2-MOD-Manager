@@ -6,6 +6,9 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
+#[cfg(windows)]
+mod windows;
+
 const ATTEMPT: &str = "attempt.json";
 const OUTCOME: &str = "outcome.json";
 const LOCK: &str = "work.lock";
@@ -71,6 +74,9 @@ pub(crate) struct Attempt {
     arch: String,
     pub(crate) restart: bool,
     boot_time: u64,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) ordinary_attempt: Option<Uuid>,
     #[serde(skip)]
     work: PathBuf,
 }
@@ -108,8 +114,19 @@ impl Attempt {
         installer_type: &str,
         restart: bool,
     ) -> Result<Self, String> {
+        Self::new(root, source, destination, version, installer_type, restart).store()
+    }
+
+    fn new(
+        root: &Path,
+        source: &Path,
+        destination: &Path,
+        version: &str,
+        installer_type: &str,
+        restart: bool,
+    ) -> Self {
         let id = Uuid::new_v4();
-        let attempt = Self {
+        Self {
             schema: SCHEMA,
             id,
             source: source.to_owned(),
@@ -120,15 +137,21 @@ impl Attempt {
             arch: std::env::consts::ARCH.into(),
             restart,
             boot_time: sysinfo::System::boot_time(),
+            #[cfg(windows)]
+            ordinary_attempt: None,
             work: root.join(id.to_string()),
-        };
-        attempt.validate(id)?;
+        }
+    }
+
+    fn store(self) -> Result<Self, String> {
+        self.validate(self.id)?;
+        let root = self.work.parent().ok_or(INVALID)?;
         validate_dir(root)?;
         fs::create_dir_all(root).map_err(receipt_error)?;
-        fs::create_dir(&attempt.work).map_err(receipt_error)?;
+        fs::create_dir(&self.work).map_err(receipt_error)?;
         validate_dir(root)?;
-        write_json(&attempt.work.join(ATTEMPT), &attempt, false)?;
-        Ok(attempt)
+        write_json(&self.work.join(ATTEMPT), &self, false)?;
+        Ok(self)
     }
 
     #[cfg(windows)]
@@ -158,6 +181,12 @@ impl Attempt {
                 .cmp_precedence(&version(&self.source_version)?)
                 .is_le()
         {
+            return Err(INVALID.into());
+        }
+        #[cfg(windows)]
+        if self.ordinary_attempt.is_some_and(|ordinary| {
+            ordinary == id || ordinary.get_version_num() != 4 || self.installer_type != "exe"
+        }) {
             return Err(INVALID.into());
         }
         Ok(())
@@ -236,45 +265,19 @@ fn read_status(target: UpdateTarget) -> Result<Option<InstallationState>, String
         return Ok(None);
     }
     #[cfg(windows)]
-    let applying = super::staged::windows::installation_in_progress();
-    #[cfg(windows)]
-    let recorded = (|| {
-        #[cfg(windows)]
-        let protected_root = if crate::is_elevated() {
-            let Some(root) = super::staged::windows::administrator::protected_root(false)? else {
-                return Ok(None);
-            };
-            Some(root)
-        } else {
-            None
-        };
-        #[cfg(windows)]
-        let root = if let Some(root) = &protected_root {
-            root.path().to_owned()
-        } else {
-            attempts_dir()?
-        };
-        #[cfg(not(windows))]
-        let root = attempts_dir()?;
-        inspect(
-            &root,
-            &std::env::current_exe().map_err(receipt_error)?,
-            target.kind,
-            &version(env!("CARGO_PKG_VERSION"))?,
-            sysinfo::System::boot_time(),
-        )
-    })();
-    #[cfg(windows)]
-    if applying {
-        return Ok(Some(
-            recorded
-                .ok()
-                .flatten()
-                .filter(|record| record.status == Installation::Applying)
-                .unwrap_or_else(|| InstallationState::unbound(Installation::Applying)),
-        ));
-    }
-    recorded
+    return windows::read_status(target);
+    #[cfg(not(windows))]
+    return inspect_current(&attempts_dir()?, target);
+}
+
+fn inspect_current(root: &Path, target: UpdateTarget) -> Result<Option<InstallationState>, String> {
+    inspect(
+        root,
+        &std::env::current_exe().map_err(receipt_error)?,
+        target.kind,
+        &version(env!("CARGO_PKG_VERSION"))?,
+        sysinfo::System::boot_time(),
+    )
 }
 
 fn inspect(

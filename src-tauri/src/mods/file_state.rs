@@ -28,7 +28,9 @@ pub(super) fn is_ordinary_plugin(relative: &Path, registered: &HashSet<String>) 
         "{PLUGINS_DIR}/{}",
         relative.to_string_lossy().replace('\\', "/")
     );
-    !registered.contains(&canonical_dll_name(&dll_file).to_lowercase())
+    let canonical = canonical_dll_name(&dll_file);
+    !crate::macos_controllers::is_settings_plugin(&canonical)
+        && !registered.contains(&canonical.to_lowercase())
 }
 
 /// 只有已读 GUID 确认的 DIYLevel 包，或仍有明确 info 的地图集才拥有地图子树。

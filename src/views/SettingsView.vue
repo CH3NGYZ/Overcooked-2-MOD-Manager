@@ -14,6 +14,7 @@ import SettingsGroup from '../components/settings/SettingsGroup.vue'
 import SettingsRow from '../components/settings/SettingsRow.vue'
 import SettingsDownloadGroup from '../components/settings/SettingsDownloadGroup.vue'
 import DiyLevelPanel from '../components/settings/DiyLevelPanel.vue'
+import MacControllersPanel from '../components/settings/MacControllersPanel.vue'
 import { tagColorFor } from '../theme'
 import { FOCUS_QUERY } from '../crossLink'
 import { api } from '../services/tauri'
@@ -487,6 +488,13 @@ async function clearTokens() {
   </SettingsGroup>
 
   <!-- BepInEx 管理抽屉：从右向左滑入，内容由 BepInExPanel 承担 -->
+  <MacControllersPanel
+    v-if="isMacOS && gameRuntime === 'native' && game?.path && !demoActive"
+    :game-path="game.path"
+    :framework-installed="bepinexOk"
+    :blocked="appUpdateBlocksOperations()"
+  />
+
   <n-drawer v-model:show="bepinexDrawer" :width="520" placement="right">
     <n-drawer-content :title="t('framework.bepinexFramework2')" closable :native-scrollbar="false">
       <BepInExPanel />

@@ -84,7 +84,21 @@ async function readDashboard(): Promise<DashboardSummary> {
  * 教程、社区搜索、代理管理、导入导出、配置编辑器等 v1 功能已裁剪；
  * 后端命令仍全部注册，供后续版本按需恢复。
  */
+export type MacControllerLayout = 'stock' | 'switch'
+export interface MacControllerStatus {
+  installation: 'missing' | 'installed' | 'incomplete' | 'conflict'
+  layout: MacControllerLayout
+  legacy_patch: boolean
+  framework_installed: boolean
+}
+export type MacControllerChange = { action: 'install' } | { action: 'uninstall' } | {
+  action: 'set_layout'
+  layout: MacControllerLayout
+}
+
 export const api = {
+  macosControllerStatus: () => invoke<MacControllerStatus>('macos_controller_status'),
+  updateMacControllers: (change: MacControllerChange) => invoke<MacControllerStatus>('update_macos_controllers', { change }),
   evaluateModChanges: (subjects?: EvaluationSubject[]) => invoke<EvaluationSnapshot>('evaluate_mod_changes', { subjects }),
   previewModInstallNote: (repositoryId: string) => invoke<ChangeInstallNote | null>('preview_mod_install_note', { repositoryId }),
   planModChanges: (request: ChangeRequest) => invoke<ChangePlan>('plan_mod_changes', { request }),

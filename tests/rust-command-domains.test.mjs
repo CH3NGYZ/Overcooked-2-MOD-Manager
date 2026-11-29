@@ -13,7 +13,10 @@ test('commands root only declares domains; registered IPC points at the real imp
   const handler = read('lib.rs').match(/audited_handler!\s*\[([\s\S]*?)\]/)?.[1]
   assert.ok(handler)
   const paths = [...handler.matchAll(/\bcommands::([a-z_]+)::([a-z_]+)\b/g)]
-  assert.equal(paths.length, 152, '包含整链开始前的首次安装说明 IPC')
+  assert.equal(paths.length, 154, '包含 macOS 手柄状态与设置 IPC')
+  for (const name of ['macos_controller_status', 'update_macos_controllers']) {
+    assert.ok(paths.some(([, domain, actual]) => domain === 'macos_controllers' && actual === name))
+  }
   assert.ok(paths.some(([, domain, name]) => domain === 'announcements' && name === 'get_announcements'))
   assert.ok(paths.some(([, domain, name]) => domain === 'logs' && name === 'record_ipc_failure'))
   assert.ok(paths.some(([, domain, name]) => domain === 'logs' && name === 'record_file_drop'))

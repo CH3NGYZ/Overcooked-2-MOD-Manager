@@ -44,6 +44,7 @@ mod level_sets;
 mod directory_watch;
 mod level_watch;
 mod locale_tag;
+mod macos_controllers;
 mod main_webview;
 mod manager_data;
 // 地图仓库源（与 repository_sources 对称：源树、相对路径、Release 刷新）
@@ -400,6 +401,8 @@ pub fn run() {
             commands::game::launch_no_mod,
             commands::game::restore_mod,
             commands::game::switch_winhttp,
+            commands::macos_controllers::macos_controller_status,
+            commands::macos_controllers::update_macos_controllers,
             commands::paths::open_game_directory,
             commands::paths::open_mod_directory,
             commands::paths::open_bepinex_directory,

@@ -106,11 +106,13 @@ pub(crate) async fn download_repository_asset(
         );
         // Keep region, credentials and network policy from the same entry snapshot.
         let config = snapshot;
-        let info = game::detect_game(&config);
-        let game_root = PathBuf::from(info.path.ok_or("game.notFound")?);
-        game::ensure_game_stopped(&game_root)?;
-        if info.bepinex.version.is_none() {
-            return Err("framework.bepInExRequiredBeforeMods".into());
+        if !state.config.is_isolated_mod_install() {
+            let info = game::detect_game(&config);
+            let game_root = PathBuf::from(info.path.ok_or("game.notFound")?);
+            game::ensure_game_stopped(&game_root)?;
+            if info.bepinex.version.is_none() {
+                return Err("framework.bepInExRequiredBeforeMods".into());
+            }
         }
         let repo = config
             .repositories

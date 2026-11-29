@@ -17,12 +17,14 @@ mod types;
 mod volume;
 
 pub(super) use check::needs_recovery;
-pub(crate) use durable::rename as durable_rename;
-pub(super) use engine::RecordProgress;
+pub(crate) use durable::{copy_verified, rename as durable_rename};
+pub(crate) use engine::RecordProgress;
 pub(crate) use paths::{has_single_link, key as path_key};
+pub(crate) use paths::{validate_absolute as validate_path, validate_relative};
 #[cfg(test)]
 pub(crate) use prepare::prepare;
-pub(super) use prepare::{prepare_for_operation, verify_frozen_targets};
+pub(crate) use prepare::prepare_for_operation;
+pub(super) use prepare::verify_frozen_targets;
 pub(crate) use recovery::remove_private_tree;
 #[cfg(test)]
 pub(crate) use recovery_control::has_pending;

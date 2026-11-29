@@ -3,6 +3,7 @@ mod actions;
 pub(crate) mod application_progress;
 pub(crate) mod bundled_display;
 pub(crate) mod candidates;
+pub(crate) mod diy_repair;
 pub(crate) mod downloaded_source;
 pub(crate) mod evaluate;
 pub(crate) mod evidence;

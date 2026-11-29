@@ -4,10 +4,18 @@ use std::path::{Path, PathBuf};
 
 const TARGET_CHANGED: &str = "modChanges.targetChanged";
 
+pub(super) fn configured_game_root(state: &AppState, config: &AppConfig) -> Option<PathBuf> {
+    if state.config.is_isolated_mod_install() {
+        let staged = Path::new(&config.game.path);
+        return staged.is_absolute().then(|| staged.to_path_buf());
+    }
+    game::detect_game_root(&config.game)
+}
+
 pub(super) fn current_target(state: &AppState) -> Result<(PathBuf, AppConfig), String> {
     let config = state.config.load().map_err(|_| TARGET_CHANGED)?;
-    let detected = game::detect_game(&config).path.ok_or(TARGET_CHANGED)?;
-    let root = game::resolve_existing_ancestor(Path::new(&detected)).map_err(|_| TARGET_CHANGED)?;
+    let detected = configured_game_root(state, &config).ok_or(TARGET_CHANGED)?;
+    let root = game::resolve_existing_ancestor(&detected).map_err(|_| TARGET_CHANGED)?;
     Ok((root, config))
 }
 

@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+import { effectScope, ref, toRaw } from 'vue'
+import { appUpdateState, beginAppUpdateCheck, finishAppUpdateCheck } from '../src/appUpdateState.ts'
+import { backendMessageOf } from '../src/locale/backend.ts'
+import { LOCALE_CODES } from '../src/locale/types.ts'
+import { toolsUiDiyMaintenance } from '../src/locale/tools/diyMaintenance.ts'
+
+const boundary = globalThis.__diyMaintenanceTest = {}
+registerHooks({
+  resolve(specifier, context, next) {
+    return next(specifier === '../services/tauri' ? '../services/tauri.ts' : specifier, context)
+  },
+  load(url, context, next) {
+    if (url.endsWith('/src/services/tauri.ts')) {
+      return { format: 'module', shortCircuit: true, source: 'export const api = globalThis.__diyMaintenanceTest' }
+    }
+    return next(url, context)
+  },
+})
+const { useDiyMaintenance } = await import('../src/composables/useDiyMaintenance.ts')
+
+const saves = 'D:/OC2/BepInEx/plugins/OC2DIYLevel/savefiles'
+const levels = 'D:/OC2/BepInEx/plugins/OC2DIYLevel/levels'
+const repairBackup = 'E:/OC2ModManager/backups/diy-repair/fixture'
+const saveBackup = 'E:/OC2ModManager/backups/DIYLevelSaves.backup-20261130125000-fixture'
+const preview = (savefilesPath = saves, levelsPath = levels, gameRunning = false) => ({
+  game_directory: 'D:/OC2',
+  plugins_directory: 'D:/OC2/BepInEx/plugins',
+  diy_level: {
+    dll_path: 'D:/OC2/BepInEx/plugins/OC2DIYLevel/DIYLevel.dll', version: '0.11.1',
+    savefiles_path: savefilesPath, levels_path: levelsPath,
+  },
+  game_running: gameRunning,
+  revision: 'observed-disk-revision',
+})
+
+function mount(suite, inspect = async () => preview()) {
+  const calls = []
+  boundary.inspectDiyMaintenance = () => { calls.push(['inspect']); return inspect() }
+  boundary.repairDiyLevels = async request => { calls.push(['repair', request]); return { ok: true, message: '', backup_path: repairBackup } }
+  boundary.backupDiySavefiles = async revision => { calls.push(['backup', revision]); return { backup_path: saveBackup } }
+  const scope = effectScope()
+  suite.after(() => scope.stop())
+  const mode = ref(null)
+  return { mode, calls, state: scope.run(() => useDiyMaintenance(mode)) }
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+test('opening is read-only and an older inspection cannot replace a reopened dialog', async suite => {
+  let finishOldRead
+  const oldRead = new Promise(resolve => { finishOldRead = resolve })
+  const { mode, calls, state } = mount(suite, () => calls.length === 1 ? oldRead : Promise.resolve(preview(null)))
+  mode.value = 'repair'
+  assert.equal(state.inspecting.value, true)
+  mode.value = null
+  mode.value = 'backup'
+  await settle()
+  finishOldRead(preview())
+  await settle()
+  assert.deepEqual(calls, [['inspect'], ['inspect']])
+  assert.equal(state.preview.value.diy_level.savefiles_path, null)
+  assert.equal(state.canApply.value, false)
+  assert.equal(state.inspecting.value, false)
+})
+
+test('repair requires independent consent for each missing directory', async suite => {
+  const { mode, calls, state } = mount(suite, async () => ({ ...preview(), diy_level: null }))
+  mode.value = 'repair'
+  await settle()
+  assert.equal(state.canApply.value, false)
+  state.skipSaves.value = true
+  await state.apply()
+  assert.deepEqual(calls, [['inspect']])
+  state.skipLevels.value = true
+  assert.equal(state.canApply.value, true)
+  await state.apply()
+  assert.deepEqual(calls[1], ['repair', {
+    revision: 'observed-disk-revision', skip_missing_savefiles: true, skip_missing_levels: true,
+  }])
+  assert.equal(state.done.value, true)
+  assert.equal(state.backupPath.value, repairBackup)
+  mode.value = null
+  mode.value = 'repair'
+  await settle()
+  assert.equal(state.skipSaves.value, false)
+  assert.equal(state.skipLevels.value, false)
+  assert.equal(state.canApply.value, false)
+})
+
+test('a running game blocks either operation even after skip acknowledgements', async suite => {
+  const { mode, calls, state } = mount(suite, async () => preview(saves, null, true))
+  mode.value = 'repair'
+  await settle()
+  state.skipLevels.value = true
+  await state.apply()
+  mode.value = 'backup'
+  await settle()
+  await state.apply()
+  assert.deepEqual(calls, [['inspect'], ['inspect']])
+})
+
+test('repair sends one call, ignores present items’ skip flags, and preserves a failed repair backup', async suite => {
+  const { mode, calls, state } = mount(suite, async () => preview(saves, null))
+  let finishRepair
+  let reportProgress
+  boundary.repairDiyLevels = (request, report) => {
+    calls.push(['repair', request])
+    reportProgress = report
+    return new Promise(resolve => { finishRepair = resolve })
+  }
+  mode.value = 'repair'
+  await settle()
+  state.skipSaves.value = true
+  state.skipLevels.value = true
+  const operation = state.apply()
+  await state.apply()
+  assert.equal(state.working.value, true)
+  assert.equal(state.canApply.value, false)
+  assert.deepEqual(calls, [['inspect'], ['repair', {
+    revision: 'observed-disk-revision', skip_missing_savefiles: false, skip_missing_levels: true,
+  }]])
+  reportProgress('installing')
+  assert.equal(state.stage.value, 'installing')
+  finishRepair({ ok: false, message: 'recovery-required', backup_path: repairBackup })
+  await operation
+  reportProgress('restoring')
+  assert.equal(state.stage.value, 'installing')
+  assert.equal(state.working.value, false)
+  assert.equal(state.done.value, false)
+  assert.equal(state.canApply.value, false)
+  assert.equal(state.backupPath.value, repairBackup)
+  assert.equal(state.error.value.reason, 'recovery-required')
+})
+
+test('save backup needs data and calls only the standalone backup command', async suite => {
+  let observed = preview(null)
+  const { mode, calls, state } = mount(suite, async () => observed)
+  mode.value = 'backup'
+  await settle()
+  await state.apply()
+  assert.deepEqual(calls, [['inspect']])
+  observed = { ...preview(), revision: 'newer-revision' }
+  await state.inspect()
+  await state.apply()
+  assert.deepEqual(calls, [['inspect'], ['inspect'], ['backup', 'newer-revision']])
+  assert.equal(state.done.value, true)
+  assert.equal(state.backupPath.value, saveBackup)
+})
+
+test('an unattributed data directory prevents both repair and save backup', async suite => {
+  const reason = `tools.diyUnlocatedData?path=${encodeURIComponent(saves)}`
+  const { mode, calls, state } = mount(suite, async () => { throw reason })
+  for (const action of ['repair', 'backup']) {
+    mode.value = action
+    await settle()
+    state.skipSaves.value = true
+    state.skipLevels.value = true
+    await state.apply()
+    assert.equal(state.preview.value, null)
+    assert.equal(state.canApply.value, false)
+    assert.equal(state.error.value.reason, reason)
+    const message = backendMessageOf(reason)
+    assert.ok(message.includes(saves))
+    assert.ok(!message.includes('tools.diyUnlocatedData'))
+  }
+  assert.deepEqual(calls, [['inspect'], ['inspect']])
+})
+
+test('required app update blocks maintenance after a successful directory inspection', async suite => {
+  const previous = { ...toRaw(appUpdateState) }
+  suite.after(() => Object.assign(toRaw(appUpdateState), previous))
+  const { mode, calls, state } = mount(suite)
+  mode.value = 'repair'
+  await settle()
+  assert.equal(state.canApply.value, true)
+  assert.equal(beginAppUpdateCheck(), true)
+  finishAppUpdateCheck({ update: { install_mode: 'manual' }, all_failed: false })
+  await state.apply()
+  assert.equal(state.canApply.value, false)
+  assert.deepEqual(calls, [['inspect']])
+})
+
+test('repair and backup entries share one group and the modal blocks normal departure during work', () => {
+  const source = path => readFileSync(new URL(path, import.meta.url), 'utf8')
+  assert.match(source('../src/views/ToolsView.vue'), /<DiyMaintenanceGroup\s*\/>/)
+  const group = source('../src/components/tools/DiyMaintenanceGroup.vue')
+  assert.match(group, /<SettingsGroup[^>]+data-testid="diy-maintenance-group"[\s\S]+data-testid="diy-repair-entry"[\s\S]+data-testid="diy-save-backup-entry"[\s\S]+<\/SettingsGroup>/)
+  const modal = source('../src/components/tools/DiyMaintenanceDialog.vue')
+  assert.match(modal, /usePageLeaveGuard\(\{ busy: working,/)
+  assert.match(modal, /:closable="!working" :mask-closable="false"/)
+  assert.match(modal, /<template v-if="!working" #footer>/)
+  assert.match(modal, /@click="openBackup\(backupPath\)"/)
+})
+
+test('maintenance labels cover all supported languages', () => {
+  for (const [key, strings] of Object.entries(toolsUiDiyMaintenance)) {
+    assert.deepEqual(Object.keys(strings).sort(), [...LOCALE_CODES].sort(), key)
+    for (const [language, text] of Object.entries(strings)) assert.ok(text.trim(), `${key}: ${language}`)
+  }
+  for (const message of Object.values(toolsUiDiyMaintenance.diyUnlocatedData)) assert.match(message, /\{path\}/)
+})

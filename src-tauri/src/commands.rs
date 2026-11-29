@@ -7,6 +7,7 @@ pub(crate) mod clipboard;
 pub(crate) mod colorful_name;
 pub(crate) mod dashboard;
 pub(crate) mod diy_level;
+pub(crate) mod diy_maintenance;
 pub(crate) mod diychef_editor;
 pub(crate) mod diychef_preview;
 pub(crate) mod diychef_thumbnail;

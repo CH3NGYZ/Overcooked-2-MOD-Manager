@@ -2,7 +2,7 @@ use super::{PreparedTransaction, check, diagnostics, durable, paths, publication
 use crate::{directory_watch::CommittedPaths, file_check, file_metadata::Stamp};
 use std::{fs, path::Path};
 
-pub(in crate::mod_changes) enum RecordProgress {
+pub(crate) enum RecordProgress {
     Applying(usize),
     Processed(usize),
     Failed(usize),
@@ -15,7 +15,7 @@ pub(super) fn verify_file_before(
     require_single_link: bool,
 ) -> Result<(), String> {
     check::expect(path, check::TARGET, before)?;
-    if require_single_link {
+    if require_single_link && before != &Fingerprint::Missing {
         paths::guard_single_link(path)?;
     }
     Ok(())
@@ -137,7 +137,7 @@ impl PreparedTransaction {
 
     /// Run domain checks around live writes before publishing a durable commit.
     /// Cancellation is observed between atomic filesystem operations and rolls back the batch.
-    pub(in crate::mod_changes) fn apply_checked(
+    pub(crate) fn apply_checked(
         mut self,
         cancelled: impl Fn() -> bool,
         before_apply: impl FnOnce() -> Result<(), String>,

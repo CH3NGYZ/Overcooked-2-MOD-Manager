@@ -553,8 +553,8 @@ pub(crate) fn remapped_registry(
         let old = entry
             .get("dll")
             .and_then(|value| value.as_str())
-            .ok_or_else(unreadable)?
-            .replace('\\', "/");
+            .and_then(crate::level_sets::normalize_registered_dll)
+            .ok_or_else(unreadable)?;
         let mapping = map_paths
             .iter()
             .filter(|(previous, _)| mutations::within(&old, previous))
@@ -568,7 +568,7 @@ pub(crate) fn remapped_registry(
         } else {
             old
         };
-        if !targets.insert(key(&crate::mods::canonical_dll_name(&next))) {
+        if !targets.insert(crate::mods::manifest_dll_key(&next)) {
             return Err(mutations::InstallBlock::PathCollision.report("map-registry", &next));
         }
         entry["dll"] = next.into();

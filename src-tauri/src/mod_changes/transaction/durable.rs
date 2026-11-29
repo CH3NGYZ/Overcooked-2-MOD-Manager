@@ -206,7 +206,7 @@ pub(super) fn private_path(
     Ok(path)
 }
 
-pub(super) fn copy_verified(
+pub(crate) fn copy_verified(
     source: &Path,
     target: &Path,
     expected: &Fingerprint,

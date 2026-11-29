@@ -8,6 +8,7 @@ impl ConfigService {
             root,
             storage_lock: Default::default(),
             cache: Arc::new(Mutex::new(None)),
+            isolated_mod_install: None,
             proxies: Default::default(),
         }
     }

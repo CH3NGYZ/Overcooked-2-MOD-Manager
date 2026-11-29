@@ -12,7 +12,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub(in crate::mod_changes) fn replan_scope(
+pub(crate) fn replan_scope(
     state: &AppState,
     root: &Path,
     config: &AppConfig,

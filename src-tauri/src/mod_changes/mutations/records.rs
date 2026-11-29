@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 
 mod diagnostics;
 
-pub(super) struct InstallRecord {
+pub(crate) struct InstallRecord {
     pub relative: String,
     pub manifest: archive::InstallManifest,
     pub owner: String,
@@ -13,13 +13,13 @@ pub(super) struct InstallRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub(super) struct RecordStamp {
+pub(crate) struct RecordStamp {
     pub fingerprint: Fingerprint,
     pub identity: FileIdentity,
 }
 
 #[derive(Default)]
-pub(super) struct InstallRecords {
+pub(crate) struct InstallRecords {
     records: Vec<InstallRecord>,
     claims: BTreeMap<String, BTreeSet<usize>>,
 }
@@ -29,13 +29,31 @@ pub(super) fn install_record_path(repository_id: &str) -> TransactionPath {
 }
 
 impl InstallRecords {
-    pub fn read(roots: &TransactionRoots, session: &PlanSession) -> Result<Self, String> {
+    pub(super) fn read(roots: &TransactionRoots, session: &PlanSession) -> Result<Self, String> {
+        Self::read_with_owner(roots, session.operation_id(), |manifest| {
+            let mut owners = session.trusted.files.iter().filter(|(_, node)| {
+                node.manifests
+                    .iter()
+                    .any(|owned| owned.repository_id == manifest.repository_id)
+            });
+            match (owners.next(), owners.next()) {
+                (Some((id, _)), None) => id.clone(),
+                _ => format!("unknown-package:{}", manifest.repository_id),
+            }
+        })
+    }
+
+    pub(crate) fn read_with_owner(
+        roots: &TransactionRoots,
+        operation: &str,
+        mut owner_of: impl FnMut(&archive::InstallManifest) -> String,
+    ) -> Result<Self, String> {
         let mut result = Self::default();
         let root = &roots.data_root;
         let unreadable = |relative: &str, error: std::io::Error| {
             log::warn!(
                 "整链安装清单读取失败 op={}：文件={:?}，类型={:?}，OS码={:?}",
-                session.operation_id(),
+                operation,
                 crate::file_check::log_path(&root.join(relative)),
                 error.kind(),
                 error.raw_os_error(),
@@ -70,21 +88,13 @@ impl InstallRecords {
             let manifest = toml::from_str::<archive::InstallManifest>(&text).map_err(|error| {
                 log::warn!(
                     "整链安装清单解析失败 op={}：文件={:?}，TOML错误字节位置={:?}",
-                    session.operation_id(),
+                    operation,
                     crate::file_check::log_path(&path),
                     error.span()
                 );
                 InstallBlock::RecordInvalid.report("install-record", &relative)
             })?;
-            let mut owners = session.trusted.files.iter().filter(|(_, node)| {
-                node.manifests
-                    .iter()
-                    .any(|owned| owned.repository_id == manifest.repository_id)
-            });
-            let owner = match (owners.next(), owners.next()) {
-                (Some((id, _)), None) => id.clone(),
-                _ => format!("unknown-package:{}", manifest.repository_id),
-            };
+            let owner = owner_of(&manifest);
             for file in &manifest.files {
                 result
                     .claims
@@ -100,6 +110,10 @@ impl InstallRecords {
             });
         }
         Ok(result)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &InstallRecord> {
+        self.records.iter()
     }
 
     pub fn members(&self) -> impl Iterator<Item = (&str, &str)> {

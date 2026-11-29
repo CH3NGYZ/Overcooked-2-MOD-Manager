@@ -74,7 +74,7 @@ pub(super) fn guard_single_link(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn validate_absolute(path: &Path) -> Result<(), String> {
+pub(crate) fn validate_absolute(path: &Path) -> Result<(), String> {
     if !path.is_absolute() {
         return Err(UNSAFE.into());
     }
@@ -97,7 +97,7 @@ pub(super) fn validate_absolute(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn validate_relative(relative: &str) -> Result<(), String> {
+pub(crate) fn validate_relative(relative: &str) -> Result<(), String> {
     if relative.is_empty()
         || relative.contains(['\\', ':', '\0'])
         || relative.split('/').any(|part| {

@@ -12,8 +12,8 @@ mod declared_bundles;
 mod duplicate_releases;
 mod revision;
 pub(super) use duplicate_releases::{DuplicateReleaseUpgrade, DuplicateReleases};
-pub(crate) use revision::revision;
-pub(super) use revision::{disk_revision, replan_scope, revision_for_disk};
+pub(super) use revision::{disk_revision, revision_for_disk};
+pub(crate) use revision::{replan_scope, revision};
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct MemberSummary {
@@ -268,8 +268,8 @@ fn current_candidate(
 
 pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
     let config = state.config.load_or_default();
-    let detected = game::detect_game(&config).path.ok_or("game.notFound")?;
-    let game_root = game::resolve_existing_ancestor(Path::new(&detected))?;
+    let detected = super::freshness::configured_game_root(state, &config).ok_or("game.notFound")?;
+    let game_root = game::resolve_existing_ancestor(&detected)?;
     let scope = replan_scope(state, &game_root, &config)?;
     let stamp = revision_for_disk(&config, disk_revision(state, &game_root, &scope)?)?;
     let installed =
@@ -588,8 +588,8 @@ pub(crate) fn cached(state: &AppState) -> Result<std::sync::Arc<TrustedInventory
     // Observe the actual current disk only after any running writer lets go.
     let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
     let config = state.config.load_or_default();
-    let detected = game::detect_game(&config).path.ok_or("game.notFound")?;
-    let root = game::resolve_existing_ancestor(Path::new(&detected))?;
+    let detected = super::freshness::configured_game_root(state, &config).ok_or("game.notFound")?;
+    let root = game::resolve_existing_ancestor(&detected)?;
     let stamp = revision(state, &root, &config)?;
     if let Some(snapshot) = state
         .mod_changes
@@ -614,6 +614,7 @@ pub(crate) fn cached(state: &AppState) -> Result<std::sync::Arc<TrustedInventory
 /// Ownership and duplicate barriers apply only to the chosen roots, changed nodes
 /// and their required closure. Unrelated baseline problems never authorize writes.
 pub(crate) fn validate_solution(
+    state: &AppState,
     session: &super::session::PlanSession,
     solved: &Inventory,
     suppressed: &BTreeSet<&str>,
@@ -632,34 +633,35 @@ pub(crate) fn validate_solution(
     // Plugin GUIDs cannot represent the native loader. Reuse its real disk
     // detection at every approval/write gate, including local ZIP installs.
     // Disabling content remains possible even if the loader has been removed.
-    if solved.nodes.iter().any(|node| {
-        node.enabled
-            && affected.contains(node.id.as_str())
-            && (trusted
-                .inventory
-                .nodes
-                .iter()
-                .find(|old| old.id == node.id)
-                .is_none_or(|old| {
-                    !old.enabled
-                        || old.current.as_ref().map(|c| &c.id)
-                            != node.current.as_ref().map(|c| &c.id)
-                        || node.current.iter().flat_map(|c| &c.provides).any(|member| {
-                            member.enabled
-                                && !old
-                                    .current
-                                    .iter()
-                                    .flat_map(|c| &c.provides)
-                                    .any(|previous| {
-                                        previous.member_key == member.member_key && previous.enabled
-                                    })
-                        })
-                })
-                || request
-                    .roots
+    if !state.config.is_isolated_mod_install()
+        && solved.nodes.iter().any(|node| {
+            node.enabled
+                && affected.contains(node.id.as_str())
+                && (trusted
+                    .inventory
+                    .nodes
                     .iter()
-                    .any(|root| root.node_id == node.id && root.enabled))
-    }) && !crate::bepinex::installed(&trusted.game_root)
+                    .find(|old| old.id == node.id)
+                    .is_none_or(|old| {
+                        !old.enabled
+                            || old.current.as_ref().map(|c| &c.id)
+                                != node.current.as_ref().map(|c| &c.id)
+                            || node.current.iter().flat_map(|c| &c.provides).any(|member| {
+                                member.enabled
+                                    && !old.current.iter().flat_map(|c| &c.provides).any(
+                                        |previous| {
+                                            previous.member_key == member.member_key
+                                                && previous.enabled
+                                        },
+                                    )
+                            })
+                    })
+                    || request
+                        .roots
+                        .iter()
+                        .any(|root| root.node_id == node.id && root.enabled))
+        })
+        && !crate::bepinex::installed(&trusted.game_root)
     {
         return Err("framework.bepInExRequiredBeforeMods".into());
     }

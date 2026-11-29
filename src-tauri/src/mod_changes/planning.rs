@@ -790,7 +790,7 @@ fn resolve_inner(
     }
     *step = "validate_solution";
     let retirements = if let Some(solved) = &solved {
-        inventory::validate_solution(session, solved, &unbound)?;
+        inventory::validate_solution(state, session, solved, &unbound)?;
         session
             .trusted
             .duplicate_releases

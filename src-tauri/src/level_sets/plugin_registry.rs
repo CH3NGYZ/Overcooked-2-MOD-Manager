@@ -88,7 +88,7 @@ pub(super) fn registry_path(manifests_dir: &Path) -> PathBuf {
 ///
 /// 登记表是磁盘上的普通 JSON，可能被用户手改；路径直接参与「跳过 MOD 扫描」
 /// 与「卸载时删文件」，所以读到不安全的值一律丢弃而不是原样使用。
-fn normalize_registered_dll(dll: &str) -> Option<String> {
+pub(crate) fn normalize_registered_dll(dll: &str) -> Option<String> {
     let normalized = dll.trim().replace('\\', "/");
     let normalized = normalized.trim_start_matches("./").to_string();
     if !is_safe_relative(&normalized) {

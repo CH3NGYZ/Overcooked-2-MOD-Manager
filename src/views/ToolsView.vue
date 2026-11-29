@@ -14,6 +14,7 @@ import { useManagerDataOperations } from '../composables/useManagerDataOperation
 import SettingsGroup from '../components/settings/SettingsGroup.vue'
 import SettingsRow from '../components/settings/SettingsRow.vue'
 import RecycleBinDialog from '../components/RecycleBinDialog.vue'
+import DiyMaintenanceGroup from '../components/tools/DiyMaintenanceGroup.vue'
 import TutorialManager from '../components/tutorial/TutorialManager.vue'
 import { api } from '../services/tauri'
 import type { LogKind } from '../types'
@@ -130,6 +131,8 @@ const { managerDataDescription, managerDataBusy, clearingConfig, migratingData, 
       :description="t('mapPublish.subtitle')" :description-title="t('mapPublish.subtitle')" clickable
       @click="router.push('/map-publish')" />
   </SettingsGroup>
+
+  <DiyMaintenanceGroup />
 
   <SettingsGroup :title="t('tools.logs')" data-tutorial="tools-logs">
     <SettingsRow :icon="ServerOutline" :title="t('tools.openRustLog')" :description="t('tools.detailedRecordOfInstallsDownloadsAndFileOperations')"

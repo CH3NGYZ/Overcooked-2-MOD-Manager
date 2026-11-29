@@ -20,6 +20,7 @@ mod community;
 mod concurrency;
 mod config;
 mod direct_mod;
+mod diy_maintenance;
 mod diychef;
 // 展示用路径归一化：送给前端的路径只从这里出口，不参与 I/O
 mod display_path;
@@ -292,6 +293,9 @@ pub fn run() {
             commands::mod_changes::pause_mod_change_recovery,
             commands::mod_changes::retry_mod_change_recovery,
             commands::mod_changes::abandon_mod_change_recovery,
+            commands::diy_maintenance::inspect_diy_maintenance,
+            commands::diy_maintenance::repair_diy_levels,
+            commands::diy_maintenance::backup_diy_savefiles,
             commands::dashboard::get_dashboard,
             commands::dashboard::get_local_mods,
             commands::diychef_editor::open_diychef_editor,

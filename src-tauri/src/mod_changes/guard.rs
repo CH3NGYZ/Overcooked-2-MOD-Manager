@@ -17,7 +17,7 @@ pub(crate) fn require_shared_plan<T>() -> Result<T, String> {
     Err("modChanges.installationBlocked".into())
 }
 
-pub(super) fn ensure_game_stopped(_state: &AppState, game_root: &Path) -> Result<(), String> {
+pub(crate) fn ensure_game_stopped(_state: &AppState, game_root: &Path) -> Result<(), String> {
     #[cfg(test)]
     if _state
         .game_running_for_test

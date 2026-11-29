@@ -4,22 +4,38 @@ use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 
+fn new_manifest(workspace: &Workspace) -> (Mutation, PathBuf) {
+    let mut manifest = workspace.file("unused.toml", Some(b"proposed manifest"));
+    let Mutation::File(change) = &mut manifest else {
+        unreachable!();
+    };
+    change.target = TransactionPath {
+        root: RootKind::Data,
+        relative: "manifests/new.toml".into(),
+    };
+    change.require_single_link = true;
+    let target = change.target.resolve(&workspace.roots).unwrap();
+    (manifest, target)
+}
+
 #[test]
 fn cancellation_after_the_last_live_write_rolls_back_before_the_durable_commit() {
     let workspace = Workspace::new();
-    let pending = workspace.prepare(vec![workspace.file("new.dll", Some(b"payload"))]);
+    let (manifest, target) = new_manifest(&workspace);
+    let pending = workspace.prepare(vec![manifest]);
     let cancelled = Cell::new(false);
     let result = pending.apply_with_cancel(
         || cancelled.get(),
         |event| {
             if matches!(event, RecordProgress::Processed(0)) {
-                assert_eq!(workspace.read("new.dll"), b"payload");
+                assert_eq!(fs::read(&target).unwrap(), b"proposed manifest");
                 cancelled.set(true);
             }
         },
     );
     assert_eq!(result.unwrap_err(), "download.cancelled");
-    assert!(!workspace.roots.game_root.join("new.dll").exists());
+    assert!(!target.exists());
+    assert!(!target.parent().unwrap().exists());
     assert!(!has_pending(&workspace.journal_root).unwrap());
 }
 
@@ -27,11 +43,9 @@ fn cancellation_after_the_last_live_write_rolls_back_before_the_durable_commit()
 fn collision_with_identical_file_preserves_it_and_rolls_back_earlier_writes() {
     let workspace = Workspace::new();
     workspace.write("prior.dll", b"old");
-    let pending = workspace.prepare(vec![
-        workspace.file("prior.dll", Some(b"new")),
-        workspace.file("replacement.toml", Some(b"proposed manifest")),
-    ]);
-    let target = workspace.roots.game_root.join("replacement.toml");
+    let (manifest, target) = new_manifest(&workspace);
+    fs::create_dir(target.parent().unwrap()).unwrap();
+    let pending = workspace.prepare(vec![workspace.file("prior.dll", Some(b"new")), manifest]);
     let types::RecordedMutation::File { after, .. } = &pending.journal.records[1].operation else {
         unreachable!();
     };

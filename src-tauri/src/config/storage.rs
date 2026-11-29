@@ -61,6 +61,7 @@ impl ConfigService {
             root,
             storage_lock: Default::default(),
             cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            isolated_mod_install: None,
             proxies: Default::default(),
         };
         let guard = service
@@ -77,6 +78,20 @@ impl ConfigService {
         drop(guard);
         log::debug!("配置服务初始化完成：目录={:?}", log_path(&service.root));
         Ok(service)
+    }
+
+    pub(crate) fn for_isolated_mod_install(&self, root: PathBuf, config: AppConfig) -> Self {
+        Self {
+            root,
+            storage_lock: Default::default(),
+            cache: Default::default(),
+            isolated_mod_install: Some(std::sync::Arc::new(config)),
+            proxies: self.proxies.clone(),
+        }
+    }
+
+    pub(crate) fn is_isolated_mod_install(&self) -> bool {
+        self.isolated_mod_install.is_some()
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -105,6 +120,9 @@ impl ConfigService {
     }
 
     pub fn load(&self) -> Result<AppConfig, ConfigError> {
+        if let Some(snapshot) = &self.isolated_mod_install {
+            return Ok(snapshot.as_ref().clone());
+        }
         // Keep the fingerprint/read/cache update in the same transaction as save:
         // otherwise readers can observe the gap between target and previous.
         let guard = self
@@ -404,6 +422,11 @@ impl ConfigService {
         config: &AppConfig,
         _guard: &MutexGuard<'_, ()>,
     ) -> Result<(), ConfigError> {
+        if self.is_isolated_mod_install() {
+            return Err(ConfigError::Write(
+                "The staged configuration is read-only".into(),
+            ));
+        }
         let target = self.config_path();
         fs::create_dir_all(&self.root).map_err(|e| {
             log::error!(

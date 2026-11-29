@@ -60,6 +60,38 @@ async fn map_update_preserves_a_disabled_inner_dll_without_changing_the_verified
     assert_eq!(fs::read(old_map.join("scene")).unwrap(), SCENE);
     assert_eq!(fs::read(old_map.join(DISABLED)).unwrap(), incoming);
     assert!(!old_map.join(MEMBER).exists());
+    let bin = f.state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&bin).unwrap();
+    let [recycled] = entries.as_slice() else {
+        panic!("expected the previous same-name directory in the recycle bin");
+    };
+    let old_path = old_map.strip_prefix(&f.game).unwrap();
+    let payload = bin.join(&recycled.id).join("files").join(old_path);
+    assert_eq!(
+        fs::read(payload.join("scene")).unwrap(),
+        b"previous map data"
+    );
+    assert_eq!(
+        fs::read(payload.join(DISABLED)).unwrap(),
+        mods::plugin_blob(INNER_GUID, "Inner", "0.9.0")
+    );
+    let restore = || {
+        crate::recycle_bin::restore(&bin, &f.state.config.manifests_dir(), &f.game, &recycled.id)
+    };
+    assert!(restore().is_err());
+    assert_eq!(fs::read(old_map.join(DISABLED)).unwrap(), incoming);
+    assert!(payload.is_dir());
+    fs::rename(&old_map, f.game.join("new-map-held-outside-levels")).unwrap();
+    restore().unwrap();
+    assert_eq!(
+        fs::read(old_map.join("scene")).unwrap(),
+        b"previous map data"
+    );
+    assert_eq!(
+        fs::read(old_map.join(DISABLED)).unwrap(),
+        mods::plugin_blob(INNER_GUID, "Inner", "0.9.0")
+    );
+    assert!(crate::recycle_bin::list(&bin).unwrap().is_empty());
 }
 
 #[test]

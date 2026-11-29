@@ -28,6 +28,14 @@ impl FileIdentity {
     pub(crate) fn from_file(file: &fs::File) -> io::Result<Self> {
         stamp_file(file)?.identity()
     }
+
+    pub(crate) fn capture_directory(path: &Path) -> io::Result<Option<Self>> {
+        match Stamp::capture(path)? {
+            Stamp::Missing => Ok(None),
+            Stamp::Present(stamp) if stamp.is_directory() => stamp.identity().map(Some),
+            Stamp::Present(_) => Err(io::Error::from(io::ErrorKind::InvalidInput)),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,12 +71,17 @@ pub(crate) struct NativeStamp {
     size: u64,
     mode: u32,
     regular_file: bool,
+    directory: bool,
 }
 
 #[cfg(unix)]
 impl NativeStamp {
     fn is_file(&self) -> bool {
         self.regular_file
+    }
+
+    fn is_directory(&self) -> bool {
+        self.directory
     }
 
     fn identity(&self) -> io::Result<FileIdentity> {
@@ -102,6 +115,7 @@ fn stamp_metadata(meta: fs::Metadata) -> NativeStamp {
         size: meta.size(),
         mode: meta.mode(),
         regular_file: meta.is_file(),
+        directory: meta.is_dir(),
     }
 }
 
@@ -120,6 +134,12 @@ impl NativeStamp {
     fn is_file(&self) -> bool {
         use winapi::um::winnt::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
         self.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    }
+
+    fn is_directory(&self) -> bool {
+        use winapi::um::winnt::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT};
+        self.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            == FILE_ATTRIBUTE_DIRECTORY
     }
 
     fn identity(&self) -> io::Result<FileIdentity> {

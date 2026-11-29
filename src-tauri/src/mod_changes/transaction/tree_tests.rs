@@ -233,3 +233,107 @@ fn changed_committed_backup_is_retained_and_partial_purge_resumes() {
     );
     assert_eq!(w.read("map/info"), b"new");
 }
+
+const MAP_TARGET: &str = "BepInEx/plugins/OC2DIYLevel/levels/Selected Map";
+
+#[test]
+fn direct_map_publishes_only_final_name_in_live_levels() {
+    let w = Workspace::new();
+    w.write(&format!("{MAP_TARGET}/info"), b"old");
+    staged(&w, "replacement", "info", b"new");
+    staged(&w, "replacement", "sub/plugin.dll.disabled", b"assets");
+    let mut pending = w.prepare(vec![change(&w, MAP_TARGET, Some("replacement"))]);
+    pending.journal.state = JournalState::Applying;
+    pending.persist().unwrap();
+    pending.apply_record(0, || {}).unwrap();
+    let types::RecordedMutation::Tree {
+        target,
+        backup,
+        direct_map,
+        ..
+    } = &pending.journal.records[0].operation
+    else {
+        panic!()
+    };
+    assert!(direct_map);
+    let target = target.resolve(&w.roots).unwrap();
+    let backup = backup.resolve(&w.roots).unwrap();
+    let visible: Vec<_> = fs::read_dir(target.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(visible, [target]);
+    assert_eq!(fs::read(backup.join("info")).unwrap(), b"old");
+    assert_eq!(w.read(&format!("{MAP_TARGET}/info")), b"new");
+    pending.journal.state = JournalState::Committed;
+    pending.persist().unwrap();
+    drop(pending);
+    let report = recover_all(&w.journal_root, &w.roots).unwrap();
+    assert_eq!(report.cleaned.len(), 1);
+    assert!(!backup.exists());
+}
+
+#[test]
+fn direct_map_rollback_keeps_same_bytes_foreign_replacement() {
+    let w = Workspace::new();
+    w.write(&format!("{MAP_TARGET}/info"), b"old");
+    staged(&w, "replacement", "info", b"new");
+    let mut pending = w.prepare(vec![change(&w, MAP_TARGET, Some("replacement"))]);
+    pending.journal.state = JournalState::Applying;
+    pending.persist().unwrap();
+    pending.apply_record(0, || {}).unwrap();
+    let types::RecordedMutation::Tree { backup, .. } = &pending.journal.records[0].operation else {
+        panic!()
+    };
+    let backup = backup.resolve(&w.roots).unwrap();
+    drop(pending);
+    fs::rename(
+        w.roots.game_root.join(MAP_TARGET).join("info"),
+        w.stage.join("held"),
+    )
+    .unwrap();
+    w.write(&format!("{MAP_TARGET}/info"), b"new");
+    let report = recover_all(&w.journal_root, &w.roots).unwrap();
+    assert_eq!(report.blocked.len(), 1);
+    assert_eq!(w.read(&format!("{MAP_TARGET}/info")), b"new");
+    assert_eq!(fs::read(backup.join("info")).unwrap(), b"old");
+}
+
+#[test]
+fn direct_map_partial_copy_recovers_original() {
+    let w = Workspace::new();
+    w.write(&format!("{MAP_TARGET}/info"), b"old");
+    staged(&w, "replacement", "info", b"new map");
+    let mut pending = w.prepare(vec![change(&w, MAP_TARGET, Some("replacement"))]);
+    pending.journal.state = JournalState::Applying;
+    pending.journal.records[0].phase = types::RecordPhase::Applying;
+    pending.persist().unwrap();
+    let types::RecordedMutation::Tree {
+        target,
+        backup,
+        payload,
+        ..
+    } = &pending.journal.records[0].operation
+    else {
+        panic!()
+    };
+    let target = target.resolve(&w.roots).unwrap();
+    let backup = backup.resolve(&w.roots).unwrap();
+    let ownership = pending
+        .directory
+        .join(format!("{}.ownership", payload.as_ref().unwrap()));
+    fs::rename(&target, &backup).unwrap();
+    fs::create_dir(&target).unwrap();
+    let mut log = fs::File::create(&ownership).unwrap();
+    super::direct_tree::register(&mut log, &ownership, &target, &target, None).unwrap();
+    let info = target.join("info");
+    let mut file = fs::File::create_new(&info).unwrap();
+    super::direct_tree::register(&mut log, &ownership, &target, &info, Some(&file)).unwrap();
+    std::io::Write::write_all(&mut file, b"new").unwrap();
+    drop((file, log, pending));
+    let report = recover_all(&w.journal_root, &w.roots).unwrap();
+    assert!(report.blocked.is_empty(), "{:?}", report.blocked);
+    assert_eq!(report.recovered.len(), 1);
+    assert_eq!(w.read(&format!("{MAP_TARGET}/info")), b"old");
+    assert!(!ownership.exists());
+}

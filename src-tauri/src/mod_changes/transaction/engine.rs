@@ -75,11 +75,14 @@ pub(super) fn verify_before(record: &Record, roots: &TransactionRoots) -> Result
     Ok(())
 }
 
-fn verify_after(record: &Record, roots: &TransactionRoots) -> Result<(), String> {
-    check_after(record, roots, |path, _, _| Fingerprint::capture(path))
+fn verify_after(directory: &Path, record: &Record, roots: &TransactionRoots) -> Result<(), String> {
+    check_after(directory, record, roots, |path, _, _| {
+        Fingerprint::capture(path)
+    })
 }
 
 fn check_after(
+    directory: &Path,
     record: &Record,
     roots: &TransactionRoots,
     mut capture: impl FnMut(&Path, RootKind, bool) -> Result<Fingerprint, String>,
@@ -102,7 +105,20 @@ fn check_after(
     };
     match &record.operation {
         RecordedMutation::File { target, after, .. } => verify(target, false, after),
-        RecordedMutation::Tree { target, after, .. } => verify(target, true, after),
+        RecordedMutation::Tree {
+            target,
+            after,
+            payload,
+            direct_map,
+            ..
+        } => {
+            verify(target, true, after)?;
+            if let (true, Some(payload)) = (direct_map, payload) {
+                let target = check::resolve(target, roots, check::RESULT)?;
+                super::direct_tree::verify_published(directory, &target, payload)?;
+            }
+            Ok(())
+        }
         RecordedMutation::Move { from, to, before } => {
             let tree = matches!(before, Fingerprint::Directory { .. });
             verify(from, tree, &Fingerprint::Missing)?;
@@ -309,16 +325,21 @@ impl PreparedTransaction {
         let mut committed = CommittedPaths::default();
         for (index, record) in self.journal.records.iter().enumerate() {
             let _step = diagnostics::step(index, "verify_before_commit");
-            check_after(record, &self.journal.roots, |path, root, tree| {
-                if root != RootKind::Game {
-                    return Fingerprint::capture(path);
-                }
-                let actual = Fingerprint::capture_for_watch(path, &mut committed)?;
-                if actual == Fingerprint::Missing {
-                    committed.missing(path.to_path_buf(), tree);
-                }
-                Ok(actual)
-            })
+            check_after(
+                &self.directory,
+                record,
+                &self.journal.roots,
+                |path, root, tree| {
+                    if root != RootKind::Game {
+                        return Fingerprint::capture(path);
+                    }
+                    let actual = Fingerprint::capture_for_watch(path, &mut committed)?;
+                    if actual == Fingerprint::Missing {
+                        committed.missing(path.to_path_buf(), tree);
+                    }
+                    Ok(actual)
+                },
+            )
             .inspect_err(|error| {
                 diagnostics::record(
                     &self.journal,
@@ -335,18 +356,28 @@ impl PreparedTransaction {
             return Err("download.cancelled".into());
         }
         for (index, record) in self.journal.records.iter().enumerate() {
-            if record.operation.guards_original() {
+            if record.operation.guards_original()
+                || matches!(
+                    record.operation,
+                    RecordedMutation::Tree {
+                        direct_map: true,
+                        ..
+                    }
+                )
+            {
                 let _step = diagnostics::step(index, "verify_guarded_publication");
-                verify_after(record, &self.journal.roots).inspect_err(|error| {
-                    diagnostics::record(
-                        &self.journal,
-                        &self.directory,
-                        index,
-                        "verify_guarded_publication",
-                        error,
-                    );
-                    observe(RecordProgress::Failed(index));
-                })?;
+                verify_after(&self.directory, record, &self.journal.roots).inspect_err(
+                    |error| {
+                        diagnostics::record(
+                            &self.journal,
+                            &self.directory,
+                            index,
+                            "verify_guarded_publication",
+                            error,
+                        );
+                        observe(RecordProgress::Failed(index));
+                    },
+                )?;
             }
         }
         self.journal.state = JournalState::Committed;
@@ -487,7 +518,11 @@ impl PreparedTransaction {
                 super::tree::apply(&self.directory, operation, &self.journal.roots)?
             }
         }
-        verify_after(&self.journal.records[index], &self.journal.roots)?;
+        verify_after(
+            &self.directory,
+            &self.journal.records[index],
+            &self.journal.roots,
+        )?;
         self.journal.records[index].phase = RecordPhase::Applied;
         self.persist()
     }

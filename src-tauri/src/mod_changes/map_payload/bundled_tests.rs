@@ -103,7 +103,9 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
     let tree_targets = changes
         .iter()
         .filter_map(|change| match &change.mutation {
-            Mutation::Tree(tree) => Some(key(&tree.target.relative)),
+            Mutation::Tree(tree) if tree.target.root == RootKind::Game => {
+                Some(key(&tree.target.relative))
+            }
             _ => None,
         })
         .collect::<BTreeSet<_>>();
@@ -111,6 +113,7 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
         tree_targets,
         BTreeSet::from([
             key(&format!("{package}/levels/KeepDirectory")),
+            key(&format!("{package}/levels/NewDirectory")),
             key(&format!("{package}/levels/BundledExample")),
         ])
     );
@@ -126,7 +129,7 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
         fs::read(
             f.roots
                 .game_root
-                .join(format!("{package}/levels/KeepDirectory/new-level"))
+                .join(format!("{package}/levels/NewDirectory/new-level"))
         )
         .unwrap(),
         b"new-level"
@@ -143,7 +146,7 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
     assert!(
         !f.roots
             .game_root
-            .join(format!("{package}/levels/KeepDirectory/old-level"))
+            .join(format!("{package}/levels/KeepDirectory"))
             .exists()
     );
 }

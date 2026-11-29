@@ -137,6 +137,7 @@ pub(super) fn record(journal: &Journal, directory: &Path, index: usize, stage: &
             temporary,
             before,
             after,
+            ..
         } => (
             "tree",
             absolute(target),

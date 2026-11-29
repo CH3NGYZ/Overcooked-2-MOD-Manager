@@ -135,6 +135,17 @@ pub fn restore(
         }
         pending.push(file.clone());
     }
+    if super::restore_maps::restore_complete(
+        &record,
+        &directory,
+        &payload,
+        &current_game,
+        manifests_dir,
+        &restore_plans,
+    )? {
+        log::info!("地图回收站恢复完成：ID={id}");
+        return Ok(());
+    }
     log::info!(
         "恢复 MOD 开始：ID={id}，文件数={}，清单数={}，暂存={:?}，游戏={:?}",
         pending.len(),

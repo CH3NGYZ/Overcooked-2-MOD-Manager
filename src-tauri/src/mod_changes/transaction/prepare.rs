@@ -235,6 +235,12 @@ pub(crate) fn prepare_for_operation(
                     let parent = Path::new(&change.target.relative)
                         .parent()
                         .unwrap_or_else(|| Path::new(""));
+                    let direct_map = super::direct_tree::is_map(&change.target);
+                    let parent = if direct_map {
+                        parent.parent().ok_or(super::paths::INVALID)?
+                    } else {
+                        parent
+                    };
                     temporary.relative = parent
                         .join(format!(".oc2-batch-{id}-{index}.tree-new"))
                         .to_string_lossy()
@@ -264,6 +270,7 @@ pub(crate) fn prepare_for_operation(
                         payload,
                         backup,
                         temporary,
+                        direct_map,
                     }
                 }
             };

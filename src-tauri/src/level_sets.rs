@@ -54,7 +54,6 @@ pub(crate) use scan::locate_info_file;
 #[cfg(test)]
 pub use scan::scan_level_sets;
 pub use scan::scan_level_sets_with_progress;
-#[cfg(test)]
 pub(crate) use zip_inspect::ImportedLevelSet;
 pub use zip_inspect::classify_zip;
 #[cfg(test)]

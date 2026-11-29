@@ -2,7 +2,7 @@ use crate::file_metadata::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub(super) const JOURNAL_VERSION: u32 = 3;
+pub(super) const JOURNAL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -236,6 +236,8 @@ pub(super) enum RecordedMutation {
         payload: Option<String>,
         backup: TransactionPath,
         temporary: TransactionPath,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct_map: bool,
     },
 }
 

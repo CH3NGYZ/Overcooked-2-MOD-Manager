@@ -23,7 +23,7 @@ pub(crate) struct Replacement {
     pub node_id: String,
     pub source: StagedTree,
     pub target_dir: String,
-    pub old_path: Option<String>,
+    pub previous: Option<(String, Fingerprint)>,
     pub member_prefix: String,
 }
 
@@ -152,8 +152,9 @@ pub(super) fn compose(
         if name.is_empty() || name.contains(['/', '\\']) {
             return Err("archive.pathEscape".into());
         }
-        let previous = replacement
-            .and_then(|replacement| replacement.old_path.as_deref())
+        let pinned = replacement.and_then(|replacement| replacement.previous.as_ref());
+        let previous = pinned
+            .map(|(path, _)| path.as_str())
             .or(files.map_path.as_deref());
         let target = if node.enabled {
             format!("{}/{name}", result.to)
@@ -176,6 +177,11 @@ pub(super) fn compose(
             .filter(|_| old_in_tree)
             .map(|previous| child(&stage, previous, &result.from))
             .transpose()?;
+        if let (Some(staged), Some((_, expected))) = (&old_staged, pinned)
+            && Fingerprint::capture(staged)? != *expected
+        {
+            return Err("modChanges.targetChanged".into());
+        }
         let source = replacement
             .map(|replacement| replacement.source.path.clone())
             .or_else(|| old_staged.clone())
@@ -218,12 +224,13 @@ pub(super) fn compose(
                 remove_private(&session.staging, old_staged.as_ref().unwrap())?;
             }
             if !old_in_tree && key(previous) != key(&target) {
-                push_tree(
+                push_tree_with_expected(
                     &mut result.mutations,
                     &mut targets,
                     roots,
                     previous,
                     None,
+                    pinned.map(|(_, expected)| expected.clone()),
                     items.iter().cloned(),
                 )?;
             }
@@ -238,7 +245,8 @@ pub(super) fn compose(
         set_members(&destination, prefix, current)?;
         if !target_in_tree {
             let physical = mutations::game(&target).resolve(roots)?;
-            if Fingerprint::capture(&physical)? != Fingerprint::Missing
+            let expected = Fingerprint::capture(&physical)?;
+            if expected != Fingerprint::Missing
                 && previous.is_none_or(|previous| key(previous) != key(&target))
             {
                 return Err(mutations::report_install_block(
@@ -247,12 +255,19 @@ pub(super) fn compose(
                     &[("path", &target)],
                 ));
             }
-            push_tree(
+            if let Some((_, expected_old)) = pinned
+                && previous.is_some_and(|previous| key(previous) == key(&target))
+                && expected != *expected_old
+            {
+                return Err("modChanges.targetChanged".into());
+            }
+            push_tree_with_expected(
                 &mut result.mutations,
                 &mut targets,
                 roots,
                 &target,
                 Some(StagedTree::capture(destination)?),
+                Some(expected),
                 items,
             )?;
         }
@@ -263,21 +278,23 @@ pub(super) fn compose(
         // A new tree without a switched-off map must still follow removal of
         // its old tree, even when that removal includes the requested target.
         new_tree_items.extend(old_tree_items.iter().cloned());
-        push_tree(
+        push_tree_with_expected(
             &mut result.mutations,
             &mut targets,
             roots,
             &result.from,
             None,
+            Some(before),
             old_tree_items,
         )?;
     }
-    push_tree(
+    push_tree_with_expected(
         &mut result.mutations,
         &mut targets,
         roots,
         &result.to,
         Some(StagedTree::capture(stage)?),
+        Some(Fingerprint::Missing),
         new_tree_items,
     )?;
     Ok(Some(result))
@@ -449,19 +466,23 @@ pub(crate) fn final_map_paths(
             .files
             .get(&node.id)
             .ok_or("modChanges.targetChanged")?;
-        let name = files.summary.map_dir_name.as_deref().ok_or_else(|| {
-            mutations::report_install_block(
-                "modChanges.installTargetOwnershipUnverified",
-                &node.id,
-                &[("name", &files.summary.label)],
-            )
-        })?;
+        let name = session
+            .map_payload
+            .as_ref()
+            .and_then(|batch| batch.target_directory(&node.id))
+            .or(files.summary.map_dir_name.as_deref())
+            .ok_or_else(|| {
+                mutations::report_install_block(
+                    "modChanges.installTargetOwnershipUnverified",
+                    &node.id,
+                    &[("name", &files.summary.label)],
+                )
+            })?;
         let target = map_destination(&roots.game_root, name, node.enabled, package.as_deref())?;
         if let Some(old) = files.map_path.as_ref() {
             result.push((old.clone(), target.clone()));
         }
-        // Imported internal registry paths still use the private installer's
-        // package/name, even when identity keeps an older live directory name.
+        // Imported internal registry paths can still use the private installer's package/name.
         if let Some(batch) = &session.map_payload {
             result.extend(batch.registry_paths(&node.id, &target));
         }
@@ -493,6 +514,18 @@ pub(super) fn push_tree(
     source: Option<StagedTree>,
     items: impl IntoIterator<Item = ItemKey>,
 ) -> Result<(), String> {
+    push_tree_with_expected(result, targets, roots, path, source, None, items)
+}
+
+fn push_tree_with_expected(
+    result: &mut Vec<OwnedMutation>,
+    targets: &mut BTreeSet<String>,
+    roots: &TransactionRoots,
+    path: &str,
+    source: Option<StagedTree>,
+    expected: Option<Fingerprint>,
+    items: impl IntoIterator<Item = ItemKey>,
+) -> Result<(), String> {
     if targets
         .iter()
         .any(|old| mutations::paths_overlap(old, path))
@@ -501,7 +534,17 @@ pub(super) fn push_tree(
     }
     targets.insert(key(path));
     let target = mutations::game(path);
-    let expected = map_tree_fingerprint(roots, path, "map-tree")?;
+    let expected = match expected {
+        Some(expected) => expected,
+        None => map_tree_fingerprint(roots, path, "map-tree")?,
+    };
+    if matches!(expected, Fingerprint::File { .. }) {
+        return Err(mutations::report_install_block(
+            "levelSet.mapDirectoryRequired",
+            "map-tree",
+            &[("path", path)],
+        ));
+    }
     if expected == Fingerprint::Missing && source.is_none() {
         return Err(mutations::InstallBlock::Missing.report("map-tree", path));
     }

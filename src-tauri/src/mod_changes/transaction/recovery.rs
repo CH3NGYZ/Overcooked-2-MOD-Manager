@@ -254,7 +254,7 @@ impl PreparedTransaction {
                 check::expect(&from, check::RESULT, before)?;
             }
             operation @ RecordedMutation::Tree { .. } => {
-                super::tree::revert(operation, &self.journal.roots)?
+                super::tree::revert(&self.directory, operation, &self.journal.roots)?
             }
         }
         Ok(())

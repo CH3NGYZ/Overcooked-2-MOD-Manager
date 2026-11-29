@@ -112,8 +112,8 @@ fn rw_fixture() -> (tempfile::TempDir, AppState, PathBuf) {
 
 #[test]
 #[ignore = "需要本地 .tmp/rw.zip"]
-fn real_zip_update_accepts_normal_windows_data_path() {
-    if !isolated_map_replay("real_zip_update_accepts_normal_windows_data_path") {
+fn real_zip_update_renames_and_recycles_at_normal_windows_data_path() {
+    if !isolated_map_replay("real_zip_update_renames_and_recycles_at_normal_windows_data_path") {
         return;
     }
     let zip = rw_zip();
@@ -126,7 +126,20 @@ fn real_zip_update_accepts_normal_windows_data_path() {
     let mut previous = selected.metadata.clone();
     previous.version = "0.72".into();
     assert_ne!(previous.version, selected.metadata.version);
-    write(&map, "info", b"previous bundle");
+    let (entry, _) = selected
+        .files
+        .iter()
+        .find(|(_, file)| file == "info_rw")
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+    let mut info = Vec::new();
+    archive
+        .by_name(entry)
+        .unwrap()
+        .read_to_end(&mut info)
+        .unwrap();
+    drop(archive);
+    write(&map, "info", &info);
     write(&map, "keep-until-commit", b"previous map bytes");
     level_sets::seed_info_metadata(&map.join("info"), previous);
 
@@ -152,15 +165,57 @@ fn real_zip_update_accepts_normal_windows_data_path() {
         .remove(&plan.plan_id)
         .unwrap();
     preparation::finish(&state, &mut session).unwrap();
-    assert_eq!(fs::read(map.join("info")).unwrap(), b"previous bundle");
+    assert_eq!(fs::read(map.join("info")).unwrap(), info);
     session.plan.prepared = true;
     execution::commit(&state, &mut session, |_| {}).unwrap();
-    assert!(!map.join("keep-until-commit").exists());
-    assert!(!levels.join("rw").exists());
+    assert!(!map.exists());
+    let target = levels.join("rw");
     assert_eq!(
-        level_sets::read_info_metadata(&map.join("info")).unwrap(),
+        level_sets::read_info_metadata(&target.join("info")).unwrap(),
         selected.metadata
     );
+    let bin = state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&bin).unwrap();
+    let [old] = entries.as_slice() else {
+        panic!("expected a single complete recycle record");
+    };
+    assert_eq!(
+        fs::read(
+            bin.join(&old.id)
+                .join("files")
+                .join(crate::framework::DIYLEVEL_DIR)
+                .join("levels/rw-legacy-install/keep-until-commit")
+        )
+        .unwrap(),
+        b"previous map bytes",
+    );
+    let config = state.config.load_or_default();
+    let game = Path::new(&config.game.path);
+    let restore =
+        || crate::recycle_bin::restore(&bin, &state.config.manifests_dir(), game, &old.id);
+    let collision = restore().unwrap_err();
+    assert!(
+        collision.contains("rw"),
+        "restore should name the still-installed map: {collision}"
+    );
+    assert!(!map.exists());
+    assert!(bin.join(&old.id).is_dir());
+    assert_eq!(
+        level_sets::read_info_metadata(&target.join("info")).unwrap(),
+        selected.metadata
+    );
+    fs::rename(
+        &target,
+        levels.parent().unwrap().join("new-map-held-outside-levels"),
+    )
+    .unwrap();
+    restore().unwrap();
+    assert_eq!(
+        fs::read(map.join("keep-until-commit")).unwrap(),
+        b"previous map bytes"
+    );
+    assert_eq!(fs::read(map.join("info")).unwrap(), info);
+    assert!(crate::recycle_bin::list(&bin).unwrap().is_empty());
 }
 
 #[test]

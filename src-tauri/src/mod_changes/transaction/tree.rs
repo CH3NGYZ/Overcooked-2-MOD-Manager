@@ -13,14 +13,18 @@ pub(crate) fn copy_tree(
         return Err(file_check::report(check::STAGED, source, file_check::TYPE));
     }
     check::expect(source, check::STAGED, expected)?;
-    copy_directory(source, target)?;
+    copy_directory(source, target, &mut |_, _| Ok(()))?;
     let after = check::capture(target, check::STAGED)?;
     check::compare(target, check::STAGED, &after, expected, false)?;
     check::expect(source, check::STAGED, expected)?;
     Ok(after)
 }
 
-fn copy_directory(source: &Path, target: &Path) -> Result<(), String> {
+pub(super) fn copy_directory(
+    source: &Path,
+    target: &Path,
+    created: &mut impl FnMut(&Path, Option<&fs::File>) -> Result<(), String>,
+) -> Result<(), String> {
     let expected = check::capture(source, check::STAGED)?;
     if !matches!(expected, Fingerprint::Directory { .. }) {
         let reason = if expected == Fingerprint::Missing {
@@ -30,8 +34,10 @@ fn copy_directory(source: &Path, target: &Path) -> Result<(), String> {
         };
         return Err(file_check::report(check::STAGED, source, reason));
     }
+    paths::validate_absolute(target)?;
     fs::create_dir(target)
         .map_err(|error| durable::diagnostic_io(check::WRITE, target, error, file_check::WRITE))?;
+    created(target, None)?;
     let read_error = |error| durable::diagnostic_io(check::STAGED, source, error, file_check::READ);
     for entry in fs::read_dir(source).map_err(read_error)? {
         let entry = entry.map_err(read_error)?;
@@ -46,7 +52,7 @@ fn copy_directory(source: &Path, target: &Path) -> Result<(), String> {
                     &fingerprint,
                     check::STAGED,
                     check::WRITE,
-                    |_| Ok(()),
+                    |file| created(&target, Some(file)),
                 )?;
                 fingerprint
                     .permissions()
@@ -54,7 +60,7 @@ fn copy_directory(source: &Path, target: &Path) -> Result<(), String> {
                     .restore(&target)
                     .map_err(|error| check::writing(&target, &error))?;
             }
-            Fingerprint::Directory { .. } => copy_directory(&source, &target)?,
+            Fingerprint::Directory { .. } => copy_directory(&source, &target, created)?,
             Fingerprint::Missing => {
                 return Err(file_check::report(
                     check::STAGED,
@@ -114,6 +120,7 @@ pub(super) fn apply(
         payload,
         backup,
         temporary,
+        direct_map,
     } = operation
     else {
         return Err(paths::INVALID.into());
@@ -124,6 +131,16 @@ pub(super) fn apply(
     check::expect(&target, check::TARGET, before)?;
     check::expect(&backup, check::BACKUP, &Fingerprint::Missing)?;
     check::expect(&temporary, check::STAGED, &Fingerprint::Missing)?;
+    if *direct_map {
+        return super::direct_tree::apply(
+            directory,
+            &target,
+            &backup,
+            before,
+            after,
+            payload.as_deref(),
+        );
+    }
     if let Some(payload) = payload {
         let payload = durable::private_path(directory, payload, check::STAGED)?;
         let stored = check::capture(&payload, check::STAGED)?;
@@ -148,14 +165,19 @@ pub(super) fn apply(
     Ok(())
 }
 
-pub(super) fn revert(operation: &RecordedMutation, roots: &TransactionRoots) -> Result<(), String> {
+pub(super) fn revert(
+    directory: &Path,
+    operation: &RecordedMutation,
+    roots: &TransactionRoots,
+) -> Result<(), String> {
     let RecordedMutation::Tree {
         target,
         before,
         after,
         backup,
         temporary,
-        ..
+        payload,
+        direct_map,
     } = operation
     else {
         return Err(paths::INVALID.into());
@@ -163,6 +185,17 @@ pub(super) fn revert(operation: &RecordedMutation, roots: &TransactionRoots) -> 
     let target = check::resolve(target, roots, check::TARGET)?;
     let backup = check::resolve(backup, roots, check::BACKUP)?;
     let temporary = check::resolve(temporary, roots, check::STAGED)?;
+    if *direct_map {
+        check::expect(&temporary, check::STAGED, &Fingerprint::Missing)?;
+        return super::direct_tree::revert(
+            directory,
+            &target,
+            &backup,
+            before,
+            after,
+            payload.as_deref(),
+        );
+    }
     let actual = check::capture(&target, check::TARGET)?;
     let original = check::capture(&backup, check::BACKUP)?;
     // Already before or interrupted during the initial copy. The UUID sibling is

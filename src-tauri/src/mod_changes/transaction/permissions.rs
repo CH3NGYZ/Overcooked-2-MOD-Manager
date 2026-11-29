@@ -43,7 +43,7 @@ impl PermissionsSnapshot {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::mod_changes::transaction::paths::windows_path;
     use winapi::um::securitybaseapi::{
         GetFileSecurityW, GetSecurityDescriptorControl, SetFileSecurityW,
     };
@@ -52,12 +52,8 @@ mod windows {
         UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
 
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(Some(0)).collect()
-    }
-
     pub(super) fn read_acl(path: &Path) -> Result<Vec<u8>, String> {
-        let encoded = wide(path);
+        let encoded = windows_path(path);
         let mut size = 0;
         unsafe {
             GetFileSecurityW(
@@ -124,7 +120,7 @@ mod windows {
         } else {
             UNPROTECTED_DACL_SECURITY_INFORMATION
         };
-        let encoded = wide(path);
+        let encoded = windows_path(path);
         if unsafe {
             SetFileSecurityW(
                 encoded.as_ptr(),

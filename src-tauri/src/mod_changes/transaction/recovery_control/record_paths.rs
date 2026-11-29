@@ -8,7 +8,17 @@ pub(super) fn validate_journal(
     transaction_root: &Path,
 ) -> Result<(), String> {
     let journal_path = transaction_root.join(id).join(durable::JOURNAL_FILE);
-    let invalid_field = if !matches!(journal.version, 1 | 2 | JOURNAL_VERSION) {
+    let invalid_field = if !matches!(journal.version, 1 | 2 | 3 | JOURNAL_VERSION)
+        || (journal.version < 4
+            && journal.records.iter().any(|record| {
+                matches!(
+                    record.operation,
+                    RecordedMutation::Tree {
+                        direct_map: true,
+                        ..
+                    }
+                )
+            })) {
         Some("schema_version")
     } else if journal.id != id || Uuid::parse_str(id).is_err() {
         Some("transaction_id")
@@ -29,7 +39,7 @@ pub(super) fn validate_journal(
     if let Some(field) = invalid_field {
         log::warn!(
             target: diagnostics::TARGET,
-            "整链恢复记录校验失败：{}路径={:?}，字段={field}，实际版本={}，支持版本=1/2/{JOURNAL_VERSION}，ID与目录一致={}，父目录已建={}，计划父目录={}",
+            "整链恢复记录校验失败：{}路径={:?}，字段={field}，实际版本={}，支持版本=1/2/3/{JOURNAL_VERSION}，ID与目录一致={}，父目录已建={}，计划父目录={}",
             diagnostics::Location, diagnostics::path(&journal_path), journal.version,
             journal.id == id, journal.created_directory_count, journal.created_directories.len(),
         );

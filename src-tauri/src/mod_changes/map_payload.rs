@@ -32,6 +32,7 @@ pub(crate) struct MapBatch {
     pub manifests_root: PathBuf,
     pub source_path: PathBuf,
     pub source_fingerprint: Fingerprint,
+    recycle_relative: String,
     downloaded: bool,
     pub node_ids: BTreeSet<String>,
     pub(crate) notices: Vec<String>,
@@ -116,6 +117,13 @@ impl MapBatch {
 
     pub(super) fn has_external_plugin(&self, id: &str) -> bool {
         self.external.iter().any(|plugin| plugin.node_id == id)
+    }
+
+    pub(super) fn target_directory(&self, id: &str) -> Option<&str> {
+        self.maps
+            .iter()
+            .find(|map| map.node_id == id)
+            .map(|map| map.target_dir.as_str())
     }
 
     pub(crate) fn registry_paths(&self, id: &str, target: &str) -> Vec<(String, String)> {
@@ -278,11 +286,16 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         &mut inventory,
         &mut files,
     )?;
+    let transaction_roots = super::mutations::transaction_roots(state, session)?;
     let mut batch = MapBatch {
         stage_root,
         manifests_root,
         source_path: source,
         source_fingerprint,
+        recycle_relative: relative(
+            &transaction_roots.data_root,
+            &state.config.mod_recycle_bin_dir(),
+        )?,
         downloaded,
         node_ids: BTreeSet::new(),
         notices,
@@ -300,7 +313,6 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
             )
         })?;
     let primary = primary.map(|(metadata, source)| (metadata, source.clone()));
-    let transaction_roots = super::mutations::transaction_roots(state, session)?;
     projection::merge(
         session,
         &transaction_roots,
@@ -308,7 +320,7 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         inventory,
         files,
         &registered,
-        chosen.len(),
+        &chosen,
         primary
             .as_ref()
             .map(|(metadata, source)| (*metadata, source)),

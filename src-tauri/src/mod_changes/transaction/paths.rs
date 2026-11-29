@@ -8,6 +8,60 @@ pub(super) const MODIFIED: &str = "recycle.payloadModified";
 pub(super) const INVALID: &str = "recycle.invalidRecord";
 pub(super) const IO_ERROR: &str = "recycle.fileOperationFailed";
 
+#[cfg(windows)]
+pub(super) fn windows_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Prefix;
+
+    let mut encoded: Vec<_> = path.as_os_str().encode_wide().collect();
+    if encoded.len() >= 248 && path.is_absolute() {
+        let prefix = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(_) => Some((r"\\?\", 0)),
+                Prefix::UNC(_, _) => Some((r"\\?\UNC\", 2)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((prefix, skip)) = prefix {
+            encoded = prefix
+                .encode_utf16()
+                .chain(encoded.into_iter().skip(skip).map(|unit| {
+                    if unit == u16::from(b'/') {
+                        u16::from(b'\\')
+                    } else {
+                        unit
+                    }
+                }))
+                .collect();
+        }
+    }
+    encoded.push(0);
+    encoded
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn long_native_paths_use_windows_verbatim_spelling() {
+    let middle = "long-folder/".repeat(24);
+    let dos = format!("E:/{middle}Map.zip");
+    let dos_verbatim = format!(r"\\?\{}", dos.replace('/', "\\"));
+    let unc = format!(r"\\server\share\{middle}Map.zip");
+    let unc_verbatim = format!(r"\\?\UNC\{}", unc[2..].replace('/', "\\"));
+    for (before, after) in [
+        (dos.as_str(), dos_verbatim.as_str()),
+        (unc.as_str(), unc_verbatim.as_str()),
+        (dos_verbatim.as_str(), dos_verbatim.as_str()),
+        (unc_verbatim.as_str(), unc_verbatim.as_str()),
+        (r"E:\short\Map.zip", r"E:\short\Map.zip"),
+    ] {
+        assert_eq!(
+            windows_path(Path::new(before)),
+            after.encode_utf16().chain(Some(0)).collect::<Vec<_>>()
+        );
+    }
+}
+
 pub(super) fn io_error(error: impl std::fmt::Display) -> String {
     log::error!(
         "批次事务文件操作失败：{}详情={:?}",
@@ -241,13 +295,22 @@ pub(super) fn validate_records(
                 temporary,
                 backup,
                 payload,
+                direct_map,
                 ..
             } => {
+                if *direct_map && !super::direct_tree::is_map(target) {
+                    return Err(INVALID.into());
+                }
                 let target = target.resolve(roots)?;
                 let temporary = temporary.resolve(roots)?;
                 let backup = backup.resolve(roots)?;
-                if target.parent() != temporary.parent()
-                    || target.parent() != backup.parent()
+                let scratch_parent = if *direct_map {
+                    target.parent().and_then(Path::parent)
+                } else {
+                    target.parent()
+                };
+                if scratch_parent != temporary.parent()
+                    || scratch_parent != backup.parent()
                     || !temporary
                         .file_name()
                         .is_some_and(|name| name.to_string_lossy().starts_with(".oc2-batch-"))

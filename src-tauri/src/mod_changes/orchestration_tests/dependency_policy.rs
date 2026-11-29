@@ -292,8 +292,9 @@ async fn local_and_online_map_and_mod_installs_keep_the_old_web_chain() {
             assert_eq!(action.node_id, format!("map:{MAP}"));
         })
         .await;
-        assert_eq!(fs::read(old_map.join("scene")).unwrap(), b"new map");
-        assert!(!maps.join(MAP_ARCHIVE_STEM).exists());
+        let new_map = maps.join(MAP_ARCHIVE_STEM);
+        assert!(!old_map.exists());
+        assert_eq!(fs::read(new_map.join("scene")).unwrap(), b"new map");
         assert_eq!(fs::read(&diy).unwrap(), diy_before);
         assert_eq!(fs::read(&web).unwrap(), web_before);
         assert_eq!(server.request_count(), 0);
@@ -331,12 +332,12 @@ async fn local_and_online_map_and_mod_installs_keep_the_old_web_chain() {
         );
         assert_eq!(fs::read(diy).unwrap(), diy_before);
         assert_eq!(fs::read(web).unwrap(), web_before);
-        assert_eq!(fs::read(old_map.join("scene")).unwrap(), b"new map");
+        assert_eq!(fs::read(new_map.join("scene")).unwrap(), b"new map");
     }
 }
 
 #[tokio::test]
-async fn disabled_map_update_does_not_require_diy_level_or_move_the_map() {
+async fn disabled_map_update_renames_within_disabled_root_without_requiring_diy_level() {
     for online in [false, true] {
         let fixture = fixture(vec![]);
         let mut config = fixture.state.config.load_or_default();
@@ -372,9 +373,23 @@ async fn disabled_map_update_does_not_require_diy_level_or_move_the_map() {
         })
         .await;
 
-        assert_eq!(fs::read(map.join("scene")).unwrap(), b"new map");
-        assert!(!map.join("old-scene").exists());
-        assert!(!map.with_file_name(MAP_ARCHIVE_STEM).exists());
+        let new_map = map.with_file_name(MAP_ARCHIVE_STEM);
+        assert!(!map.exists());
+        assert_eq!(fs::read(new_map.join("scene")).unwrap(), b"new map");
+        let bin = fixture.state.config.mod_recycle_bin_dir();
+        let recycled = crate::recycle_bin::list(&bin).unwrap();
+        let [old] = recycled.as_slice() else {
+            panic!("expected only the replaced disabled map");
+        };
+        let relative = map
+            .join("old-scene")
+            .strip_prefix(&fixture.game)
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            fs::read(bin.join(&old.id).join("files").join(relative)).unwrap(),
+            b"old map"
+        );
         assert!(!fixture.game.join(crate::framework::DIYLEVEL_DIR).exists());
 
         let enable = planning::create(
@@ -382,7 +397,7 @@ async fn disabled_map_update_does_not_require_diy_level_or_move_the_map() {
             PlanRequest {
                 roots: vec![RootRequest {
                     intent: RootIntent {
-                        node_id: format!("map:{MAP}"),
+                        node_id: format!("map:{MAP_ARCHIVE_STEM}"),
                         candidate_id: None,
                         enabled: true,
                         member_key: None,
@@ -394,7 +409,7 @@ async fn disabled_map_update_does_not_require_diy_level_or_move_the_map() {
         )
         .unwrap();
         assert_ne!(enable.result.status, SolveStatus::Ready);
-        assert!(map.join("scene").is_file());
+        assert!(new_map.join("scene").is_file());
     }
 }
 
@@ -407,7 +422,8 @@ async fn disabled_map_updates_active_external_without_fixing_existing_missing_pr
         vec![requires(WEB_GUID, ">=3.8.8")],
     )]);
     write(&fixture.game.join("BepInEx/core/BepInEx.dll"), PE);
-    let map = crate::level_sets::disabled_root(&fixture.game).join(MAP);
+    let map = crate::level_sets::disabled_root(&fixture.game).join("legacy-directory");
+    let authored = "author-directory";
     let external = format!("BepInEx/plugins/{MOD}/{MOD}.dll");
     let previous = release_dll(MOD_GUID, MOD, "1.0.0");
     let updated = release_dll(MOD_GUID, MOD, "2.0.0");
@@ -434,11 +450,11 @@ async fn disabled_map_updates_active_external_without_fixing_existing_missing_pr
     let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
     for (path, bytes) in [
         (
-            format!("BepInEx/plugins/OC2DIYLevel/levels/{MAP}/info"),
+            format!("BepInEx/plugins/OC2DIYLevel/levels/{authored}/info"),
             live_game_info::bundle(MAP, AUTHOR, "2.24"),
         ),
         (
-            format!("BepInEx/plugins/OC2DIYLevel/levels/{MAP}/scene"),
+            format!("BepInEx/plugins/OC2DIYLevel/levels/{authored}/scene"),
             b"new map".to_vec(),
         ),
         (external.clone(), updated.clone()),
@@ -455,7 +471,7 @@ async fn disabled_map_updates_active_external_without_fixing_existing_missing_pr
             map_import: Some(MapImport {
                 zip_path: zip_path.to_string_lossy().into_owned(),
                 download_id: None,
-                selected: vec![MAP.into()],
+                selected: vec![authored.into()],
                 origin: None,
             }),
             ..Default::default()
@@ -477,8 +493,27 @@ async fn disabled_map_updates_active_external_without_fixing_existing_missing_pr
         },
     )
     .await;
-    assert_eq!(fs::read(map.join("scene")).unwrap(), b"new map");
-    assert!(!map.join("old-scene").exists());
+    assert!(!map.exists());
+    assert_eq!(
+        fs::read(map.with_file_name(authored).join("scene")).unwrap(),
+        b"new map"
+    );
+    assert!(!map.with_file_name("layer-with-plugin").exists());
+    let bin = fixture.state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&bin).unwrap();
+    let [old] = entries.as_slice() else {
+        panic!("expected one record for the retired disabled authored map");
+    };
+    assert_eq!(
+        fs::read(
+            bin.join(&old.id)
+                .join("files")
+                .join(map.strip_prefix(&fixture.game).unwrap())
+                .join("old-scene")
+        )
+        .unwrap(),
+        b"old map"
+    );
     assert_eq!(fs::read(fixture.game.join(&external)).unwrap(), updated);
     assert!(
         !fixture

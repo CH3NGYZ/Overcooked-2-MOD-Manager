@@ -277,6 +277,58 @@ fn whole_package_preserves_disabled_paths_nondefault_target_and_raw_manifest() {
 }
 
 #[test]
+fn map_recycle_restore_keeps_original_record_when_final_directory_is_occupied() {
+    let workspace = Workspace::new();
+    let relative = "BepInEx/plugins/OC2DIYLevel/levels/Verified Map";
+    let info = format!("{relative}/info");
+    let scene = format!("{relative}/nested/s_scene");
+    let foreign = format!("{relative}/unrelated");
+    workspace.write(&info, b"old info");
+    workspace.write(&scene, b"old scene");
+    workspace.manifest("map-assets", &[&scene]);
+    let entry = crate::recycle_bin::recycle_directories(
+        &workspace.recycle,
+        &workspace.manifests,
+        &workspace.game,
+        &[relative.into()],
+        "Verified Map".into(),
+        false,
+    )
+    .unwrap();
+    assert!(workspace.active("map-assets").is_none());
+    let payload = workspace.recycle.join(&entry.id).join("files");
+    workspace.write(&foreign, b"external bytes");
+    let error = restore(
+        &workspace.recycle,
+        &workspace.manifests,
+        &workspace.game,
+        &entry.id,
+    )
+    .unwrap_err();
+    assert!(error.starts_with("recycle.writeRestoredFile"), "{error}");
+    assert_eq!(fs::read(payload.join(&scene)).unwrap(), b"old scene");
+    assert_eq!(
+        fs::read(workspace.game.join(&foreign)).unwrap(),
+        b"external bytes"
+    );
+    assert!(workspace.active("map-assets").is_none());
+    fs::remove_file(workspace.game.join(&foreign)).unwrap();
+    fs::remove_dir(workspace.game.join(relative)).unwrap();
+    restore(
+        &workspace.recycle,
+        &workspace.manifests,
+        &workspace.game,
+        &entry.id,
+    )
+    .unwrap();
+    assert_eq!(fs::read(workspace.game.join(&info)).unwrap(), b"old info");
+    assert_eq!(fs::read(workspace.game.join(&scene)).unwrap(), b"old scene");
+    assert_eq!(workspace.active("map-assets").unwrap().files, [scene]);
+    assert!(!payload.exists());
+    assert!(list(&workspace.recycle).unwrap().is_empty());
+}
+
+#[test]
 fn partial_restore_merges_only_its_own_files_and_retains_current_metadata() {
     let workspace = Workspace::new();
     workspace.write(A, b"first");

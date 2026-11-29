@@ -32,7 +32,21 @@ pub(in crate::mod_changes) fn mutations(
                     fingerprint: map.stage_fingerprint.clone(),
                 },
                 target_dir: map.target_dir.clone(),
-                old_path: map.old_path.clone(),
+                previous: map
+                    .old_path
+                    .as_ref()
+                    .map(|old| {
+                        let expected = super::super::level_trees::map_tree_fingerprint(
+                            roots,
+                            old,
+                            &map.node_id,
+                        )?;
+                        if expected == Fingerprint::Missing {
+                            return Err(InstallBlock::Missing.report(&map.node_id, old));
+                        }
+                        Ok((old.clone(), expected))
+                    })
+                    .transpose()?,
                 member_prefix: map.member_prefix.clone(),
             })
         })
@@ -44,6 +58,32 @@ pub(in crate::mod_changes) fn mutations(
                 reserve(&mut targets, &change.target, "map-migration")?;
             }
         }
+    }
+    for replacement in &replacements {
+        let Some((old, expected)) = &replacement.previous else {
+            continue;
+        };
+        let label = super::super::mutations::node_label(&session.trusted, &replacement.node_id);
+        let (id, snapshot) = crate::recycle_bin::stage_directory_snapshot(
+            &session.staging,
+            &roots.game_root,
+            old,
+            label.to_owned(),
+            expected,
+        )?;
+        let target = TransactionPath {
+            root: RootKind::Data,
+            relative: format!("{}/{id}", batch.recycle_relative),
+        };
+        reserve(&mut targets, &target, &replacement.node_id)?;
+        result.push(OwnedMutation::new(
+            Mutation::Tree(TreeChange {
+                target,
+                source: Some(StagedTree::capture(snapshot)?),
+                expected: Fingerprint::Missing,
+            }),
+            None,
+        ));
     }
     let map_paths = crate::mod_changes::level_trees::final_map_paths(session, roots)?;
     let registry = batch
@@ -69,17 +109,17 @@ pub(in crate::mod_changes) fn mutations(
             node.enabled,
             package.as_deref(),
         )?;
-        if let Some(old) = &map.old_path {
-            if key(old) != key(&target) {
-                push_tree(&mut result, &mut targets, roots, old, None, &map.node_id)?;
+        let mut expected = Fingerprint::Missing;
+        if let Some((old, before)) = replacement.previous {
+            if key(&old) != key(&target) {
+                push_tree(&mut result, &mut targets, &old, None, before, &map.node_id)?;
+            } else {
+                expected = before;
             }
         }
-        if super::super::level_trees::map_tree_fingerprint(roots, &target, &map.node_id)?
-            != Fingerprint::Missing
-            && map
-                .old_path
-                .as_deref()
-                .is_none_or(|old| key(old) != key(&target))
+        if expected == Fingerprint::Missing
+            && super::super::level_trees::map_tree_fingerprint(roots, &target, &map.node_id)?
+                != Fingerprint::Missing
         {
             return Err(crate::mod_changes::mutations::report_install_block(
                 "archive.targetExists",
@@ -98,9 +138,9 @@ pub(in crate::mod_changes) fn mutations(
         push_tree(
             &mut result,
             &mut targets,
-            roots,
             &target,
             Some(source),
+            expected,
             &map.node_id,
         )?;
     }
@@ -320,14 +360,20 @@ fn reserve(
 pub(super) fn push_tree(
     result: &mut Vec<OwnedMutation>,
     targets: &mut BTreeSet<String>,
-    roots: &TransactionRoots,
     path: &str,
     source: Option<StagedTree>,
+    expected: Fingerprint,
     owner: &str,
 ) -> Result<(), String> {
     let target = game(path);
     reserve(targets, &target, owner)?;
-    let expected = super::super::level_trees::map_tree_fingerprint(roots, path, owner)?;
+    if matches!(expected, Fingerprint::File { .. }) {
+        return Err(super::super::mutations::report_install_block(
+            "levelSet.mapDirectoryRequired",
+            owner,
+            &[("path", path)],
+        ));
+    }
     if expected == Fingerprint::Missing && source.is_none() {
         return Err(InstallBlock::Missing.report(owner, path));
     }

@@ -45,6 +45,7 @@ fn loose_loader_input_never_escapes_the_graph() {
         manifests_root: stage.clone(),
         source_path: stage.clone(),
         source_fingerprint: Fingerprint::Missing,
+        recycle_relative: "recycle-bin".into(),
         downloaded: false,
         node_ids: BTreeSet::new(),
         maps: vec![],
@@ -309,6 +310,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         manifests_root: stage_manifests,
         source_path: zip_path,
         source_fingerprint,
+        recycle_relative: "recycle-bin".into(),
         downloaded: false,
         node_ids: BTreeSet::new(),
         maps: vec![],
@@ -327,7 +329,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         projected,
         projected_files,
         &level_sets::read_registered_plugins(&manifests),
-        1,
+        &[&imported],
         None,
     )
     .unwrap();
@@ -403,7 +405,7 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
             crate::framework::DIYLEVEL_DIR
         ));
     let installed_info = fixture.roots.game_root.join(format!(
-        "{}/levels/KeepDirectory/info",
+        "{}/levels/NewDirectory/info",
         crate::framework::DIYLEVEL_DIR
     ));
     assert_eq!(fs::read(&installed_info).unwrap(), b"new-info");
@@ -415,7 +417,7 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
     );
     let mut info = level_sets::scan_level_sets(&fixture.session.trusted.level_roots)
         .into_iter()
-        .find(|set| set.dir_name == "KeepDirectory")
+        .find(|set| set.dir_name == "NewDirectory")
         .map(level_sets::view::level_set_to_info)
         .unwrap();
     level_sets::view::bind_map_relation_snapshot(
@@ -482,15 +484,17 @@ fn map_update_does_not_guess_missing_or_inconsistent_source_provenance() {
 }
 
 #[test]
-fn sandbox_map_update_is_one_tree_and_keeps_external_disabled_and_other_registry_owner() {
+fn sandbox_map_update_recycles_old_tree_and_preserves_external_switch_and_other_owner() {
     let fixture = fixture();
     let mutations =
         super::super::mutations::assemble(&fixture.session, fixture.roots.clone()).unwrap();
     let tree_targets = mutations
         .iter()
         .filter_map(|mutation| {
-            if let Mutation::Tree(change) = &mutation.mutation {
-                Some(&change.target.relative)
+            if let Mutation::Tree(change) = &mutation.mutation
+                && change.target.root == RootKind::Game
+            {
+                Some(change.target.relative.clone())
             } else {
                 None
             }
@@ -498,10 +502,8 @@ fn sandbox_map_update_is_one_tree_and_keeps_external_disabled_and_other_registry
         .collect::<Vec<_>>();
     assert_eq!(
         tree_targets,
-        vec![&format!(
-            "{}/levels/KeepDirectory",
-            crate::framework::DIYLEVEL_DIR
-        )]
+        ["KeepDirectory", "NewDirectory"]
+            .map(|directory| format!("{}/levels/{directory}", crate::framework::DIYLEVEL_DIR,))
     );
     let old = fixture.roots.game_root.join(&tree_targets[0]);
     assert!(old.join("old-level").is_file());
@@ -513,7 +515,7 @@ fn sandbox_map_update_is_one_tree_and_keeps_external_disabled_and_other_registry
     }).unwrap();
     let tree_index = mutations
         .iter()
-        .position(|owned| matches!(owned.mutation, Mutation::Tree(_)))
+        .position(|owned| matches!(&owned.mutation, Mutation::Tree(change) if change.target.root == RootKind::Game))
         .unwrap();
     let transaction = super::super::transaction::prepare(
         &fixture.roots.data_root.join("transactions"),
@@ -551,8 +553,22 @@ fn sandbox_map_update_is_one_tree_and_keeps_external_disabled_and_other_registry
             },
         )
         .unwrap();
-    assert!(!old.join("old-level").exists());
-    assert_eq!(fs::read(old.join("new-level")).unwrap(), b"new-level");
+    assert!(!old.exists());
+    let new = old.with_file_name("NewDirectory");
+    assert_eq!(fs::read(new.join("new-level")).unwrap(), b"new-level");
+    let bin = fixture.roots.data_root.join("recycle-bin");
+    let entries = crate::recycle_bin::list(&bin).unwrap();
+    let [recycled] = entries.as_slice() else {
+        panic!("expected only the replaced map");
+    };
+    let old_scene = format!(
+        "{}/levels/KeepDirectory/old-level",
+        crate::framework::DIYLEVEL_DIR
+    );
+    assert_eq!(
+        fs::read(bin.join(&recycled.id).join("files").join(old_scene)).unwrap(),
+        b"old"
+    );
     assert!(
         !fixture
             .roots
@@ -579,6 +595,41 @@ fn sandbox_map_update_is_one_tree_and_keeps_external_disabled_and_other_registry
 }
 
 #[test]
+fn cancelling_after_old_map_leaves_restores_original_tree_and_retracts_recycle_entry() {
+    let fixture = fixture();
+    let relative = format!("{}/levels/KeepDirectory", crate::framework::DIYLEVEL_DIR);
+    let old = fixture.roots.game_root.join(&relative);
+    let new = old.with_file_name("NewDirectory");
+    let bin = fixture.roots.data_root.join("recycle-bin");
+    let expected = Fingerprint::capture(&old).unwrap();
+    let mutations =
+        super::super::mutations::assemble(&fixture.session, fixture.roots.clone()).unwrap();
+    let old_index = mutations.iter().position(|owned| {
+        matches!(&owned.mutation, Mutation::Tree(change) if change.target.root == RootKind::Game && change.target.relative == relative && change.source.is_none())
+    }).unwrap();
+    let journal = fixture.roots.data_root.join("transactions");
+    let transaction = super::super::transaction::prepare(
+        &journal,
+        &fixture.roots,
+        mutations.into_iter().map(|owned| owned.mutation).collect(),
+    )
+    .unwrap();
+    let cancelled = std::cell::Cell::new(false);
+    let error = transaction.apply_with_cancel(|| cancelled.get(), |event| {
+        if matches!(event, super::super::transaction::RecordProgress::Processed(index) if index == old_index) {
+            assert!(!old.exists());
+            assert_eq!(crate::recycle_bin::list(&bin).unwrap().len(), 1);
+            cancelled.set(true);
+        }
+    }).unwrap_err();
+    assert_eq!(error, "download.cancelled");
+    assert_eq!(Fingerprint::capture(&old).unwrap(), expected);
+    assert!(!new.exists());
+    assert!(crate::recycle_bin::list(&bin).unwrap().is_empty());
+    assert!(!super::super::transaction::has_pending(&journal).unwrap());
+}
+
+#[test]
 fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() {
     let fixture = fixture();
     write(
@@ -596,9 +647,9 @@ fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() 
     output::push_tree(
         &mut result,
         &mut targets,
-        &fixture.roots,
         &parent,
         None,
+        Fingerprint::capture(&fixture.roots.game_root.join(&parent)).unwrap(),
         "map:parent",
     )
     .unwrap();
@@ -606,9 +657,9 @@ fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() 
         output::push_tree(
             &mut result,
             &mut targets,
-            &fixture.roots,
             &format!("{parent}/Child"),
             None,
+            Fingerprint::Missing,
             "map:child",
         )
         .unwrap_err(),
@@ -620,9 +671,9 @@ fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() 
         output::push_tree(
             &mut result,
             &mut BTreeSet::new(),
-            &fixture.roots,
             &occupied_by_file,
             None,
+            Fingerprint::capture(&fixture.roots.game_root.join(&occupied_by_file)).unwrap(),
             "map:occupied",
         )
         .unwrap_err(),
@@ -675,7 +726,10 @@ fn external_map_dll_counterpart_during_apply_rolls_back_without_touching_outside
             || false,
             || Ok(()),
             || {
-                assert_eq!(fs::read(old_map.join("new-level")).unwrap(), b"new-level");
+                assert_eq!(
+                    fs::read(old_map.with_file_name("NewDirectory").join("new-level")).unwrap(),
+                    b"new-level"
+                );
                 verify_external_counterparts(batch, &fixture.roots, solved)
             },
             |event| {
@@ -698,7 +752,7 @@ fn external_map_dll_counterpart_during_apply_rolls_back_without_touching_outside
     assert_eq!(fs::read(disabled).unwrap(), original);
     assert_eq!(fs::read(registry).unwrap(), original_registry);
     assert_eq!(fs::read(old_map.join("old-level")).unwrap(), b"old");
-    assert!(!old_map.join("new-level").exists());
+    assert!(!old_map.with_file_name("NewDirectory").exists());
 }
 
 #[test]
@@ -849,7 +903,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
         "0.11",
         BTreeMap::new(),
         BTreeMap::new(),
-        vec![old_dll.clone(), old_map_file],
+        vec![old_dll.clone(), old_map_file.clone()],
         vec![],
     );
     fixture.session.trusted.files.insert(
@@ -938,7 +992,9 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
     let endpoints = mutations
         .iter()
         .filter_map(|mutation| {
-            if let Mutation::Tree(change) = &mutation.mutation {
+            if let Mutation::Tree(change) = &mutation.mutation
+                && change.target.root == RootKind::Game
+            {
                 Some(change.target.relative.clone())
             } else {
                 None
@@ -974,8 +1030,18 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
         b"unrelated map"
     );
     assert_eq!(
-        fs::read(new_levels.join("KeepDirectory/new-level")).unwrap(),
+        fs::read(new_levels.join("NewDirectory/new-level")).unwrap(),
         b"new-level"
+    );
+    assert!(!new_levels.join("KeepDirectory").exists());
+    let bin = fixture.roots.data_root.join("recycle-bin");
+    let entries = crate::recycle_bin::list(&bin).unwrap();
+    let [recycled] = entries.as_slice() else {
+        panic!("expected only the map replaced during root migration");
+    };
+    assert_eq!(
+        fs::read(bin.join(&recycled.id).join("files").join(old_map_file)).unwrap(),
+        b"old"
     );
     assert!(!new_levels.join("DisableExisting").exists());
     assert!(

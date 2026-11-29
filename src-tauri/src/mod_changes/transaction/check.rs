@@ -97,6 +97,6 @@ pub(super) fn recovery_pending(reason: &str) -> String {
     crate::locale_tag::with_params(RECOVERY_PENDING, &[("reason", reason)])
 }
 
-pub(in crate::mod_changes) fn needs_recovery(error: &str) -> bool {
+pub(crate) fn needs_recovery(error: &str) -> bool {
     error.split('?').next() == Some(RECOVERY_PENDING)
 }

@@ -67,10 +67,9 @@ pub(super) fn rename_durable(
     };
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use winapi::um::winbase::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
-        let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-        let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+        let source_wide = super::paths::windows_path(source);
+        let target_wide = super::paths::windows_path(target);
         let flags = MOVEFILE_WRITE_THROUGH
             | if replace {
                 MOVEFILE_REPLACE_EXISTING

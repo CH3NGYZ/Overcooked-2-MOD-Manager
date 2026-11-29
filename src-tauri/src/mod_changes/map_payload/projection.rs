@@ -143,7 +143,7 @@ pub(super) fn merge(
     projected: Inventory,
     projected_files: BTreeMap<String, NodeFiles>,
     previous_registry: &[level_sets::RegisteredLevelSetPlugin],
-    expected_maps: usize,
+    chosen: &[&level_sets::ImportedLevelSet],
     primary: Option<MapSource<'_, '_>>,
 ) -> Result<(), String> {
     let mut taken = session
@@ -213,31 +213,37 @@ pub(super) fn merge(
             .map_dir_name
             .as_deref()
             .ok_or("modChanges.targetChanged")?;
-        let (id, name, old_path, enabled) = if let Some((id, old)) = matches.first() {
+        let authored = chosen.iter().any(|set| {
+            set.dir_name == original_name && set.layout == crate::models::LevelSetLayout::Bepinex
+        });
+        let old_name = matches
+            .first()
+            .and_then(|(_, old)| old.summary.map_dir_name.as_deref());
+        let name = if let Some(old_name) = old_name.filter(|old| key(old) == key(original_name)) {
+            old_name.to_owned()
+        } else if taken.insert(original_name.to_lowercase()) {
+            original_name.to_owned()
+        } else if authored {
+            return Err(super::super::mutations::report_install_block(
+                "archive.targetExists",
+                &node.id,
+                &[("path", original_name)],
+            ));
+        } else {
+            level_sets::allocate_dir_name(original_name, &metadata, &mut taken, false)
+        };
+        let (id, old_path, enabled) = if let Some((id, old)) = matches.first() {
             if !previous_matches.insert(id.clone()) {
                 return Err(InstallBlock::PathCollision
                     .report(id, old.map_path.as_deref().unwrap_or(&stage_path)));
             }
-            (
-                id.clone(),
-                old.summary
-                    .map_dir_name
-                    .clone()
-                    .ok_or("modChanges.targetChanged")?,
-                old.map_path.clone(),
-                old.summary.enabled,
-            )
+            (id.clone(), old.map_path.clone(), old.summary.enabled)
         } else {
-            let name = if taken.insert(original_name.to_lowercase()) {
-                original_name.to_owned()
-            } else {
-                level_sets::allocate_dir_name(original_name, &metadata, &mut taken, false)
-            };
             let mut id = format!("map:{name}");
             if session.trusted.files.contains_key(&id) {
                 id = format!("map-import:{}:{name}", session.plan.plan_id);
             }
-            (id, name, None, true)
+            (id, None, true)
         };
         let package = session
             .trusted
@@ -291,7 +297,11 @@ pub(super) fn merge(
             .find(|node| node.id == id)
             .and_then(|node| node.current.as_ref())
         {
-            inherit_switches(old, &mut candidate)?;
+            inherit_switches(
+                old,
+                &mut candidate,
+                old_path.as_deref().map(|old| (old, target_prefix.as_str())),
+            )?;
         }
         files.summary.node_id = id.clone();
         files.summary.map_dir_name = Some(name.clone());
@@ -354,7 +364,7 @@ pub(super) fn merge(
         batch.maps.push(staged);
         imported.push(metadata);
     }
-    if imported.len() != expected_maps {
+    if imported.len() != chosen.len() {
         return Err("modChanges.targetChanged".into());
     }
     let registry = level_sets::read_registered_plugins(&batch.manifests_root);
@@ -510,7 +520,7 @@ pub(super) fn merge(
         {
             if let Some(current) = old.current.as_ref() {
                 enabled = old.enabled;
-                inherit_switches(current, &mut candidate)?;
+                inherit_switches(current, &mut candidate, None)?;
             }
         } else {
             for member in &mut candidate.provides {
@@ -609,10 +619,7 @@ fn insert_candidate(
 
 fn remap_key(member: &mut Option<String>, from: &str, to: &str) -> Result<(), String> {
     if let Some(path) = member {
-        if !within(path, from) {
-            return Err(InstallBlock::OutsidePackage.report("map-import", path));
-        }
-        *path = key(&format!("{to}{}", &path[from.len()..]));
+        *path = key(&remap_display_path(path, from, to)?);
     }
     Ok(())
 }
@@ -629,12 +636,30 @@ fn remap_display_path(path: &str, from: &str, to: &str) -> Result<String, String
     Ok(format!("{to}/{tail}"))
 }
 
-fn inherit_switches(previous: &Candidate, current: &mut Candidate) -> Result<(), String> {
+fn inherit_switches(
+    previous: &Candidate,
+    current: &mut Candidate,
+    roots: Option<(&str, &str)>,
+) -> Result<(), String> {
     for member in &mut current.provides {
-        let exact = previous
-            .provides
-            .iter()
-            .find(|old| old.member_key == member.member_key);
+        let exact = previous.provides.iter().find(|old| {
+            if old.member_key == member.member_key {
+                return true;
+            }
+            let (Some((from, to)), Some(old_path), Some(new_path)) = (
+                roots,
+                old.member_key.as_deref(),
+                member.member_key.as_deref(),
+            ) else {
+                return false;
+            };
+            let same_guid = old.guid.eq_ignore_ascii_case(&member.guid);
+            same_guid
+                && remap_display_path(old_path, from, to).is_ok_and(|mapped| {
+                    key(&crate::mods::canonical_dll_name(&mapped))
+                        == key(&crate::mods::canonical_dll_name(new_path))
+                })
+        });
         let by_guid = previous
             .provides
             .iter()

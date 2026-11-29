@@ -2,6 +2,7 @@
 //! This layer neither downloads nor solves dependencies and never acquires AppState locks.
 mod check;
 mod diagnostics;
+mod direct_tree;
 mod durable;
 mod engine;
 mod fingerprint;
@@ -16,7 +17,8 @@ mod types;
 #[cfg(windows)]
 mod volume;
 
-pub(super) use check::needs_recovery;
+pub(crate) use check::needs_recovery;
+pub(crate) use direct_tree::is_map_tree_path;
 pub(crate) use durable::{copy_verified, rename as durable_rename};
 pub(crate) use engine::RecordProgress;
 pub(crate) use paths::{has_single_link, key as path_key};

@@ -77,6 +77,16 @@ fn install_old_map(fixture: &Fixture) -> PathBuf {
 async fn local_zip_without_chinese_name_preserves_another_map_and_its_asset_version() {
     let fixture = setup(vec![], vec![]);
     let old = install_old_map(&fixture);
+    let request = import(&fixture, &[]);
+    let before = snapshot(&fixture);
+    assert_eq!(
+        planning::create(&fixture.state, request.clone()).unwrap_err(),
+        crate::locale_tag::with_params("archive.targetExists", &[("path", MAP_NAME)]),
+    );
+    assert_eq!(snapshot(&fixture), before);
+    let alternate = old.with_file_name("previous-map-in-separate-folder");
+    fs::rename(old, &alternate).unwrap();
+    let old = alternate;
     let mut config = fixture.state.config.load_or_default();
     config.map_repositories.push(
         serde_json::from_value(serde_json::json!({
@@ -107,12 +117,11 @@ async fn local_zip_without_chinese_name_preserves_another_map_and_its_asset_vers
     archive::write_map_relation_snapshots(&manifests, &snapshots).unwrap();
 
     let before = snapshot(&fixture);
-    let plan = planning::create(&fixture.state, import(&fixture, &[])).unwrap();
+    let plan = planning::create(&fixture.state, request).unwrap();
     assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
     let [action] = plan.result.actions.as_slice() else {
         panic!("expected one map action: {:?}", plan.result.actions);
     };
-    assert_ne!(action.node_id, MAP_ID);
     assert_eq!(action.kind, ActionKind::Install);
     let prepared = ready(prepare(&fixture, &plan).await);
     assert_eq!(snapshot(&fixture), before);
@@ -146,7 +155,8 @@ async fn local_zip_without_chinese_name_preserves_another_map_and_its_asset_vers
 #[test]
 fn local_zip_without_chinese_name_cannot_reassign_another_maps_external_dll() {
     let fixture = setup(vec![], vec![]);
-    install_old_map(&fixture);
+    let old = install_old_map(&fixture);
+    fs::rename(&old, old.with_file_name("previous-map-in-separate-folder")).unwrap();
     let plugin = mods::plugin_blob("fixture.live-external", "External", VERSION);
     write(&fixture.game.join(EXTERNAL_DLL), &plugin);
     let registry = serde_json::json!({

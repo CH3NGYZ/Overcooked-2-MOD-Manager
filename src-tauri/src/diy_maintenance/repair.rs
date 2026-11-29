@@ -1,13 +1,16 @@
-use super::progress::{BACKUP, DOWNLOAD, INSTALL, LEVELS, REMOVE, Reporter, SAVES};
+use super::progress::{BACKUP, DOWNLOAD, INSTALL, LEVELS, PREPARE, REMOVE, Reporter, SAVES, Unit};
 use super::*;
 use crate::{
     bepinex, framework,
     mod_changes::{
         application_progress::{ItemKey, Recorder, Stage},
         diy_repair::staging::{self, StagedInstall},
-        transaction::{Mutation, RootKind, StagedTree, TransactionPath, TreeChange},
+        transaction::{
+            Mutation, RecordProgress, RootKind, StagedTree, TransactionPath, TreeChange,
+        },
     },
 };
+use std::time::{Duration, Instant};
 
 pub(crate) async fn repair(
     state: AppState,
@@ -35,6 +38,7 @@ async fn run(
     progress.step(BACKUP, Stage::Applying);
     let cache = state.repository_cache.clone().lock_owned().await;
     let state_for_check = state.clone();
+    let backup_progress = progress.clone();
     let (initial, workspace, backup) = tauri::async_runtime::spawn_blocking(move || {
         let _cache = cache;
         let _operation = state_for_check
@@ -43,7 +47,7 @@ async fn run(
             .map_err(|_| "lock.poisoned")?;
         let current = preflight(&state_for_check, &request)?;
         let workspace = workspace()?;
-        let backup = backup_plugins(&state_for_check, &current)?;
+        let backup = backup_plugins(&state_for_check, &current, &backup_progress)?;
         Ok::<_, String>((current, workspace, backup))
     })
     .await
@@ -69,8 +73,6 @@ async fn run(
         let _workspace = workspace;
         let _cache = cache;
         let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
-        verify_target(&state, &initial)?;
-        guard::check_unscoped_write(&state)?;
         write_repair(&state, &initial, &staged, &backup, &progress)
     })
     .await
@@ -127,16 +129,42 @@ pub(super) struct VerifiedBackup {
     fingerprint: Fingerprint,
 }
 
-pub(super) fn backup_plugins(state: &AppState, initial: &Scene) -> Result<VerifiedBackup, String> {
+pub(super) fn backup_plugins(
+    state: &AppState,
+    initial: &Scene,
+    progress: &Reporter,
+) -> Result<VerifiedBackup, String> {
     let old = &initial.trees;
     let backups = state.config.backups_dir();
     framework::ensure_copy_paths_disjoint(&old.plugins, &backups)?;
-    let fingerprint = Fingerprint::capture(&old.plugins)?;
+    let mut total = 0_u64;
+    let fingerprint = Fingerprint::capture_with_files(&old.plugins, &mut |_, fingerprint| {
+        if let Fingerprint::File { size, .. } = fingerprint {
+            total = total.saturating_add(*size);
+        }
+        Ok(())
+    })?;
+    progress.amount(BACKUP, 0, total, Unit::Bytes);
     let path = storage::backup_directory(&backups, "diy-repair")?;
     let result = (|| {
         let trees = old.in_backup(&path)?;
         if fingerprint != Fingerprint::Missing {
-            storage::copy_tree(&old.plugins, &trees.plugins, &fingerprint)?;
+            let mut completed = 0_u64;
+            let mut last_report = Instant::now();
+            framework::ensure_copy_paths_disjoint(&old.plugins, &trees.plugins)?;
+            transaction::stage_tree_with_bytes(
+                &old.plugins,
+                &trees.plugins,
+                &fingerprint,
+                Some(&mut |bytes| {
+                    completed = completed.saturating_add(bytes);
+                    if last_report.elapsed() >= Duration::from_millis(125) {
+                        progress.amount(BACKUP, completed.min(total), total, Unit::Bytes);
+                        last_report = Instant::now();
+                    }
+                }),
+            )?;
+            progress.amount(BACKUP, completed, total, Unit::Bytes);
         }
         verify_target(state, initial)?;
         Ok(trees)
@@ -166,6 +194,9 @@ pub(super) fn write_repair(
     backup: &VerifiedBackup,
     progress: &Reporter,
 ) -> Result<(), String> {
+    progress.step(PREPARE, Stage::Applying);
+    verify_target(state, initial)?;
+    guard::check_unscoped_write(state)?;
     let op = uuid::Uuid::new_v4().to_string();
     let roots = &initial.roots;
     let old = &initial.trees;
@@ -184,15 +215,24 @@ pub(super) fn write_repair(
     verify_backup()?;
     let mut manifest_changes = manifests::mutations(roots, staged_data, &backup.path, &op)?;
     let mut consumed = Vec::new();
-    for (key, source) in [(SAVES, &snapshot.save_files), (LEVELS, &snapshot.levels)] {
-        let Some(source) = source else { continue };
-        progress.step(key, Stage::Applying);
+    let restores = [(SAVES, &snapshot.save_files), (LEVELS, &snapshot.levels)];
+    let data_total = restores
+        .iter()
+        .filter(|(_, source)| source.is_some())
+        .count() as u64;
+    if data_total > 0 {
+        progress.amount(PREPARE, 0, data_total, Unit::Items);
+    }
+    for (key, source) in restores {
+        let Some(source) = source else {
+            progress.step(key, Stage::NotApplied);
+            continue;
+        };
         if key == SAVES {
             storage::restore_saves(source, &staged.package_root.join(storage::SAVE_FILES))?;
         } else {
             storage::restore_levels(source, &staged.package_root.join(storage::LEVELS))?;
         }
-        progress.step(key, Stage::Processed);
         consumed.push((
             key,
             Mutation::Tree(TreeChange {
@@ -204,6 +244,7 @@ pub(super) fn write_repair(
                 expected: Fingerprint::capture(source)?,
             }),
         ));
+        progress.amount(PREPARE, consumed.len() as u64, data_total, Unit::Items);
     }
     manifest_changes.extend(registry::mutation(
         roots,
@@ -243,7 +284,11 @@ pub(super) fn write_repair(
     }
     state.invalidate_local_mod_snapshot()?;
     state.committed_watch_paths.publish(Default::default());
-    let mut recorder = Recorder::new(&op, changed, owners, |event| progress.application(event));
+    progress.record_totals(&owners);
+    let mut recorder = Recorder::new(&op, changed, owners.clone(), |event| {
+        progress.application(event)
+    });
+    let mut applying = false;
     let applied = transaction::prepare_for_operation(
         &state.config.mod_change_transactions_dir(),
         roots,
@@ -268,7 +313,19 @@ pub(super) fn write_repair(
                 }
                 check_target_game(state, &roots.game_root)
             },
-            |event| recorder.observe(event),
+            |event| {
+                if !applying {
+                    if !matches!(event, RecordProgress::Applying(_)) {
+                        return;
+                    }
+                    applying = true;
+                    progress.step(PREPARE, Stage::Applied);
+                }
+                if let RecordProgress::Processed(index) = event {
+                    progress.processed_record(&owners[index]);
+                }
+                recorder.observe(event);
+            },
         )
     });
     guard::notify(state, applied.is_ok());
@@ -282,7 +339,10 @@ pub(super) fn write_repair(
             Ok(())
         }
         Err(error) => {
-            recorder.failed(!transaction::needs_recovery(&error));
+            progress.failed(
+                &mut recorder,
+                applying && !transaction::needs_recovery(&error),
+            );
             log::warn!(
                 "自制图修复未完成 op={op} 原因={}",
                 crate::locale_tag::diagnostic_tag(&error)

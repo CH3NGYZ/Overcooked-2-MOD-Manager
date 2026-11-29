@@ -35,6 +35,7 @@ pub(crate) use recovery_control::{
     retry_recovery,
 };
 pub(crate) use tree::copy_tree as stage_tree;
+pub(crate) use tree::copy_tree_with_bytes as stage_tree_with_bytes;
 pub(crate) use tree::preserve_replaced_permissions as preserve_replaced_tree_permissions;
 pub(crate) use types::{
     FileChange, Fingerprint, MoveChange, Mutation, RecoveryDecisionState, RecoveryEntry,

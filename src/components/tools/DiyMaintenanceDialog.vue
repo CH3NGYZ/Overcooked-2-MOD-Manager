@@ -12,7 +12,7 @@ import AppModal from '../AppModal.vue'
 import DiyRepairPlan from './DiyRepairPlan.vue'
 
 const mode = defineModel<DiyMaintenanceMode | null>('mode', { required: true })
-const { activeMode, preview, inspecting, working, progress, skipSaves, skipLevels, backupPath, done, error, canApply, inspect, apply } = useDiyMaintenance(mode)
+const { activeMode, preview, inspecting, refreshingReleases, working, progress, skipSaves, skipLevels, backupPath, done, error, canApply, inspect, apply } = useDiyMaintenance(mode)
 const notify = useNotify()
 
 usePageLeaveGuard({ busy: working, dirty: ref(false), confirm: async () => true })
@@ -35,9 +35,10 @@ async function openBackup(path: string) {
   <AppModal :show="mode !== null" :title="t(activeMode === 'repair' ? 'tools.diyRepair' : 'tools.diySaveBackup')"
     :max-width="activeMode === 'repair' ? 'min(840px, 95%)' : 'min(620px, 95%)'" :closable="!working" :mask-closable="false" card-class="diy-maintenance-dialog"
     @update:show="close">
-    <div v-if="inspecting || (working && activeMode === 'backup')" class="diy-maintenance-working" role="status" aria-live="polite">
+    <div v-if="inspecting || (working && activeMode === 'backup')" class="diy-maintenance-working" role="status" aria-live="polite"
+      :data-testid="refreshingReleases ? 'diy-maintenance-refreshing' : undefined">
       <NSpin size="small" />
-      <span>{{ t(inspecting ? 'tools.diyInspecting' : 'tools.diyBackingUpSaves') }}</span>
+      <span>{{ t(refreshingReleases ? 'tools.diyRefreshingReleases' : inspecting ? 'tools.diyInspecting' : 'tools.diyBackingUpSaves') }}</span>
     </div>
     <template v-else-if="done || error">
       <NAlert v-if="done" type="success" :bordered="false" data-testid="diy-maintenance-success">

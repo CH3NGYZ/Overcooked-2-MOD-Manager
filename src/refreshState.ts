@@ -88,7 +88,7 @@ export interface RefreshState {
   generation: Readonly<Ref<number>>
   invalidate: () => void
   schedulingPaused: Readonly<Ref<boolean>>
-  whenIdle: () => Promise<void>
+  whenIdle: (options?: { includePaused?: boolean }) => Promise<void>
   /** All source documents must settle before scheduling release comparisons. */
   preparingSources: Ref<boolean>
   /** Only whole-page/source-check passes may mark every item as preparing. */
@@ -312,9 +312,10 @@ export function createRefreshState(concurrency: number): RefreshState {
     generation,
     invalidate: () => { generation.value += 1 },
     schedulingPaused,
-    whenIdle: async () => {
-      while (workInProgress.value) await new Promise<void>(resolve => {
-        const stop = watch(workInProgress, busy => { if (!busy) { stop(); resolve() } }, { flush: 'sync' })
+    whenIdle: async ({ includePaused = false } = {}) => {
+      const busy = includePaused ? anyRefreshing : workInProgress
+      while (busy.value) await new Promise<void>(resolve => {
+        const stop = watch(busy, value => { if (!value) { stop(); resolve() } }, { flush: 'sync' })
       })
     },
     preparingSources,

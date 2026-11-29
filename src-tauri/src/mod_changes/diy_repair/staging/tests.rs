@@ -100,6 +100,68 @@ fn release(server: &Server, index: usize, version: &str, content: &[u8]) -> Rele
     }
 }
 
+#[test]
+fn preview_distinguishes_missing_release_cache_from_other_blockers() {
+    let temporary = tempfile::tempdir().unwrap();
+    let state = AppState::with_config(ConfigService::for_test(temporary.path().join("data")));
+    let prerequisite = RepositoryIdentity {
+        owner: "fixture",
+        repository: "runtime",
+        guid: "com.example.repair-runtime",
+    };
+    let server = Server::new(vec![vec![1]], false);
+    let mut web = repository(&WEB);
+    let mut framework = repository(&DIYLEVEL);
+    let mut dependency = repository(&prerequisite);
+    web.cached_releases = vec![release(&server, 0, "4.1.0", &[1])];
+    web.relations = vec![requires(DIYLEVEL.guid, ">=0.11.0,<0.12.0")];
+    framework.cached_releases = vec![release(&server, 0, "0.11.1", &[1])];
+    framework.relations = vec![requires(prerequisite.guid, ">=2.0.0")];
+    dependency.cached_releases_complete = false;
+    dependency.releases_cached_at = None;
+
+    let check = |repositories, expected| {
+        let workspace = tempfile::tempdir_in(temporary.path()).unwrap();
+        let mut config = crate::config::default_config();
+        config.repositories = repositories;
+        let result = preview(&state, workspace.path(), config);
+        assert_eq!(result.err().as_deref(), Some(expected));
+    };
+
+    check(
+        vec![repository(&WEB), framework.clone(), dependency.clone()],
+        MISSING_RELEASE_CACHE,
+    );
+    check(
+        vec![web.clone(), repository(&DIYLEVEL), dependency.clone()],
+        MISSING_RELEASE_CACHE,
+    );
+    check(
+        vec![web.clone(), framework.clone(), dependency.clone()],
+        MISSING_RELEASE_CACHE,
+    );
+    check(vec![web.clone(), framework.clone()], INVALID_PACKAGE);
+    check(
+        vec![web.clone(), dependency.clone()],
+        "source.repositoryMissing",
+    );
+    let mut gated_web = web.clone();
+    gated_web.pinned_version = Some("v9.0.0".into());
+    check(
+        vec![gated_web, framework.clone(), dependency.clone()],
+        "source.noInstallableRelease",
+    );
+    let mut incompatible_framework = framework.clone();
+    incompatible_framework.cached_releases = vec![release(&server, 0, "0.12.0", &[1])];
+    check(
+        vec![web.clone(), incompatible_framework, dependency.clone()],
+        INVALID_PACKAGE,
+    );
+    dependency.cached_releases = vec![release(&server, 0, "1.0.0", &[1])];
+    check(vec![web, framework, dependency], INVALID_PACKAGE);
+    assert_eq!(server.request_count(), 0);
+}
+
 #[tokio::test]
 async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
     let storage = tempfile::tempdir().unwrap();

@@ -1,11 +1,17 @@
 use super::{
-    progress::{BACKUP, DOWNLOAD, INSTALL, LEVELS, REMOVE, Reporter, SAVES},
+    progress::{Amount, BACKUP, DOWNLOAD, INSTALL, LEVELS, PREPARE, REMOVE, Reporter, SAVES, Unit},
     repair::{backup_plugins, preflight, verify_target, write_repair},
     *,
 };
-use crate::mod_changes::application_progress::Stage;
+use crate::mod_changes::{
+    application_progress::{ItemKey, Recorder, Stage},
+    transaction::RecordProgress,
+};
 use crate::{archive, config::ConfigService, mod_changes::diy_repair::staging::StagedInstall};
-use std::{fs, sync::atomic::Ordering};
+use std::{
+    fs,
+    sync::{Arc, Mutex, atomic::Ordering},
+};
 
 const LOADER: &[u8] = include_bytes!(
     "../mod_changes/orchestration_tests/duplicate_release_target/fastinit_version.pe"
@@ -203,14 +209,82 @@ fn repair_clears_old_plugins_and_only_consumes_restored_trees_from_its_backup() 
     let request = request_for(state, false, false);
     let saves = PathBuf::from(backup_saves(state, &request.revision).unwrap().backup_path);
     let initial = preflight(state, &request).unwrap();
-    let backup = backup_plugins(state, &initial).unwrap();
-    let progress = Reporter::new(|_| {});
+    let repaired = fixture.game.join(NEW);
+    let original_dll_size = fs::metadata(fixture.game.join(OLD).join("DIYLevel.dll.disabled"))
+        .unwrap()
+        .len();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let progress = Reporter::new({
+        let observed = observed.clone();
+        let repaired = repaired.clone();
+        move |value| {
+            if value.steps.get(PREPARE) == Some(&Stage::Applying) {
+                assert!(!repaired.exists());
+                assert!(!value.steps.contains_key(REMOVE));
+                assert!(!value.steps.contains_key(INSTALL));
+            }
+            if [SAVES, LEVELS].iter().any(|key| {
+                matches!(
+                    value.steps.get(*key),
+                    Some(Stage::Applying | Stage::Processed)
+                )
+            }) {
+                assert_eq!(value.steps.get(REMOVE), Some(&Stage::Processed));
+                assert_eq!(value.steps.get(INSTALL), Some(&Stage::Processed));
+                assert!(repaired.join("savefiles/slot.json").is_file());
+                assert!(repaired.join("levels/Shared/info").is_file());
+            }
+            observed.lock().unwrap().push(value);
+        }
+    });
+    let backup = backup_plugins(state, &initial, &progress).unwrap();
     write_repair(state, &initial, &fixture.staged, &backup, &progress).unwrap();
-    for step in [REMOVE, INSTALL, SAVES, LEVELS] {
-        assert_eq!(progress.finish(true).steps[step], Stage::Applied);
+    let terminal = progress.finish(true);
+    let total_backup_bytes = original_dll_size
+        + (b"unrelated plugin".len()
+            + b"preserved save".len()
+            + b"local map is authoritative".len()
+            + b"preserved in backup".len()) as u64;
+    assert_eq!(
+        terminal.amounts[BACKUP],
+        Amount {
+            completed: total_backup_bytes,
+            total: total_backup_bytes,
+            unit: Unit::Bytes,
+        }
+    );
+    let snapshots = observed.lock().unwrap();
+    assert!(snapshots.iter().any(|snapshot| {
+        snapshot
+            .amounts
+            .get(BACKUP)
+            .is_some_and(|amount| amount.completed == 0 && amount.total == total_backup_bytes)
+    }));
+    assert!(snapshots.iter().any(|snapshot| {
+        snapshot.steps.get(PREPARE) == Some(&Stage::Applying)
+            && snapshot
+                .amounts
+                .get(PREPARE)
+                .is_some_and(|amount| amount.completed == 1 && amount.total == 2)
+    }));
+    for (step, total) in [
+        (PREPARE, 2),
+        (REMOVE, 1),
+        (INSTALL, 3),
+        (SAVES, 1),
+        (LEVELS, 1),
+    ] {
+        assert_eq!(terminal.steps[step], Stage::Applied);
+        assert_eq!(
+            terminal.amounts[step],
+            Amount {
+                completed: total,
+                total,
+                unit: Unit::Items
+            }
+        );
     }
     let backup = backup.path;
-    let repaired = fixture.game.join(NEW);
     assert_eq!(
         fs::read(repaired.join("savefiles/slot.json")).unwrap(),
         b"preserved save"
@@ -252,6 +326,40 @@ fn repair_clears_old_plugins_and_only_consumes_restored_trees_from_its_backup() 
 }
 
 #[test]
+fn private_restore_conflict_fails_prepare_without_live_progress() {
+    let fixture = fixture();
+    old_framework(&fixture);
+    let state = &fixture.state;
+    let initial = preflight(state, &request_for(state, false, false)).unwrap();
+    let original = Fingerprint::capture(&initial.trees.plugins).unwrap();
+    let progress = Reporter::new(|_| {});
+    let backup = backup_plugins(state, &initial, &progress).unwrap();
+    put(
+        &fixture.staged.package_root,
+        "savefiles/unexpected",
+        b"conflict",
+    );
+    assert!(write_repair(state, &initial, &fixture.staged, &backup, &progress).is_err());
+    let terminal = progress.finish(false);
+    assert_eq!(terminal.steps[PREPARE], Stage::Failed);
+    assert_eq!(terminal.amounts[PREPARE].completed, 0);
+    for step in [REMOVE, INSTALL, SAVES, LEVELS] {
+        assert!(!terminal.steps.contains_key(step));
+    }
+    assert_eq!(
+        Fingerprint::capture(&initial.trees.plugins).unwrap(),
+        original
+    );
+    assert!(
+        backup
+            .path
+            .join("plugins/OldFramework/savefiles/slot.json")
+            .is_file()
+    );
+    assert!(!state.config.mod_change_transactions_dir().exists());
+}
+
+#[test]
 fn changed_game_tree_invalidates_confirmation_before_backup() {
     let fixture = fixture();
     old_framework(&fixture);
@@ -270,6 +378,54 @@ fn changed_game_tree_invalidates_confirmation_before_backup() {
 }
 
 #[test]
+fn only_confirmed_rollback_clears_attempted_live_counts_including_the_failed_record() {
+    for confirmed in [true, false] {
+        let observed = Arc::new(Mutex::new(None));
+        let progress = Reporter::new({
+            let observed = observed.clone();
+            move |value| *observed.lock().unwrap() = Some(value)
+        });
+        progress.amount(BACKUP, 42, 42, Unit::Bytes);
+        progress.amount(PREPARE, 1, 1, Unit::Items);
+        let keys = [ItemKey::new(INSTALL, None), ItemKey::new(SAVES, None)];
+        let owners = keys
+            .iter()
+            .map(|key| [key.clone()].into_iter().collect())
+            .collect::<Vec<_>>();
+        progress.record_totals(&owners);
+        let mut recorder = Recorder::new("repair", keys, owners.clone(), |event| {
+            progress.application(event)
+        });
+        for (index, items) in owners.iter().enumerate() {
+            recorder.observe(RecordProgress::Applying(index));
+            progress.processed_record(items);
+            recorder.observe(RecordProgress::Processed(index));
+        }
+        recorder.observe(RecordProgress::Failed(0));
+        progress.failed(&mut recorder, confirmed);
+        for snapshot in [
+            observed.lock().unwrap().clone().unwrap(),
+            progress.finish(false),
+        ] {
+            assert_eq!(snapshot.steps[INSTALL], Stage::Failed);
+            assert_eq!(
+                snapshot.steps[SAVES],
+                if confirmed {
+                    Stage::RolledBack
+                } else {
+                    Stage::NotApplied
+                }
+            );
+            let expected = if confirmed { 0 } else { 1 };
+            assert_eq!(snapshot.amounts[INSTALL].completed, expected);
+            assert_eq!(snapshot.amounts[SAVES].completed, expected);
+            assert_eq!(snapshot.amounts[BACKUP].completed, 42);
+            assert_eq!(snapshot.amounts[PREPARE].completed, 1);
+        }
+    }
+}
+
+#[test]
 fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
     let fixture = fixture();
     old_framework(&fixture);
@@ -277,7 +433,6 @@ fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
     let initial = preflight(state, &request_for(state, false, false)).unwrap();
     let original = Fingerprint::capture(&initial.trees.plugins).unwrap();
     let old_manifest = fs::read(state.config.manifests_dir().join("old.toml")).unwrap();
-    let backup = backup_plugins(state, &initial).unwrap();
     let observed = state.clone();
     let progress = Reporter::new(move |value| {
         if value.steps.get(REMOVE) == Some(&Stage::Processed)
@@ -288,10 +443,14 @@ fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
                 .store(true, Ordering::Relaxed);
         }
     });
+    let backup = backup_plugins(state, &initial, &progress).unwrap();
     let error = write_repair(state, &initial, &fixture.staged, &backup, &progress).unwrap_err();
     assert_eq!(error, "game.running");
+    let terminal = progress.finish(false);
+    assert_eq!(terminal.steps[PREPARE], Stage::Applied);
     for step in [REMOVE, INSTALL, SAVES, LEVELS] {
-        assert_eq!(progress.finish(false).steps[step], Stage::RolledBack);
+        assert_eq!(terminal.steps[step], Stage::RolledBack);
+        assert_eq!(terminal.amounts[step].completed, 0);
     }
     assert_eq!(
         Fingerprint::capture(&initial.trees.plugins).unwrap(),
@@ -341,9 +500,17 @@ async fn exact_published_diy_repair_replaces_plugins_and_restores_player_data() 
     );
     let result = repair(fixture.state.clone(), request, |_| {}).await;
     assert!(result.ok, "{}", result.message);
-    for step in [BACKUP, DOWNLOAD, REMOVE, INSTALL, SAVES, LEVELS] {
+    for step in [BACKUP, DOWNLOAD, PREPARE, REMOVE, INSTALL, SAVES, LEVELS] {
         assert_eq!(result.progress.steps[step], Stage::Applied);
     }
+    assert_eq!(
+        result.progress.amounts[DOWNLOAD],
+        Amount {
+            completed: 5,
+            total: 5,
+            unit: Unit::Items
+        }
+    );
     let backup = PathBuf::from(result.backup_path.unwrap());
     assert_eq!(server.request_count(), 5);
     let final_scene = scene(&fixture.state).unwrap();

@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { effectScope, ref, toRaw } from 'vue'
 import { appUpdateState, beginAppUpdateCheck, finishAppUpdateCheck } from '../src/appUpdateState.ts'
+import { activeDownloadProgress, beginDownloadTask, downloadTaskState, endDownloadTask, updateDownloadProgress } from '../src/downloadTask.ts'
 import { backendMessageOf } from '../src/locale/backend.ts'
 import { LOCALE_CODES } from '../src/locale/types.ts'
 import { toolsUiDiyMaintenance } from '../src/locale/tools/diyMaintenance.ts'
@@ -11,11 +12,14 @@ import { toolsUiDiyMaintenance } from '../src/locale/tools/diyMaintenance.ts'
 const boundary = globalThis.__diyMaintenanceTest = {}
 registerHooks({
   resolve(specifier, context, next) {
-    return next(specifier === '../services/tauri' ? '../services/tauri.ts' : specifier, context)
+    return next(['../services/tauri', './useModRepositoryRefresh'].includes(specifier) ? `${specifier}.ts` : specifier, context)
   },
   load(url, context, next) {
     if (url.endsWith('/src/services/tauri.ts')) {
       return { format: 'module', shortCircuit: true, source: 'export const api = globalThis.__diyMaintenanceTest' }
+    }
+    if (url.endsWith('/src/composables/useModRepositoryRefresh.ts')) {
+      return { format: 'module', shortCircuit: true, source: 'export const useModRepositoryRefresh = () => ({ anyRefreshing: { value: false } })' }
     }
     return next(url, context)
   },
@@ -30,7 +34,7 @@ const packages = [
   { node_id: 'mod:diy', candidate_id: 'diy-v0.11.1', label: 'DIYLevel', tag: 'v0.11.1', stage: 'queued' },
   { node_id: 'mod:web', candidate_id: 'web-v4.0.0', label: 'DIYLevelRuntimeWLoader', tag: 'v4.0.0', stage: 'queued' },
 ]
-const committed = { steps: { backup: 'applied', download: 'applied', install: 'applied' }, packages: [] }
+const committed = { steps: { backup: 'applied', download: 'applied', install: 'applied' }, amounts: {}, packages: [] }
 const preview = (savefilesPath = saves, levelsPath = levels, gameRunning = false) => ({
   game_directory: 'D:/OC2',
   plugins_directory: 'D:/OC2/BepInEx/plugins',
@@ -129,8 +133,8 @@ test('repair sends one call, ignores present items’ skip flags, and preserves 
   assert.deepEqual(calls, [['inspect'], ['repair', {
     revision: 'observed-disk-revision', skip_missing_savefiles: false, skip_missing_levels: true,
   }]])
-  const live = { steps: { backup: 'applied', download: 'applying' }, packages: [{ ...packages[0], stage: 'downloading' }] }
-  const failed = { steps: { backup: 'applied', install: 'failed', remove: 'rolled_back' }, packages }
+  const live = { steps: { backup: 'applied', download: 'applying' }, amounts: {}, packages: [{ ...packages[0], stage: 'downloading' }] }
+  const failed = { steps: { backup: 'applied', install: 'failed', remove: 'rolled_back' }, amounts: {}, packages }
   reportProgress(live)
   assert.deepEqual(state.progress.value, live)
   finishRepair({ ok: false, message: 'recovery-required', backup_path: repairBackup, progress: failed })
@@ -142,6 +146,78 @@ test('repair sends one call, ignores present items’ skip flags, and preserves 
   assert.equal(state.canApply.value, false)
   assert.equal(state.backupPath.value, repairBackup)
   assert.equal(state.error.value.reason, 'recovery-required')
+})
+
+test('repair feeds actual downloading packages to the shared floating card, clearing on verification and settlement', async suite => {
+  const { mode, state } = mount(suite)
+  let finishRepair
+  let reportProgress
+  let cancellations = 0
+  boundary.cancelDownload = async () => { cancellations += 1 }
+  boundary.repairDiyLevels = (_, report) => {
+    reportProgress = report
+    return new Promise(resolve => { finishRepair = resolve })
+  }
+  mode.value = 'repair'
+  await settle()
+  const operation = state.apply()
+  const snapshot = (item, stage, download) => ({
+    steps: { backup: 'applied', download: 'applying' }, amounts: {}, packages: [{ ...item, stage, download }],
+  })
+  const transfer = { label: 'DIYLevel', downloaded: 50, total: 100, phase: 'downloading', route: 'direct', finished: false }
+  assert.equal(downloadTaskState.running, null)
+  reportProgress(snapshot(packages[0], 'downloading', transfer))
+  const repairTask = downloadTaskState.running
+  assert.deepEqual(activeDownloadProgress.value, transfer)
+  reportProgress(snapshot(packages[0], 'verifying', { ...transfer, downloaded: 100, finished: true }))
+  assert.equal(activeDownloadProgress.value, null)
+  await repairTask.cancel()
+  assert.equal(cancellations, 0, 'verification must not cancel a download')
+  const next = { ...transfer, label: 'Web loader', route: 'proxy', race: { id: 123 } }
+  reportProgress(snapshot(packages[1], 'downloading', next))
+  assert.equal(downloadTaskState.running.id, repairTask.id)
+  assert.deepEqual(activeDownloadProgress.value, next)
+  await repairTask.cancel()
+  assert.equal(cancellations, 1)
+  reportProgress(snapshot(packages[1], 'downloading', { ...next, downloaded: 75 }))
+  assert.equal(activeDownloadProgress.value, null, 'late bytes after cancellation must not restore the card')
+  await repairTask.cancel()
+  assert.equal(cancellations, 1, 'a hidden cancelled download cannot make another cancel request')
+  finishRepair({ ok: false, message: 'download.cancelled', backup_path: repairBackup, progress: committed })
+  await operation
+  reportProgress(snapshot(packages[1], 'downloading', next))
+  assert.equal(downloadTaskState.running, null)
+  assert.equal(downloadTaskState.failure, null, 'only the repair modal handles failure')
+})
+
+test('an old repair transfer cannot update, cancel or clear a later download', async suite => {
+  const { mode, state } = mount(suite)
+  let finishRepair
+  let reportProgress
+  let cancellations = 0
+  boundary.cancelDownload = async () => { cancellations += 1 }
+  boundary.repairDiyLevels = (_, report) => {
+    reportProgress = report
+    return new Promise(resolve => { finishRepair = resolve })
+  }
+  mode.value = 'repair'
+  await settle()
+  const operation = state.apply()
+  const transfer = { label: 'DIYLevel', downloaded: 50, total: 100, finished: false }
+  const live = { steps: { download: 'applying' }, amounts: {}, packages: [{ ...packages[0], stage: 'downloading', download: transfer }] }
+  reportProgress(live)
+  const repairTask = downloadTaskState.running
+  const current = beginDownloadTask({ label: 'Other', retry() {} })
+  suite.after(() => endDownloadTask(current))
+  const other = { ...transfer, label: 'Other' }
+  updateDownloadProgress(other, current)
+  reportProgress(live)
+  await repairTask.cancel()
+  finishRepair({ ok: true, message: '', backup_path: repairBackup, progress: committed })
+  await operation
+  assert.equal(cancellations, 0)
+  assert.equal(downloadTaskState.running.id, current)
+  assert.deepEqual(activeDownloadProgress.value, other)
 })
 
 test('save backup needs data and calls only the standalone backup command', async suite => {
@@ -203,7 +279,12 @@ test('repair and backup entries share one group and the modal blocks normal depa
   assert.match(modal, /<template v-if="!working" #footer>/)
   assert.match(modal, /@click="openBackup\(backupPath\)"/)
   assert.match(modal, /<DiyRepairPlan v-if="activeMode === 'repair' && preview"[^>]+:progress="progress"/)
-  assert.match(source('../src/components/tools/DiyRepairPlan.vue'), /oc2-detail-table[\s\S]+<ChangeRowStatus/)
+  assert.match(modal, /data-testid="refreshingReleases \? 'diy-maintenance-refreshing'/)
+  assert.doesNotMatch(modal, /<DownloadStrip/)
+  const plan = source('../src/components/tools/DiyRepairPlan.vue')
+  assert.match(plan, /oc2-detail-table[\s\S]+<ChangeRowStatus/)
+  assert.match(plan, /column\.status[\s\S]+diyRepairProgressColumn[\s\S]+column\.item/)
+  assert.match(plan, /data-diy-progress>{{ keepAmountUnits\(stepAmount\(progress\?\.amounts\[row\.key\]\)\) }}/)
 })
 
 test('maintenance labels cover all supported languages', () => {

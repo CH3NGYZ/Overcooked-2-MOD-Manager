@@ -5,7 +5,7 @@ use crate::file_check;
 use std::{
     fs,
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -213,7 +213,27 @@ pub(crate) fn copy_verified(
     write_stage: &str,
     created: impl FnOnce(&File) -> Result<(), String>,
 ) -> Result<Fingerprint, String> {
-    copy_file(source, target, expected, source_stage, write_stage, created).inspect_err(|error| {
+    copy_verified_with_bytes(
+        source,
+        target,
+        expected,
+        source_stage,
+        write_stage,
+        created,
+        &mut None,
+    )
+}
+
+pub(super) fn copy_verified_with_bytes(
+    source: &Path,
+    target: &Path,
+    expected: &Fingerprint,
+    source_stage: &str,
+    write_stage: &str,
+    created: impl FnOnce(&File) -> Result<(), String>,
+    bytes: &mut Option<&mut dyn FnMut(u64)>,
+) -> Result<Fingerprint, String> {
+    copy_file(source, target, expected, source_stage, write_stage, created, bytes).inspect_err(|error| {
         log::warn!(
             target: diagnostics::TARGET,
             "整链事务复制失败：{}源={:?}，目标={:?}，源步骤={source_stage}，写步骤={write_stage}，期望={}，错误={:?}",
@@ -223,6 +243,23 @@ pub(crate) fn copy_verified(
     })
 }
 
+struct CountedWriter<'a> {
+    output: &'a mut File,
+    report: &'a mut dyn FnMut(u64),
+}
+
+impl Write for CountedWriter<'_> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let written = self.output.write(buffer)?;
+        (self.report)(written as u64);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.output.flush()
+    }
+}
+
 fn copy_file(
     source: &Path,
     target: &Path,
@@ -230,6 +267,7 @@ fn copy_file(
     source_stage: &str,
     write_stage: &str,
     created: impl FnOnce(&File) -> Result<(), String>,
+    bytes: &mut Option<&mut dyn FnMut(u64)>,
 ) -> Result<Fingerprint, String> {
     check::expect(source, source_stage, expected)?;
     validate_absolute(target).map_err(|error| check::context(write_stage, target, &error))?;
@@ -242,8 +280,18 @@ fn copy_file(
         .open(target)
         .map_err(write_error)?;
     created(&output)?;
-    std::io::copy(&mut input, &mut output)
-        .map_err(|error| diagnostic_io(write_stage, target, error, file_check::COPY))?;
+    let copied = if let Some(report) = bytes {
+        std::io::copy(
+            &mut BufReader::with_capacity(64 * 1024, input),
+            &mut CountedWriter {
+                output: &mut output,
+                report: *report,
+            },
+        )
+    } else {
+        std::io::copy(&mut input, &mut output)
+    };
+    copied.map_err(|error| diagnostic_io(write_stage, target, error, file_check::COPY))?;
     output.sync_all().map_err(write_error)?;
     drop(output);
     let target_stage = if write_stage == check::WRITE_BACKUP {

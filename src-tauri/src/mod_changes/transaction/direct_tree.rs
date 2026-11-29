@@ -161,9 +161,12 @@ pub(super) fn apply(
         durable::rename_checked(target, backup, false, check::WRITE_BACKUP)?;
     }
     if let Some((source, journal, mut log)) = staged {
-        tree::copy_directory(&source, target, &mut |path, file| {
-            register(&mut log, &journal, target, path, file)
-        })?;
+        tree::copy_directory(
+            &source,
+            target,
+            &mut |path, file| register(&mut log, &journal, target, path, file),
+            &mut None,
+        )?;
         check::expect(target, check::RESULT, after)?;
         check::expect(&source, check::STAGED, after)?;
         log.write_all(b"null\n")

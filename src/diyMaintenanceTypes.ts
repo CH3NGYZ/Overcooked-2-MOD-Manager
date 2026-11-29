@@ -20,10 +20,17 @@ export interface DiyRepairRequest {
   skip_missing_levels: boolean
 }
 
-export type DiyRepairStep = 'backup' | 'download' | 'remove' | 'install' | 'saves' | 'levels'
+export type DiyRepairStep = 'backup' | 'download' | 'prepare' | 'remove' | 'install' | 'saves' | 'levels'
+
+export interface DiyRepairAmount {
+  completed: number
+  total: number
+  unit: 'bytes' | 'items'
+}
 
 export interface DiyRepairProgress {
   steps: Partial<Record<DiyRepairStep, ChangeExecutionStage>>
+  amounts: Partial<Record<DiyRepairStep, DiyRepairAmount>>
   packages: ChangePreparationItem[]
 }
 

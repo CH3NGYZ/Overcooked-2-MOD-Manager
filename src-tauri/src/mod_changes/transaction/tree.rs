@@ -9,11 +9,20 @@ pub(crate) fn copy_tree(
     target: &Path,
     expected: &Fingerprint,
 ) -> Result<Fingerprint, String> {
+    copy_tree_with_bytes(source, target, expected, None)
+}
+
+pub(crate) fn copy_tree_with_bytes(
+    source: &Path,
+    target: &Path,
+    expected: &Fingerprint,
+    mut bytes: Option<&mut dyn FnMut(u64)>,
+) -> Result<Fingerprint, String> {
     if !matches!(expected, Fingerprint::Directory { .. }) {
         return Err(file_check::report(check::STAGED, source, file_check::TYPE));
     }
     check::expect(source, check::STAGED, expected)?;
-    copy_directory(source, target, &mut |_, _| Ok(()))?;
+    copy_directory(source, target, &mut |_, _| Ok(()), &mut bytes)?;
     let after = check::capture(target, check::STAGED)?;
     check::compare(target, check::STAGED, &after, expected, false)?;
     check::expect(source, check::STAGED, expected)?;
@@ -24,6 +33,7 @@ pub(super) fn copy_directory(
     source: &Path,
     target: &Path,
     created: &mut impl FnMut(&Path, Option<&fs::File>) -> Result<(), String>,
+    bytes: &mut Option<&mut dyn FnMut(u64)>,
 ) -> Result<(), String> {
     let expected = check::capture(source, check::STAGED)?;
     if !matches!(expected, Fingerprint::Directory { .. }) {
@@ -46,13 +56,14 @@ pub(super) fn copy_directory(
         let fingerprint = check::capture(&source, check::STAGED)?;
         match fingerprint {
             Fingerprint::File { .. } => {
-                durable::copy_verified(
+                durable::copy_verified_with_bytes(
                     &source,
                     &target,
                     &fingerprint,
                     check::STAGED,
                     check::WRITE,
                     |file| created(&target, Some(file)),
+                    bytes,
                 )?;
                 fingerprint
                     .permissions()
@@ -60,7 +71,7 @@ pub(super) fn copy_directory(
                     .restore(&target)
                     .map_err(|error| check::writing(&target, &error))?;
             }
-            Fingerprint::Directory { .. } => copy_directory(&source, &target, created)?,
+            Fingerprint::Directory { .. } => copy_directory(&source, &target, created, bytes)?,
             Fingerprint::Missing => {
                 return Err(file_check::report(
                     check::STAGED,

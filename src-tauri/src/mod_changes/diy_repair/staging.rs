@@ -2,7 +2,7 @@ use crate::{
     app_state::AppState,
     mod_changes::{
         candidates, execution, inventory,
-        model::{RootIntent, SolveStatus},
+        model::{EvaluationState, RootIntent, SolveResult, SolveStatus},
         mutations::{self, InstallRecords},
         planning, preparation,
         progress::{ChangePreparationProgress, ItemStage, PreparationItem},
@@ -25,6 +25,7 @@ use std::{
 };
 
 const INVALID_PACKAGE: &str = "modChanges.installationBlocked";
+const MISSING_RELEASE_CACHE: &str = "tools.diyReleaseCacheMissing";
 const DIYLEVEL: RepositoryIdentity = RepositoryIdentity {
     owner: "gua248",
     repository: "Overcooked2-LevelEditor",
@@ -137,13 +138,18 @@ fn isolated_plan(
     workspace: &Path,
     mut config: AppConfig,
 ) -> Result<(AppState, ChangePlan), String> {
-    let framework_id = DIYLEVEL.resolve(&config)?.id.clone();
+    let framework = DIYLEVEL.resolve(&config)?;
+    let framework_id = framework.id.clone();
+    let framework_cache_empty = framework.cached_releases.is_empty();
     let web_id = WEB.resolve(&config)?.id.clone();
     config.repositories.retain(|repo| {
         (!repo.plugin_guid.eq_ignore_ascii_case(DIYLEVEL.guid) || repo.id == framework_id)
             && (!repo.plugin_guid.eq_ignore_ascii_case(WEB.guid) || repo.id == web_id)
     });
     let web = WEB.resolve(&config)?;
+    if web.cached_releases.is_empty() {
+        return Err(MISSING_RELEASE_CACHE.into());
+    }
     let choices = candidates::for_repository(web, None, false, &config);
     if choices.is_empty() {
         return Err("source.noInstallableRelease".into());
@@ -163,6 +169,9 @@ fn isolated_plan(
     if choices.is_empty() {
         return Err("modChanges.missingMetadata".into());
     }
+    if framework_cache_empty {
+        return Err(MISSING_RELEASE_CACHE.into());
+    }
     choices.sort_by(|left, right| {
         crate::releases::compare_release_versions(
             right.tag.as_deref().unwrap_or_default(),
@@ -178,15 +187,28 @@ fn isolated_plan(
     fs::create_dir(&game).map_err(|error| error.to_string())?;
     fs::create_dir(&data).map_err(|error| error.to_string())?;
     config.game.path = game.to_str().ok_or(INVALID_PACKAGE)?.into();
+    let uncached_guids = config
+        .repositories
+        .iter()
+        .filter(|repo| {
+            repo.download_mode == ModDownloadMode::Release
+                && repo.cached_releases.is_empty()
+                && crate::config::mod_repository_is_available(&config, repo, &config.region)
+                && crate::config::unique_mod_repository_by_id(&config, &repo.id).is_some()
+        })
+        .map(|repo| repo.plugin_guid.trim().to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
     let isolated = AppState::with_config(state.config.for_isolated_mod_install(data, config));
     let framework_node = format!("mod:{framework_id}");
+    let web_node = format!("mod:{web_id}");
+    let mut missing_release = false;
     for chosen in choices {
         let plan = planning::create(
             &isolated,
             PlanRequest {
                 roots: vec![RootRequest {
                     intent: RootIntent {
-                        node_id: format!("mod:{web_id}"),
+                        node_id: web_node.clone(),
                         candidate_id: Some(chosen.id),
                         enabled: true,
                         member_key: None,
@@ -205,8 +227,40 @@ fn isolated_plan(
         {
             return Ok((isolated, plan));
         }
+        missing_release |= missing_dependency_release(&plan.result, &web_node, &uncached_guids);
     }
-    Err(INVALID_PACKAGE.into())
+    Err(if missing_release {
+        MISSING_RELEASE_CACHE.into()
+    } else {
+        INVALID_PACKAGE.into()
+    })
+}
+
+fn missing_dependency_release(
+    result: &SolveResult,
+    root: &str,
+    uncached_guids: &BTreeSet<String>,
+) -> bool {
+    result
+        .blockers
+        .iter()
+        .flat_map(|blocker| &blocker.traces)
+        .any(|trace| {
+            let (Some(first), Some(last)) = (trace.first(), trace.last()) else {
+                return false;
+            };
+            first.owner_id == root
+                && matches!(
+                    last.state,
+                    EvaluationState::Missing | EvaluationState::Unknown
+                )
+                && last.targets.is_empty()
+                && last.relation.as_ref().is_some_and(|relation| {
+                    relation.kind == RelationKind::Requires
+                        && !relation.optional
+                        && uncached_guids.contains(&relation.guid.trim().to_ascii_lowercase())
+                })
+        })
 }
 
 fn packages(plan: &ChangePlan) -> Vec<PreparationItem> {

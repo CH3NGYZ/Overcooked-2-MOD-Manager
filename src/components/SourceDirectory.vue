@@ -81,7 +81,9 @@ const children = computed(() => {
 <style scoped>
 .source-collapse { width: 100%; }
 .source-directory { width: 100%; }
-.source-collapse .source-collapse { margin: -4px 0 0 14px; width: calc(100% - 14px); }
+.source-collapse .source-collapse,
+.source-directory :deep(.group-collapse) { margin-top: -4px; }
+.source-directory :deep(.n-collapse-item .n-collapse-item) { margin-inline-start: 0; }
 .source-collapse .source-collapse:empty { display: none; }
 .source-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .source-error { margin: 10px 0; }

@@ -738,7 +738,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
 
 /*
  * 与 `ModsOnlineView.vue` 的 `.source-collapse` / `.source-head` /
- * `.group-collapse` / `.group-head` / `.group-refresh` / `.repo-grid` 保持
+ * `.group-head` / `.group-refresh` / `.repo-grid` 保持
  * 同一份数值 —— 两页列表要看起来是同一个东西。卡片内部样式全在
  * `OnlineCard.vue`，这里只管列表骨架。
  */
@@ -746,7 +746,6 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   width: 100%;
 }
 
-/* 三级固定缩进：源 0、分类 14px、卡片 28px（与 MOD 安装页同一份数值） */
 .source-head {
   display: flex;
   align-items: center;
@@ -757,10 +756,6 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
 .source-head b {
   font-size: 14px;
   color: var(--oc2-text-1);
-}
-
-.group-collapse {
-  margin: -4px 0 0 14px;
 }
 
 .group-head {

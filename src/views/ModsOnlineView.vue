@@ -725,7 +725,6 @@ defineExpose({ refreshAll, visibleCount })
 <style scoped>
 .source-collapse { width: 100%; }
 
-/* 三级固定缩进：源 0、分类 14px、卡片 28px */
 .source-head {
   display: flex;
   align-items: center;
@@ -733,7 +732,6 @@ defineExpose({ refreshAll, visibleCount })
   min-width: 0;
 }
 .source-head b { font-size: 14px; color: var(--oc2-text-1); }
-.group-collapse { margin: -4px 0 0 14px; }
 .group-head {
   display: flex;
   align-items: center;
@@ -751,8 +749,6 @@ defineExpose({ refreshAll, visibleCount })
 /*
  * 仓库卡片网格。
  *
- * 左侧 28px 是为与上方源标题的缩进对齐；右侧同样留 28px，
- * 否则卡片会顶到 .page-body 的 padding 之外（截图里超出边距的那块）。
  * minmax(0, 1fr) 而不是 minmax(310px, 1fr)：后者在容器窄于 310px 时
  * 会让整列撑破容器。
  */

@@ -1,4 +1,4 @@
-//! Background map-only conversion queue. Exit cancels queued work and joins active transactions.
+//! Background map-resource conversion queue. Exit cancels work and joins active transactions.
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -26,6 +26,7 @@ pub(crate) struct Progress {
     pub files_done: usize,
     pub files_total: usize,
 }
+pub(crate) mod common;
 mod recovery;
 mod replacement;
 mod scheduler;
@@ -121,6 +122,7 @@ impl ExitPause {
 
 struct Job {
     roots: super::LevelSetRoots,
+    common: Option<common::Family>,
     valid_scan: Arc<AtomicBool>,
     cache: PathBuf,
     set: PathBuf,
@@ -131,10 +133,18 @@ struct Job {
 fn fingerprint(
     game: &Path,
     set: &Path,
+    common: Option<common::Family>,
 ) -> Result<Vec<(PathBuf, u64, Option<std::time::SystemTime>)>, String> {
     let mut result = Vec::new();
-    for relative in super::paths::collect_files(game, set)? {
-        let path = game.join(relative);
+    let files = if let Some(family) = common {
+        common::paths(set, family)?
+    } else {
+        super::paths::collect_files(game, set)?
+            .into_iter()
+            .map(|relative| game.join(relative))
+            .collect()
+    };
+    for path in files {
         let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
         result.push((path, meta.len(), meta.modified().ok()));
     }
@@ -270,13 +280,24 @@ pub(crate) fn enqueue_installed(
     sets.sort();
     sets.dedup();
     // Enumerate outside the queue lock; no directory IO while workers publish progress.
+    let common_dirs = if selected.is_none() {
+        common::directories(game, &snapshot.mods)
+    } else {
+        Vec::new()
+    };
     let jobs = sets
         .into_iter()
-        .filter_map(|set| {
+        .map(|set| (None, set))
+        .chain(
+            common_dirs
+                .into_iter()
+                .map(|(family, set)| (Some(family), set)),
+        )
+        .filter_map(|(common, set)| {
             if !may_convert(generation) || !valid_scan.load(Ordering::SeqCst) {
                 return None;
             }
-            let signature = fingerprint(&game, &set).ok()?;
+            let signature = fingerprint(game, &set, common).ok()?;
             let files = signature
                 .iter()
                 .map(|(path, _, _)| path.clone())
@@ -294,6 +315,7 @@ pub(crate) fn enqueue_installed(
             Some((
                 Job {
                     roots: roots.clone(),
+                    common,
                     valid_scan: valid_scan.clone(),
                     cache: state.config.cache_dir().join("level-compression"),
                     set,
@@ -407,6 +429,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 fn convert(
     path: &Path,
     roots: &super::LevelSetRoots,
+    common_scope: Option<(&Path, common::Family)>,
     valid_scan: &AtomicBool,
     cache: &Path,
     state: &crate::app_state::AppState,
@@ -418,7 +441,10 @@ fn convert(
     if !may_convert() || blocks_conversion(path) {
         return Ok(None);
     }
-    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    if common_scope.is_some() {
+        crate::mod_changes::transaction::validate_path(path)?;
+    }
+    let (mut file, _) = replacement::open_existing(path, false).map_err(|e| e.to_string())?;
     let mut magic = [0u8; 8];
     if file.read_exact(&mut magic).is_err() || &magic != b"UnityFS\0" {
         return Ok(Some(false));
@@ -487,17 +513,26 @@ fn convert(
             return Ok(None);
         }
         let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        let mut map_roots = vec![super::disabled_root(game)];
-        if let Ok(enabled) = super::levels_root(roots) {
-            map_roots.insert(0, enabled);
-        }
-        let inside = map_roots
-            .iter()
-            .filter_map(|root| root.canonicalize().ok())
-            .any(|root| {
-                game.canonicalize().is_ok_and(|game| root.starts_with(game))
-                    && canonical.starts_with(root)
-            });
+        let inside = if let Some((directory, family)) = common_scope {
+            crate::mod_changes::transaction::validate_path(path)?;
+            let plugins = crate::game::safe_game_path(game, "BepInEx/plugins")?;
+            canonical.parent() == Some(directory)
+                && directory.starts_with(&plugins)
+                && directory != plugins
+                && family.matches(path)
+        } else {
+            let mut map_roots = vec![super::disabled_root(game)];
+            if let Ok(enabled) = super::levels_root(roots) {
+                map_roots.insert(0, enabled);
+            }
+            map_roots
+                .iter()
+                .filter_map(|root| root.canonicalize().ok())
+                .any(|root| {
+                    game.canonicalize().is_ok_and(|game| root.starts_with(game))
+                        && canonical.starts_with(root)
+                })
+        };
         if !inside {
             return Err("source moved outside map roots".into());
         }
@@ -554,6 +589,7 @@ fn run_workers(
                 convert(
                     path,
                     &job.roots,
+                    job.common.map(|family| (job.set.as_path(), family)),
                     &job.valid_scan,
                     &job.cache,
                     state,
@@ -623,7 +659,7 @@ fn run_workers(
                 let fingerprint = job
                     .valid_scan
                     .load(Ordering::SeqCst)
-                    .then(|| fingerprint(job.roots.game_root(), &job.set).ok())
+                    .then(|| fingerprint(job.roots.game_root(), &job.set, job.common).ok())
                     .flatten();
                 let progress = {
                     let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
@@ -652,6 +688,7 @@ mod tests {
         fn job(set: &str, count: usize) -> Job {
             Job {
                 roots: super::super::LevelSetRoots::new("game".into(), None),
+                common: None,
                 valid_scan: Arc::new(AtomicBool::new(true)),
                 cache: PathBuf::from("cache"),
                 set: PathBuf::from(set),
@@ -815,6 +852,7 @@ mod tests {
             convert(
                 &path,
                 &roots,
+                None,
                 &AtomicBool::new(true),
                 &cache,
                 &state,
@@ -835,6 +873,7 @@ mod tests {
             convert(
                 &path,
                 &roots,
+                None,
                 &AtomicBool::new(true),
                 &cache,
                 &state,
@@ -853,6 +892,7 @@ mod tests {
             convert(
                 &path,
                 &roots,
+                None,
                 &AtomicBool::new(true),
                 &cache,
                 &state,

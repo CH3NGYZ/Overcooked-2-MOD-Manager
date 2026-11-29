@@ -221,6 +221,7 @@ mod tests {
     fn job(name: &str, files: usize) -> Job {
         Job {
             roots: crate::level_sets::LevelSetRoots::new("game".into(), None),
+            common: None,
             valid_scan: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             cache: "cache".into(),
             set: name.into(),

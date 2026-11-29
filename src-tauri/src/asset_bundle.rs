@@ -462,6 +462,8 @@ impl<'a> BundleReader<'a> {
 /// 保留内部文件边界，预览中的外部对象和流式纹理按目录定位。
 pub(crate) struct BundleLayout {
     pub directory: Vec<(String, usize, usize)>,
+    #[cfg(feature = "bundle-recompression")]
+    directory_digest: [u8; 32],
     data_start: usize,
     total: usize,
     blocks: Vec<(usize, usize, u16)>,
@@ -535,6 +537,8 @@ fn bundle_layout_with(
             .ok_or_else(|| ParseError::Corrupt("bundle too large".into()))?;
         blocks.push((size, compressed, flags));
     }
+    #[cfg(feature = "bundle-recompression")]
+    let directory_start = ir.pos;
     let nodes = ir.u32()? as usize;
     if nodes > info.len() / 21 {
         return Err(ParseError::Corrupt("node count".into()));
@@ -559,6 +563,11 @@ fn bundle_layout_with(
     }
     Ok(BundleLayout {
         directory,
+        #[cfg(feature = "bundle-recompression")]
+        directory_digest: {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(&info[directory_start..]).into()
+        },
         data_start: reader.pos,
         total,
         blocks,
@@ -713,6 +722,7 @@ pub(crate) fn read_bundle_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>
         data_start,
         total,
         blocks,
+        ..
     } = bundle_layout(bytes)?;
     let mut reader = BundleReader {
         bytes,

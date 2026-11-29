@@ -94,7 +94,7 @@ pub(super) fn high_cached_release() -> crate::models::ReleaseInfo {
     }
 }
 
-pub(super) fn plain_mod(dll_file: &str, extra: serde_json::Value) -> crate::models::InstalledMod {
+pub(crate) fn plain_mod(dll_file: &str, extra: serde_json::Value) -> crate::models::InstalledMod {
     let mut base = serde_json::json!({
         "name": dll_file, "dll_file": dll_file, "enabled": true,
         "version_source": "BepInPlugin", "update_available": false,

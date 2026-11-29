@@ -345,6 +345,31 @@ pub fn get_level_compression_progress() -> crate::level_sets::recompress::Progre
 }
 
 #[tauri::command]
+pub async fn inspect_level_common_cleanup(
+    state: State<'_, AppState>,
+) -> Result<crate::level_sets::recompress::common::Preview, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::level_sets::recompress::common::inspect(&state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn apply_level_common_cleanup(
+    state: State<'_, AppState>,
+    revision: String,
+) -> Result<crate::level_sets::recompress::common::Cleanup, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::level_sets::recompress::common::apply(&state, &revision)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub fn get_level_compression_recoveries(
     state: State<'_, AppState>,
 ) -> Result<Vec<LevelCompressionRecovery>, String> {

@@ -259,6 +259,17 @@ export interface LevelSetCompressionProgress {
   percent: number
   current: string
 }
+export interface LevelCommonCleanupPreview {
+  revision: string
+  game_running: boolean
+  pairs: { misplaced: string; canonical: string; duplicate: boolean }[]
+}
+
+export interface LevelCommonCleanupResult {
+  removed: number
+  backup_path: string
+}
+
 export interface LevelCompressionRecovery {
   id: string
   source_path: string

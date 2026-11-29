@@ -408,6 +408,8 @@ pub fn run() {
             commands::diy_level::get_diy_level_info,
             commands::levels::get_level_sets,
             commands::levels::get_level_compression_progress,
+            commands::levels::inspect_level_common_cleanup,
+            commands::levels::apply_level_common_cleanup,
             commands::levels::get_level_compression_recoveries,
             commands::levels::retry_level_compression_recovery,
             commands::levels::ignore_level_compression_recovery,

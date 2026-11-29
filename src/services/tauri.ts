@@ -48,6 +48,8 @@ import type {
   UninstallLocalModResult,
   LevelSetFlattenReport,
   LevelSetInfo,
+  LevelCommonCleanupPreview,
+  LevelCommonCleanupResult,
   LevelCompressionRecovery,
   LevelSetScanProgress,
   LevelSetCompressionProgress,
@@ -266,6 +268,8 @@ export const api = {
   /** 列出全部关卡集（启用与停用）。只读，游戏运行时也可调用。 */
   levelSets: () => invoke<LevelSetInfo[]>('get_level_sets'),
   levelCompressionProgress: () => invoke<LevelSetCompressionProgress>('get_level_compression_progress'),
+  inspectLevelCommonCleanup: () => invoke<LevelCommonCleanupPreview>('inspect_level_common_cleanup'),
+  applyLevelCommonCleanup: (revision: string) => invoke<LevelCommonCleanupResult>('apply_level_common_cleanup', { revision }),
   levelCompressionRecoveries: () => invoke<LevelCompressionRecovery[]>('get_level_compression_recoveries'),
   retryLevelCompressionRecovery: (id: string) => invoke<LevelCompressionRecovery[]>('retry_level_compression_recovery', { recoveryId: id }),
   ignoreLevelCompressionRecovery: (id: string) => invoke<LevelCompressionRecovery[]>('ignore_level_compression_recovery', { recoveryId: id }),

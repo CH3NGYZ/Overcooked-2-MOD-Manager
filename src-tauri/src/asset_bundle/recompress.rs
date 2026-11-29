@@ -1,5 +1,57 @@
 //! Lossless UnityFS compression rewrite; serialized objects and CAB names stay unchanged.
 use super::*;
+use sha2::{Digest, Sha256};
+
+pub(crate) fn content_digest(bytes: &[u8]) -> Result<[u8; 32], ParseError> {
+    let layout = bundle_layout(bytes)?;
+    let mut header = BundleReader { bytes, pos: 8 };
+    let version = header.u32()?;
+    header.cstr()?;
+    header.cstr()?;
+    let mut digest = Sha256::new();
+    digest.update(&bytes[..header.pos]);
+    header.i64()?;
+    let metadata_size = header.u32()? as usize;
+    header.u32()?;
+    let flags = header.u32()?;
+    if version != 6
+        || flags & !0xff != 0
+        || flags & 0x40 == 0
+        || layout.directory.is_empty()
+        || layout.directory.iter().any(|(_, offset, size)| {
+            offset
+                .checked_add(*size)
+                .is_none_or(|end| end > layout.total)
+        })
+    {
+        return Err(ParseError::Corrupt("unsupported duplicate layout".into()));
+    }
+    let data_end = if flags & 0x80 != 0 {
+        bytes.len() - metadata_size
+    } else {
+        bytes.len()
+    };
+    digest.update(layout.directory_digest);
+    let mut reader = BundleReader {
+        bytes,
+        pos: layout.data_start,
+    };
+    for (size, packed, kind) in layout.blocks {
+        let block = decompress(
+            reader.take(packed)?,
+            size,
+            Compression::from_flags(kind as u32)?,
+        )?;
+        if reader.pos > data_end || block.len() != size {
+            return Err(ParseError::Corrupt("duplicate block extent".into()));
+        }
+        digest.update(&block);
+    }
+    if reader.pos != data_end {
+        return Err(ParseError::Corrupt("duplicate data extent".into()));
+    }
+    Ok(digest.finalize().into())
+}
 
 pub(crate) fn to_lz4hc3(
     bytes: &[u8],
@@ -139,7 +191,6 @@ pub(crate) fn to_lz4hc3(
     output[size_offset..size_offset + 8].copy_from_slice(&size.to_be_bytes());
     // Compare every internal file, including streams, before permitting replacement.
     let rewritten = bundle_layout(&output)?;
-    use sha2::{Digest, Sha256};
     let expected_hash = Sha256::digest(&data);
     let mut verified_hash = Sha256::new();
     let mut verified_length = 0usize;
@@ -159,7 +210,7 @@ pub(crate) fn to_lz4hc3(
     }
     if verified_length != data.len()
         || verified_hash.finalize() != expected_hash
-        || rewritten.directory != layout.directory
+        || rewritten.directory_digest != layout.directory_digest
     {
         return Err(ParseError::Corrupt("recompression content mismatch".into()));
     }
@@ -212,10 +263,10 @@ fn decode_lzma(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    pub(super) fn fixture(data: &[u8], at_end: bool) -> Vec<u8> {
+    pub(crate) fn fixture(data: &[u8], at_end: bool) -> Vec<u8> {
         use std::io::Write;
         let options = xz2::stream::LzmaOptions::new_preset(1).unwrap();
         let stream = xz2::stream::Stream::new_lzma_encoder(&options).unwrap();
@@ -264,6 +315,10 @@ mod tests {
                 read_bundle_entries(&output).unwrap()
             );
             assert_eq!(bundle_layout(&output).unwrap().blocks.len(), 4);
+            assert_eq!(
+                content_digest(&source).unwrap(),
+                content_digest(&output).unwrap()
+            );
             assert!(
                 bundle_layout(&output)
                     .unwrap()

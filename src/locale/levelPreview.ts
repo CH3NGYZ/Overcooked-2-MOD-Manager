@@ -1,5 +1,7 @@
 import type { DomainMessages } from './types'
+import { commonLevelResources } from './commonLevelResources.ts'
 export const levelPreview: DomainMessages = {
+  ...commonLevelResources,
   conversionStatus: { 'zh-CN': '状态', 'zh-TW': '狀態', en: 'Status', ko: '상태', ja: '状態', de: "Statusstatus", fr: "État", it: "Stato", 'es-ES': "Situación", ru: "статус", pl: "Stan", 'pt-BR': "Estado" },
   conversionTitle: { 'zh-CN': "地图资源优化", 'zh-TW': "地圖資源最佳化", en: "Map resource optimization", ko: "지도 리소스 최적화", ja: "マップリソース最適化", de: "Kartenressourcenoptimierung", fr: "Optimisation des ressources cartographiques", it: "Ottimizzazione delle risorse della mappa", 'es-ES': "Optimización de los recursos de mapa", ru: "Карта оптимизации ресурсов", pl: "Mapa optymalizacji zasobów", 'pt-BR': "Optimização de recursos do mapa" },
   conversionActive: { 'zh-CN': "正在转换为 LZ4HC3", 'zh-TW': "正在轉換為 LZ4HC3", en: "Converting to LZ4HC3", ko: "LZ4HC3로 변환 중", ja: "LZ4HC3 に変換中", de: "Konvertieren in LZ4HC3", fr: "Conversion en LZ4HC3", it: "Convertire in LZ4HC3", 'es-ES': "Convertir en LZ4HC3", ru: "Преобразование в LZ4HC3", pl: "Konwersja na LZ4HC3", 'pt-BR': "Converter para LZ4HC3" },

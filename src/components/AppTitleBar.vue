@@ -240,7 +240,7 @@ defineExpose({ onUnmountedCleanup })
     <div class="toolbar-group" :inert="props.choosingLanguage || updateBusy">
       <AppUpdateStatus @update-exit="emit('update-exit', $event)" />
       <AnnouncementStatus v-if="canControlWindow" :disabled="props.choosingLanguage || updateBusy" />
-      <LevelCompressionStatus />
+      <LevelCompressionStatus :disabled="props.choosingLanguage || updateBusy" />
       <RecycleBinStatus />
       <button v-if="transactionRecoveries.length || transactionRecoveryReadError" type="button"
         class="pill icon-only transaction-recovery-entry" data-transaction-recovery-entry

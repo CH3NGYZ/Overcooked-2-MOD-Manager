@@ -13,7 +13,7 @@ test('commands root only declares domains; registered IPC points at the real imp
   const handler = read('lib.rs').match(/audited_handler!\s*\[([\s\S]*?)\]/)?.[1]
   assert.ok(handler)
   const paths = [...handler.matchAll(/\bcommands::([a-z_]+)::([a-z_]+)\b/g)]
-  assert.equal(paths.length, 154, '包含整链开始前的首次安装说明 IPC 与自制图维护 IPC')
+  assert.equal(paths.length, 156, '包含首次安装说明、自制图维护和公共资源检查／清理 IPC')
   assert.ok(paths.some(([, domain, name]) => domain === 'announcements' && name === 'get_announcements'))
   assert.ok(paths.some(([, domain, name]) => domain === 'logs' && name === 'record_ipc_failure'))
   assert.ok(paths.some(([, domain, name]) => domain === 'logs' && name === 'record_file_drop'))
@@ -33,7 +33,7 @@ test('commands root only declares domains; registered IPC points at the real imp
   for (const name of ['get_diychef_preview_fingerprint', 'diychef_thumbnail_cache']) assert.ok(paths.some(([, domain, actual]) => domain === 'diychef_thumbnail' && actual === name))
   assert.ok(paths.some(([, domain, name]) => domain === 'clipboard' && name === 'copy_image'))
   assert.ok(paths.some(([, domain, name]) => domain === 'dashboard' && name === 'rebind_local_mods'))
-  for (const name of ['get_level_set_preview', 'get_level_preview_detail']) assert.ok(paths.some(([, domain, actual]) => domain === 'levels' && actual === name))
+  for (const name of ['get_level_set_preview', 'get_level_preview_detail', 'inspect_level_common_cleanup', 'apply_level_common_cleanup']) assert.ok(paths.some(([, domain, actual]) => domain === 'levels' && actual === name))
   assert.deepEqual(paths.filter(([, domain]) => domain === 'diy_maintenance').map(([, , name]) => name).sort(), [
     'backup_diy_savefiles', 'inspect_diy_maintenance', 'repair_diy_levels',
   ])

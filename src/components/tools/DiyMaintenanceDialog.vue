@@ -2,6 +2,7 @@
 import { FolderOpenOutline } from '@vicons/ionicons5'
 import { NAlert, NButton, NCheckbox, NSpin } from 'naive-ui'
 import { ref } from 'vue'
+import sponsorImage from '../../assets/collectionCode.jpg'
 import { useDiyMaintenance, type DiyMaintenanceMode } from '../../composables/useDiyMaintenance'
 import { usePageLeaveGuard } from '../../composables/usePageLeaveGuard'
 import { t } from '../../i18n'
@@ -14,11 +15,23 @@ import DiyRepairPlan from './DiyRepairPlan.vue'
 const mode = defineModel<DiyMaintenanceMode | null>('mode', { required: true })
 const { activeMode, preview, inspecting, refreshingReleases, working, progress, skipSaves, skipLevels, backupPath, done, error, canApply, inspect, apply } = useDiyMaintenance(mode)
 const notify = useNotify()
+const completionOpen = ref(false)
 
 usePageLeaveGuard({ busy: working, dirty: ref(false), confirm: async () => true })
 
 function close(visible = false) {
   if (!visible && !working.value) mode.value = null
+}
+
+function afterMaintenanceLeave() {
+  if (done.value && activeMode.value === 'repair' && mode.value === 'repair') completionOpen.value = true
+}
+
+function closeCompletion(visible = false) {
+  if (!visible) {
+    completionOpen.value = false
+    mode.value = null
+  }
 }
 
 async function openBackup(path: string) {
@@ -32,10 +45,10 @@ async function openBackup(path: string) {
 </script>
 
 <template>
-  <AppModal :show="mode !== null" :title="t(activeMode === 'repair' ? 'tools.diyRepair' : 'tools.diySaveBackup')"
+  <AppModal :show="mode !== null && !(done && activeMode === 'repair')" :title="t(activeMode === 'repair' ? 'tools.diyRepair' : 'tools.diySaveBackup')"
     :max-width="activeMode === 'repair' ? '90%' : 'min(620px, 95%)'" :max-height="activeMode === 'repair' ? '90%' : undefined"
     :closable="!working" :mask-closable="false" card-class="diy-maintenance-dialog"
-    @update:show="close">
+    @update:show="close" @after-leave="afterMaintenanceLeave">
     <div v-if="inspecting || (working && activeMode === 'backup')" class="diy-maintenance-working" role="status" aria-live="polite"
       :data-testid="refreshingReleases ? 'diy-maintenance-refreshing' : undefined">
       <NSpin size="small" />
@@ -83,10 +96,10 @@ async function openBackup(path: string) {
         {{ t('tools.diySavesMissing') }}
       </NAlert>
     </template>
-    <DiyRepairPlan v-if="activeMode === 'repair' && preview" :preview="preview" :progress="progress"
+    <DiyRepairPlan v-if="activeMode === 'repair' && preview && !done" :preview="preview" :progress="progress"
       :skip-saves="skipSaves" :skip-levels="skipLevels" />
 
-    <template v-if="!working" #footer>
+    <template v-if="!working && !(done && activeMode === 'repair')" #footer>
       <div class="diy-maintenance-actions">
         <NButton @click="close()">{{ t(done || error ? 'nav.close' : 'recycle.cancel') }}</NButton>
         <NButton v-if="backupPath" type="primary" secondary data-testid="diy-maintenance-open-backup" @click="openBackup(backupPath)">
@@ -102,10 +115,54 @@ async function openBackup(path: string) {
       </div>
     </template>
   </AppModal>
+
+  <AppModal :show="completionOpen" :title="t('tools.diyRepairCompletionTitle')" max-width="min(560px, 90%)" max-height="90%"
+    :mask-closable="false" card-class="diy-repair-completion-dialog"
+    @update:show="closeCompletion">
+    <section class="diy-repair-completion" data-testid="diy-repair-completion">
+      <p>{{ t('tools.diyRepairCompletionTestGame') }}</p>
+      <div class="diy-repair-appreciation">
+        <img :src="sponsorImage" :alt="t('tools.diyRepairAppreciationCodeAlt')"
+          data-testid="diy-repair-appreciation-code" />
+        <div>
+          <strong>{{ t('tools.buyTheAuthorACoffee') }}</strong>
+          <p>{{ t('tools.diyRepairAppreciationPrompt') }}</p>
+        </div>
+      </div>
+    </section>
+    <template #footer>
+      <NButton v-if="backupPath" type="primary" secondary data-testid="diy-maintenance-open-backup" @click="openBackup(backupPath)">
+        <template #icon><FolderOpenOutline /></template>
+        {{ t('settings.openFolder') }}
+      </NButton>
+      <NButton type="primary" data-testid="diy-repair-completion-confirm" @click="closeCompletion()">
+        {{ t('common.action.ok') }}
+      </NButton>
+    </template>
+  </AppModal>
 </template>
 
 <style scoped>
 .diy-maintenance-copy { margin: 0; overflow-wrap: anywhere; }
+.diy-repair-completion { display: grid; gap: 8px; }
+.diy-repair-completion p { margin: 0; }
+.diy-repair-appreciation {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--oc2-row-line);
+  border-radius: 10px;
+  background: var(--oc2-row);
+}
+.diy-repair-appreciation img {
+  display: block;
+  width: min(200px, 38%);
+  height: auto;
+  flex: 0 0 auto;
+  border-radius: 8px;
+}
+.diy-repair-appreciation p { margin: 4px 0 0; }
 .diy-maintenance-paths {
   display: grid;
   gap: 10px;
@@ -129,5 +186,21 @@ async function openBackup(path: string) {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
+}
+@media (max-width: 560px) {
+  .diy-repair-appreciation { align-items: flex-start; flex-direction: column; }
+  .diy-repair-appreciation img { width: min(200px, 100%); }
+}
+@media (max-height: 420px) {
+  :global(.diy-repair-completion-dialog .n-card-header) {
+    padding-top: 8px !important;
+    padding-bottom: 8px !important;
+  }
+  :global(.diy-repair-completion-dialog .n-card-content) {
+    padding-top: 8px !important;
+    padding-bottom: 8px !important;
+  }
+  :global(.diy-repair-completion-dialog .app-modal-footer) { margin-top: 8px; padding-top: 8px; }
+  .diy-repair-appreciation { padding: 8px; }
 }
 </style>

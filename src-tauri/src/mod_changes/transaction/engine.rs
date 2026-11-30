@@ -6,6 +6,7 @@ pub(crate) enum RecordProgress {
     Applying(usize),
     Processed(usize),
     Failed(usize),
+    Finalizing,
     Committed,
 }
 
@@ -213,6 +214,7 @@ impl PreparedTransaction {
             }
         };
         observe(RecordProgress::Committed);
+        let _cleanup_time = diagnostics::phase("cleanup");
         // A durable commit is final. Cleanup failure must never turn into a rollback.
         if let Err(error) = self.cleanup() {
             self.record_recovery_error(&error);
@@ -262,6 +264,7 @@ impl PreparedTransaction {
         if self.journal.state != JournalState::Prepared {
             return Err(paths::INVALID.into());
         }
+        let verification_time = diagnostics::phase("verify_before_apply");
         for (index, record) in self.journal.records.iter().enumerate() {
             let _step = diagnostics::step(index, "verify_before_apply");
             verify_before(record, &self.journal.roots).inspect_err(|error| {
@@ -304,6 +307,8 @@ impl PreparedTransaction {
         }
         self.journal.state = JournalState::Applying;
         self.persist()?;
+        drop(verification_time);
+        let write_time = diagnostics::phase("write_records");
         for index in 0..self.journal.records.len() {
             if cancelled() {
                 return Err("download.cancelled".into());
@@ -322,6 +327,9 @@ impl PreparedTransaction {
                 })?;
             observe(RecordProgress::Processed(index));
         }
+        drop(write_time);
+        observe(RecordProgress::Finalizing);
+        let finalization_time = diagnostics::phase("verify_before_commit");
         let mut committed = CommittedPaths::default();
         for (index, record) in self.journal.records.iter().enumerate() {
             let _step = diagnostics::step(index, "verify_before_commit");
@@ -380,6 +388,8 @@ impl PreparedTransaction {
                 )?;
             }
         }
+        drop(finalization_time);
+        let _commit_time = diagnostics::phase("persist_commit");
         self.journal.state = JournalState::Committed;
         self.persist()?;
         Ok(committed)

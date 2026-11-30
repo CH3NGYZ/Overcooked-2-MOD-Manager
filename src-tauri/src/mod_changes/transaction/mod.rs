@@ -18,6 +18,7 @@ mod types;
 mod volume;
 
 pub(crate) use check::needs_recovery;
+pub(crate) use diagnostics::time_phase;
 pub(crate) use direct_tree::is_map_tree_path;
 pub(crate) use durable::{copy_verified, rename as durable_rename};
 pub(crate) use engine::RecordProgress;
@@ -27,6 +28,7 @@ pub(crate) use paths::{validate_absolute as validate_path, validate_relative};
 pub(crate) use prepare::prepare;
 pub(crate) use prepare::prepare_for_operation;
 pub(super) use prepare::verify_frozen_targets;
+pub(super) use publication::prepare_file;
 pub(crate) use recovery::remove_private_tree;
 #[cfg(test)]
 pub(crate) use recovery_control::has_pending;

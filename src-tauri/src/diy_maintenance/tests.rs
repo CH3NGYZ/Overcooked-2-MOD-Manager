@@ -13,6 +13,9 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
 };
 
+mod exact_repair;
+mod repair_backups;
+
 const LOADER: &[u8] = include_bytes!(
     "../mod_changes/orchestration_tests/duplicate_release_target/fastinit_version.pe"
 );
@@ -238,7 +241,16 @@ fn repair_clears_old_plugins_and_only_consumes_restored_trees_from_its_backup() 
         }
     });
     let backup = backup_plugins(state, &initial, &progress).unwrap();
-    write_repair(state, &initial, &fixture.staged, &backup, &progress).unwrap();
+    let operation = uuid::Uuid::new_v4().to_string();
+    write_repair(
+        state,
+        &initial,
+        &fixture.staged,
+        &backup,
+        &progress,
+        &operation,
+    )
+    .unwrap();
     let terminal = progress.finish(true);
     let total_backup_bytes = original_dll_size
         + (b"unrelated plugin".len()
@@ -339,7 +351,18 @@ fn private_restore_conflict_fails_prepare_without_live_progress() {
         "savefiles/unexpected",
         b"conflict",
     );
-    assert!(write_repair(state, &initial, &fixture.staged, &backup, &progress).is_err());
+    let operation = uuid::Uuid::new_v4().to_string();
+    assert!(
+        write_repair(
+            state,
+            &initial,
+            &fixture.staged,
+            &backup,
+            &progress,
+            &operation
+        )
+        .is_err()
+    );
     let terminal = progress.finish(false);
     assert_eq!(terminal.steps[PREPARE], Stage::Failed);
     assert_eq!(terminal.amounts[PREPARE].completed, 0);
@@ -444,7 +467,16 @@ fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
         }
     });
     let backup = backup_plugins(state, &initial, &progress).unwrap();
-    let error = write_repair(state, &initial, &fixture.staged, &backup, &progress).unwrap_err();
+    let operation = uuid::Uuid::new_v4().to_string();
+    let error = write_repair(
+        state,
+        &initial,
+        &fixture.staged,
+        &backup,
+        &progress,
+        &operation,
+    )
+    .unwrap_err();
     assert_eq!(error, "game.running");
     let terminal = progress.finish(false);
     assert_eq!(terminal.steps[PREPARE], Stage::Applied);
@@ -470,77 +502,4 @@ fn late_game_start_rolls_back_plugins_manifests_and_backup_consumption() {
             .is_file()
     );
     assert!(guard::list(state).unwrap().is_empty());
-}
-
-#[tokio::test]
-#[ignore = "requires the five pinned public releases under OC2_DIY_REPAIR_ASSET_ROOT"]
-async fn exact_published_diy_repair_replaces_plugins_and_restores_player_data() {
-    let mut fixture = fixture();
-    let data = fixture
-        ._temp
-        .path()
-        .canonicalize()
-        .unwrap()
-        .join("exact-data");
-    let (state, server) =
-        crate::mod_changes::diy_repair::staging::exact_assets_state(data, &fixture.game);
-    fixture.state = state;
-    old_framework(&fixture);
-    let disabled = crate::level_sets::disabled_root(&fixture.game).join("oc1_story");
-    put(
-        &disabled,
-        "info_oc1_story",
-        b"disabled sample must stay disabled",
-    );
-    let request = request_for(&fixture.state, false, false);
-    let saves = PathBuf::from(
-        backup_saves(&fixture.state, &request.revision)
-            .unwrap()
-            .backup_path,
-    );
-    let result = repair(fixture.state.clone(), request, |_| {}).await;
-    assert!(result.ok, "{}", result.message);
-    for step in [BACKUP, DOWNLOAD, PREPARE, REMOVE, INSTALL, SAVES, LEVELS] {
-        assert_eq!(result.progress.steps[step], Stage::Applied);
-    }
-    assert_eq!(
-        result.progress.amounts[DOWNLOAD],
-        Amount {
-            completed: 5,
-            total: 5,
-            unit: Unit::Items
-        }
-    );
-    let backup = PathBuf::from(result.backup_path.unwrap());
-    assert_eq!(server.request_count(), 5);
-    let final_scene = scene(&fixture.state).unwrap();
-    let level = final_scene.level.unwrap();
-    assert_eq!(level.version.as_deref(), Some("0.11.1"));
-    assert_eq!(
-        fs::read(final_scene.trees.save_files.unwrap().join("slot.json")).unwrap(),
-        b"preserved save"
-    );
-    let levels = final_scene.trees.levels.unwrap();
-    assert_eq!(
-        fs::read(levels.join("Shared/info")).unwrap(),
-        b"local map is authoritative"
-    );
-    assert!(!levels.join("oc1_story").exists());
-    assert_eq!(
-        fs::read(disabled.join("info_oc1_story")).unwrap(),
-        b"disabled sample must stay disabled"
-    );
-    assert!(!fixture.game.join(OLD).exists());
-    assert!(!fixture.game.join("BepInEx/plugins/Unrelated").exists());
-    assert!(backup.join("plugins/Unrelated/Mod.dll").is_file());
-    assert!(!backup.join("plugins/OldFramework/savefiles").exists());
-    assert!(!backup.join("plugins/OldFramework/levels").exists());
-    assert_eq!(
-        fs::read(saves.join("savefiles/slot.json")).unwrap(),
-        b"preserved save"
-    );
-    let manifests_dir = fixture.state.config.manifests_dir();
-    assert_eq!(archive::read_manifests(&manifests_dir).len(), 6);
-    assert!(!manifests_dir.join("old.toml").exists());
-    assert!(guard::list(&fixture.state).unwrap().is_empty());
 }

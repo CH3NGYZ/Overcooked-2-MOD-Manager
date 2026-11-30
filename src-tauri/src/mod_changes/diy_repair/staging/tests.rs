@@ -5,7 +5,7 @@ use crate::{
         release_download::tests::{Server, reuse_tests::served},
     },
     config::ConfigService,
-    mod_changes::transaction::Fingerprint,
+    mod_changes::transaction::{FileChange, StagedFile, StagedTree, TreeChange},
     models::{
         AssetRule, AssetRuleType, PlanOverride, PlanReference, PlanStep, ReleaseInfo,
         RepositoryRelation, RouteOverride,
@@ -202,7 +202,9 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
     let state = AppState::with_config(ConfigService::for_test(root.join("current-data")));
     state.config.save(&config).unwrap();
     let original_config = fs::read(state.config.config_path()).unwrap();
-    let staged = install(&state, &workspace, config, |_| {}).await.unwrap();
+    let staged = install(&state, &workspace, config.clone(), |_| {}, || {})
+        .await
+        .unwrap();
 
     let manifests = archive::read_manifests(&staged.manifests_dir);
     assert_eq!(server.request_count(), 3);
@@ -228,6 +230,12 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
     assert!(!staged.game_root.join(PLUGINS_DIR).join("DIYNew").exists());
     assert!(!staged.game_root.join("BepInEx/core").exists());
     assert!(!workspace.join("data/config.toml").exists());
+    assert!(
+        !workspace
+            .join("data")
+            .join(crate::mod_changes::transaction::DIRECTORY_NAME)
+            .exists()
+    );
     assert!(!state.config.manifests_dir().exists());
     assert_eq!(
         fs::read(state.config.config_path()).unwrap(),
@@ -238,6 +246,25 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
         b"original plugin"
     );
     assert_eq!(fs::read_dir(real_plugins).unwrap().count(), 1);
+    let shared_cache = state.config.cache_dir().join("release-assets");
+    assert_eq!(fs::read_dir(&shared_cache).unwrap().count(), 3);
+    drop(staged);
+    let retry = tempfile::tempdir_in(&root).unwrap();
+    let staged = install(&state, retry.path(), config, |_| {}, || {})
+        .await
+        .unwrap();
+    assert_eq!(
+        server.request_count(),
+        3,
+        "repair must reuse verified packages"
+    );
+    assert_eq!(archive::read_manifests(&staged.manifests_dir).len(), 3);
+    assert!(!retry.path().join("data/cache/release-assets").exists());
+    let cache_entries = fs::read_dir(state.config.cache_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(cache_entries, [shared_cache]);
 }
 
 #[test]
@@ -295,12 +322,19 @@ async fn failed_staging_download_keeps_original_game_and_manifests_untouched() {
     )
     .unwrap();
     let game_before = Fingerprint::capture(&game).unwrap();
-    let data_before = Fingerprint::capture(&data).unwrap();
+    let config_before = fs::read(state.config.config_path()).unwrap();
+    let manifests_before = Fingerprint::capture(&state.config.manifests_dir()).unwrap();
 
-    let error = install(&state, &workspace, state.config.load().unwrap(), |_| {})
-        .await
-        .err()
-        .expect("mismatched SHA-256 must prevent the isolated install");
+    let error = install(
+        &state,
+        &workspace,
+        state.config.load().unwrap(),
+        |_| {},
+        || {},
+    )
+    .await
+    .err()
+    .expect("mismatched SHA-256 must prevent the isolated install");
 
     assert_eq!(
         crate::locale_tag::diagnostic_tag(&error),
@@ -309,7 +343,11 @@ async fn failed_staging_download_keeps_original_game_and_manifests_untouched() {
     );
     assert!(server.request_count() > 0);
     assert_eq!(Fingerprint::capture(&game).unwrap(), game_before);
-    assert_eq!(Fingerprint::capture(&data).unwrap(), data_before);
+    assert_eq!(fs::read(state.config.config_path()).unwrap(), config_before);
+    assert_eq!(
+        Fingerprint::capture(&state.config.manifests_dir()).unwrap(),
+        manifests_before
+    );
     assert!(!workspace.join("game").join(PLUGINS_DIR).exists());
     assert!(!workspace.join("data/manifests").exists());
 }
@@ -330,6 +368,130 @@ fn staged_plugin_paths_follow_inventory_case_rules_and_require_a_child() {
         &root.join("BepInEx/plugins-extra/file"),
         root
     ));
+}
+
+#[test]
+fn materialization_rejects_collisions_and_non_additions_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let roots = TransactionRoots {
+        game_root: root.join("game"),
+        data_root: root.join("data"),
+    };
+    let staging = root.join("staging");
+    let source_directory = staging.join("framework");
+    fs::create_dir_all(&source_directory).unwrap();
+    fs::create_dir(&roots.game_root).unwrap();
+    fs::create_dir_all(roots.data_root.join("manifests")).unwrap();
+    let source = source_directory.join("plugin.dll");
+    fs::write(&source, b"verified plugin").unwrap();
+    let staged = StagedFile::capture(source).unwrap();
+    let existing = roots.data_root.join("manifests/example.toml");
+    fs::write(&existing, b"existing manifest").unwrap();
+    let file = |root, relative: &str, source, expected| OwnedMutation {
+        mutation: Mutation::File(FileChange {
+            target: TransactionPath {
+                root,
+                relative: relative.into(),
+            },
+            source,
+            expected,
+            require_single_link: false,
+        }),
+        items: Default::default(),
+    };
+    let plugin = || {
+        file(
+            RootKind::Game,
+            "BepInEx/plugins/framework/plugin.dll",
+            Some(staged.clone()),
+            Fingerprint::Missing,
+        )
+    };
+    let tree = || OwnedMutation {
+        mutation: Mutation::Tree(TreeChange {
+            target: TransactionPath {
+                root: RootKind::Game,
+                relative: "BepInEx/plugins/framework".into(),
+            },
+            source: Some(StagedTree::capture(source_directory.clone()).unwrap()),
+            expected: Fingerprint::Missing,
+        }),
+        items: Default::default(),
+    };
+    for changes in [
+        vec![plugin(), plugin()],
+        vec![plugin(), tree()],
+        vec![tree(), plugin()],
+        vec![
+            plugin(),
+            file(
+                RootKind::Data,
+                "manifests/example.toml",
+                Some(staged.clone()),
+                Fingerprint::Missing,
+            ),
+        ],
+        vec![
+            plugin(),
+            file(
+                RootKind::Game,
+                "BepInEx/plugins/existing.dll",
+                Some(staged.clone()),
+                staged.fingerprint.clone(),
+            ),
+        ],
+        vec![
+            plugin(),
+            file(
+                RootKind::Game,
+                "BepInEx/plugins/remove.dll",
+                None,
+                Fingerprint::Missing,
+            ),
+        ],
+    ] {
+        assert!(materialize_additions(&staging, &roots, &changes).is_err());
+        assert_eq!(fs::read_dir(&roots.game_root).unwrap().count(), 0);
+        assert_eq!(fs::read(&existing).unwrap(), b"existing manifest");
+    }
+}
+
+#[test]
+fn materialization_rejects_changed_or_external_source_payloads() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let roots = TransactionRoots {
+        game_root: root.join("game"),
+        data_root: root.join("data"),
+    };
+    let staging = root.join("staging");
+    for directory in [&roots.game_root, &roots.data_root, &staging] {
+        fs::create_dir(directory).unwrap();
+    }
+    let relative = "BepInEx/plugins/plugin.dll";
+    let local = staging.join("staged.dll");
+    let external = root.join("outside.dll");
+    fs::write(&local, b"staged").unwrap();
+    fs::write(&external, b"outside").unwrap();
+    let changed = StagedFile::capture(local.clone()).unwrap();
+    fs::write(&local, b"changed").unwrap();
+    for source in [StagedFile::capture(external).unwrap(), changed] {
+        let changes = [OwnedMutation {
+            mutation: Mutation::File(FileChange {
+                target: TransactionPath {
+                    root: RootKind::Game,
+                    relative: relative.into(),
+                },
+                source: Some(source),
+                expected: Fingerprint::Missing,
+                require_single_link: false,
+            }),
+            items: Default::default(),
+        }];
+        assert!(materialize_additions(&staging, &roots, &changes).is_err());
+        assert!(!roots.game_root.join(relative).exists());
+    }
 }
 
 #[test]

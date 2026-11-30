@@ -8,11 +8,14 @@ import { runSourceReleaseRefresh } from '../src/releaseRefresh.ts'
 const boundary = globalThis.__diyReleaseRefreshTest = { api: {} }
 registerHooks({
   resolve(specifier, context, next) {
-    return next(['../services/tauri', './useModRepositoryRefresh'].includes(specifier) ? `${specifier}.ts` : specifier, context)
+    return next(['../services/tauri', '../modChanges/store', './useModRepositoryRefresh'].includes(specifier) ? `${specifier}.ts` : specifier, context)
   },
   load(url, context, next) {
     if (url.endsWith('/src/services/tauri.ts')) {
       return { format: 'module', shortCircuit: true, source: 'export const api = globalThis.__diyReleaseRefreshTest.api' }
+    }
+    if (url.endsWith('/src/modChanges/store.ts')) {
+      return { format: 'module', shortCircuit: true, source: 'export const markModChangesApplied = () => {}' }
     }
     if (url.endsWith('/src/composables/useModRepositoryRefresh.ts')) {
       return { format: 'module', shortCircuit: true, source: 'export const useModRepositoryRefresh = () => globalThis.__diyReleaseRefreshTest.scheduler' }

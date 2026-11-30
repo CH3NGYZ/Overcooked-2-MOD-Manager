@@ -15,6 +15,7 @@ pub(super) const REMOVE: &str = "remove";
 pub(super) const INSTALL: &str = "install";
 pub(super) const SAVES: &str = "saves";
 pub(super) const LEVELS: &str = "levels";
+pub(super) const FINALIZE: &str = "finalize";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +36,13 @@ pub(crate) struct RepairProgress {
     pub(super) steps: BTreeMap<String, Stage>,
     pub(super) amounts: BTreeMap<String, Amount>,
     packages: Vec<PreparationItem>,
+    activity: Option<Activity>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Activity {
+    step: &'static str,
+    phase: &'static str,
 }
 
 #[derive(Clone)]
@@ -63,6 +71,17 @@ impl Reporter {
     pub(super) fn step(&self, name: &str, stage: Stage) {
         self.update(|snapshot| {
             snapshot.steps.insert(name.into(), stage);
+            if stage != Stage::Applying && snapshot.activity.is_some_and(|value| value.step == name)
+            {
+                snapshot.activity = None;
+            }
+        });
+    }
+
+    pub(super) fn phase(&self, step: &'static str, phase: &'static str) {
+        self.update(|snapshot| {
+            snapshot.steps.insert(step.into(), Stage::Applying);
+            snapshot.activity = Some(Activity { step, phase });
         });
     }
 
@@ -162,6 +181,7 @@ impl Reporter {
             .snapshot
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        snapshot.activity = None;
         if !ok {
             for stage in snapshot.steps.values_mut() {
                 *stage = match *stage {

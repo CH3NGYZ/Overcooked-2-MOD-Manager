@@ -12,11 +12,14 @@ import { toolsUiDiyMaintenance } from '../src/locale/tools/diyMaintenance.ts'
 const boundary = globalThis.__diyMaintenanceTest = {}
 registerHooks({
   resolve(specifier, context, next) {
-    return next(['../services/tauri', './useModRepositoryRefresh'].includes(specifier) ? `${specifier}.ts` : specifier, context)
+    return next(['../services/tauri', '../modChanges/store', './useModRepositoryRefresh'].includes(specifier) ? `${specifier}.ts` : specifier, context)
   },
   load(url, context, next) {
     if (url.endsWith('/src/services/tauri.ts')) {
       return { format: 'module', shortCircuit: true, source: 'export const api = globalThis.__diyMaintenanceTest' }
+    }
+    if (url.endsWith('/src/modChanges/store.ts')) {
+      return { format: 'module', shortCircuit: true, source: 'export const markModChangesApplied = () => globalThis.__diyMaintenanceTest.onCommitted()' }
     }
     if (url.endsWith('/src/composables/useModRepositoryRefresh.ts')) {
       return { format: 'module', shortCircuit: true, source: 'export const useModRepositoryRefresh = () => ({ anyRefreshing: { value: false } })' }
@@ -34,7 +37,7 @@ const packages = [
   { node_id: 'mod:diy', candidate_id: 'diy-v0.11.1', label: 'DIYLevel', tag: 'v0.11.1', stage: 'queued' },
   { node_id: 'mod:web', candidate_id: 'web-v4.0.0', label: 'DIYLevelRuntimeWLoader', tag: 'v4.0.0', stage: 'queued' },
 ]
-const committed = { steps: { backup: 'applied', download: 'applied', install: 'applied' }, amounts: {}, packages: [] }
+const committed = { steps: { backup: 'applied', download: 'applied', install: 'applied', finalize: 'applied' }, amounts: {}, packages: [], activity: null }
 const preview = (savefilesPath = saves, levelsPath = levels, gameRunning = false) => ({
   game_directory: 'D:/OC2',
   plugins_directory: 'D:/OC2/BepInEx/plugins',
@@ -49,13 +52,15 @@ const preview = (savefilesPath = saves, levelsPath = levels, gameRunning = false
 
 function mount(suite, inspect = async () => preview()) {
   const calls = []
+  const commits = []
+  boundary.onCommitted = () => { commits.push(true) }
   boundary.inspectDiyMaintenance = () => { calls.push(['inspect']); return inspect() }
   boundary.repairDiyLevels = async request => { calls.push(['repair', request]); return { ok: true, message: '', backup_path: repairBackup, progress: committed } }
   boundary.backupDiySavefiles = async revision => { calls.push(['backup', revision]); return { backup_path: saveBackup } }
   const scope = effectScope()
   suite.after(() => scope.stop())
   const mode = ref(null)
-  return { mode, calls, state: scope.run(() => useDiyMaintenance(mode)) }
+  return { mode, calls, commits, state: scope.run(() => useDiyMaintenance(mode)) }
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -114,7 +119,7 @@ test('a running game blocks either operation even after skip acknowledgements', 
 })
 
 test('repair sends one call, ignores present items’ skip flags, and preserves a failed repair backup', async suite => {
-  const { mode, calls, state } = mount(suite, async () => preview(saves, null))
+  const { mode, calls, commits, state } = mount(suite, async () => preview(saves, null))
   let finishRepair
   let reportProgress
   boundary.repairDiyLevels = (request, report) => {
@@ -146,6 +151,7 @@ test('repair sends one call, ignores present items’ skip flags, and preserves 
   assert.equal(state.canApply.value, false)
   assert.equal(state.backupPath.value, repairBackup)
   assert.equal(state.error.value.reason, 'recovery-required')
+  assert.deepEqual(commits, [])
 })
 
 test('repair feeds actual downloading packages to the shared floating card, clearing on verification and settlement', async suite => {
@@ -190,6 +196,46 @@ test('repair feeds actual downloading packages to the shared floating card, clea
   assert.equal(downloadTaskState.failure, null, 'only the repair modal handles failure')
 })
 
+test('staging and finalization expose the reported activity and wait for the repair result', async suite => {
+  const { mode, commits, state } = mount(suite)
+  let finishRepair
+  let reportProgress
+  boundary.repairDiyLevels = (_, report) => {
+    reportProgress = report
+    return new Promise(resolve => { finishRepair = resolve })
+  }
+  mode.value = 'repair'
+  await settle()
+  const operation = state.apply()
+  const verifiedPackages = packages.map(item => ({ ...item, stage: 'ready' }))
+  const staging = {
+    steps: { backup: 'applied', download: 'applied', prepare: 'applying' },
+    amounts: { prepare: { completed: 1024, total: 2048, unit: 'bytes' } }, packages: verifiedPackages,
+    activity: { step: 'prepare', phase: 'restore_data' },
+  }
+  const wrappingUp = {
+    steps: { ...committed.steps, prepare: 'applied', saves: 'applied', levels: 'applied', finalize: 'applying' },
+    amounts: {}, packages: verifiedPackages, activity: { step: 'finalize', phase: 'cleanup' },
+  }
+  for (const snapshot of [staging, wrappingUp]) {
+    reportProgress(snapshot)
+    await settle()
+    assert.deepEqual(state.progress.value, snapshot)
+    assert.equal(state.working.value, true)
+    assert.equal(state.done.value, false)
+    assert.equal(state.canApply.value, false)
+    assert.equal(activeDownloadProgress.value, null)
+    assert.deepEqual(commits, [])
+  }
+  finishRepair({ ok: true, message: '', backup_path: repairBackup, progress: committed })
+  await operation
+  assert.equal(state.progress.value.steps.finalize, 'applied')
+  assert.equal(state.progress.value.activity, null)
+  assert.equal(state.working.value, false)
+  assert.equal(state.done.value, true)
+  assert.deepEqual(commits, [true])
+})
+
 test('an old repair transfer cannot update, cancel or clear a later download', async suite => {
   const { mode, state } = mount(suite)
   let finishRepair
@@ -222,7 +268,7 @@ test('an old repair transfer cannot update, cancel or clear a later download', a
 
 test('save backup needs data and calls only the standalone backup command', async suite => {
   let observed = preview(null)
-  const { mode, calls, state } = mount(suite, async () => observed)
+  const { mode, calls, commits, state } = mount(suite, async () => observed)
   mode.value = 'backup'
   await settle()
   await state.apply()
@@ -233,6 +279,7 @@ test('save backup needs data and calls only the standalone backup command', asyn
   assert.deepEqual(calls, [['inspect'], ['inspect'], ['backup', 'newer-revision']])
   assert.equal(state.done.value, true)
   assert.equal(state.backupPath.value, saveBackup)
+  assert.deepEqual(commits, [])
 })
 
 test('an unattributed data directory prevents both repair and save backup', async suite => {
@@ -275,6 +322,7 @@ test('repair and backup entries share one group and the modal blocks normal depa
   assert.match(group, /<SettingsGroup[^>]+data-testid="diy-maintenance-group"[\s\S]+data-testid="diy-repair-entry"[\s\S]+data-testid="diy-save-backup-entry"[\s\S]+<\/SettingsGroup>/)
   const modal = source('../src/components/tools/DiyMaintenanceDialog.vue')
   assert.match(modal, /usePageLeaveGuard\(\{ busy: working,/)
+  assert.match(modal, /:max-width="activeMode === 'repair' \? '90%' : 'min\(620px, 95%\)'" :max-height="activeMode === 'repair' \? '90%' : undefined"/)
   assert.match(modal, /:closable="!working" :mask-closable="false"/)
   assert.match(modal, /<template v-if="!working" #footer>/)
   assert.match(modal, /@click="openBackup\(backupPath\)"/)
@@ -283,8 +331,9 @@ test('repair and backup entries share one group and the modal blocks normal depa
   assert.doesNotMatch(modal, /<DownloadStrip/)
   const plan = source('../src/components/tools/DiyRepairPlan.vue')
   assert.match(plan, /oc2-detail-table[\s\S]+<ChangeRowStatus/)
-  assert.match(plan, /column\.status[\s\S]+diyRepairProgressColumn[\s\S]+column\.item/)
-  assert.match(plan, /data-diy-progress>{{ keepAmountUnits\(stepAmount\(progress\?\.amounts\[row\.key\]\)\) }}/)
+  assert.match(plan, /class="oc2-table-fit">{{ t\('modChanges\.column\.status'\) }}[\s\S]+class="oc2-table-fit">{{ t\('tools\.diyRepairProgressColumn'\) }}[\s\S]+column\.item/)
+  assert.match(plan, /data-diy-progress>\s*<span class="diy-plan-metric diy-plan-amount">{{ keepAmountUnits\(stepAmount\(progress\?\.amounts\[row\.key\]\)\) }}/)
+  assert.doesNotMatch(plan, /table-layout:\s*fixed/)
 })
 
 test('maintenance labels cover all supported languages', () => {
@@ -293,4 +342,25 @@ test('maintenance labels cover all supported languages', () => {
     for (const [language, text] of Object.entries(strings)) assert.ok(text.trim(), `${key}: ${language}`)
   }
   for (const message of Object.values(toolsUiDiyMaintenance.diyUnlocatedData)) assert.match(message, /\{path\}/)
+})
+
+test('verified repair packages retain their download state instead of mirroring installation', () => {
+  const plan = readFileSync(new URL('../src/components/tools/DiyRepairPlan.vue', import.meta.url), 'utf8')
+  assert.match(plan, /if \(item\.stage === 'ready'\) return 'prepared'/)
+  assert.match(plan, /:stage="packageStage\(item\)"\s+:label="item\.stage === 'ready' \? t\('tools\.diyRepairPackageVerified'\) : undefined"/)
+  assert.doesNotMatch(plan, /progress\?\.steps\.install/)
+  assert.match(plan, /:stage="stepStage\(row\.key, row\.skipped\)"/)
+  assert.equal(toolsUiDiyMaintenance.diyRepairPackageVerified['zh-CN'], '已校验')
+})
+
+test('repair shows the activity on its owning row and finalization follows map restoration', () => {
+  const plan = readFileSync(new URL('../src/components/tools/DiyRepairPlan.vue', import.meta.url), 'utf8')
+  const steps = [...plan.matchAll(/\{ key: '(\w+)', title:/g)].map(([, step]) => step)
+  assert.deepEqual(steps, ['backup', 'download', 'prepare', 'remove', 'install', 'saves', 'levels', 'finalize'])
+  assert.match(plan, /key: 'finalize', title: 'tools\.diyRepairFinalizeStep'/)
+  assert.match(plan, /v-if="activity\?\.step === row\.key"[^>]+:data-diy-activity="activity.phase"[^>]*>\s*{{ t\(activityLabels\[activity.phase\]\) }}/)
+  assert.deepEqual(Object.fromEntries([...plan.matchAll(/(\w+): 'tools\.(diyRepairActivity\w+)'/g)].map(([, phase, key]) => [phase, toolsUiDiyMaintenance[key]['zh-CN']])), {
+    stage_packages: '在隔离目录准备安装包', restore_data: '复制存档和地图到暂存目录',
+    prepare_transaction: '校验目标并准备写入', commit: '校验写入并提交结果', cleanup: '清理临时文件',
+  })
 })

@@ -290,7 +290,9 @@ pub async fn stage_map_release(
                 &client,
                 assets,
                 &cache_dir,
-                cache_scope.as_ref(),
+                cache_scope
+                    .as_ref()
+                    .map(|scope| (cache_dir.as_path(), scope)),
                 &display_name,
                 Some(&state.download_history),
                 &config.network,

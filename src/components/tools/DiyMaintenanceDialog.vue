@@ -33,7 +33,8 @@ async function openBackup(path: string) {
 
 <template>
   <AppModal :show="mode !== null" :title="t(activeMode === 'repair' ? 'tools.diyRepair' : 'tools.diySaveBackup')"
-    :max-width="activeMode === 'repair' ? 'min(840px, 95%)' : 'min(620px, 95%)'" :closable="!working" :mask-closable="false" card-class="diy-maintenance-dialog"
+    :max-width="activeMode === 'repair' ? '90%' : 'min(620px, 95%)'" :max-height="activeMode === 'repair' ? '90%' : undefined"
+    :closable="!working" :mask-closable="false" card-class="diy-maintenance-dialog"
     @update:show="close">
     <div v-if="inspecting || (working && activeMode === 'backup')" class="diy-maintenance-working" role="status" aria-live="polite"
       :data-testid="refreshingReleases ? 'diy-maintenance-refreshing' : undefined">

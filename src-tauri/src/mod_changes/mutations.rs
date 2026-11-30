@@ -10,6 +10,7 @@ use crate::{app_state::AppState, archive, mods};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -773,19 +774,25 @@ pub(crate) fn generated(
     name: &str,
     bytes: &[u8],
 ) -> Result<PathBuf, String> {
-    if !session.staging.is_absolute()
-        || !matches!(
-            Fingerprint::capture(&session.staging)?,
-            Fingerprint::Directory { .. }
-        )
-    {
+    let root = session.staging.join("generated");
+    validate_path(&root)?;
+    if !fs::symlink_metadata(&session.staging).is_ok_and(|metadata| metadata.is_dir()) {
         return Err("archive.pathEscape".into());
     }
-    let root = session.staging.join("generated");
-    Fingerprint::capture(&root)?;
+    let name = format!("{name}-{}", uuid::Uuid::new_v4());
+    validate_relative(&name)?;
+    if name.contains('/') {
+        return Err("archive.pathEscape".into());
+    }
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let target = root.join(format!("{name}-{}", uuid::Uuid::new_v4()));
-    fs::write(&target, bytes).map_err(|error| error.to_string())?;
+    let target = root.join(name);
+    validate_path(&target)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|error| error.to_string())?;
     Ok(target)
 }
 

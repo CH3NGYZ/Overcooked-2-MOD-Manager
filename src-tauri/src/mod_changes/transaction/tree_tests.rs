@@ -19,6 +19,66 @@ fn staged(w: &Workspace, root: &str, relative: &str, bytes: &[u8]) {
 }
 
 #[test]
+fn copying_a_tree_rejects_a_same_length_source_edit_during_copy() {
+    let workspace = Workspace::new();
+    staged(&workspace, "source", "nested/info", b"old");
+    let source = workspace.stage.join("source");
+    let expected = Fingerprint::capture(&source).unwrap();
+    let mut copied = 0;
+    let error = stage_tree_with_bytes(
+        &source,
+        &workspace.stage.join("copy"),
+        &expected,
+        Some(&mut |bytes| {
+            copied += bytes;
+            fs::write(source.join("nested/info"), b"new").unwrap();
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(copied, 3);
+    assert!(error.starts_with(check::STAGED), "{error}");
+}
+
+#[test]
+fn permissions_are_preserved_only_for_matching_tree_entries() {
+    let workspace = Workspace::new();
+    staged(&workspace, "before", "nested/match", b"old");
+    staged(&workspace, "before", "type-change", b"old");
+    staged(&workspace, "after", "nested/match", b"new");
+    staged(&workspace, "after", "type-change/member", b"keep mode");
+    staged(&workspace, "after", "new", b"keep mode");
+    let before = workspace.stage.join("before");
+    let after = workspace.stage.join("after");
+    let changed = before.join("nested/match");
+    let writable = fs::metadata(&changed).unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&changed, readonly).unwrap();
+    let before_permissions = types::PermissionsSnapshot::capture(&changed).unwrap();
+    let new_member = after.join("new");
+    let new_member_permissions = types::PermissionsSnapshot::capture(&new_member).unwrap();
+    let type_change = after.join("type-change");
+    let type_change_permissions = types::PermissionsSnapshot::capture(&type_change).unwrap();
+    preserve_replaced_tree_permissions(&before, &after).unwrap();
+    let matched = after.join("nested/match");
+    assert_eq!(fs::read(&matched).unwrap(), b"new");
+    assert_eq!(
+        types::PermissionsSnapshot::capture(&matched).unwrap(),
+        before_permissions
+    );
+    assert_eq!(
+        types::PermissionsSnapshot::capture(&new_member).unwrap(),
+        new_member_permissions
+    );
+    assert_eq!(
+        types::PermissionsSnapshot::capture(&type_change).unwrap(),
+        type_change_permissions
+    );
+    fs::set_permissions(&changed, writable.clone()).unwrap();
+    fs::set_permissions(&matched, writable).unwrap();
+}
+
+#[test]
 fn tree_changed_after_freeze_is_rejected_before_journal_is_ready() {
     let workspace = Workspace::new();
     workspace.write("maps/one/info", b"old");

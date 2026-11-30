@@ -151,7 +151,7 @@ pub(crate) async fn download<F>(
     client: &reqwest::Client,
     assets: Vec<ReleaseAsset>,
     cache: &Path,
-    cache_scope: Option<&ReleaseCacheScope>,
+    reuse_scope: Option<(&Path, &ReleaseCacheScope)>,
     label: &str,
     history: Option<&Arc<DownloadHistory>>,
     network: &NetworkConfig,
@@ -164,7 +164,7 @@ where
     if assets.is_empty() {
         return Err("source.noMatchingAsset".into());
     }
-    let reuse = cache_scope.and_then(|scope| ReusableRelease::new(cache, scope, &assets));
+    let reuse = reuse_scope.and_then(|(store, scope)| ReusableRelease::new(store, scope, &assets));
     if let Some(reuse) = reuse.clone() {
         let cache = cache.to_owned();
         let cached = tauri::async_runtime::spawn_blocking(move || reuse.restore(&cache)).await;

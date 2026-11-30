@@ -3,6 +3,7 @@ import { appUpdateBlocksOperations } from '../appUpdateState.ts'
 import type { DiyMaintenancePreview, DiyRepairProgress } from '../diyMaintenanceTypes'
 import { activeDownloadProgress, beginDownloadTask, cancelDownloadTask, downloadTaskState, endDownloadTask, updateDownloadProgress } from '../downloadTask.ts'
 import { backendPayloadOf } from '../locale/backend.ts'
+import { markModChangesApplied } from '../modChanges/store'
 import { api } from '../services/tauri'
 import { useModRepositoryRefresh } from './useModRepositoryRefresh'
 
@@ -133,7 +134,8 @@ export function useDiyMaintenance(mode: Readonly<Ref<DiyMaintenanceMode | null>>
         progress.value = result.progress
         backupPath.value = result.backup_path
         done.value = result.ok
-        if (!result.ok) error.value = { reason: result.message }
+        if (result.ok) markModChangesApplied()
+        else error.value = { reason: result.message }
       }
     } catch (reason) {
       error.value = { reason }

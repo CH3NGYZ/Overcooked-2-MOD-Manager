@@ -1,6 +1,6 @@
 use super::types::*;
 use crate::file_check::log_field;
-use std::{cell::RefCell, fmt, path::Path};
+use std::{cell::RefCell, fmt, path::Path, time::Instant};
 
 pub(super) const TARGET: &str = "app_lib::mod_changes::transaction::diagnostics";
 
@@ -52,6 +52,40 @@ pub(super) fn step(index: usize, phase: &'static str) -> RecordScope {
             .step
             .replace((index + 1, phase))
     }))
+}
+
+pub(crate) struct Phase<'a> {
+    operation: &'a str,
+    stage: &'static str,
+    started: Instant,
+}
+
+impl Drop for Phase<'_> {
+    fn drop(&mut self) {
+        let operation = self.operation;
+        let stage = self.stage;
+        let elapsed_ms = self.started.elapsed().as_millis();
+        log::info!(target: TARGET, "安装计时 op={operation} {}phase={stage} elapsed_ms={elapsed_ms}", Location);
+        #[cfg(test)]
+        if std::env::var_os("OC2_INSTALL_TIMING").is_some() {
+            eprintln!(
+                "安装计时 op={operation} {}phase={stage} elapsed_ms={elapsed_ms}",
+                Location
+            );
+        }
+    }
+}
+
+pub(crate) fn time_phase<'a>(operation: &'a str, stage: &'static str) -> Phase<'a> {
+    Phase {
+        operation,
+        stage,
+        started: Instant::now(),
+    }
+}
+
+pub(super) fn phase(stage: &'static str) -> Phase<'static> {
+    time_phase("", stage)
 }
 
 pub(super) struct Location;

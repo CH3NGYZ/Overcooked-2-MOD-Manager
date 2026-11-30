@@ -152,6 +152,7 @@ impl<'a, F: FnMut(ChangeApplicationProgress)> Recorder<'a, F> {
                 self.emit(Stage::Processed, keys);
             }
             RecordProgress::Failed(index) => self.failed_record = Some(index),
+            RecordProgress::Finalizing => (),
             RecordProgress::Committed => self.finish(Stage::Applied),
         }
     }

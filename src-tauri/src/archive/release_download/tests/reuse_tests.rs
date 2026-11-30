@@ -65,7 +65,7 @@ async fn fetch(
         &client,
         assets,
         dir,
-        Some(&scope),
+        Some((dir, &scope)),
         "cached fixture",
         None,
         &NetworkConfig::default(),

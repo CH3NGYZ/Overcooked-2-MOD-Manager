@@ -207,6 +207,7 @@ fn late_native_notifications_do_not_repeat_a_committed_chain() {
         let operation = f.state.operation.clone();
         let send = send.clone();
         f.state.level_watch.watch_paths(
+            &f.game,
             [enabled, disabled]
                 .into_iter()
                 .map(|path| RootScope::new(&f.game, path.to_path_buf(), path.to_path_buf()))

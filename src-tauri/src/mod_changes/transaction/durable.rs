@@ -213,27 +213,27 @@ pub(crate) fn copy_verified(
     write_stage: &str,
     created: impl FnOnce(&File) -> Result<(), String>,
 ) -> Result<Fingerprint, String> {
-    copy_verified_with_bytes(
-        source,
-        target,
-        expected,
-        source_stage,
-        write_stage,
-        created,
-        &mut None,
-    )
-}
-
-pub(super) fn copy_verified_with_bytes(
-    source: &Path,
-    target: &Path,
-    expected: &Fingerprint,
-    source_stage: &str,
-    write_stage: &str,
-    created: impl FnOnce(&File) -> Result<(), String>,
-    bytes: &mut Option<&mut dyn FnMut(u64)>,
-) -> Result<Fingerprint, String> {
-    copy_file(source, target, expected, source_stage, write_stage, created, bytes).inspect_err(|error| {
+    let result = (|| {
+        check::expect(source, source_stage, expected)?;
+        copy_new_file(
+            source,
+            target,
+            source_stage,
+            write_stage,
+            created,
+            &mut None,
+        )?;
+        let target_stage = if write_stage == check::WRITE_BACKUP {
+            check::BACKUP
+        } else {
+            check::STAGED
+        };
+        let actual = check::capture(target, target_stage)?;
+        check::compare(target, target_stage, &actual, expected, true)?;
+        check::expect(source, source_stage, expected)?;
+        Ok(actual)
+    })();
+    result.inspect_err(|error: &String| {
         log::warn!(
             target: diagnostics::TARGET,
             "整链事务复制失败：{}源={:?}，目标={:?}，源步骤={source_stage}，写步骤={write_stage}，期望={}，错误={:?}",
@@ -260,16 +260,14 @@ impl Write for CountedWriter<'_> {
     }
 }
 
-fn copy_file(
+pub(super) fn copy_new_file(
     source: &Path,
     target: &Path,
-    expected: &Fingerprint,
     source_stage: &str,
     write_stage: &str,
     created: impl FnOnce(&File) -> Result<(), String>,
     bytes: &mut Option<&mut dyn FnMut(u64)>,
-) -> Result<Fingerprint, String> {
-    check::expect(source, source_stage, expected)?;
+) -> Result<(), String> {
     validate_absolute(target).map_err(|error| check::context(write_stage, target, &error))?;
     let write_error = |error| diagnostic_io(write_stage, target, error, file_check::WRITE);
     let mut input = File::open(source)
@@ -294,16 +292,7 @@ fn copy_file(
     copied.map_err(|error| diagnostic_io(write_stage, target, error, file_check::COPY))?;
     output.sync_all().map_err(write_error)?;
     drop(output);
-    let target_stage = if write_stage == check::WRITE_BACKUP {
-        check::BACKUP
-    } else {
-        check::STAGED
-    };
-    let actual = check::capture(target, target_stage)?;
-    check::compare(target, target_stage, &actual, expected, true)?;
-    check::expect(source, source_stage, expected)?;
-    sync_parent(target).map_err(|error| check::context(write_stage, target, &error))?;
-    Ok(actual)
+    sync_parent(target).map_err(|error| check::context(write_stage, target, &error))
 }
 
 pub(super) fn diagnostic_io(
@@ -328,10 +317,16 @@ pub(super) fn remove_file_checked(
     if require_single_link {
         super::paths::guard_single_link(path)?;
     }
-    // The write-ahead record retains the original permissions if clearing readonly crashes.
-    let mut permissions = fs::metadata(path)
+    let permissions = fs::metadata(path)
         .map_err(|error| diagnostic_io(check::TARGET, path, error, file_check::READ))?
         .permissions();
+    remove_file_with_permissions(path, permissions)
+}
+
+pub(super) fn remove_file_with_permissions(
+    path: &Path,
+    mut permissions: fs::Permissions,
+) -> Result<(), String> {
     if permissions.readonly() {
         #[cfg(unix)]
         {

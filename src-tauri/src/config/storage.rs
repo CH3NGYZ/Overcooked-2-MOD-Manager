@@ -85,7 +85,10 @@ impl ConfigService {
             root,
             storage_lock: Default::default(),
             cache: Default::default(),
-            isolated_mod_install: Some(std::sync::Arc::new(config)),
+            isolated_mod_install: Some(std::sync::Arc::new(super::IsolatedModInstall {
+                config,
+                release_cache_dir: self.release_cache_dir(),
+            })),
             proxies: self.proxies.clone(),
         }
     }
@@ -100,6 +103,13 @@ impl ConfigService {
 
     pub fn cache_dir(&self) -> PathBuf {
         self.root.join("cache")
+    }
+
+    pub(crate) fn release_cache_dir(&self) -> PathBuf {
+        self.isolated_mod_install.as_ref().map_or_else(
+            || self.cache_dir(),
+            |install| install.release_cache_dir.clone(),
+        )
     }
 
     pub fn manifests_dir(&self) -> PathBuf {
@@ -121,7 +131,7 @@ impl ConfigService {
 
     pub fn load(&self) -> Result<AppConfig, ConfigError> {
         if let Some(snapshot) = &self.isolated_mod_install {
-            return Ok(snapshot.as_ref().clone());
+            return Ok(snapshot.config.clone());
         }
         // Keep the fingerprint/read/cache update in the same transaction as save:
         // otherwise readers can observe the gap between target and previous.

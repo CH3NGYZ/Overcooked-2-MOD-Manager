@@ -20,7 +20,7 @@ export interface DiyRepairRequest {
   skip_missing_levels: boolean
 }
 
-export type DiyRepairStep = 'backup' | 'download' | 'prepare' | 'remove' | 'install' | 'saves' | 'levels'
+export type DiyRepairStep = 'backup' | 'download' | 'prepare' | 'remove' | 'install' | 'saves' | 'levels' | 'finalize'
 
 export interface DiyRepairAmount {
   completed: number
@@ -28,10 +28,15 @@ export interface DiyRepairAmount {
   unit: 'bytes' | 'items'
 }
 
+export type DiyRepairActivity =
+  | { step: 'prepare'; phase: 'stage_packages' | 'restore_data' | 'prepare_transaction' }
+  | { step: 'finalize'; phase: 'commit' | 'cleanup' }
+
 export interface DiyRepairProgress {
   steps: Partial<Record<DiyRepairStep, ChangeExecutionStage>>
   amounts: Partial<Record<DiyRepairStep, DiyRepairAmount>>
   packages: ChangePreparationItem[]
+  activity?: DiyRepairActivity | null
 }
 
 export interface DiyRepairResult {

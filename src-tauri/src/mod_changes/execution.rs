@@ -10,7 +10,7 @@ use super::{
     transaction::*,
 };
 use crate::{app_state::AppState, models::OperationResult, mods};
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Instant};
 use tauri::{AppHandle, Emitter};
 
 pub(crate) fn execute(
@@ -71,7 +71,17 @@ fn execute_inner(
     let staging = session.staging.clone();
     let op = session.operation_id().to_owned();
     lease.session = None;
-    if let Err(error) = cleanup(state, &staging) {
+    let cleanup_started = Instant::now();
+    let cleanup = {
+        let _phase = time_phase(&op, "chain_cleanup_staging");
+        cleanup(state, &staging)
+    };
+    log::info!(
+        "整链暂存清理 op={op} cleanup_ms={} complete={}",
+        cleanup_started.elapsed().as_millis(),
+        cleanup.is_ok(),
+    );
+    if let Err(error) = cleanup {
         log::warn!(
             "整链已完成，暂存清理延后 op={op} reason={}",
             crate::locale_tag::diagnostic_tag(&error)
@@ -146,7 +156,15 @@ fn commit_inner(
         return Err("modChanges.notPrepared".into());
     }
     *step = "lock_and_recovery";
-    let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
+    let op = trace.op;
+    let lock_started = Instant::now();
+    let _operation = {
+        let _phase = time_phase(op, "chain_lock");
+        state.operation.lock().map_err(|_| "lock.poisoned")?
+    };
+    let lock_wait_ms = lock_started.elapsed().as_millis();
+    let preflight_started = Instant::now();
+    let preflight_phase = time_phase(op, "chain_preflight");
     recovery_scope::check_plan_revisions(state, session, None)?;
     let (root, config) = freshness::current_target(state)?;
     if crate::level_sets::recompress::has_pending_recovery(&root) {
@@ -221,6 +239,11 @@ fn commit_inner(
     let changes = session.mutations.take().ok_or("modChanges.notPrepared")?;
     // Consuming frozen mutations consumes approval, including prepare failures.
     session.plan.prepared = false;
+    drop(preflight_phase);
+    log::info!(
+        "整链应用预检 op={op} lock_wait_ms={lock_wait_ms} preflight_ms={}",
+        preflight_started.elapsed().as_millis(),
+    );
     if !changes.is_empty() {
         let written = session.release_target_claims.reinstall_writes(&changes);
         // Revoke old recompression leases before publishing Applying. No background
@@ -255,16 +278,18 @@ fn commit_inner(
             report,
         );
         *step = "prepare_transaction";
-        let transaction_started = std::time::Instant::now();
-        let op = trace.op;
-        let transaction = prepare_for_operation(
-            &state.config.mod_change_transactions_dir(),
-            &roots,
-            mutations,
-            Some(op),
-            session.release_target_claims.guarded_original_files(),
-        )
-        .inspect_err(|_| guard::notify(state, false))?;
+        let transaction_started = Instant::now();
+        let transaction = {
+            let _phase = time_phase(op, "chain_prepare_transaction");
+            prepare_for_operation(
+                &state.config.mod_change_transactions_dir(),
+                &roots,
+                mutations,
+                Some(op),
+                session.release_target_claims.guarded_original_files(),
+            )
+            .inspect_err(|_| guard::notify(state, false))?
+        };
         let transaction_id = transaction.id().to_owned();
         log::info!(
             "应用整链事务 op={op} txn={transaction_id} actions={} prepare_ms={}",
@@ -276,6 +301,8 @@ fn commit_inner(
         let transaction_stage = std::cell::Cell::new("verify_journal_before_write");
         let check_targets = || -> Result<(), String> {
             transaction_stage.set("verify_live_claims_before_write");
+            let claims_started = Instant::now();
+            let _phase = time_phase(op, "chain_verify_live_claims");
             check_game()?;
             verify_recovery(session, &changes, Some(&transaction_id))?;
             if (session
@@ -302,15 +329,23 @@ fn commit_inner(
                     .release_target_claims
                     .verify(state, session, solved)?;
             }
+            log::info!(
+                "整链写入前复核 op={op} txn={transaction_id} claims_ms={}",
+                claims_started.elapsed().as_millis(),
+            );
             transaction_stage.set("write_and_verify_mutations");
             Ok(())
         };
         *step = "apply_transaction";
+        let apply_started = Instant::now();
+        let apply_phase = time_phase(op, "chain_apply_transaction");
         let applied = transaction.apply_checked(
             crate::archive::is_download_cancelled,
             check_targets,
             || {
                 transaction_stage.set("verify_domain_before_commit");
+                let verification_started = Instant::now();
+                let _phase = time_phase(op, "chain_verify_commit_claims");
                 if let Some(batch) = &session.map_payload {
                     super::map_payload::verify_external_counterparts(batch, &roots, solved)?;
                 }
@@ -321,6 +356,10 @@ fn commit_inner(
                     let (current_root, config) = freshness::current_target(state)?;
                     freshness::check_scope(state, session, &current_root, &config)?;
                 }
+                log::info!(
+                    "整链提交前复核 op={op} txn={transaction_id} claims_ms={}",
+                    verification_started.elapsed().as_millis(),
+                );
                 transaction_stage.set("persist_commit");
                 Ok(())
             },
@@ -335,11 +374,13 @@ fn commit_inner(
                 progress.observe(event);
             },
         );
+        drop(apply_phase);
+        let apply_ms = apply_started.elapsed().as_millis();
         guard::notify(state, false);
         match applied {
             Ok(watch_paths) => {
                 log::info!(
-                    "整链事务已提交 op={op} txn={transaction_id} elapsed_ms={}",
+                    "整链事务已提交 op={op} txn={transaction_id} elapsed_ms={} apply_ms={apply_ms}",
                     transaction_started.elapsed().as_millis()
                 );
                 state.committed_watch_paths.publish(watch_paths);
@@ -348,7 +389,7 @@ fn commit_inner(
                 let recovery_required = needs_recovery(&error);
                 *step = transaction_stage.get();
                 log::info!(
-                    "整链事务未返回提交成功 op={op} txn={transaction_id} last_step={} recovery_required={recovery_required} elapsed_ms={}",
+                    "整链事务未返回提交成功 op={op} txn={transaction_id} last_step={} recovery_required={recovery_required} elapsed_ms={} apply_ms={apply_ms}",
                     *step,
                     transaction_started.elapsed().as_millis()
                 );
@@ -359,7 +400,17 @@ fn commit_inner(
     }
     // A durable Committed journal is final. A later cache/UI failure must not report
     // installation failure or cause users to replay a successfully committed batch.
-    if let Err(error) = publish(state, &root) {
+    let snapshot_started = Instant::now();
+    let snapshot = {
+        let _phase = time_phase(op, "chain_publish_snapshot");
+        publish(state, &root)
+    };
+    log::info!(
+        "整链重建快照 op={op} snapshot_ms={} complete={}",
+        snapshot_started.elapsed().as_millis(),
+        snapshot.is_ok(),
+    );
+    if let Err(error) = snapshot {
         log::error!(
             "整链应用后重建快照失败，等待页面重读 op={} reason={}",
             trace.op,
@@ -426,8 +477,20 @@ pub(super) fn cleanup(state: &AppState, staging: &Path) -> Result<(), String> {
         return Err("archive.pathEscape".into());
     }
     // Verify the exact task-owned path before recursive removal; never user ZIPs.
-    if Fingerprint::capture(staging)? == Fingerprint::Missing {
-        return Ok(());
+    validate_path(staging)?;
+    match fs::symlink_metadata(staging) {
+        Ok(metadata) if metadata.is_dir() => (),
+        Ok(_) => return Err("archive.pathEscape".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    }
+    for entry in walkdir::WalkDir::new(staging).follow_links(false) {
+        let entry = entry.map_err(|error| error.to_string())?;
+        validate_path(entry.path())?;
+        let kind = entry.file_type();
+        if !(kind.is_dir() || kind.is_file()) || entry.file_name().to_str().is_none() {
+            return Err("archive.pathEscape".into());
+        }
     }
     fs::remove_dir_all(staging).map_err(|error| error.to_string())
 }

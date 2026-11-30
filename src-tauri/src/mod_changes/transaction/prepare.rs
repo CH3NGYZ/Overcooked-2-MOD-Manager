@@ -223,9 +223,12 @@ pub(crate) fn prepare_for_operation(
                     let (payload, after) = if let Some(source) = change.source {
                         let relative = format!("after/{index}");
                         let stored = private_path(&directory, &relative, check::STAGED)?;
-                        super::tree::copy_tree(&source.path, &stored, &source.fingerprint)?;
-                        super::tree::preserve_replaced_permissions(&target, &stored)?;
-                        let after = check::capture(&stored, check::STAGED)?;
+                        let mut after =
+                            super::tree::copy_tree(&source.path, &stored, &source.fingerprint)?;
+                        if change.expected != Fingerprint::Missing {
+                            super::tree::preserve_replaced_permissions(&target, &stored)?;
+                            after = check::capture(&stored, check::STAGED)?;
+                        }
                         (Some(relative), after)
                     } else {
                         (None, Fingerprint::Missing)

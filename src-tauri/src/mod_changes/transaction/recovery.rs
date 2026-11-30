@@ -420,8 +420,12 @@ pub(crate) fn remove_private_tree(path: &Path) -> Result<(), String> {
         }
         fs::remove_dir(path).map_err(|error| paths::io_at(path, "private_cleanup_rmdir", error))?;
         durable::sync_parent(path)
+    } else if metadata.is_file() {
+        if metadata.permissions().readonly() {
+            paths::guard_single_link(path)?;
+        }
+        durable::remove_file_with_permissions(path, metadata.permissions())
     } else {
-        let fingerprint = Fingerprint::capture(path)?;
-        durable::remove_file_checked(path, &fingerprint, false)
+        Err(paths::UNSAFE.into())
     }
 }

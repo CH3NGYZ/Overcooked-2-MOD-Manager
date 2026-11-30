@@ -255,3 +255,24 @@ fn changed_staged_payload_is_rejected_and_changed_target_can_only_be_replanned()
     ));
     assert_eq!(fs::read(target).unwrap(), b"edited live target");
 }
+
+#[cfg(windows)]
+#[test]
+fn generating_a_manifest_does_not_open_unrelated_staged_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (fixture, request) = online();
+    let session = selected(&fixture, request);
+    let unrelated = session.staging.join("unrelated");
+    let held = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&unrelated)
+        .unwrap();
+    assert!(Fingerprint::capture(&unrelated).is_err());
+    let generated =
+        crate::mod_changes::mutations::generated(&session, "manifest", b"record").unwrap();
+    assert_eq!(fs::read(generated).unwrap(), b"record");
+    drop(held);
+}

@@ -100,6 +100,20 @@ test('a successful command refreshes without waiting for the legacy broadcast', 
   assert.deepEqual(f.calls, ['mods', 'levels', 'evaluate'])
 })
 
+test('an external repair commit refreshes once without a change plan or watcher echoes', async t => {
+  const f = await setup(t, { game: null }), hold = deferred()
+  f.setLoad(() => hold.promise)
+  f.changes.appliedRevision.value++
+  await tick()
+  assert.deepEqual(f.calls, [], 'wait for the current game context')
+  f.dashboard.game.value = { path: 'game', kitchen_running: false }
+  await tick()
+  assert.deepEqual(f.calls, ['mods'])
+  hold.resolve()
+  await tick()
+  assert.deepEqual(f.calls, ['mods', 'levels', 'evaluate'])
+})
+
 test('real DLL edits during the first read get one follow-up before map scan and evaluation', async t => {
   const f = await setup(t), hold = deferred()
   let loads = 0

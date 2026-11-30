@@ -361,7 +361,7 @@ async fn split_repository_payload_binds_verified_volumes_to_the_exact_staged_zip
             &client,
             release_download::asset_set(&assets[2], &assets).unwrap(),
             &cache,
-            Some(&scope),
+            Some((&cache, &scope)),
             "split MOD",
             None,
             &NetworkConfig::default(),

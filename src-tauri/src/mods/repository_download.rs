@@ -204,6 +204,7 @@ pub(crate) async fn download_repository_asset(
         let client = releases::build_download_client(config.network.first_byte_timeout())
             .map_err(|e| e.to_string())?;
         let cache_dir = state.config.cache_dir();
+        let release_cache_dir = state.config.release_cache_dir();
         let cache_scope = (!is_raw_file).then(|| {
             archive::release_download::ReleaseCacheScope::for_mod(
                 repo.provider.clone(),
@@ -216,7 +217,9 @@ pub(crate) async fn download_repository_asset(
             &client,
             assets,
             &cache_dir,
-            cache_scope.as_ref(),
+            cache_scope
+                .as_ref()
+                .map(|scope| (release_cache_dir.as_path(), scope)),
             &display_name,
             Some(&state.download_history),
             &config.network,

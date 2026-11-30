@@ -140,7 +140,7 @@ impl PreparedTransaction {
     }
 }
 
-pub(super) fn prepare_file(
+pub(in crate::mod_changes) fn prepare_file(
     path: &Path,
     fingerprint: &Fingerprint,
     identity: Option<&FileIdentity>,

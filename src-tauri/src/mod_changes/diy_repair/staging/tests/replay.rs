@@ -126,9 +126,15 @@ async fn diy_staging_installs_exact_published_chain() {
     fs::create_dir(&game).unwrap();
     fs::create_dir(&workspace).unwrap();
     let (state, server) = exact_assets_state(root.join("original-data"), &game);
-    let staged = install(&state, &workspace, state.config.load().unwrap(), |_| {})
-        .await
-        .unwrap();
+    let staged = install(
+        &state,
+        &workspace,
+        state.config.load().unwrap(),
+        |_| {},
+        || {},
+    )
+    .await
+    .unwrap();
     assert_eq!(server.request_count(), ASSETS.len());
     assert_eq!(
         archive::read_manifests(&staged.manifests_dir).len(),

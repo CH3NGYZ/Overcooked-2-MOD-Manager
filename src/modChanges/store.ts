@@ -74,6 +74,10 @@ export function registerEvaluationSubject(subject: EvaluationSubject) {
   return () => { registeredSubjects.delete(token) }
 }
 
+export function markModChangesApplied() {
+  appliedRevision.value += 1
+}
+
 const workflow = createChangeWorkflow({
   plan: request => api.planModChanges(request),
   operationsBlocked: appUpdateBlocksOperations,
@@ -110,7 +114,7 @@ const workflow = createChangeWorkflow({
       committed = result.ok
       // The command reply is the authority. Its legacy broadcast can arrive
       // on either side of the reply and must not trigger a second refresh.
-      if (committed) appliedRevision.value += 1
+      if (committed) markModChangesApplied()
       return result
     } finally {
       active = false

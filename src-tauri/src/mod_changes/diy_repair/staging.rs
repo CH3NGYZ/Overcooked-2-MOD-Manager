@@ -1,13 +1,17 @@
 use crate::{
     app_state::AppState,
     mod_changes::{
-        candidates, execution, inventory,
+        application_progress::OwnedMutation,
+        candidates, inventory,
         model::{EvaluationState, RootIntent, SolveResult, SolveStatus},
         mutations::{self, InstallRecords},
         planning, preparation,
         progress::{ChangePreparationProgress, ItemStage, PreparationItem},
-        session::{ChangePlan, PlanRequest, PlanSession, RootRequest, SessionLease},
-        transaction::{Mutation, RootKind, TransactionPath, TransactionRoots, validate_path},
+        session::{ChangePlan, PlanRequest, RootRequest, SessionLease},
+        transaction::{
+            Fingerprint, Mutation, RootKind, TransactionPath, TransactionRoots, copy_verified,
+            path_key, prepare_file, stage_tree, time_phase, validate_path,
+        },
     },
     models::{
         AppConfig, InstalledMod, ModDownloadMode, ModRepositoryConfig, Provider, RelationKind,
@@ -25,6 +29,7 @@ use std::{
 };
 
 const INVALID_PACKAGE: &str = "modChanges.installationBlocked";
+const WRITE_STAGE: &str = "modChanges.writeInstallFile";
 const MISSING_RELEASE_CACHE: &str = "tools.diyReleaseCacheMissing";
 const DIYLEVEL: RepositoryIdentity = RepositoryIdentity {
     owner: "gua248",
@@ -83,20 +88,20 @@ pub(crate) async fn install(
     workspace: &Path,
     config: AppConfig,
     report: impl Fn(ChangePreparationProgress) + Send + Sync + 'static,
+    on_verified: impl FnOnce(),
 ) -> Result<StagedInstall, String> {
     let selection = state.config.data_selection();
     let real = state.clone();
     let workspace = workspace.to_path_buf();
-    let (_lease, isolated, initial_plan) = tauri::async_runtime::spawn_blocking(move || {
-        let lease = SessionLease::creating(&real)?;
-        let (isolated, plan) = isolated_plan(&real, &workspace, config)?;
-        Ok::<_, String>((lease, isolated, plan))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let (isolated, initial_plan) =
+        tauri::async_runtime::spawn_blocking(move || isolated_plan(&real, &workspace, config))
+            .await
+            .map_err(|error| error.to_string())??;
 
+    let download_time = time_phase(&initial_plan.plan_id, "diy_download_verify");
     let prepared =
         preparation::prepare(isolated.clone(), initial_plan.plan_id.clone(), report).await;
+    drop(download_time);
     let plan = prepared
         .plan
         .filter(|plan| plan.prepared && plan.result.status == SolveStatus::Ready)
@@ -104,17 +109,27 @@ pub(crate) async fn install(
     if package_keys(&plan) != package_keys(&initial_plan) {
         return Err("modChanges.targetChanged".into());
     }
+    on_verified();
 
     let real = state.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if real.config.data_selection() != selection {
             return Err("modChanges.targetChanged".into());
         }
-        let mut lease = SessionLease::take(&isolated, &plan.plan_id)?;
-        let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
+        let lease = SessionLease::take(&isolated, &plan.plan_id)?;
+        let session = lease.session.as_ref().ok_or("modChanges.planExpired")?;
+        let _stage_time = time_phase(session.operation_id(), "diy_stage_verified_packages");
         let roots = mutations::transaction_roots(&isolated, session)?;
-        let plugin_trees = staged_mutations(session, &roots)?;
-        execution::commit_with_recovery(&isolated, session, None, |_| {})?;
+        let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
+        let changes = session.mutations.as_deref().ok_or(INVALID_PACKAGE)?;
+        session
+            .release_target_claims
+            .verify(&isolated, session, solved)?;
+        session
+            .release_target_claims
+            .verify_orphan_game_writes(&roots, changes)?;
+        inventory::validate_solution(&isolated, session, solved, &session.unbound_toggle_roots())?;
+        let plugin_trees = materialize_additions(&session.staging, &roots, changes)?;
         let manifests_dir = isolated.config.manifests_dir();
         let package_root = verify_output(
             &roots,
@@ -123,6 +138,7 @@ pub(crate) async fn install(
             &session.trusted.config,
             session.operation_id(),
         )?;
+        check_cancelled()?;
         Ok(StagedInstall {
             game_root: roots.game_root,
             package_root,
@@ -293,44 +309,142 @@ fn package_keys(plan: &ChangePlan) -> BTreeSet<(&str, &str)> {
         .collect()
 }
 
-fn staged_mutations(
-    session: &PlanSession,
+fn materialize_additions(
+    staging: &Path,
     roots: &TransactionRoots,
+    changes: &[OwnedMutation],
 ) -> Result<Vec<PathBuf>, String> {
-    let changes = session.mutations.as_ref().ok_or(INVALID_PACKAGE)?;
-    if changes.is_empty() {
+    check_cancelled()?;
+    validate_path(&roots.game_root)?;
+    validate_path(&roots.data_root)?;
+    if changes.is_empty()
+        || !roots.data_root.is_dir()
+        || fs::read_dir(&roots.game_root)
+            .map_err(|error| write_error(&roots.game_root, error))?
+            .next()
+            .is_some()
+    {
         return Err(INVALID_PACKAGE.into());
     }
     let manifests_dir = roots.data_root.join("manifests");
-    let mut plugin_trees = Vec::new();
+    let mut additions = Vec::with_capacity(changes.len());
+    let mut targets = BTreeSet::new();
     for change in changes {
-        match &change.mutation {
-            Mutation::File(change) if change.source.is_some() => {
-                let path = change.target.resolve(roots)?;
-                match change.target.root {
-                    RootKind::Game if is_staged_plugin(&path, &roots.game_root) => (),
-                    RootKind::Data
-                        if path.parent() == Some(manifests_dir.as_path())
-                            && path.extension().is_some_and(|ext| ext == "toml") =>
-                    {
-                        ()
-                    }
-                    _ => return Err(INVALID_PACKAGE.into()),
-                }
-            }
-            Mutation::Tree(change)
-                if change.source.is_some() && change.target.root == RootKind::Game =>
-            {
-                let path = change.target.resolve(roots)?;
-                if !is_staged_plugin(&path, &roots.game_root) {
+        let (target, source, stamp, is_tree) = match &change.mutation {
+            Mutation::File(change) if change.expected == Fingerprint::Missing => {
+                let source = change.source.as_ref().ok_or(INVALID_PACKAGE)?;
+                if !matches!(source.fingerprint, Fingerprint::File { .. }) {
                     return Err(INVALID_PACKAGE.into());
                 }
-                plugin_trees.push(path);
+                (&change.target, &source.path, &source.fingerprint, false)
+            }
+            Mutation::Tree(change)
+                if change.expected == Fingerprint::Missing
+                    && change.target.root == RootKind::Game =>
+            {
+                let source = change.source.as_ref().ok_or(INVALID_PACKAGE)?;
+                if !matches!(source.fingerprint, Fingerprint::Directory { .. }) {
+                    return Err(INVALID_PACKAGE.into());
+                }
+                (&change.target, &source.path, &source.fingerprint, true)
             }
             _ => return Err(INVALID_PACKAGE.into()),
+        };
+        validate_path(source)?;
+        let path = target.resolve(roots)?;
+        let allowed = match target.root {
+            RootKind::Game => is_staged_plugin(&path, &roots.game_root),
+            RootKind::Data => {
+                path.parent() == Some(manifests_dir.as_path())
+                    && path.extension().is_some_and(|ext| ext == "toml")
+            }
+        };
+        if !allowed || source == staging || !source.starts_with(staging) {
+            return Err(INVALID_PACKAGE.into());
+        }
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(write_error(&path, error)),
+            Ok(_) => {
+                return Err(crate::file_check::report(
+                    WRITE_STAGE,
+                    &path,
+                    crate::file_check::EXISTS,
+                ));
+            }
+        }
+        let key = path_key(&path);
+        let subtree = format!("{key}/");
+        if path
+            .ancestors()
+            .any(|parent| targets.contains(&path_key(parent)))
+            || targets
+                .range(subtree.clone()..)
+                .next()
+                .is_some_and(|existing: &String| existing.starts_with(&subtree))
+        {
+            return Err(INVALID_PACKAGE.into());
+        }
+        targets.insert(key);
+        additions.push((path, source, stamp, is_tree));
+    }
+    let mut plugin_trees = Vec::new();
+    let mut parents = BTreeSet::from([path_key(&roots.game_root), path_key(&roots.data_root)]);
+    for (path, source, stamp, is_tree) in additions {
+        check_cancelled()?;
+        validate_path(&path)?;
+        let mut pending = Vec::new();
+        for parent in path.ancestors().skip(1) {
+            let key = path_key(parent);
+            if parents.contains(&key) {
+                break;
+            }
+            pending.push((parent, key));
+        }
+        for (parent, key) in pending.into_iter().rev() {
+            validate_path(parent)?;
+            fs::create_dir(parent).map_err(|error| write_error(parent, error))?;
+            parents.insert(key);
+        }
+        if is_tree {
+            stage_tree(source, &path, stamp)?;
+            plugin_trees.push(path);
+        } else {
+            let mut identity = None;
+            copy_verified(
+                source,
+                &path,
+                stamp,
+                "modChanges.verifyStagedFile",
+                WRITE_STAGE,
+                |file| {
+                    identity = Some(
+                        crate::file_metadata::FileIdentity::from_file(file)
+                            .map_err(|error| write_error(&path, error))?,
+                    );
+                    Ok(())
+                },
+            )?;
+            prepare_file(
+                &path,
+                stamp,
+                Some(identity.as_ref().ok_or(INVALID_PACKAGE)?),
+            )?;
         }
     }
+    check_cancelled()?;
     Ok(plugin_trees)
+}
+
+fn check_cancelled() -> Result<(), String> {
+    if crate::archive::is_download_cancelled() {
+        return Err("download.cancelled".into());
+    }
+    Ok(())
+}
+
+fn write_error(path: &Path, error: std::io::Error) -> String {
+    crate::file_check::report_io(WRITE_STAGE, path, error, crate::file_check::WRITE)
 }
 
 fn is_staged_plugin(path: &Path, root: &Path) -> bool {

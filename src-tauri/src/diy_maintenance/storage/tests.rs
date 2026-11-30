@@ -5,7 +5,6 @@ struct Fixture {
     root: PathBuf,
     game: PathBuf,
     old_package: PathBuf,
-    staged_plugins: PathBuf,
     new_package: PathBuf,
 }
 
@@ -24,7 +23,6 @@ impl Fixture {
             root,
             game,
             old_package,
-            staged_plugins,
             new_package,
         }
     }

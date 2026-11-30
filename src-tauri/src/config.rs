@@ -131,8 +131,13 @@ pub struct ConfigService {
     /// 保存时同步更新缓存，所以自己的写入不会读到旧值；
     /// 外部改动（用户手改 config.toml）会改变 mtime，缓存自动失效。
     cache: std::sync::Arc<std::sync::Mutex<Option<CachedConfig>>>,
-    isolated_mod_install: Option<std::sync::Arc<AppConfig>>,
+    isolated_mod_install: Option<std::sync::Arc<IsolatedModInstall>>,
     proxies: std::sync::Arc<crate::github_proxy_runtime::ProxyRuntime>,
+}
+
+struct IsolatedModInstall {
+    config: AppConfig,
+    release_cache_dir: PathBuf,
 }
 
 struct CachedConfig {

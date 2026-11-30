@@ -37,6 +37,7 @@ async fn prepare_inner(
         .operation_id()
         .to_owned();
     let trace = OperationTrace::new(&op, "prepare");
+    let _prepare_time = time_phase(&op, "chain_prepare");
     log::info!("整链开始准备 op={op} plan={id}");
     let mut step = "validate_plan";
     let outcome = prepare_session(&state, &mut lease, progress, &trace, &mut step).await;
@@ -110,6 +111,7 @@ async fn prepare_session(
             );
         }
         let resolve_state = state.clone();
+        let resolve_time = time_phase(trace.op, "chain_solve");
         let mut owned = lease.session.take().ok_or("modChanges.planExpired")?;
         let (owned, outcome) = tauri::async_runtime::spawn_blocking(move || {
             let result = planning::resolve_stage(&resolve_state, &mut owned, solve_stage);
@@ -117,6 +119,7 @@ async fn prepare_session(
         })
         .await
         .map_err(|e| e.to_string())?;
+        drop(resolve_time);
         lease.session = Some(owned);
         outcome?;
         let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
@@ -144,6 +147,7 @@ async fn prepare_session(
             select_payloads(session)?;
             progress.stage(PreparationStage::Finalizing, None);
             *step = "freeze_mutations";
+            let freeze_time = time_phase(trace.op, "chain_freeze");
             let prepare_state = state.clone();
             // Moving the session into the blocking task keeps all disk-heavy work off IPC.
             let mut owned = lease.session.take().ok_or("modChanges.planExpired")?;
@@ -155,6 +159,7 @@ async fn prepare_session(
             .map_err(|e| e.to_string())?;
             lease.session = Some(outcome.0);
             outcome.1?;
+            drop(freeze_time);
             let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
             *step = "compare_approval";
             let changed = approval_signature(session)? != before;
@@ -213,6 +218,7 @@ async fn prepare_session(
             ))
         );
         *step = "download_asset";
+        let transfer_time = time_phase(trace.op, "chain_download");
         let download_started = std::time::Instant::now();
         progress.stage(PreparationStage::Downloading, Some(&node_id));
         let reporter = progress.clone();
@@ -232,8 +238,10 @@ async fn prepare_session(
             ),
         )
         .await?;
+        drop(transfer_time);
         let download_ms = download_started.elapsed().as_millis();
         *step = "verify_downloaded_asset";
+        let extraction_time = time_phase(trace.op, "chain_verify_asset");
         let verify_started = std::time::Instant::now();
         progress.stage(PreparationStage::Verifying, Some(&node_id));
         let extract_state = state.clone();
@@ -256,6 +264,7 @@ async fn prepare_session(
         })
         .await
         .map_err(|e| e.to_string())??;
+        drop(extraction_time);
         let (advertised, payload) = payload;
         *step = "record_verified_candidate";
         replace_candidate(session, &node_id, &payload.candidate)?;
@@ -312,7 +321,10 @@ async fn prepare_session(
             .insert((node_id.clone(), payload.candidate.id.clone()), payload);
         // A later network/validation error keeps both the verified candidate and
         // its payload available, with immutable bytes checked on the next call.
-        planning::remember_payloads(session)?;
+        {
+            let _fingerprint_time = time_phase(trace.op, "chain_remember_payloads");
+            planning::remember_payloads(session)?;
+        }
         progress.verified(&node_id, &verified_candidate);
     }
     *step = "return_unready_plan";
@@ -398,6 +410,8 @@ pub(super) fn select_payloads(session: &mut PlanSession) -> Result<(), String> {
 }
 
 pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), PreparationError> {
+    let op = session.operation_id().to_owned();
+    let verify_time = time_phase(&op, "chain_freeze_verify_inputs");
     verify_preparation_freshness(state, session, None)?;
     if let Some(solved) = &session.solved {
         session
@@ -409,7 +423,12 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
     if let Some(batch) = &session.map_payload {
         batch.verify_claims(&roots, session)?;
     }
-    let changes = mutations::assemble(session, roots.clone())?;
+    drop(verify_time);
+    let changes = {
+        let _phase = time_phase(&op, "chain_freeze_assemble_changes");
+        mutations::assemble(session, roots.clone())?
+    };
+    let _verify_time = time_phase(&op, "chain_freeze_verify_changes");
     // FileChange already keeps the exact file source stamps. Freeze composed map
     // trees too, without replacing the proofs captured during Release verification.
     planning::remember_payloads(session)?;

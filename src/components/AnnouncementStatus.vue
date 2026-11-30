@@ -8,6 +8,7 @@ import { locale, t } from '../i18n'
 import { backendMessageOf } from '../locale/backend'
 import { api } from '../services/tauri'
 import { useNotify } from '../useNotify'
+import MarkdownBody from './MarkdownBody.vue'
 import TitleBarStatusPopover from './TitleBarStatusPopover.vue'
 
 const props = defineProps<{ disabled: boolean }>()
@@ -52,7 +53,7 @@ function refresh() {
       <li v-for="notice in announcementSnapshot.announcements" :key="notice.id" class="announcement-card">
         <h3 :lang="notice.language">{{ notice.title }}</h3>
         <time :datetime="notice.published_at">{{ dateFormatter.format(new Date(notice.published_at)) }}</time>
-        <p class="announcement-body" :lang="notice.language">{{ notice.body }}</p>
+        <MarkdownBody class="announcement-body" :lang="notice.language" :source="notice.body" />
       </li>
     </ol>
   </TitleBarStatusPopover>
@@ -70,7 +71,7 @@ p { margin: 0; }
   min-width: 0; padding: 10px 12px; border-radius: 10px;
   border: 1px solid var(--oc2-rail-line); background: var(--oc2-sunken);
 }
-.announcement-card h3 { margin: 0; font-size: 14px; line-height: 1.4; color: var(--oc2-text-1); }
-.announcement-card time { display: block; margin-top: 2px; font-size: 11px; line-height: 1.4; }
-.announcement-body { margin-top: 6px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
+.announcement-card > h3 { margin: 0; font-size: 14px; line-height: 1.4; color: var(--oc2-text-1); }
+.announcement-card > time { display: block; margin-top: 2px; font-size: 11px; line-height: 1.4; }
+.announcement-body { margin-top: 6px; --markdown-font-size: 13px; }
 </style>

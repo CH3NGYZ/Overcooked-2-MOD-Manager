@@ -273,9 +273,6 @@ fn stage_asset(
         }
         archive::validate_download_size(*size, None)?;
     }
-    if is_zip {
-        archive::validate_zip(source)?;
-    }
     create_sandbox(state, trusted, stage_root)?;
     let result = (|| {
         let pending = if is_zip {

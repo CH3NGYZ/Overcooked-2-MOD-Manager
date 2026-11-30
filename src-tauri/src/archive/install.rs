@@ -1,3 +1,4 @@
+use super::integrity::copy_zip_entry;
 use super::paths::{clear_readonly, path_relative};
 use super::zip_layout::{ModZipInstallPlan, local_mod_zip_plan, repository_mod_zip_plan};
 use crate::game::safe_game_path;
@@ -352,6 +353,7 @@ fn extract_zip_pending(
     })?;
     let mut pending = PendingModInstall::new(game_root);
     let extraction = (|| -> Result<(), String> {
+        let mut buffer = [0u8; 64 * 1024];
         for (index, destination) in destinations {
             let mut entry = archive.by_index(index).map_err(|e| {
                 crate::locale_tag::with_params(
@@ -364,8 +366,8 @@ fn extract_zip_pending(
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             clear_readonly(&destination)?;
-            let mut output = File::create(&destination).map_err(|e| e.to_string())?;
-            io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+            let output = File::create(&destination).map_err(|e| e.to_string())?;
+            copy_zip_entry(&mut entry, output, &mut buffer, &|| Ok(()))?;
             pending.files.push(path_relative(game_root, &destination));
         }
         Ok(())

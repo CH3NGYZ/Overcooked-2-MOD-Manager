@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use zip::ZipArchive;
 
@@ -109,9 +109,6 @@ pub fn validate_download_bytes(
     Ok(())
 }
 
-/// Read every ZIP entry before changing the game directory. `zip` validates
-/// each entry's compressed stream and CRC while it is read, so this catches a
-/// truncated or otherwise damaged download before installation starts.
 pub fn validate_zip(zip_path: &Path) -> Result<(), String> {
     validate_zip_with_cancel(zip_path, || false)
 }
@@ -143,21 +140,7 @@ pub(crate) fn validate_zip_with_cancel(
             )
         })?;
         if !entry.is_dir() {
-            // Read through EOF to check CRC; an entry may itself be several GB.
-            loop {
-                check_cancelled()?;
-                match entry.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(_) => (),
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
-                    Err(error) => {
-                        return Err(crate::locale_tag::with_params(
-                            "archive.zipValidationFailed",
-                            &[("reason", &error.to_string())],
-                        ));
-                    }
-                }
-            }
+            copy_zip_entry(&mut entry, io::sink(), &mut buffer, &check_cancelled)?;
         }
     }
     check_cancelled()?;
@@ -167,6 +150,31 @@ pub(crate) fn validate_zip_with_cancel(
         archive.len()
     );
     Ok(())
+}
+
+/// Read a ZIP entry through EOF, where the ZIP reader checks its CRC.
+pub(super) fn copy_zip_entry(
+    entry: &mut impl Read,
+    mut output: impl Write,
+    buffer: &mut [u8],
+    check_cancelled: &impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        check_cancelled()?;
+        match entry.read(buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => output
+                .write_all(&buffer[..count])
+                .map_err(|error| error.to_string())?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(crate::locale_tag::with_params(
+                    "archive.zipValidationFailed",
+                    &[("reason", &error.to_string())],
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]

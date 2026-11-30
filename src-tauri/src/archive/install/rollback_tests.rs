@@ -1,6 +1,8 @@
 use super::*;
 use crate::archive::test_support::write_zip;
-use crate::archive::{new_manifest, write_manifest};
+use crate::archive::{new_manifest, validate_zip, write_manifest};
+use crate::locale_tag::diagnostic_tag;
+use std::io::{Cursor, Write};
 use uuid::Uuid;
 
 #[test]
@@ -124,4 +126,56 @@ fn online_zip_rolls_back_written_files_when_preserved_directory_install_fails() 
     assert_eq!(fs::read(replaced).unwrap(), b"old plugin");
     assert_eq!(fs::read(blocked.join("existing.txt")).unwrap(), b"existing");
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn online_zip_rolls_back_written_files_when_entry_crc_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let target = game.join("BepInEx/plugins/Fixture");
+    fs::create_dir_all(&target).unwrap();
+    let existing = target.join("first.txt");
+    let unrelated = target.join("keep.txt");
+    fs::write(&existing, b"original file").unwrap();
+    fs::write(&unrelated, b"unrelated file").unwrap();
+
+    let second_payload = b"plain fixture data";
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("Fixture/first.txt", options).unwrap();
+    writer.write_all(b"replacement file").unwrap();
+    writer.start_file("Fixture/second.txt", options).unwrap();
+    writer.write_all(second_payload).unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    let second_offset = {
+        let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let entry = archive.by_index(1).unwrap();
+        usize::try_from(entry.data_start().unwrap()).unwrap()
+    };
+    assert_eq!(
+        &bytes[second_offset..second_offset + second_payload.len()],
+        second_payload
+    );
+    bytes[second_offset] = b'P';
+    let archive = root.path().join("fixture.zip");
+    fs::write(&archive, bytes).unwrap();
+    let validation_error = validate_zip(&archive).unwrap_err();
+    assert_eq!(
+        diagnostic_tag(&validation_error),
+        "archive.zipValidationFailed"
+    );
+
+    let plan = prepare_repository_mod_zip(&archive, &game, "BepInEx/plugins", "fixture.zip")
+        .expect("the CRC mismatch does not invalidate the ZIP layout");
+    let extraction_error = extract_prepared_mod_zip(&archive, &game, &plan)
+        .err()
+        .expect("extraction must reject the corrupt entry");
+    assert_eq!(fs::read(&existing).unwrap(), b"original file");
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated file");
+    assert!(!target.join("second.txt").exists());
+    assert_eq!(
+        diagnostic_tag(&extraction_error),
+        "archive.zipValidationFailed"
+    );
 }

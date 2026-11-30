@@ -301,9 +301,9 @@ fn commit_inner(
         let transaction_stage = std::cell::Cell::new("verify_journal_before_write");
         let check_targets = || -> Result<(), String> {
             transaction_stage.set("verify_live_claims_before_write");
+            check_game()?;
             let claims_started = Instant::now();
             let _phase = time_phase(op, "chain_verify_live_claims");
-            check_game()?;
             verify_recovery(session, &changes, Some(&transaction_id))?;
             if (session
                 .map_payload

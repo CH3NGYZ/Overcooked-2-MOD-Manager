@@ -23,14 +23,16 @@ pub async fn open_diychef_editor(
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         session::open(&state, generation, target_id.as_deref(), |target| {
-            if let Some((root, target)) = target {
-                state.diychef_watch.watch(root, target, move |payload| {
-                    if let Err(error) =
-                        app.emit(crate::diychef::watch::FILES_CHANGED_EVENT, payload)
-                    {
-                        log::debug!("发送暖暖文件变化事件失败：{error}");
-                    }
-                })
+            if let Some((game, root, target)) = target {
+                state
+                    .diychef_watch
+                    .watch(game, root, target, move |payload| {
+                        if let Err(error) =
+                            app.emit(crate::diychef::watch::FILES_CHANGED_EVENT, payload)
+                        {
+                            log::debug!("发送暖暖文件变化事件失败：{error}");
+                        }
+                    })
             } else {
                 state.diychef_watch.stop();
                 0

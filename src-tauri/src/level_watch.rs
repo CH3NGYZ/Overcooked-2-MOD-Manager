@@ -50,7 +50,8 @@ impl LevelWatcher {
             return;
         }
         let emit_app = app.clone();
-        self.watch_paths(scopes, reattach, move |active, roots, paths| {
+        let game_root = selected.game_root().to_path_buf();
+        self.watch_paths(&game_root, scopes, reattach, move |active, roots, paths| {
             let app = emit_app.clone();
             let active = active.clone();
             let roots = roots.to_vec();
@@ -106,6 +107,7 @@ impl LevelWatcher {
 
     pub(crate) fn watch_paths(
         &self,
+        game: &Path,
         scopes: Vec<RootScope>,
         reattach: bool,
         mut emit: impl FnMut(&Arc<AtomicBool>, &[PathBuf], Vec<PathBuf>) + Send + 'static,
@@ -125,6 +127,7 @@ impl LevelWatcher {
             scopes.iter().map(|scope| scope.logical.clone()).collect(),
             paths.clone(),
             &guards,
+            Some(game),
             move |event| accept_event(&scopes, event),
             move |active, changed| emit(active, &paths, changed),
         );

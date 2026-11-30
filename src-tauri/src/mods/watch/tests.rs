@@ -366,6 +366,7 @@ fn os_root_guard_catches_creation_and_same_name_replacement() {
             .recv_timeout(Duration::from_secs(5))
             .expect("OS event for new root")
     );
+    #[cfg(not(windows))]
     let received = register();
     fs::rename(&plugins, root.join("retired-plugins")).unwrap();
     fs::create_dir(&plugins).unwrap();
@@ -374,8 +375,11 @@ fn os_root_guard_catches_creation_and_same_name_replacement() {
             .recv_timeout(Duration::from_secs(5))
             .expect("parent event for replacement")
     );
-    watcher.directory.stop();
-    let received = register();
+    #[cfg(not(windows))]
+    let received = {
+        watcher.directory.stop();
+        register()
+    };
     write_plugin(&plugins.join("new.dll"), "1.0.0");
     assert!(
         !received

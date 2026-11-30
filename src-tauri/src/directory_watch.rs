@@ -47,10 +47,11 @@ impl<K: Eq> DirectoryWatcher<K> {
         key: K,
         roots: Vec<PathBuf>,
         guards: &[PathBuf],
+        game: Option<&Path>,
         accept: impl FnMut(&mut Event) -> bool + Send + 'static,
         emit: impl FnMut(&Arc<AtomicBool>, Vec<PathBuf>) + Send + 'static,
     ) -> bool {
-        let plan = watch_plan(&roots, guards);
+        let plan = watch_plan(&roots, guards, game);
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_some_and(|current| {
             current.key == key && current.roots == roots && current.watch.plan == plan
@@ -77,10 +78,21 @@ struct WatchTarget {
     recursive: bool,
 }
 
-/// Missing roots use their nearest existing ancestor without creating folders.
-/// A later domain read re-registers the now-existing recursive target. Guards
-/// observe the names of watched directories even if the OS drops a deleted watch.
-fn watch_plan(roots: &[PathBuf], guards: &[PathBuf]) -> Vec<WatchTarget> {
+/// On Windows, `FILE_SHARE_DELETE` permits moving a watched root itself, but
+/// NTFS refuses to rename an ancestor of an open directory. One recursive
+/// game-root watch sees content and topology without opening movable descendants.
+/// Elsewhere, keep the requested watches; missing roots use their
+/// nearest existing ancestor without creating folders.
+fn watch_plan(roots: &[PathBuf], guards: &[PathBuf], game: Option<&Path>) -> Vec<WatchTarget> {
+    if cfg!(windows)
+        && !roots.is_empty()
+        && let Some(game) = game
+    {
+        return vec![WatchTarget {
+            path: game.to_path_buf(),
+            recursive: true,
+        }];
+    }
     let mut targets: BTreeMap<PathBuf, bool> = guards
         .iter()
         .filter(|path| path.is_dir())

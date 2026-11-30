@@ -199,7 +199,6 @@ fn root_removal_rename_unknown_and_rescan_still_invalidate_resources() {
         Event::new(EventKind::Remove(RemoveKind::Folder)),
         Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From))),
         Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To))),
-        Event::new(EventKind::Modify(ModifyKind::Any)),
         Event::new(EventKind::Any),
         Event::new(EventKind::Other).set_flag(Flag::Rescan),
         Event::new(EventKind::Create(CreateKind::Folder)).set_flag(Flag::Rescan),
@@ -208,6 +207,29 @@ fn root_removal_rename_unknown_and_rescan_still_invalidate_resources() {
         let pending = AtomicBool::new(false);
         assert!(accept_event(root, true, &mut event, &pending), "{event:?}");
         assert_eq!(event.paths, vec![root.to_path_buf()]);
+        assert!(pending.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn root_metadata_is_filtered_only_for_windows_and_keeps_child_paths() {
+    use notify::{Event, EventKind, event::*};
+    let root = Path::new("game/DIYChef");
+    let resource = root.join("Resources/hat.png");
+    for kind in [ModifyKind::Any, ModifyKind::Metadata(MetadataKind::Any)] {
+        let mut event = Event::new(EventKind::Modify(kind)).add_path(root.to_path_buf());
+        let pending = AtomicBool::new(false);
+        assert_eq!(
+            accept_event(root, true, &mut event, &pending),
+            !cfg!(windows)
+        );
+        assert_eq!(pending.load(Ordering::Acquire), !cfg!(windows));
+
+        let mut mixed = Event::new(EventKind::Modify(kind))
+            .add_path(root.to_path_buf())
+            .add_path(resource.clone());
+        assert!(accept_event(root, true, &mut mixed, &pending));
+        assert!(mixed.paths.contains(&resource));
         assert!(pending.load(Ordering::Acquire));
     }
 }
@@ -230,7 +252,9 @@ fn real_initially_missing_root_creation_notifies_from_ancestor_watch() {
     let root = fixture.0.canonicalize().unwrap().join("mod");
     let watcher = ChefWatcher::new(fixture.0.join("cache"));
     let (tx, rx) = mpsc::channel();
-    let initial = watcher.watch(&root, &target(7), move |event| tx.send(event).unwrap());
+    let initial = watcher.watch(root.parent().unwrap(), &root, &target(7), move |event| {
+        tx.send(event).unwrap()
+    });
     assert_ne!(initial, 0);
     assert!(!root.exists());
     fs::create_dir_all(root.join("Resources/Fox")).unwrap();
@@ -251,7 +275,7 @@ fn real_notify_atomic_prefer_and_resource_creation_rename_removal_are_scoped() {
     let fixture = Workspace::new();
     let watcher = ChefWatcher::new(fixture.0.join("cache"));
     let (tx, rx) = mpsc::channel();
-    watcher.watch(&fixture.0, &target(7), move |event| {
+    watcher.watch(&fixture.0, &fixture.0, &target(7), move |event| {
         tx.send(event).unwrap();
     });
     fs::write(fixture.0.join("README.md"), "unrelated").unwrap();
@@ -319,14 +343,14 @@ fn same_path_replaces_callback_when_target_or_generation_changes_and_drop_stops(
     let watcher = ChefWatcher::new(fixture.0.join("cache"));
     let (tx, rx) = mpsc::channel();
     let old_tx = tx.clone();
-    watcher.watch(&fixture.0, &target(1), move |event| {
+    watcher.watch(&fixture.0, &fixture.0, &target(1), move |event| {
         old_tx.send(event).unwrap();
     });
     // Queue old work, then change identity before the quiet window can publish.
     fs::write(fixture.0.join("prefer.txt"), "Chef_Black_cat").unwrap();
     let mut next = target(2);
     next.id = "new-chef".into();
-    watcher.watch(&fixture.0, &next, move |event| {
+    watcher.watch(&fixture.0, &fixture.0, &next, move |event| {
         tx.send(event).unwrap();
     });
     fs::write(fixture.0.join("prefer.txt.txt"), "Chef_Beard").unwrap();
@@ -348,7 +372,7 @@ fn real_resource_change_survives_restart_when_size_and_mtime_stay_equal() {
     let (tx, rx) = mpsc::channel();
     let first_tx = tx.clone();
     let watcher = ChefWatcher::new(cache.clone());
-    let initial = watcher.watch(&root, &target(1), move |event| {
+    let initial = watcher.watch(&root, &root, &target(1), move |event| {
         first_tx.send(event).unwrap()
     });
     assert_ne!(
@@ -366,7 +390,7 @@ fn real_resource_change_survives_restart_when_size_and_mtime_stay_equal() {
             .unwrap()
             .resources_changed
     );
-    assert_eq!(watcher.watch(&root, &target(1), |_| {}), initial);
+    assert_eq!(watcher.watch(&root, &root, &target(1), |_| {}), initial);
 
     fs::create_dir_all(root.join("Resources/Fox")).unwrap();
     let resource = root.join("Resources/Fox/t_Head.png");
@@ -378,7 +402,7 @@ fn real_resource_change_survives_restart_when_size_and_mtime_stay_equal() {
             .unwrap()
             .resources_changed
     );
-    let resource_baseline = watcher.watch(&root, &target(1), |_| {});
+    let resource_baseline = watcher.watch(&root, &root, &target(1), |_| {});
     assert_ne!(resource_baseline, 0);
     assert_ne!(resource_baseline, initial);
 
@@ -409,7 +433,7 @@ fn real_resource_change_survives_restart_when_size_and_mtime_stay_equal() {
     let restarted = ChefWatcher::new(cache);
     let mut next = target(99);
     next.id = "new-scan-identity".into();
-    let restored = restarted.watch(&root, &next, move |event| tx.send(event).unwrap());
+    let restored = restarted.watch(&root, &root, &next, move |event| tx.send(event).unwrap());
     assert_eq!(
         restored, changed,
         "the observed resource stamp must survive restart"
@@ -421,13 +445,16 @@ fn real_resource_change_survives_restart_when_size_and_mtime_stay_equal() {
     let other_root = fixture.0.join("other-mod");
     fs::create_dir(&other_root).unwrap();
     let other_root = other_root.canonicalize().unwrap();
-    let other = restarted.watch(&other_root, &target(100), |_| {});
+    let other = restarted.watch(&other_root, &other_root, &target(100), |_| {});
     assert_ne!(other, 0);
     assert_ne!(
         other, restored,
         "switching targets must not reuse the previous stamp"
     );
-    assert_eq!(restarted.watch(&root, &target(101), |_| {}), restored);
+    assert_eq!(
+        restarted.watch(&root, &root, &target(101), |_| {}),
+        restored
+    );
 }
 
 #[test]
@@ -511,7 +538,9 @@ fn pending_resource_change_is_persisted_when_switching_targets_before_debounce()
     let watcher = ChefWatcher::new(cache.clone());
     let (tx, rx) = mpsc::channel();
     let old_tx = tx.clone();
-    watcher.watch(&root, &target(1), move |event| old_tx.send(event).unwrap());
+    watcher.watch(&root, &root, &target(1), move |event| {
+        old_tx.send(event).unwrap()
+    });
     let (resource, initial) = bootstrap_resource(&watcher, &root, &rx);
     replace_resource_preserving_metadata(&resource);
     wait_for_pending(&watcher, &root);
@@ -522,8 +551,8 @@ fn pending_resource_change_is_persisted_when_switching_targets_before_debounce()
 
     let mut next = target(2);
     next.id = "other-chef".into();
-    watcher.watch(&other, &next, |_| {});
-    let changed = watcher.watch(&root, &target(3), |_| {});
+    watcher.watch(&other, &other, &next, |_| {});
+    let changed = watcher.watch(&root, &root, &target(3), |_| {});
     assert_ne!(changed, 0);
     assert_ne!(changed, initial);
     assert!(!watcher.resources_revision.has_pending(&root));
@@ -533,7 +562,7 @@ fn pending_resource_change_is_persisted_when_switching_targets_before_debounce()
     );
     drop(watcher);
     let restarted = ChefWatcher::new(cache);
-    assert_eq!(restarted.watch(&root, &target(4), |_| {}), changed);
+    assert_eq!(restarted.watch(&root, &root, &target(4), |_| {}), changed);
 }
 
 #[test]
@@ -547,7 +576,9 @@ fn pending_resource_change_survives_stop_or_drop_before_debounce_and_restart() {
         let watcher = ChefWatcher::new(cache.clone());
         let (tx, rx) = mpsc::channel();
         let old_tx = tx.clone();
-        watcher.watch(&root, &target(1), move |event| old_tx.send(event).unwrap());
+        watcher.watch(&root, &root, &target(1), move |event| {
+            old_tx.send(event).unwrap()
+        });
         let (resource, initial) = bootstrap_resource(&watcher, &root, &rx);
         replace_resource_preserving_metadata(&resource);
         wait_for_pending(&watcher, &root);
@@ -561,7 +592,7 @@ fn pending_resource_change_survives_stop_or_drop_before_debounce_and_restart() {
         }
         drop(watcher);
         let restarted = ChefWatcher::new(cache.clone());
-        let restored = restarted.watch(&root, &target(2), |_| {});
+        let restored = restarted.watch(&root, &root, &target(2), |_| {});
         assert_ne!(restored, 0);
         assert_ne!(
             restored, initial,
@@ -573,8 +604,35 @@ fn pending_resource_change_survives_stop_or_drop_before_debounce_and_restart() {
         );
         drop(restarted);
         assert_eq!(
-            ChefWatcher::new(cache).watch(&root, &target(3), |_| {}),
+            ChefWatcher::new(cache).watch(&root, &root, &target(3), |_| {}),
             restored
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_chef_watch_allows_moving_ancestor_and_still_reports_resources() {
+    let fixture = Workspace::new();
+    let game = fixture.0.canonicalize().unwrap().join("game");
+    let plugins = game.join(crate::mods::file_state::PLUGINS_DIR);
+    let chef = plugins.join("DIYChef");
+    fs::create_dir_all(&chef).unwrap();
+    let watcher = ChefWatcher::new(fixture.0.join("cache"));
+    let (tx, rx) = mpsc::channel();
+    watcher.watch(&game, &chef, &target(1), move |event| {
+        tx.send(event).unwrap();
+    });
+    let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let prefer = chef.join("prefer.txt");
+    fs::write(&prefer, b"Chef_Black_cat").unwrap();
+    assert!(!next().resources_changed);
+
+    let retired = plugins.with_file_name(".oc2-batch-chef.tree-old");
+    fs::rename(&plugins, &retired).unwrap();
+    assert!(next().resources_changed);
+    fs::rename(&retired, &plugins).unwrap();
+    assert!(next().resources_changed);
+    fs::write(&prefer, b"Chef_Beard").unwrap();
+    assert!(!next().resources_changed);
 }

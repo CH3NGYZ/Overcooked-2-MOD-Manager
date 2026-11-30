@@ -47,7 +47,7 @@ pub(crate) fn open(
     state: &AppState,
     generation: u64,
     target_id: Option<&str>,
-    before_read: impl FnOnce(Option<(&Path, &ChefTarget)>) -> u64,
+    before_read: impl FnOnce(Option<(&Path, &Path, &ChefTarget)>) -> u64,
 ) -> Result<ChefEditorOpen, String> {
     let root = game_root(state)?;
     let snapshot = state
@@ -82,7 +82,7 @@ pub(crate) fn open(
     let mod_root = target::mod_root(&root, &target)?;
     // Observe before either resource or TXT read so an external change cannot
     // fall between the baseline snapshot and starting the OS subscription.
-    let resources_revision = before_read(Some((&mod_root, &target)));
+    let resources_revision = before_read(Some((&root, &mod_root, &target)));
     let catalog = catalog::read(&root, &mod_root)?;
     let bindings_dir = state.config.config_path().with_file_name("diychef");
     let stored = storage::read(&root, &mod_root, &target.id, &bindings_dir)?;

@@ -36,10 +36,10 @@ fn real_resource_content_notification_rotates_session_and_rechecks_preview_witho
         .publish(generation, Some(&root), vec![installed.clone()])
         .unwrap();
     let (tx, rx) = mpsc::channel();
-    let subscribe = |selected: Option<(&Path, &ChefTarget)>| {
-        let (root, target) = selected.unwrap();
+    let subscribe = |selected: Option<(&Path, &Path, &ChefTarget)>| {
+        let (game, root, target) = selected.unwrap();
         let tx = tx.clone();
-        state.diychef_watch.watch(root, target, move |event| {
+        state.diychef_watch.watch(game, root, target, move |event| {
             tx.send(event).unwrap();
         })
     };
@@ -136,9 +136,9 @@ fn real_resource_content_notification_rotates_session_and_rechecks_preview_witho
         .unwrap()
         .publish(generation, Some(&root), vec![installed])
         .unwrap();
-    let subscribe = |selected: Option<(&Path, &ChefTarget)>| {
-        let (root, target) = selected.unwrap();
-        restarted.diychef_watch.watch(root, target, |_| {})
+    let subscribe = |selected: Option<(&Path, &Path, &ChefTarget)>| {
+        let (game, root, target) = selected.unwrap();
+        restarted.diychef_watch.watch(game, root, target, |_| {})
     };
     let reopened = open(&restarted, generation, None, &subscribe)
         .unwrap()
@@ -185,7 +185,8 @@ fn reopening_after_sidecar_save_imports_new_resources_and_external_txt_without_l
         .unwrap();
     // The production hook is invoked before catalog and TXT are read.
     let opened = open(&state, generation, None, |target| {
-        let (path, target) = target.unwrap();
+        let (game, path, target) = target.unwrap();
+        assert_eq!(game, root);
         assert_eq!(path, mod_root);
         assert_eq!(target.generation, generation);
         fs::write(path.join("prefer.txt"), "Chef_Black_cat HAT=Santa\n").unwrap();

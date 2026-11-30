@@ -93,12 +93,13 @@ impl LocalModWatcher {
         let guards = scope.guards().collect::<Vec<_>>();
         let scanned = self.scanned.clone();
         let mut paths = PluginPaths::default();
-        let root = root.to_path_buf();
-        let event_root = root.clone();
+        let emit_root = root.to_path_buf();
+        let event_root = emit_root.clone();
         let rebuilt = self.directory.watch(
-            root.clone(),
+            emit_root.clone(),
             vec![plugins.clone()],
             &guards,
+            Some(root),
             move |event| {
                 let latest = scanned
                     .lock()
@@ -115,7 +116,7 @@ impl LocalModWatcher {
             },
             {
                 let plugins = plugins.clone();
-                move |active, paths| emit(active, &root, &plugins, paths)
+                move |active, paths| emit(active, &emit_root, &plugins, paths)
             },
         );
         if rebuilt {

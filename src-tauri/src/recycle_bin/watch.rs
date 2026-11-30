@@ -15,6 +15,7 @@ impl RecycleWatcher {
             (),
             vec![root.clone()],
             &[],
+            None,
             move |event| {
                 // A missing root is watched through its nearest existing parent.
                 // Ignore unrelated user-data writes and all read-access events.

@@ -1,5 +1,10 @@
 //! Observe only files belonging to the backend-authorized selected DIYChef.
-use crate::{directory_watch::DirectoryWatcher, models::ChefTarget};
+#[cfg(windows)]
+use crate::directory_watch::{RootScope, retain_topology};
+use crate::{
+    directory_watch::{DirectoryWatcher, relative_path},
+    models::ChefTarget,
+};
 use std::{
     path::{Component, Path, PathBuf},
     sync::{
@@ -37,6 +42,7 @@ impl ChefWatcher {
     /// path returned by target::mod_root, never a frontend-selected path.
     pub(crate) fn watch(
         &self,
+        game: &Path,
         root: &Path,
         target: &ChefTarget,
         mut emit: impl FnMut(FilesChanged) + Send + 'static,
@@ -54,10 +60,13 @@ impl ChefWatcher {
         let root_was_present = root.is_dir();
         let pending = self.resources_revision.pending_flag(root);
         let resources_revision = self.resources_revision.clone();
+        #[cfg(windows)]
+        let scopes = [RootScope::new(game, root.to_path_buf(), root.to_path_buf())];
         self.directory.watch(
             key,
             vec![root.to_path_buf()],
             &[],
+            Some(game),
             move |event| {
                 #[cfg(test)]
                 tests::trace(
@@ -71,6 +80,12 @@ impl ChefWatcher {
                             .collect::<Vec<_>>()
                     ),
                 );
+                #[cfg(windows)]
+                if retain_topology(event, &scopes) {
+                    event.paths = vec![accept_root.clone()];
+                    pending.store(true, Ordering::Release);
+                    return true;
+                }
                 let accepted = accept_event(&accept_root, root_was_present, event, &pending);
                 #[cfg(test)]
                 tests::trace(
@@ -146,9 +161,19 @@ fn accept_event(
     let root_creation = root_was_present
         && matches!(event.kind, notify::EventKind::Create(_))
         && !event.need_rescan();
-    event
-        .paths
-        .retain(|path| !(root_creation && path == root) && classify(root, path).is_some());
+    let root_metadata = cfg!(windows)
+        && matches!(
+            event.kind,
+            notify::EventKind::Modify(
+                notify::event::ModifyKind::Any | notify::event::ModifyKind::Metadata(_)
+            )
+        )
+        && !event.need_rescan();
+    event.paths.retain(|path| {
+        let at_root =
+            relative_path(path, root).is_some_and(|relative| relative.as_os_str().is_empty());
+        !((root_creation || root_metadata) && at_root) && classify(root, path).is_some()
+    });
     if event
         .paths
         .iter()
@@ -165,7 +190,7 @@ fn accept_event(
 /// true means models or textures may have changed, even if catalog semantics
 /// stayed equal. Whole target removal/rename invalidates those resources too.
 fn classify(root: &Path, path: &Path) -> Option<bool> {
-    let relative = path.strip_prefix(root).ok()?;
+    let relative = relative_path(path, root)?;
     let mut components = relative.components();
     let Some(component) = components.next() else {
         return Some(true);

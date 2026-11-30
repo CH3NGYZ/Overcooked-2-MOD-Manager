@@ -86,7 +86,7 @@ fn os_watch_ignores_siblings_and_recovers_missing_and_replaced_roots() {
             .into_iter()
             .map(|path| RootScope::new(&game, path.clone(), path))
             .collect();
-        watcher.watch_paths(scopes, reattach, move |_, roots, batch| {
+        watcher.watch_paths(&game, scopes, reattach, move |_, roots, batch| {
             let _ = sent.send(changed_sets(roots, &batch));
         });
         received
@@ -127,4 +127,47 @@ fn os_watch_ignores_siblings_and_recovers_missing_and_replaced_roots() {
         received.recv_timeout(Duration::from_secs(5)).unwrap(),
         Some(vec!["fresh".into()])
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_watch_allows_rename_and_delete_of_plugins_with_live_map_events() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = crate::game::resolve_existing_ancestor(temp.path()).unwrap();
+    let plugins = game.join(crate::mods::file_state::PLUGINS_DIR);
+    let levels = plugins.join("DIYLevel/levels");
+    let disabled = game.join("BepInEx/cache/modmanager_disabled_maps");
+    fs::create_dir_all(&levels).unwrap();
+    fs::create_dir_all(&disabled).unwrap();
+    let watcher = LevelWatcher::default();
+    let (sent, received) = mpsc::channel();
+    let scopes = [&levels, &disabled]
+        .into_iter()
+        .map(|root| RootScope::new(&game, root.clone(), root.clone()))
+        .collect();
+    watcher.watch_paths(&game, scopes, false, move |_, roots, batch| {
+        let _ = sent.send(changed_sets(roots, &batch));
+    });
+    let next = || received.recv_timeout(Duration::from_secs(5)).unwrap();
+    fs::create_dir(levels.join("original")).unwrap();
+    assert_eq!(next(), Some(vec!["original".into()]));
+
+    let disabled_map = disabled.join("paused");
+    fs::create_dir(&disabled_map).unwrap();
+    assert_eq!(next(), Some(vec!["paused".into()]));
+
+    let retired = plugins.with_file_name(".oc2-batch-test.tree-old");
+    fs::rename(&plugins, &retired).unwrap();
+    assert_eq!(next(), None);
+    fs::rename(&retired, &plugins).unwrap();
+    assert_eq!(next(), None);
+
+    fs::remove_dir_all(&plugins).unwrap();
+    assert_eq!(next(), None);
+    fs::create_dir_all(&levels).unwrap();
+    assert_eq!(next(), None);
+    let new_map = levels.join("fresh");
+    fs::create_dir(&new_map).unwrap();
+    fs::write(new_map.join("info"), b"new map").unwrap();
+    assert_eq!(next(), Some(vec!["fresh".into()]));
 }

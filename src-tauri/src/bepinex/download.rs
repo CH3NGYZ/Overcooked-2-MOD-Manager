@@ -1,6 +1,6 @@
 use super::{
-    LEGACY_MACOS_PRELOADER_DIGEST, LEGACY_MACOS_PRELOADER_SIZE, LEGACY_MACOS_PRELOADER_URL,
-    Package, requires_legacy_macos_preloader,
+    LEGACY_MACOS_PRELOADER_DIGEST, LEGACY_MACOS_PRELOADER_SIZE, Package,
+    legacy_macos_preloader_url, requires_legacy_macos_preloader,
 };
 use crate::archive::release_download::{self, DownloadedRelease};
 use crate::archive::{DownloadProgress, observe_download_progress};
@@ -102,7 +102,7 @@ pub(crate) async fn download_framework(
         let legacy_preloader = if legacy {
             Some(
                 download(
-                    LEGACY_MACOS_PRELOADER_URL,
+                    legacy_macos_preloader_url(provider),
                     LEGACY_MACOS_PRELOADER_DIGEST,
                     LEGACY_MACOS_PRELOADER_SIZE,
                     true,

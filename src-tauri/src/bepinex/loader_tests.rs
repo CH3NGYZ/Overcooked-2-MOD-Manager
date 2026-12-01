@@ -1,5 +1,6 @@
 use super::*;
 use crate::archive::DownloadRoute;
+use crate::download::history::{HistoryPurpose, RouteIdentity};
 use download::plan_framework_asset;
 
 #[test]
@@ -45,12 +46,55 @@ fn fixed_framework_release_uses_the_asset_platform_and_region_plan() {
 }
 
 #[test]
-fn fixed_legacy_macos_preloader_uses_the_gitee_release_route() {
+fn legacy_macos_preloader_uses_the_selected_platform_and_region_route() {
+    let gitee_url = "https://gitee.com/ch3ngyz/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/BepInEx.Preloader.dll";
+    let github_url = "https://github.com/CH3NGYZ/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/BepInEx.Preloader.dll";
     for region in ["cn", "global"] {
-        let plan = plan_framework_asset(LEGACY_MACOS_PRELOADER_URL, region).unwrap();
-        assert_eq!(plan.candidates.len(), 1);
-        assert_eq!(plan.candidates[0].url, LEGACY_MACOS_PRELOADER_URL);
-        assert_eq!(plan.candidates[0].route, DownloadRoute::Direct);
+        let url = legacy_macos_preloader_url(&Provider::Gitee);
+        assert_eq!(url, gitee_url);
+        let gitee = plan_framework_asset(url, region).unwrap();
+        assert_eq!(gitee.candidates.len(), 1);
+        assert_eq!(gitee.candidates[0].url, gitee_url);
+        assert_eq!(gitee.candidates[0].route, DownloadRoute::Direct);
+        assert!(gitee.candidates[0].identity.is_none());
+        assert!(!gitee.execution.race);
+
+        for provider in [Provider::Github, Provider::Gitcode] {
+            let url = legacy_macos_preloader_url(&provider);
+            assert_eq!(url, github_url);
+            let github = plan_framework_asset(url, region).unwrap();
+            assert_eq!(github.candidates[0].url, github_url);
+            assert_eq!(github.candidates[0].route, DownloadRoute::Direct);
+            assert_eq!(
+                github.candidates[0].identity,
+                RouteIdentity::for_candidate(
+                    region,
+                    &Provider::Github,
+                    HistoryPurpose::Framework,
+                    github_url,
+                    None,
+                )
+            );
+            assert_eq!(github.candidates[1].route, DownloadRoute::Proxy);
+            if region == "cn" {
+                assert_eq!(
+                    github.candidates[1].url,
+                    format!("https://git.yylx.win/{github_url}")
+                );
+            } else {
+                let path = github_url.strip_prefix("https://github.com").unwrap();
+                assert_eq!(github.candidates.len(), 3);
+                assert_eq!(
+                    github.candidates[1].url,
+                    format!("https://oc2gh.ch3ng.top{path}")
+                );
+                assert_eq!(
+                    github.candidates[2].url,
+                    format!("https://oc2gh.5882778.xyz{path}")
+                );
+            }
+            assert!(github.execution.race);
+        }
     }
 }
 

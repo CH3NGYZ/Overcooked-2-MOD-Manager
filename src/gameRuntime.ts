@@ -1,4 +1,5 @@
 import type { AppPlatform, GameRuntime, Provider } from './types'
+import { normalizeRepositoryRegion } from './repositoryAvailability.ts'
 
 /**
  * 跨平台运行时辅助（纯函数，可直接在 Node 里测）。
@@ -25,6 +26,11 @@ export function bepinexDownloadUrls(platform?: AppPlatform, runtime?: GameRuntim
     gitee: `https://gitee.com/ch3ngyz/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/${packageName}`,
     github: `https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/${packageName}`,
   }
+}
+
+/** 框架渠道初始值跟随用户地区；界面仍允许手动覆盖。 */
+export function bepinexDefaultProvider(region?: string): Extract<Provider, 'github' | 'gitee'> {
+  return normalizeRepositoryRegion(region) === 'cn' ? 'gitee' : 'github'
 }
 
 /**

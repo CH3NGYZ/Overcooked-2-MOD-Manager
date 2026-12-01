@@ -14,7 +14,7 @@
  * 不放游戏目录的选择与恢复：那是设置页「路径管理 → 游戏目录」的职责，
  * 同一件事在两处出现会让用户以为框架有独立的路径配置。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useDialog } from 'naive-ui'
 import { NButton, NSelect, NSpin, NSwitch, NTag } from 'naive-ui'
 import {
@@ -30,10 +30,11 @@ import { beginDownloadTask, endDownloadTask, failDownloadTask, updateDownloadPro
 import { markDialogBusy } from '../dialogBusy'
 import { useDashboard } from '../composables/useDashboardStore'
 import { useGameOperationGate } from '../composables/useGameOperationGate'
+import { bepinexDefaultProvider } from '../gameRuntime'
 import ModConfigEditor from './ModConfigEditor.vue'
 import BepInExSetupGuide from './BepInExSetupGuide.vue'
 import BusyOverlay from './BusyOverlay.vue'
-import type { BepInExInstallResult, GameRuntime, OperationResult, Provider } from '../types'
+import type { BepInExInstallResult, GameRuntime, OperationResult } from '../types'
 
 const message = useNotify()
 const dialog = useDialog()
@@ -41,7 +42,9 @@ const { load, loading, game, config } = useDashboard()
 const { blockModOperation } = useGameOperationGate()
 
 const working = ref(false)
-const installProvider = ref<Provider>('gitee')
+const defaultInstallProvider = computed(() => bepinexDefaultProvider(config.value?.region))
+const installProvider = ref(defaultInstallProvider.value)
+watch(defaultInstallProvider, provider => { installProvider.value = provider }, { flush: 'sync' })
 const installing = ref(false)
 /** BepInEx 配置编辑器（与 MOD 配置共用同一个组件，数据源切到 bepinex）。 */
 const configEditorOpen = ref(false)

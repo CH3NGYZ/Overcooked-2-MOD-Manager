@@ -3,7 +3,7 @@ import test from 'node:test'
 
 /** 跨平台运行时辅助：真实源码直接执行（纯函数，无 IPC 依赖）。 */
 const {
-  gameExecutableName, bepinexDownloadUrls, nativeSteamLaunchOptions, corefontsCommand,
+  gameExecutableName, bepinexDownloadUrls, bepinexDefaultProvider, nativeSteamLaunchOptions, corefontsCommand,
 } = await import('../src/gameRuntime.ts')
 
 test('Windows 与 CrossOver 都用 Windows 可执行文件名', () => {
@@ -36,6 +36,14 @@ test('两个渠道的包名一致，只有仓库主机不同', () => {
   assert.ok(urls.gitee.endsWith(name))
   assert.ok(urls.github.includes('github.com/BepInEx/BepInEx/releases'))
   assert.ok(urls.gitee.includes('gitee.com/ch3ngyz/'))
+})
+
+test('BepInEx 默认下载渠道跟随持久地区，手动选择仍由界面保留', () => {
+  assert.equal(bepinexDefaultProvider('cn'), 'gitee')
+  assert.equal(bepinexDefaultProvider('chinese_mainland'), 'gitee')
+  assert.equal(bepinexDefaultProvider('global'), 'github')
+  assert.equal(bepinexDefaultProvider('international'), 'github')
+  assert.equal(bepinexDefaultProvider(undefined), 'github')
 })
 
 test('Windows 没有原生启动项（走 doorstop 的 winhttp.dll）', () => {

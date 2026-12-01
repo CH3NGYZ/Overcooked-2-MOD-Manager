@@ -13,7 +13,6 @@ use std::path::Path;
 
 /// 内置 BepInEx 包版本（安装清单里记录用，与各包 URL 中的版本号一致）。
 pub(crate) const PACKAGE_VERSION: &str = "5.4.23.5";
-pub(crate) const LEGACY_MACOS_PRELOADER_URL: &str = "https://gitee.com/ch3ngyz/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/BepInEx.Preloader.dll";
 pub(crate) const LEGACY_MACOS_PRELOADER_DIGEST: &str =
     "sha256:1f0a7ec56e000f5b9336f5af039e77de3ccc914a734699c394dc47ae58b77493";
 pub(crate) const LEGACY_MACOS_PRELOADER_SIZE: u64 = 42_496;
@@ -77,6 +76,17 @@ impl Package {
             Self::MacOS => {
                 "sha256:01c2ae782eb016dfd6c345a18dbd2dcafffb3d9d318449d6486689f426b4a323"
             }
+        }
+    }
+}
+
+fn legacy_macos_preloader_url(provider: &Provider) -> &'static str {
+    match provider {
+        Provider::Gitee => {
+            "https://gitee.com/ch3ngyz/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/BepInEx.Preloader.dll"
+        }
+        Provider::Github | Provider::Gitcode => {
+            "https://github.com/CH3NGYZ/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/BepInEx.Preloader.dll"
         }
     }
 }

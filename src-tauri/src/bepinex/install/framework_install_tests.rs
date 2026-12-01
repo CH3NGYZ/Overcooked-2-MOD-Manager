@@ -5,6 +5,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use uuid::Uuid;
 
+mod legacy_preloader_tests;
+
 struct Workspace(PathBuf);
 
 fn verification_root() -> PathBuf {
@@ -42,6 +44,10 @@ impl Workspace {
         let mut archive = zip::ZipWriter::new(fs::File::create(&path).unwrap());
         for (name, bytes) in [
             ("BepInEx/core/BepInEx.dll", b"new core".as_slice()),
+            (
+                "BepInEx/core/BepInEx.Preloader.dll",
+                b"archive preloader".as_slice(),
+            ),
             (
                 match package {
                     Package::Windows => "winhttp.dll",
@@ -89,6 +95,7 @@ fn fresh_install_and_reinstall_preserve_plugins_and_config_for_all_platform_pack
             package,
             false,
             "5.4.23.5",
+            None,
         )
         .unwrap();
         assert!(!workspace.backups().exists());
@@ -103,6 +110,7 @@ fn fresh_install_and_reinstall_preserve_plugins_and_config_for_all_platform_pack
             package,
             true,
             "5.4.23.5",
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -157,6 +165,7 @@ fn malformed_native_scripts_roll_back_the_framework_and_existing_root_files() {
                     Package::MacOS,
                     reinstall,
                     "5.4.23.5",
+                    None,
                 )
                 .is_err()
             );
@@ -209,6 +218,7 @@ fn unrecognized_macos_overlay_setup_rolls_back_fresh_install_and_reinstall() {
                 Package::MacOS,
                 reinstall,
                 "5.4.23.5",
+                None,
             )
             .is_err()
         );
@@ -249,6 +259,7 @@ fn reinstall_must_be_explicit_before_backup_or_file_changes() {
             Package::Windows,
             false,
             "5.4.23.5",
+            None,
         )
         .is_err()
     );
@@ -281,6 +292,7 @@ fn installs_the_actual_platform_archives_with_digest_and_preservation_checks() {
             package,
             false,
             "5.4.23.5",
+            None,
         )
         .unwrap();
         let info = crate::bepinex::detect_bepinex(&workspace.game(), Some(&workspace.backups()));
@@ -295,6 +307,7 @@ fn installs_the_actual_platform_archives_with_digest_and_preservation_checks() {
             package,
             true,
             "5.4.23.5",
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -347,6 +360,7 @@ fn installs_over_mod_only_residue_without_backup_and_keeps_plugins() {
         Package::Windows,
         false,
         "5.4.23.5",
+        None,
     )
     .unwrap();
     assert_eq!(

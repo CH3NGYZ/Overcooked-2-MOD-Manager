@@ -22,6 +22,7 @@ pub(crate) fn install_framework_archive(
     package: crate::bepinex::Package,
     reinstall: bool,
     release_tag: &str,
+    legacy_macos_preloader: Option<&Path>,
 ) -> Result<(), String> {
     let framework = game::safe_game_path(game_root, "BepInEx")?;
     /*
@@ -56,8 +57,11 @@ pub(crate) fn install_framework_archive(
                 )
             })?;
         }
-        let pending = archive::extract_framework_zip_pending(archive_path, game_root)?;
+        let mut pending = archive::extract_framework_zip_pending(archive_path, game_root)?;
         if package.native() {
+            if let Some(preloader) = legacy_macos_preloader {
+                pending.replace_file("BepInEx/core/BepInEx.Preloader.dll", preloader)?;
+            }
             crate::bepinex::prepare_native(game_root, package)?;
         }
         if let Some(backup) = &backup {

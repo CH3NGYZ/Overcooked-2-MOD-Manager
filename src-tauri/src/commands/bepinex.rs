@@ -1,11 +1,9 @@
 use crate::app_state::AppState;
 use crate::archive;
+use crate::bepinex::download::download_framework;
 use crate::bepinex::install::BEPINEX_MANIFEST_ID;
 use crate::bepinex::install::framework_manifest_files;
 use crate::bepinex::install::install_framework_archive;
-use crate::download::DownloadContext;
-use crate::download::history::HistoryPurpose;
-use crate::download::try_download_candidates as try_asset_download_candidates;
 use crate::framework::BEPINEX_BACKUP;
 use crate::framework::backup_framework;
 use crate::framework::ensure_copy_paths_disjoint;
@@ -13,9 +11,7 @@ use crate::framework::restore_framework_backup;
 use crate::framework::validate_framework_backup_in;
 use crate::game;
 use crate::models::{BepInExInstallResult, GameRuntime, OperationResult, Provider};
-use crate::network_policy::NetworkPolicy;
 use crate::recycle_bin;
-use crate::releases;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -46,70 +42,20 @@ pub async fn install_bepinex(
     if info.bepinex.installed && !reinstall {
         return Err("framework.alreadyInstalled".into());
     }
-    let client = releases::build_download_client(config.network.first_byte_timeout())
-        .map_err(|e| e.to_string())?;
-    let download_url = package.url(&provider);
-    log::debug!(
-        "开始下载 BepInEx 安装包：平台={:?}，URL={}",
-        provider,
-        download_url
-    );
-    let policy = config
-        .network_policy
-        .clone()
-        .map(Ok)
-        .unwrap_or_else(NetworkPolicy::active)?;
-    let mut planned =
-        NetworkPolicy::with_snapshot(policy, || package.plan_download(&provider, &config.region))?;
-    for candidate in &mut planned.candidates {
-        candidate.identity = candidate
-            .identity
-            .as_ref()
-            .map(|id| id.with_purpose(HistoryPurpose::Framework));
-    }
-    let threads = planned.download_threads;
     let cache_dir = state.config.cache_dir();
-    let first_byte_timeout = config.network.first_byte_timeout();
-    let session = state.download_history.session();
-    let temp = archive::channel_download_progress(
-        true,
-        on_update,
-        try_asset_download_candidates(
-            planned.candidates,
-            archive::is_download_cancelled,
-            |candidate, reporter| {
-                let client = &client;
-                let cache_dir = &cache_dir;
-                async move {
-                    let temp = archive::download_to_temp_with_threads_and_first_byte_timeout(
-                        client,
-                        &candidate.url,
-                        cache_dir,
-                        "BepInEx",
-                        &reporter,
-                        threads,
-                        Some(first_byte_timeout),
-                    )
-                    .await?;
-                    archive::verify_temp_download(temp, &reporter, move |path, cancelled| {
-                        archive::validate_download_file(path, None, Some(package.digest()))?;
-                        archive::validate_zip_with_cancel(path, cancelled)
-                    })
-                    .await
-                }
-            },
-            &config.network,
-            Some(DownloadContext {
-                execution: Some(planned.execution),
-                race_session: Some(&session),
-                label: "BepInEx",
-                file_name: download_url.rsplit_once('/').map(|(_, name)| name),
-                expected_size: None,
-            }),
-        ),
+    let os_version = package.native().then(sysinfo::System::os_version).flatten();
+    let downloads = download_framework(
+        &config,
+        &state.download_history,
+        &cache_dir,
+        package,
+        &provider,
+        os_version.as_deref(),
+        move |progress| {
+            let _ = on_update.send(progress);
+        },
     )
     .await?;
-    session.commit();
     let installation = (|| {
         let _guard = state
             .operation
@@ -124,16 +70,17 @@ pub async fn install_bepinex(
         }
         game::ensure_game_stopped(&game_root)?;
         install_framework_archive(
-            &temp,
+            downloads.archive.path(),
             &game_root,
             &state.config.backups_dir(),
             &state.config.manifests_dir(),
             package,
             reinstall,
             crate::bepinex::PACKAGE_VERSION,
+            downloads.legacy_preloader.as_ref().map(|file| file.path()),
         )
     })();
-    let _ = fs::remove_file(&temp);
+    drop(downloads);
     match installation {
         Ok(()) => {
             log::info!(

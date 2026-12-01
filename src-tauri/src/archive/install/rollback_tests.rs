@@ -6,6 +6,66 @@ use std::io::{Cursor, Write};
 use uuid::Uuid;
 
 #[test]
+fn pending_replacement_uses_the_original_zip_snapshot_for_rollback() {
+    let workspace = tempfile::tempdir().unwrap();
+    let game = workspace.path().join("game");
+    let core = game.join("BepInEx/core");
+    fs::create_dir_all(&core).unwrap();
+    fs::write(core.join("BepInEx.Preloader.dll"), b"original preloader").unwrap();
+    let archive = workspace.path().join("framework.zip");
+    write_zip(
+        &archive,
+        &[
+            ("BepInEx/core/BepInEx.Preloader.dll", b"archive preloader"),
+            ("BepInEx/core/new.dll", b"new core"),
+        ],
+    );
+    let replacement = workspace.path().join("replacement.dll");
+    fs::write(&replacement, b"legacy macOS preloader").unwrap();
+    let mut pending = extract_framework_zip_pending(&archive, &game).unwrap();
+    pending
+        .replace_file("BepInEx/core/BepInEx.Preloader.dll", &replacement)
+        .unwrap();
+    assert_eq!(
+        fs::read(core.join("BepInEx.Preloader.dll")).unwrap(),
+        b"legacy macOS preloader"
+    );
+    drop(pending);
+    assert_eq!(
+        fs::read(core.join("BepInEx.Preloader.dll")).unwrap(),
+        b"original preloader"
+    );
+    assert!(!core.join("new.dll").exists());
+}
+
+#[test]
+fn pending_replacement_refuses_files_outside_the_archive_and_keeps_them_unchanged() {
+    let workspace = tempfile::tempdir().unwrap();
+    let game = workspace.path().join("game");
+    let core = game.join("BepInEx/core");
+    fs::create_dir_all(&core).unwrap();
+    fs::write(core.join("existing.dll"), b"unrelated existing file").unwrap();
+    let archive = workspace.path().join("framework.zip");
+    write_zip(&archive, &[("BepInEx/core/new.dll", b"new core")]);
+    let replacement = workspace.path().join("replacement.dll");
+    fs::write(&replacement, b"replacement").unwrap();
+    let mut pending = extract_framework_zip_pending(&archive, &game).unwrap();
+    for relative in ["BepInEx/core/existing.dll", "BepInEx/core/missing.dll"] {
+        assert_eq!(
+            pending.replace_file(relative, &replacement).unwrap_err(),
+            "archive.pendingTargetMissing"
+        );
+    }
+    assert_eq!(
+        fs::read(core.join("existing.dll")).unwrap(),
+        b"unrelated existing file"
+    );
+    assert!(!core.join("missing.dll").exists());
+    drop(pending);
+    assert!(!core.join("new.dll").exists());
+}
+
+#[test]
 fn rollback_removes_only_directories_created_by_the_installation() {
     let verification =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("target/verification/archive-rollback");

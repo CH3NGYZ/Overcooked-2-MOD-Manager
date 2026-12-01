@@ -1,12 +1,13 @@
 use super::*;
+use crate::archive::DownloadRoute;
+use download::plan_framework_asset;
 
 #[test]
 fn fixed_framework_release_uses_the_asset_platform_and_region_plan() {
-    use crate::archive::DownloadRoute;
     for package in [Package::Windows, Package::MacOS] {
         let github_url = package.url(&Provider::Github);
         for provider in [Provider::Github, Provider::Gitcode] {
-            let mainland = package.plan_download(&provider, "cn").unwrap();
+            let mainland = plan_framework_asset(package.url(&provider), "cn").unwrap();
             assert_eq!(mainland.candidates[0].url, github_url);
             assert_eq!(mainland.candidates[0].route, DownloadRoute::Direct);
             assert_eq!(
@@ -15,7 +16,7 @@ fn fixed_framework_release_uses_the_asset_platform_and_region_plan() {
             );
             assert_eq!(mainland.execution.max_parallelism, 3);
             assert_eq!(mainland.download_threads, 1);
-            let international = package.plan_download(&provider, "global").unwrap();
+            let international = plan_framework_asset(package.url(&provider), "global").unwrap();
             assert_eq!(international.candidates[0].url, github_url);
             assert_eq!(international.candidates[0].route, DownloadRoute::Direct);
             assert_ne!(
@@ -35,11 +36,21 @@ fn fixed_framework_release_uses_the_asset_platform_and_region_plan() {
             assert_eq!(international.execution.max_parallelism, 3);
         }
         for region in ["cn", "global"] {
-            let gitee = package.plan_download(&Provider::Gitee, region).unwrap();
+            let gitee = plan_framework_asset(package.url(&Provider::Gitee), region).unwrap();
             assert_eq!(gitee.candidates.len(), 1);
             assert_eq!(gitee.candidates[0].url, package.url(&Provider::Gitee));
             assert_eq!(gitee.candidates[0].route, DownloadRoute::Direct);
         }
+    }
+}
+
+#[test]
+fn fixed_legacy_macos_preloader_uses_the_gitee_release_route() {
+    for region in ["cn", "global"] {
+        let plan = plan_framework_asset(LEGACY_MACOS_PRELOADER_URL, region).unwrap();
+        assert_eq!(plan.candidates.len(), 1);
+        assert_eq!(plan.candidates[0].url, LEGACY_MACOS_PRELOADER_URL);
+        assert_eq!(plan.candidates[0].route, DownloadRoute::Direct);
     }
 }
 

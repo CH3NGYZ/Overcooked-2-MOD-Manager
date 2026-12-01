@@ -211,6 +211,18 @@ impl PendingModInstall {
         &self.files
     }
 
+    pub(crate) fn replace_file(&mut self, relative: &str, source: &Path) -> Result<(), String> {
+        let destination = safe_game_path(&self.game_root, relative)?;
+        if !self.files.iter().any(|file| file == relative)
+            || !self.snapshots.iter().any(|(path, _)| path == &destination)
+            || !destination.is_file()
+        {
+            return Err("archive.pendingTargetMissing".into());
+        }
+        fs::copy(source, destination).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
     pub(crate) fn commit(mut self) -> Vec<String> {
         for (_, snapshot) in self.snapshots.drain(..) {
             discard_snapshot(snapshot);

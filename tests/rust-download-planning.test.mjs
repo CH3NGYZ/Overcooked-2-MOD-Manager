@@ -39,7 +39,7 @@ test('MOD, maps, README and avatars use shared planning without IPC helpers', ()
     ['map_sources/transport.rs', ['plan_source_document', 'RemoteUrlKind']],
     ['repository_readme.rs', ['plan_repository_download', 'RawProxyContext']],
     ['avatars.rs', ['plan_avatar_download']],
-    ['bepinex.rs', ['plan_repository_download', 'provider_for_remote_url']],
+    ['bepinex/download.rs', ['plan_repository_download', 'provider_for_remote_url']],
     ['github_proxy_runtime.rs', ['ordered_asset_download_candidates']],
   ]
   for (const [file, names] of consumers) {
@@ -52,8 +52,10 @@ test('MOD, maps, README and avatars use shared planning without IPC helpers', ()
   assert.match(readme, /plan_repository_download\(\s*&repo\.provider,\s*repo\.kind,\s*&repo\.network_plan,/)
   assert.match(readme, /\.get\(url\)\s*\.timeout\(network\.api_timeout\(\)\)/)
   const framework = read('commands/bepinex.rs')
-  assert.match(framework, /package\.plan_download\(&provider, &config\.region\)/)
-  assert.match(framework, /execution: Some\(planned\.execution\)/)
+  const frameworkDownload = read('bepinex/download.rs')
+  assert.match(frameworkDownload, /release_download::download\([\s\S]*?plan_framework_asset\(url, &config\.region\)/)
+  assert.match(frameworkDownload, /observe_download_progress\(\s*true,/)
+  assert.match(framework, /download_framework\([\s\S]*?on_update\.send\(progress\)/)
   assert.match(framework, /archive::is_download_cancelled/)
-  assert.doesNotMatch(framework, /github_proxies\.release_proxies/)
+  assert.doesNotMatch(framework + frameworkDownload, /github_proxies\.release_proxies/)
 })

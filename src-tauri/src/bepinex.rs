@@ -1,4 +1,5 @@
 mod detection;
+pub(crate) mod download;
 pub(crate) mod install;
 pub(crate) use detection::detect_bepinex;
 
@@ -12,6 +13,10 @@ use std::path::Path;
 
 /// 内置 BepInEx 包版本（安装清单里记录用，与各包 URL 中的版本号一致）。
 pub(crate) const PACKAGE_VERSION: &str = "5.4.23.5";
+pub(crate) const LEGACY_MACOS_PRELOADER_URL: &str = "https://gitee.com/ch3ngyz/Overcooked-2-Installer-ResourceFiles/releases/download/bepinex/BepInEx.Preloader.dll";
+pub(crate) const LEGACY_MACOS_PRELOADER_DIGEST: &str =
+    "sha256:1f0a7ec56e000f5b9336f5af039e77de3ccc914a734699c394dc47ae58b77493";
+pub(crate) const LEGACY_MACOS_PRELOADER_SIZE: u64 = 42_496;
 
 /// BepInEx 包种类：Windows 版与 macOS 原生版。
 ///
@@ -64,27 +69,6 @@ impl Package {
         }
     }
 
-    pub(crate) fn plan_download(
-        self,
-        provider: &Provider,
-        region: &str,
-    ) -> Result<crate::download::planning::RepositoryDownloadPlan, String> {
-        use crate::download::planning::{plan_repository_download, provider_for_remote_url};
-        use crate::models::{NetworkPlanSelection, RepositoryKind};
-        let url = self.url(provider);
-        let asset_provider = provider_for_remote_url(url).ok_or("direct.invalidUrl")?;
-        plan_repository_download(
-            &asset_provider,
-            RepositoryKind::Mod,
-            &NetworkPlanSelection::default(),
-            region,
-            url,
-            None,
-            None,
-            None,
-        )
-    }
-
     pub(crate) fn digest(self) -> &'static str {
         match self {
             Self::Windows => {
@@ -95,6 +79,23 @@ impl Package {
             }
         }
     }
+}
+
+pub(crate) fn requires_legacy_macos_preloader(
+    package: Package,
+    os_version: Option<&str>,
+) -> Result<bool, String> {
+    if package != Package::MacOS {
+        return Ok(false);
+    }
+    let version = os_version.ok_or("framework.macosVersionUnavailable")?;
+    let major = version
+        .split('.')
+        .next()
+        .filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|part| part.parse::<u32>().ok())
+        .ok_or("framework.macosVersionUnavailable")?;
+    Ok(major < 26)
 }
 
 /// 框架是否**真正**安装：`BepInEx/core` 下存在核心程序集。

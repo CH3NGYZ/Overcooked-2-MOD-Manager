@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn legacy_macos_preloader_uses_the_product_version_boundary() {
+    for version in ["10.15.7", "11.0", "14.7.2", "15.6.1", "25.9.9"] {
+        assert!(requires_legacy_macos_preloader(Package::MacOS, Some(version)).unwrap());
+    }
+    for version in ["26", "26.0", "26.0.1", "27.1"] {
+        assert!(!requires_legacy_macos_preloader(Package::MacOS, Some(version)).unwrap());
+    }
+    for version in [
+        None,
+        Some(""),
+        Some("macOS 15.6"),
+        Some("unknown"),
+        Some("-1.0"),
+    ] {
+        assert_eq!(
+            requires_legacy_macos_preloader(Package::MacOS, version).unwrap_err(),
+            "framework.macosVersionUnavailable"
+        );
+    }
+}
+
+#[test]
+fn legacy_macos_preloader_is_skipped_for_windows_and_wine_packages() {
+    for (platform, runtime) in [
+        ("windows", GameRuntime::Native),
+        ("windows", GameRuntime::Wine),
+        ("macos", GameRuntime::Wine),
+    ] {
+        let package = Package::for_platform(platform, runtime);
+        for version in [None, Some("15.6.1"), Some("26.0"), Some("unknown")] {
+            assert!(!requires_legacy_macos_preloader(package, version).unwrap());
+        }
+    }
+}
+
+#[test]
 fn package_selection_keeps_native_and_wine_separate_on_each_platform() {
     for (os, runtime, expected, executable) in [
         (

@@ -1,3 +1,4 @@
+use super::installed_successor::{FrameworkClaim, InstalledSuccessor};
 use super::manifest_replacement::{
     OverwriteConfirmation, overlapping_endpoint, recorded_endpoints,
 };
@@ -87,6 +88,8 @@ pub(super) struct SourceReplacement {
     pub(super) target: String,
     pub(super) manifest_stamp: RecordStamp,
     pub(super) installed: Option<(String, RecordStamp)>,
+    pub(super) successor: Option<InstalledSuccessor>,
+    pub(super) framework: Option<FrameworkClaim>,
 }
 
 impl Builder<'_> {
@@ -139,7 +142,35 @@ impl Builder<'_> {
             .trusted
             .duplicate_releases
             .source_switch(owner, &payload.candidate.id);
-        if !explicit_root && !vacant_owner && projected.is_none() {
+        let channel_allows = core.repo.channel.allows_prerelease(prerelease);
+        let declares_replacement = |manifest: &archive::InstallManifest, previous| {
+            mods::orphan_replacement_repository(
+                &trusted.config,
+                manifest,
+                &target,
+                selected_prerelease
+                    || mods::installed_prerelease(
+                        &trusted.config,
+                        Some(previous),
+                        manifest.prerelease,
+                        None,
+                    ) == prerelease,
+            )
+            .is_some_and(|repo| repo.id == core.repo.id)
+        };
+        let successor = if verified_download
+            && !vacant_owner
+            && projected.is_none()
+            && channel_allows
+            && self.records.portable_claims(&target).any(|record| {
+                source_binding(&trusted.config, core.repo, &record.manifest)
+                    .is_some_and(|previous| declares_replacement(&record.manifest, previous))
+            }) {
+            self.installed_successor(owner, &core, &target)?
+        } else {
+            None
+        };
+        if !explicit_root && !vacant_owner && projected.is_none() && successor.is_none() {
             return Ok(None);
         }
         let installed_primary = projected.and_then(|copy| {
@@ -152,7 +183,6 @@ impl Builder<'_> {
                         .is_some_and(|guid| same_guid(guid, &core.repo.plugin_guid))
             })
         });
-        let channel_allows = core.repo.channel.allows_prerelease(prerelease);
         let mut records = self
             .records
             .bound_records()
@@ -166,21 +196,10 @@ impl Builder<'_> {
                             && item.repository_binding.as_ref() == Some(previous)
                             && item.replacement_repository_id.as_deref()
                                 == Some(core.repo.id.as_str())
-                    }) || (vacant_owner
-                        && mods::orphan_replacement_repository(
-                            &trusted.config,
-                            manifest,
-                            &target,
-                            selected_prerelease
-                                || mods::installed_prerelease(
-                                    &trusted.config,
-                                    Some(previous),
-                                    manifest.prerelease,
-                                    None,
-                                ) == prerelease,
-                        )
-                        .is_some_and(|repo| repo.id == core.repo.id)));
+                    }) || ((vacant_owner || successor.is_some())
+                        && declares_replacement(manifest, previous)));
                 let explicit = !automatic
+                    && successor.is_none()
                     && explicit_root
                     && related_release_source(
                         &trusted.config,
@@ -206,8 +225,12 @@ impl Builder<'_> {
             || (projected.is_none()
                 && !explicit
                 && self.records.exact_orphan(old_id, self.session).is_none())
-            || self.records.records_for_id(&core.repo.id).next().is_some()
-            || Fingerprint::capture(&replacement.resolve(&self.roots)?)? != Fingerprint::Missing
+            || (successor
+                .as_ref()
+                .is_none_or(|successor| successor.manifest_stamp.is_none())
+                && (self.records.records_for_id(&core.repo.id).next().is_some()
+                    || Fingerprint::capture(&replacement.resolve(&self.roots)?)?
+                        != Fingerprint::Missing))
             || !payload
                 .candidate
                 .provides
@@ -268,15 +291,16 @@ impl Builder<'_> {
             ))
         } else {
             if !previous.contains(&target)
-                || self
-                    .session
-                    .trusted
-                    .inventory
-                    .nodes
-                    .iter()
-                    .filter_map(|node| node.current.as_ref())
-                    .flat_map(|candidate| &candidate.provides)
-                    .any(|plugin| same_guid(&plugin.guid, &core.repo.plugin_guid))
+                || (successor.is_none()
+                    && self
+                        .session
+                        .trusted
+                        .inventory
+                        .nodes
+                        .iter()
+                        .filter_map(|node| node.current.as_ref())
+                        .flat_map(|candidate| &candidate.provides)
+                        .any(|plugin| same_guid(&plugin.guid, &core.repo.plugin_guid)))
             {
                 return Ok(None);
             }
@@ -312,10 +336,27 @@ impl Builder<'_> {
             return Ok(None);
         }
         let claim = |path| overlapping_endpoint(&self.roots, &endpoints, path);
+        let mut framework = None;
         for (path, other) in self.records.claimed_files() {
             if other.relative != record.relative
                 && let Some(endpoint) = claim(path)?
             {
+                if successor.is_some()
+                    && framework.is_none()
+                    && path == target
+                    && endpoint.missing
+                    && other.is_bepinex_framework()
+                    && self
+                        .records
+                        .unique_record(&other.manifest.repository_id)
+                        .is_some()
+                {
+                    framework = Some(FrameworkClaim {
+                        relative: other.relative.clone(),
+                        stamp: other.exact_stamp(&self.roots, owner)?,
+                    });
+                    continue;
+                }
                 return Err(report_record_claim(
                     owner,
                     &endpoint.relative,
@@ -350,11 +391,14 @@ impl Builder<'_> {
                 }
             }
         }
-        let vacant_paths = endpoints
+        let mut vacant_paths = endpoints
             .into_iter()
             .filter(|path| path.missing)
             .map(|path| path.relative)
             .collect::<BTreeSet<_>>();
+        if let Some(successor) = &successor {
+            vacant_paths.insert(successor.vacant_variant.clone());
+        }
         let confirmation = explicit
             .then(|| {
                 OverwriteConfirmation::new(
@@ -393,6 +437,8 @@ impl Builder<'_> {
                     target,
                     manifest_stamp: stamp,
                     installed,
+                    successor,
+                    framework,
                 }),
             },
         }))

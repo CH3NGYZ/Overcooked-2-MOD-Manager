@@ -35,6 +35,26 @@ impl MissingInstallRecord {
         Some((path, &stamp.fingerprint))
     }
 
+    pub(in crate::mod_changes::mutations) fn installed_successor_file(
+        &self,
+    ) -> Option<(&str, &Fingerprint)> {
+        let successor = self.source_switch.as_ref()?.successor.as_ref()?;
+        Some((&successor.dll, &successor.dll_stamp.fingerprint))
+    }
+
+    pub(in crate::mod_changes::mutations) fn successor_manifest(&self) -> Option<&Fingerprint> {
+        Some(
+            &self
+                .source_switch
+                .as_ref()?
+                .successor
+                .as_ref()?
+                .manifest_stamp
+                .as_ref()?
+                .fingerprint,
+        )
+    }
+
     pub(in crate::mod_changes::mutations) fn owns_previous_path(&self, key: &str) -> bool {
         self.previous_paths.contains(key)
     }

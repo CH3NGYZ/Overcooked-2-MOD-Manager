@@ -209,6 +209,14 @@ impl InstallRecords {
 }
 
 impl InstallRecord {
+    pub(crate) fn is_bepinex_framework(&self) -> bool {
+        let id = crate::bepinex::install::BEPINEX_MANIFEST_ID;
+        self.manifest.repository_id == id
+            && self.relative == install_record_path(id).relative
+            && self.manifest.repository_binding.is_none()
+            && !self.manifest.is_manual()
+    }
+
     pub fn exact_stamp(&self, roots: &TransactionRoots, node: &str) -> Result<RecordStamp, String> {
         let path = data(&self.relative).resolve(roots)?;
         let changed = || InstallBlock::VerificationChanged.report(node, &self.relative);

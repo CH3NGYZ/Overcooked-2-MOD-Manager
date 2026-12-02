@@ -95,6 +95,7 @@ use std::io::ErrorKind;
 
 mod claims;
 mod endpoints;
+mod installed_successor;
 mod loose_files;
 mod manifest_replacement;
 mod missing_install;

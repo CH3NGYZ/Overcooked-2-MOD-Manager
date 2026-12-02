@@ -2,6 +2,9 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 
+#[path = "declared_orphan/installed_successor.rs"]
+mod installed_successor;
+
 struct DependencyRoot {
     id: &'static str,
     provider: Provider,

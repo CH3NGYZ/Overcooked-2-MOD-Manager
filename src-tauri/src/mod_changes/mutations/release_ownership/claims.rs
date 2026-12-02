@@ -51,7 +51,7 @@ impl ReleaseTargetClaims {
             .filter_map(|record| record.source_switch.as_ref())
             .filter(|switch| switch.confirmation.is_none())
             .map(|switch| {
-                if switch.installed.is_some() {
+                if switch.installed.is_some() || switch.successor.is_some() {
                     "modChanges.manifestOverwrite.replaceInstalled"
                 } else {
                     "modChanges.manifestOverwrite.installMissing"
@@ -203,7 +203,8 @@ impl ReleaseTargetClaims {
     pub fn guarded_original_files(
         &self,
     ) -> Vec<(TransactionPath, crate::file_metadata::FileIdentity)> {
-        self.loose
+        let mut original_files = self
+            .loose
             .values()
             .filter_map(|file| {
                 Some((
@@ -233,7 +234,38 @@ impl ReleaseTargetClaims {
                         )
                     }),
             )
-            .collect()
+            .collect::<Vec<_>>();
+        for record in self.missing_records.values() {
+            let Some(switch) = &record.source_switch else {
+                continue;
+            };
+            if let Some(successor) = &switch.successor {
+                if let Some(stamp) = &successor.manifest_stamp {
+                    original_files.push((record.replacement.clone(), stamp.identity.clone()));
+                }
+                original_files.push((game(&successor.dll), successor.dll_stamp.identity.clone()));
+            }
+            if let Some(framework) = &switch.framework {
+                let target = data(&framework.relative);
+                if !original_files.iter().any(|(path, _)| *path == target) {
+                    original_files.push((target, framework.stamp.identity.clone()));
+                }
+            }
+        }
+        original_files
+    }
+
+    pub(super) fn framework_claims(
+        &self,
+    ) -> impl Iterator<Item = (&str, &str, &super::installed_successor::FrameworkClaim)> {
+        self.missing_records.iter().filter_map(|(owner, record)| {
+            let switch = record.source_switch.as_ref()?;
+            Some((
+                owner.as_str(),
+                switch.target.as_str(),
+                switch.framework.as_ref()?,
+            ))
+        })
     }
 
     pub fn consumes(&self, node: &str) -> bool {

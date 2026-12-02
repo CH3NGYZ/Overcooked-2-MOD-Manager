@@ -156,6 +156,7 @@ pub(super) fn assemble(
             }
         }
     }
+    builder.trim_framework_claims()?;
     roots::update_registry(&mut builder, migration.as_ref())?;
     let mut result = builder.moves;
     result.extend(retirements::ordered_writes(
@@ -432,6 +433,8 @@ impl Builder<'_> {
         }
         let old_files = self.session.trusted.files.get(&node.id);
         let installed_switch = reinstall.and_then(|record| record.installed_source_file());
+        let successor_file = reinstall.and_then(|record| record.installed_successor_file());
+        let successor_manifest = reinstall.and_then(|record| record.successor_manifest());
         if let Some((path, expected)) = installed_switch {
             if migration.is_some_and(|migration| within(path, &migration.from)) {
                 return Err(InstallBlock::MapProtected.report(&node.id, path));
@@ -439,9 +442,9 @@ impl Builder<'_> {
             self.ensure_owner(path, &node.id)?;
             self.remove_retired_file(&node.id, None, game(path), expected)?;
         }
-        if let Some(old) =
-            old_files.filter(|_| !reinstall.is_some_and(|record| record.switches_source()))
-        {
+        if let Some(old) = old_files.filter(|_| {
+            successor_file.is_some() || !reinstall.is_some_and(|record| record.switches_source())
+        }) {
             let old = old.clone();
             let mut files = old
                 .manifests
@@ -507,6 +510,12 @@ impl Builder<'_> {
                     continue;
                 }
                 self.ensure_owner(&relative, &node.id)?;
+                if let Some((path, expected)) = successor_file
+                    && canonical == mods::canonical_dll_name(path)
+                {
+                    self.remove_retired_file(&node.id, None, game(path), expected)?;
+                    continue;
+                }
                 for candidate in if canonical.to_ascii_lowercase().ends_with(".dll") {
                     vec![canonical.clone(), mods::disabled_dll_file(&canonical)]
                 } else {
@@ -516,6 +525,9 @@ impl Builder<'_> {
                 }
             }
             for old in old.manifests {
+                if successor_manifest.is_some() && old.repository_id == manifest.repository_id {
+                    continue;
+                }
                 if copies
                     .iter()
                     .any(|copy| copy.manifest_id.as_ref() == Some(&old.repository_id))
@@ -679,7 +691,9 @@ impl Builder<'_> {
         let (manifest_target, expected) = match (reinstall, orphan) {
             (Some(record), _) => (
                 record.replacement.clone(),
-                if record.retired_id.is_some() {
+                if let Some(expected) = successor_manifest {
+                    expected.clone()
+                } else if record.retired_id.is_some() {
                     Fingerprint::Missing
                 } else {
                     record.expected.clone()
@@ -735,6 +749,7 @@ impl Builder<'_> {
                 source: Some(StagedFile::capture(staged)?),
                 expected,
                 require_single_link: orphan.is_some()
+                    || successor_manifest.is_some()
                     || reinstall.is_some_and(|record| record.retired_id.is_none()),
             },
         )?;

@@ -1,7 +1,5 @@
 use crate::{
-    archive,
-    bepinex::install::BEPINEX_MANIFEST_ID,
-    file_check,
+    archive, file_check,
     mod_changes::{
         mutations::{InstallBlock, InstallRecord, InstallRecords, data},
         transaction::{
@@ -46,10 +44,7 @@ pub(super) fn mutations(
             continue;
         }
         if has_other {
-            if record.manifest.repository_id != BEPINEX_MANIFEST_ID
-                || record.manifest.repository_binding.is_some()
-                || record.manifest.is_manual()
-            {
+            if !record.is_bepinex_framework() {
                 return Err(InstallBlock::OutsidePackage.report(&record.owner, &record.relative));
             }
             retained.insert(key.clone());

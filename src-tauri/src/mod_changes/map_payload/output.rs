@@ -1,10 +1,12 @@
 //! Resolve map endpoints only after every dependency asset has actual member paths.
 use super::*;
 use crate::mod_changes::application_progress::{ItemKey, OwnedMutation};
+use crate::mod_changes::mutations::InstallRecords;
 
 pub(in crate::mod_changes) fn mutations(
     roots: &TransactionRoots,
     session: &PlanSession,
+    records: &InstallRecords,
 ) -> Result<Vec<OwnedMutation>, String> {
     let batch = session
         .map_payload
@@ -59,17 +61,22 @@ pub(in crate::mod_changes) fn mutations(
             }
         }
     }
+    let resources = resources::prepare(batch, roots, session, records, &mut targets)?;
     for replacement in &replacements {
         let Some((old, expected)) = &replacement.previous else {
             continue;
         };
         let label = super::super::mutations::node_label(&session.trusted, &replacement.node_id);
+        let previous = resources.previous.get(&replacement.node_id);
         let (id, snapshot) = crate::recycle_bin::stage_directory_snapshot(
             &session.staging,
             &roots.game_root,
             old,
             label.to_owned(),
             expected,
+            previous.map_or(&[], |snapshot| snapshot.files.as_slice()),
+            previous.map_or(&[], |snapshot| snapshot.entries.as_slice()),
+            &[],
         )?;
         let target = TransactionPath {
             root: RootKind::Data,
@@ -85,6 +92,7 @@ pub(in crate::mod_changes) fn mutations(
             None,
         ));
     }
+    result.extend(resources.writes);
     let map_paths = crate::mod_changes::level_trees::final_map_paths(session, roots)?;
     let registry = batch
         .manifests_root
@@ -246,22 +254,6 @@ pub(in crate::mod_changes) fn mutations(
             Some(&external.node_id),
         )?;
     }
-    for relative in &batch.extra_files {
-        let target = game(relative);
-        // Unowned existing config/framework files cannot be overwritten as a map side effect.
-        let existing = Fingerprint::capture(&target.resolve(roots)?)?;
-        if existing != Fingerprint::Missing {
-            return Err(occupied_target(&existing).report("map-import", relative));
-        }
-        push_file(
-            &mut result,
-            &mut targets,
-            roots,
-            target,
-            Some(batch.stage_root.join(relative)),
-            None,
-        )?;
-    }
     for name in [level_sets::LEVEL_SET_PLUGIN_REGISTRY, "map-relations.json"] {
         let source = match (name, &registry_update) {
             (level_sets::LEVEL_SET_PLUGIN_REGISTRY, Some(bytes)) => Some(
@@ -340,7 +332,7 @@ fn selected<'a>(
     Ok(node)
 }
 
-fn reserve(
+pub(super) fn reserve(
     targets: &mut BTreeSet<String>,
     path: &TransactionPath,
     owner: &str,
@@ -413,7 +405,7 @@ fn push_file(
     Ok(())
 }
 
-fn game(path: &str) -> TransactionPath {
+pub(super) fn game(path: &str) -> TransactionPath {
     TransactionPath {
         root: RootKind::Game,
         relative: path.into(),

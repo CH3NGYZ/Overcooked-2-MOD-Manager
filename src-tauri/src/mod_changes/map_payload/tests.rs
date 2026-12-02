@@ -1,3 +1,4 @@
+use super::super::mutations::InstallRecords;
 use super::super::session::{ChangePlan, PlanRequest};
 use super::super::{planning, preparation};
 use super::*;
@@ -53,6 +54,7 @@ fn loose_loader_input_never_escapes_the_graph() {
         member_roles: Default::default(),
         member_files: Default::default(),
         extra_files: vec![],
+        exclusive_resource_owner: None,
     };
     assert_eq!(
         loose_files(&batch).unwrap_err(),
@@ -318,6 +320,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         member_roles: Default::default(),
         member_files: Default::default(),
         extra_files: vec![],
+        exclusive_resource_owner: None,
     };
     projection::merge(
         &mut session,
@@ -383,7 +386,8 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
             .iter()
             .any(|owned| owned.relation.guid == "fixture-mirror")
     );
-    let mutations = mutations(&fixture.roots, &fixture.session).unwrap();
+    let mutations =
+        mutations(&fixture.roots, &fixture.session, &InstallRecords::default()).unwrap();
     super::super::transaction::prepare(
         &fixture.roots.data_root.join("transactions"),
         &fixture.roots,
@@ -638,7 +642,7 @@ fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() 
         b"unexpected second variant",
     );
     assert_eq!(
-        mutations(&fixture.roots, &fixture.session).unwrap_err(),
+        mutations(&fixture.roots, &fixture.session, &InstallRecords::default()).unwrap_err(),
         "modChanges.installTargetHasBothStates?paths=BepInEx/plugins/External/Fix.dll%0ABepInEx/plugins/External/Fix.dll.disabled"
     );
     let mut result = Vec::new();
@@ -765,7 +769,7 @@ fn external_map_dll_collision_during_preparation_reports_path_without_writing_li
     let original = fs::read(&disabled).unwrap();
     f.session.trusted.files.remove(&external.node_id).unwrap();
 
-    let error = mutations(&f.roots, &f.session)
+    let error = mutations(&f.roots, &f.session, &InstallRecords::default())
         .err()
         .expect("an existing unowned file must block preparation");
     assert_eq!(

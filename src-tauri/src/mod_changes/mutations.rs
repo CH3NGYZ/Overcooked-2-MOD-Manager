@@ -163,7 +163,11 @@ pub(super) fn assemble(
         &session.plan.retired_mod_copies,
     ));
     if session.map_payload.is_some() {
-        result.extend(super::map_payload::mutations(&builder.roots, session)?);
+        result.extend(super::map_payload::mutations(
+            &builder.roots,
+            session,
+            &builder.records,
+        )?);
     }
     let mut ordered = session
         .release_target_claims

@@ -177,6 +177,8 @@ pub(super) fn stage_with_related_manifests(
         release_tag: manifest.map(|manifest| manifest.release_tag.clone()),
         removed_manifest_files,
         related_manifests,
+        map_resources: Vec::new(),
+        map_plugins: Vec::new(),
         files,
         state: RecordState::Preparing,
         diychef_resources_imported,

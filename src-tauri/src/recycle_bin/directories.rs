@@ -5,10 +5,14 @@ use super::{
     staging::stage_with_related_manifests,
 };
 use crate::{
-    mod_changes::transaction::{Fingerprint, stage_tree},
+    level_sets::{RegisteredLevelSetPlugin, map_resources::MapResource},
+    mod_changes::transaction::{
+        Fingerprint, StagedFile as TransactionFile, copy_verified, stage_tree,
+    },
     models::ModRecycleEntry,
 };
 use std::{
+    collections::HashSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -46,6 +50,9 @@ pub(crate) fn stage_directory_snapshot(
     relative: &str,
     name: String,
     expected: &Fingerprint,
+    extra: &[TransactionFile],
+    map_resources: &[MapResource],
+    plugins: &[RegisteredLevelSetPlugin],
 ) -> Result<(String, PathBuf), String> {
     use super::{
         paths::record_directory,
@@ -60,7 +67,7 @@ pub(crate) fn stage_directory_snapshot(
     fs::create_dir(&record_dir).map_err(io_error)?;
     fs::create_dir_all(target.parent().ok_or("recycle.unsafePath")?).map_err(io_error)?;
     stage_tree(&source, &target, expected)?;
-    let files = directory_files(&payload, relative)?
+    let mut files = directory_files(&payload, relative)?
         .into_iter()
         .map(|relative| {
             let (size, sha256) =
@@ -74,6 +81,40 @@ pub(crate) fn stage_directory_snapshot(
         .collect::<Result<Vec<_>, String>>()?;
     if files.is_empty() {
         return Err(super::errors::NO_FILES.into());
+    }
+    let mut staged_paths: HashSet<_> = files.iter().map(|file| file_key(&file.relative)).collect();
+    let map_prefix = format!("{}/", file_key(relative));
+    for file in extra {
+        let relative = file
+            .path
+            .strip_prefix(game)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or(super::errors::UNSAFE_PATH)?
+            .replace('\\', "/");
+        let source = checked_path(game, &relative)?;
+        let target = checked_path(&payload, &relative)?;
+        let key = file_key(&relative);
+        if key.starts_with(&map_prefix) || !staged_paths.insert(key) {
+            return Err(super::errors::INVALID_RECORD.into());
+        }
+        let Fingerprint::File { size, sha256, .. } = &file.fingerprint else {
+            return Err(super::errors::INVALID_RECORD.into());
+        };
+        fs::create_dir_all(target.parent().ok_or(super::errors::UNSAFE_PATH)?).map_err(io_error)?;
+        copy_verified(
+            &source,
+            &target,
+            &file.fingerprint,
+            super::errors::VERIFY_FILES,
+            "modChanges.writeInstallFile",
+            |_| Ok(()),
+        )?;
+        files.push(StagedFile {
+            relative,
+            size: *size,
+            sha256: sha256.clone(),
+        });
     }
     save_record(
         &record_dir,
@@ -90,6 +131,8 @@ pub(crate) fn stage_directory_snapshot(
             release_tag: None,
             removed_manifest_files: Vec::new(),
             related_manifests: Vec::new(),
+            map_resources: map_resources.to_vec(),
+            map_plugins: plugins.to_vec(),
             files,
             state: RecordState::Ready,
             diychef_resources_imported: false,

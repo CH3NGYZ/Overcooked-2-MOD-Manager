@@ -20,6 +20,7 @@ use std::{
 
 mod output;
 mod projection;
+mod resources;
 pub(super) use output::{mutations, verify_external_counterparts};
 
 type MapSource<'metadata, 'source> = (
@@ -42,6 +43,7 @@ pub(crate) struct MapBatch {
     maps: Vec<StagedMap>,
     external: Vec<StagedExternal>,
     extra_files: Vec<String>,
+    exclusive_resource_owner: Option<level_sets::LevelSetPluginOwner>,
 }
 
 impl MapBatch {
@@ -304,6 +306,7 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         maps: vec![],
         external: vec![],
         extra_files: vec![],
+        exclusive_resource_owner: None,
     };
     let registered = level_sets::checked_registered_plugins(&state.config.manifests_dir(), true)
         .map_err(|_| {
@@ -326,6 +329,9 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
             .map(|(metadata, source)| (*metadata, source)),
     )?;
     batch.extra_files = loose_files(&batch)?;
+    if !batch.extra_files.is_empty() {
+        batch.exclusive_resource_owner = resources::exclusive_owner(&batch.source_path, &sets)?;
+    }
     session.map_payload = Some(batch);
     Ok(())
 }

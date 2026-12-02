@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
-pub(super) const MAX_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
+pub(in crate::level_sets) const MAX_BUNDLE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(super) fn open_existing(path: &Path, writable: bool) -> io::Result<(File, FileIdentity)> {
     let expected = FileIdentity::capture(path)?.ok_or(io::ErrorKind::NotFound)?;

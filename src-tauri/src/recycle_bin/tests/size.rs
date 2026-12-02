@@ -14,6 +14,8 @@ fn record_with_sizes(sizes: &[u64]) -> RecycleRecord {
         release_tag: None,
         removed_manifest_files: Vec::new(),
         related_manifests: Vec::new(),
+        map_resources: Vec::new(),
+        map_plugins: Vec::new(),
         files: sizes
             .iter()
             .enumerate()

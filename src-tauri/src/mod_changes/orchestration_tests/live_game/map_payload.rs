@@ -1,8 +1,244 @@
 use super::*;
+use std::io::Read;
 
 const MEMBER: &str = "nested/Inner.dll";
 const DISABLED: &str = "nested/Inner.dll.disabled";
 const INNER_GUID: &str = "com.example.inner";
+
+fn assert_map_exclusive_resources_recycle_round_trip(
+    fixture: &Fixture,
+    map_name: &str,
+    resources: &[&str],
+) {
+    let framework = fixture.game.join(format!("BepInEx/plugins/{FRAMEWORK}"));
+    let roots = crate::level_sets::LevelSetRoots::new(fixture.game.clone(), Some(framework));
+    let map = installed_map(fixture).with_file_name(map_name);
+    let manifests = fixture.state.config.manifests_dir();
+    let recycle = fixture.state.config.mod_recycle_bin_dir();
+    let expected: Vec<_> = resources
+        .iter()
+        .map(|path| fs::read(fixture.game.join(path)).unwrap())
+        .collect();
+    let remove = || {
+        crate::level_sets::remove_level_set(&recycle, &manifests, &roots, map_name, true, true)
+            .unwrap();
+        assert!(!map.exists(), "map directory remained after uninstall");
+        let entries = crate::recycle_bin::list(&recycle).unwrap();
+        let [entry] = entries.as_slice() else {
+            panic!("expected the map and its resources in a single recycle entry");
+        };
+        let payload = recycle.join(&entry.id).join("files");
+        assert!(
+            payload
+                .join(map.strip_prefix(&fixture.game).unwrap())
+                .is_dir()
+        );
+        for (path, bytes) in resources.iter().zip(&expected) {
+            assert!(
+                !fixture.game.join(path).exists(),
+                "map-owned resource remained after uninstall: {path}"
+            );
+            assert!(
+                &fs::read(payload.join(path)).unwrap() == bytes,
+                "incorrect recycled resource bytes: {path}"
+            );
+        }
+        entry.id.clone()
+    };
+
+    let record = remove();
+    crate::recycle_bin::restore(&recycle, &manifests, &fixture.game, &record).unwrap();
+    assert!(map.is_dir());
+    for (path, bytes) in resources.iter().zip(&expected) {
+        assert!(
+            &fs::read(fixture.game.join(path)).unwrap() == bytes,
+            "incorrect restored resource bytes: {path}"
+        );
+    }
+    assert!(crate::recycle_bin::list(&recycle).unwrap().is_empty());
+    remove();
+}
+
+#[tokio::test]
+async fn map_exclusive_resources_round_trip_preserves_unrelated_files() {
+    let fixture = setup(vec![], vec![]);
+    let exclusive = [
+        (
+            "BepInEx/plugins/OC2DIYLevel/commonFixture",
+            b"exclusive bundle".as_slice(),
+        ),
+        (
+            "BepInEx/plugins/FixtureAssets/nested/metadata.dat",
+            b"exclusive metadata".as_slice(),
+        ),
+    ];
+    let unrelated = [
+        "BepInEx/plugins/OC2DIYLevel/commonOtherMap",
+        "BepInEx/plugins/FixtureAssets/nested/unrelated.dat",
+    ];
+    for path in unrelated {
+        write(&fixture.game.join(path), b"unrelated resource");
+    }
+    let request = import(&fixture, &exclusive);
+    let before = snapshot(&fixture);
+    let plan = planning::create(&fixture.state, request).unwrap();
+    assert_map_only(&plan);
+    let prepared = ready(prepare(&fixture, &plan).await);
+    assert_eq!(snapshot(&fixture), before);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    for (path, bytes) in exclusive {
+        assert_eq!(fs::read(fixture.game.join(path)).unwrap(), bytes);
+    }
+
+    assert_map_exclusive_resources_recycle_round_trip(
+        &fixture,
+        MAP_NAME,
+        &exclusive.map(|(path, _)| path),
+    );
+    for path in unrelated {
+        assert_eq!(
+            fs::read(fixture.game.join(path)).unwrap(),
+            b"unrelated resource"
+        );
+    }
+}
+
+#[tokio::test]
+async fn map_upgrade_recycles_replaced_and_retired_exclusive_resources() {
+    let fixture = setup(vec![], vec![]);
+    let shared = "BepInEx/plugins/OC2DIYLevel/commonFixture";
+    let retired = "BepInEx/plugins/FixtureAssets/retired.dat";
+    let added = "BepInEx/plugins/FixtureAssets/new.dat";
+    let old_files = [
+        (shared, b"old bundle".as_slice()),
+        (retired, b"retired asset".as_slice()),
+    ];
+    let old_request = import_version(&fixture, "0.9.0", &old_files);
+    let old_plan = planning::create(&fixture.state, old_request).unwrap();
+    let prepared = ready(prepare(&fixture, &old_plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+
+    let new_files = [
+        (shared, b"updated bundle".as_slice()),
+        (added, b"new asset".as_slice()),
+    ];
+    let before = snapshot(&fixture);
+    let upgrade = planning::create(&fixture.state, import(&fixture, &new_files)).unwrap();
+    assert_map_only(&upgrade);
+    assert_eq!(upgrade.result.actions[0].kind, ActionKind::Upgrade);
+    let prepared = ready(prepare(&fixture, &upgrade).await);
+    assert_eq!(snapshot(&fixture), before);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    assert!(!fixture.game.join(retired).exists());
+    for (path, bytes) in new_files {
+        assert_eq!(fs::read(fixture.game.join(path)).unwrap(), bytes);
+    }
+
+    let recycle = fixture.state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&recycle).unwrap();
+    let [previous] = entries.as_slice() else {
+        panic!("expected one complete recycle snapshot for the upgrade");
+    };
+    let payload = recycle.join(&previous.id).join("files");
+    for (path, bytes) in old_files {
+        assert_eq!(fs::read(payload.join(path)).unwrap(), bytes);
+    }
+
+    let framework = fixture.game.join(format!("BepInEx/plugins/{FRAMEWORK}"));
+    let roots = crate::level_sets::LevelSetRoots::new(fixture.game.clone(), Some(framework));
+    let manifests = fixture.state.config.manifests_dir();
+    crate::level_sets::remove_level_set(&recycle, &manifests, &roots, MAP_NAME, true, true)
+        .unwrap();
+    assert!(!fixture.game.join(shared).exists());
+    assert!(!fixture.game.join(added).exists());
+    crate::recycle_bin::restore(&recycle, &manifests, &fixture.game, &previous.id).unwrap();
+    let restored =
+        crate::level_sets::read_info_metadata(&installed_map(&fixture).join("info")).unwrap();
+    assert_eq!(restored.version, "0.9.0");
+    for (path, bytes) in old_files {
+        assert_eq!(fs::read(fixture.game.join(path)).unwrap(), bytes);
+    }
+    assert!(!fixture.game.join(added).exists());
+}
+
+#[tokio::test]
+async fn map_import_rejects_an_unregistered_resource_even_when_its_bytes_match() {
+    let fixture = setup(vec![], vec![]);
+    let resource = "BepInEx/plugins/OC2DIYLevel/commonFixture";
+    let bytes = b"unregistered asset";
+    write(&fixture.game.join(resource), bytes);
+    let before = snapshot(&fixture);
+    let request = import(&fixture, &[(resource, bytes)]);
+    let error = match planning::create(&fixture.state, request) {
+        Ok(plan) => prepare(&fixture, &plan)
+            .await
+            .error
+            .expect("the existing unregistered path must block install"),
+        Err(error) => error,
+    };
+    assert!(error.contains(resource), "{error}");
+    assert_eq!(snapshot(&fixture), before);
+    assert!(!installed_map(&fixture).exists());
+    assert_eq!(fs::read(fixture.game.join(resource)).unwrap(), bytes);
+}
+
+#[tokio::test]
+#[ignore = "requires OC2_MYKITCHEN_REPLAY_ZIP, the local mykitchen.zip"]
+async fn real_mykitchen_map_exclusive_resources_round_trip() {
+    let fixture = setup(vec![], vec![]);
+    let zip_path = PathBuf::from(
+        std::env::var_os("OC2_MYKITCHEN_REPLAY_ZIP").expect("set OC2_MYKITCHEN_REPLAY_ZIP"),
+    );
+    let maps = crate::level_sets::inspect_zip(&zip_path).unwrap();
+    let [map] = maps.as_slice() else {
+        panic!("expected a one-map mykitchen.zip");
+    };
+    let plan = planning::create(
+        &fixture.state,
+        PlanRequest {
+            map_import: Some(MapImport {
+                zip_path: zip_path.to_string_lossy().into_owned(),
+                download_id: None,
+                selected: vec![map.dir_name.clone()],
+                origin: None,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    let recompressed_path = "BepInEx/plugins/OC2DIYLevel/commonmk02";
+    let resources = [
+        "BepInEx/plugins/OC2DIYLevel/commonmk01",
+        recompressed_path,
+        "BepInEx/plugins/OC2DIYLevel/commonmk03",
+    ];
+    let mut zip = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+    for path in resources {
+        let mut original = Vec::new();
+        zip.by_name(path)
+            .unwrap()
+            .read_to_end(&mut original)
+            .unwrap();
+        assert!(
+            fs::read(fixture.game.join(path)).unwrap() == original,
+            "installed resource differs from the archive: {path}"
+        );
+    }
+    let bundle = fixture.game.join(recompressed_path);
+    let original = fs::read(&bundle).unwrap();
+    let recompressed = crate::asset_bundle::recompress::to_lz4hc3(&original, &|_, _| {}, &|| true)
+        .unwrap()
+        .expect("commonmk02 must have an LZMA block to optimize");
+    assert!(original != recompressed, "commonmk02 did not change bytes");
+    assert_eq!(
+        crate::asset_bundle::recompress::content_digest(&original).unwrap(),
+        crate::asset_bundle::recompress::content_digest(&recompressed).unwrap(),
+    );
+    fs::write(bundle, recompressed).unwrap();
+    assert_map_exclusive_resources_recycle_round_trip(&fixture, &map.dir_name, &resources);
+}
 
 fn replacing_disabled_member(f: &Fixture, incoming: &[u8]) -> (PathBuf, PlanRequest) {
     let old_map = installed_map(f);

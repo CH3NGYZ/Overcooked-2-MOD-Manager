@@ -48,10 +48,18 @@ fn setup(additional: Vec<ModRepositoryConfig>, map_relations: Vec<RepositoryRela
 }
 
 fn import(f: &Fixture, extra_entries: &[(&str, &[u8])]) -> PlanRequest {
-    let zip_path = f.game.parent().unwrap().join("map.zip");
+    import_version(f, VERSION, extra_entries)
+}
+
+fn import_version(
+    fixture: &Fixture,
+    version: &str,
+    extra_entries: &[(&str, &[u8])],
+) -> PlanRequest {
+    let zip_path = fixture.game.parent().unwrap().join("map.zip");
     let directory = format!("{}/levels/{MAP_NAME}", crate::framework::DIYLEVEL_DIR);
     let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
-    let info = live_game_info::bundle(MAP_NAME, AUTHOR, VERSION);
+    let info = live_game_info::bundle(MAP_NAME, AUTHOR, version);
     let info_path = format!("{directory}/info");
     let scene_path = format!("{directory}/scene");
     let entries = [(info_path.as_str(), info.as_slice()), (&scene_path, SCENE)];

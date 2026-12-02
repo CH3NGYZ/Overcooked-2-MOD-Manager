@@ -1,19 +1,27 @@
 //! 关卡集启停、定位与回收；地图操作不按游戏运行状态门控。
 
 use super::info_cache::read_info_metadata;
-use super::paths::LevelSetRoots;
+use super::map_resources::MapResources;
 use super::paths::collect_files;
 use super::paths::disabled_root;
 use super::paths::is_safe_dir_name;
 use super::paths::levels_root;
-use super::paths::remove_empty_directories;
 use super::paths::remove_empty_parents;
-use super::plugin_registry::RegisteredLevelSetPlugin;
-use super::plugin_registry::forget_registered_plugins;
-use super::plugin_registry::read_registered_plugins;
+use super::paths::{LEVELS_DIR, LevelSetRoots};
+use super::plugin_registry::{
+    LEVEL_SET_PLUGIN_REGISTRY, checked_registered_plugins, write_registered_plugins,
+};
 use super::scan::locate_info_file;
 #[cfg(test)]
 use super::scan::scan_level_sets;
+use crate::mod_changes::{
+    inventory::relative,
+    mutations::{InstallBlock, InstallRecords},
+    transaction::{
+        self, FileChange, Fingerprint, Mutation, RootKind, StagedFile, StagedTree, TransactionPath,
+        TransactionRoots, TreeChange,
+    },
+};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -165,19 +173,6 @@ pub fn locate_level_set_directory(
     Ok(path)
 }
 
-/// 删除一个关卡集：跟随回收开关，要么整目录移进回收站，要么直接删除。
-///
-/// ## 为什么默认进回收站
-///
-/// 关卡集里常是作者精心调过的场景文件，删掉没有版本控制可回退。回收站按
-/// **文件**记账（恢复能逐路径还原、失败能逐文件回滚），所以这里先把目录展开
-/// 成文件列表再交给 `recycle_bin::stage` —— 与「安装时回收旧版本」走同一条
-/// 代码路径，回收站记录格式不会分叉。
-///
-/// ## 为什么空目录不进回收站
-///
-/// `stage` 会为它产生一条 0 文件的记录，用户点恢复什么也拿不回来。
-/// 直接移除更诚实。
 pub fn remove_level_set(
     recycle_root: &Path,
     manifests_dir: &Path,
@@ -186,104 +181,232 @@ pub fn remove_level_set(
     enabled: bool,
     recycle: bool,
 ) -> Result<(), String> {
-    let game_root = roots.game_root();
-    let set_dir = locate_level_set_directory(roots, dir_name, enabled)?;
-    /*
-     * BepInEx 表层包的随包插件不在集目录里：按身份从登记表里取出属于它的
-     * DLL，卸载时一起回收并清掉登记 —— 否则插件留在 `BepInEx/plugins` 里
-     * 继续被加载，用户以为「地图删干净了」。
-     */
-    let metadata = locate_info_file(&set_dir).and_then(|info| read_info_metadata(&info).ok());
-    let registered = read_registered_plugins(manifests_dir);
-    let owned: Vec<RegisteredLevelSetPlugin> = match &metadata {
-        Some(metadata) => registered
-            .iter()
-            .filter(|entry| entry.owner.matches(metadata))
-            .cloned()
-            .collect(),
-        // 读不出身份就不猜：只删集目录，登记表保持原样（过期记录扫描会跳过）
-        None => Vec::new(),
+    let located = locate_level_set_directory(roots, dir_name, enabled)?;
+    let txn_roots = TransactionRoots {
+        game_root: roots
+            .game_root()
+            .canonicalize()
+            .map_err(|error| error.to_string())?,
+        data_root: manifests_dir
+            .parent()
+            .ok_or("archive.pathEscape")?
+            .to_path_buf(),
     };
-    let registered_files: Vec<String> = owned
-        .iter()
-        .filter(|entry| game_root.join(&entry.dll).is_file())
-        .map(|entry| entry.dll.clone())
-        .collect();
-    let plugins_root = game_root.join("BepInEx/plugins");
-    // Pure map replacement is allowed during play. Bundled DLLs are MOD
-    // changes, including unregistered DLLs inside the map directory.
-    let mut files = collect_files(game_root, &set_dir)?;
-    if !registered_files.is_empty()
-        || files
-            .iter()
-            .any(|file| file.to_ascii_lowercase().ends_with(".dll"))
-    {
-        crate::game::ensure_game_stopped(game_root)?;
+    let game_root = &txn_roots.game_root;
+    let requested = if enabled {
+        roots
+            .package_root()
+            .ok_or("framework.diyLevelMissing")?
+            .join(LEVELS_DIR)
+    } else {
+        disabled_root(roots.game_root())
+    }
+    .join(dir_name);
+    let set_target = TransactionPath {
+        root: RootKind::Game,
+        relative: relative(roots.game_root(), &requested)
+            .or_else(|_| relative(game_root, &requested))?,
+    };
+    let set_dir = set_target.resolve(&txn_roots)?;
+    if set_dir.canonicalize().map_err(|error| error.to_string())? != located {
+        return Err(InstallBlock::VerificationChanged.report("map-uninstall", &set_target.relative));
+    }
+    let expected = Fingerprint::capture(&set_dir)?;
+    let metadata = locate_info_file(&set_dir).and_then(|info| read_info_metadata(&info).ok());
+    let mut resources = MapResources::read(&txn_roots)?;
+    let resources_before = resources.entries.len();
+    let plugin_registry = TransactionPath {
+        root: RootKind::Data,
+        relative: format!("manifests/{LEVEL_SET_PLUGIN_REGISTRY}"),
+    };
+    let plugin_registry_before = Fingerprint::capture(&plugin_registry.resolve(&txn_roots)?)?;
+    let mut plugins = checked_registered_plugins(manifests_dir, true)?;
+    let plugins_before = plugins.len();
+    let mut recycled_resources = Vec::new();
+    let mut recycled_plugins = Vec::new();
+    let mut external_files = Vec::new();
+    if let Some(info) = &metadata {
+        let owns = |owner: &super::LevelSetPluginOwner| owner.matches_install(info);
+        let has_claims = resources.entries.iter().any(|entry| owns(&entry.owner))
+            || plugins.iter().any(|entry| owns(&entry.owner));
+        if has_claims && !has_other_copy(roots, &located, info)? {
+            let records = InstallRecords::read_with_owner(&txn_roots, "map-uninstall", |record| {
+                record.repository_id.clone()
+            })?;
+            for entry in resources.entries.iter().filter(|entry| owns(&entry.owner)) {
+                if entry.check_available(&records).is_ok()
+                    && let Some(file) = entry.current(&txn_roots)?
+                {
+                    external_files.push(file);
+                    recycled_resources.push(entry.clone());
+                } else {
+                    log::info!("地图卸载保留无法确认独占的外置资源：路径={:?}", entry.path);
+                }
+            }
+            for plugin in plugins.iter().filter(|entry| owns(&entry.owner)) {
+                if records.portable_claims(&plugin.dll).next().is_some() {
+                    log::info!(
+                        "地图卸载保留被其他安装清单认领的 DLL：路径={:?}",
+                        plugin.dll
+                    );
+                } else if let Some(file) = installed_plugin(&txn_roots, &plugin.dll)? {
+                    external_files.push(file);
+                    recycled_plugins.push(plugin.clone());
+                }
+            }
+            resources.entries.retain(|entry| !owns(&entry.owner));
+            plugins.retain(|entry| !owns(&entry.owner));
+        }
     }
 
-    if !recycle {
-        // 用户关掉了「删除 MOD 时优先放入回收站」：路径归属已校验，直接删
-        fs::remove_dir_all(&set_dir).map_err(|error| {
-            crate::locale_tag::with_params(
-                "levelSet.deleteFailed",
-                &[("reason", &error.to_string())],
-            )
-        })?;
-        for dll in &registered_files {
-            let path = game_root.join(dll);
-            if let Err(error) = fs::remove_file(&path) {
-                log::warn!(
-                    "随包插件删除失败，文件可能已被占用：文件={}，原因={}",
-                    path.display(),
-                    error
-                );
-                continue;
-            }
-            remove_empty_parents(&path, &plugins_root);
+    let map_files = collect_files(game_root, &set_dir)?;
+    let requires_closed_game = !external_files.is_empty()
+        || map_files
+            .iter()
+            .any(|file| crate::mods::file_state::is_mod_file(Path::new(file)));
+    let check_game = || {
+        if requires_closed_game {
+            crate::game::ensure_game_stopped(game_root)?;
         }
-        forget_registered_plugins(manifests_dir, &registered, &owned, dir_name);
-        log::info!("关卡集已删除（未进回收站）：目录={}", dir_name);
-        return Ok(());
+        Ok(())
+    };
+    check_game()?;
+
+    let staging = tempfile::tempdir_in(&txn_roots.data_root).map_err(|error| error.to_string())?;
+    let mut changes = Vec::new();
+    if recycle && (!map_files.is_empty() || !external_files.is_empty()) {
+        let recycle_relative = relative(&txn_roots.data_root, recycle_root)?;
+        let name = metadata
+            .as_ref()
+            .map(|info| &info.name)
+            .filter(|name| !name.trim().is_empty());
+        let (id, snapshot) = crate::recycle_bin::stage_directory_snapshot(
+            staging.path(),
+            game_root,
+            &set_target.relative,
+            name.map_or(dir_name, String::as_str).to_owned(),
+            &expected,
+            &external_files,
+            &recycled_resources,
+            &recycled_plugins,
+        )?;
+        changes.push(Mutation::Tree(TreeChange {
+            target: TransactionPath {
+                root: RootKind::Data,
+                relative: format!("{recycle_relative}/{id}"),
+            },
+            source: Some(StagedTree::capture(snapshot)?),
+            expected: Fingerprint::Missing,
+        }));
     }
-    files.extend(registered_files.iter().cloned());
-    if files.is_empty() {
-        fs::remove_dir_all(&set_dir).map_err(|error| {
-            crate::locale_tag::with_params(
-                "levelSet.deleteFailed",
-                &[("reason", &error.to_string())],
-            )
-        })?;
-        forget_registered_plugins(manifests_dir, &registered, &owned, dir_name);
-        log::info!("关卡集目录为空，已直接移除：目录={}", dir_name);
-        return Ok(());
+    changes.push(Mutation::Tree(TreeChange {
+        target: set_target,
+        source: None,
+        expected,
+    }));
+    for file in &external_files {
+        changes.push(Mutation::File(FileChange {
+            target: TransactionPath {
+                root: RootKind::Game,
+                relative: relative(game_root, &file.path)?,
+            },
+            source: None,
+            expected: file.fingerprint.clone(),
+            require_single_link: true,
+        }));
     }
-    // 回收记录用集名显示（界面语言下的名字）；info 读不出来时退回目录名
-    let name = metadata
-        .as_ref()
-        .map(|metadata| metadata.name.clone())
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| dir_name.to_string());
-    crate::recycle_bin::stage(
-        recycle_root,
-        manifests_dir,
-        game_root,
-        name,
-        None,
-        None,
+    if resources_before != resources.entries.len() {
+        changes.push(resources.mutation(staging.path())?);
+    }
+    if plugins_before != plugins.len() {
+        write_registered_plugins(staging.path(), &plugins)?;
+        changes.push(Mutation::File(FileChange {
+            target: plugin_registry,
+            source: Some(StagedFile::capture(
+                staging.path().join(LEVEL_SET_PLUGIN_REGISTRY),
+            )?),
+            expected: plugin_registry_before,
+            require_single_link: true,
+        }));
+    }
+    transaction::prepare_for_operation(
+        &txn_roots.data_root.join(transaction::DIRECTORY_NAME),
+        &txn_roots,
+        changes,
+        Some("map-uninstall"),
         Vec::new(),
-        files,
-        None,
-        &mut || Ok(()),
-    )?;
-    /*
-     * 回收只搬文件，目录壳会留在原地。不清掉它，扫描会把这个空目录当成
-     * 一个「缺 info」的坏关卡集继续显示在列表里。
-     */
-    remove_empty_directories(&set_dir);
-    for dll in &registered_files {
-        remove_empty_parents(&game_root.join(dll), &plugins_root);
+    )?
+    .apply_checked(|| false, check_game, check_game, |_| {})?;
+    let plugins_root = game_root.join(crate::mods::file_state::PLUGINS_DIR);
+    for file in external_files
+        .iter()
+        .filter(|file| crate::mods::file_state::is_mod_file(&file.path))
+    {
+        remove_empty_parents(&file.path, &plugins_root);
     }
-    forget_registered_plugins(manifests_dir, &registered, &owned, dir_name);
-    log::info!("关卡集已移入回收站：目录={}", dir_name);
+    log::info!(
+        "关卡集卸载完成：目录={dir_name:?}，回收={recycle}，外置文件数={}",
+        external_files.len()
+    );
     Ok(())
+}
+
+fn installed_plugin(roots: &TransactionRoots, dll: &str) -> Result<Option<StagedFile>, String> {
+    let mut files = Vec::new();
+    for relative in [dll.to_owned(), crate::mods::disabled_dll_file(dll)] {
+        let target = TransactionPath {
+            root: RootKind::Game,
+            relative,
+        };
+        let path = target.resolve(roots)?;
+        let fingerprint = Fingerprint::capture(&path)?;
+        match fingerprint {
+            Fingerprint::Missing => (),
+            Fingerprint::File { .. } => files.push(StagedFile { path, fingerprint }),
+            Fingerprint::Directory { .. } => {
+                return Err(InstallBlock::Directory.report("map-uninstall", &target.relative));
+            }
+        }
+    }
+    if files.len() > 1 {
+        return Err(InstallBlock::report_both_states(
+            "map-uninstall",
+            dll,
+            &crate::mods::disabled_dll_file(dll),
+        ));
+    }
+    Ok(files.pop())
+}
+
+fn has_other_copy(
+    roots: &LevelSetRoots,
+    set_dir: &Path,
+    metadata: &crate::asset_bundle::LevelSetMetadata,
+) -> Result<bool, String> {
+    let mut bases = vec![roots.safe_path(&disabled_root(roots.game_root()))?];
+    if roots.package_root().is_some() {
+        bases.push(levels_root(roots)?);
+    }
+    for base in bases {
+        let entries = match fs::read_dir(base) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.path() != set_dir
+                && entry
+                    .file_type()
+                    .map_err(|error| error.to_string())?
+                    .is_dir()
+                && locate_info_file(&entry.path())
+                    .and_then(|info| read_info_metadata(&info).ok())
+                    .is_some_and(|other| super::same_level_set(metadata, &other))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

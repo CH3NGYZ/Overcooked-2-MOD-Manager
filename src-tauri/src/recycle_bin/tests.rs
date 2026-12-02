@@ -111,6 +111,7 @@ mod duplicates;
 mod file_io;
 mod legacy_resources;
 mod links;
+mod map_resources;
 mod payload;
 mod repository;
 mod rollback;

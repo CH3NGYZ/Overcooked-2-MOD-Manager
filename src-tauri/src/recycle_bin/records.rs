@@ -11,7 +11,10 @@ use super::paths::valid_package_id;
 use super::paths::validate_absolute_path;
 use super::paths::validate_relative;
 use crate::archive::InstallManifest;
+use crate::level_sets::{RegisteredLevelSetPlugin, map_resources::MapResource};
+use crate::mod_changes::transaction::is_map_tree_path;
 use crate::models::ModRecycleEntry;
+use crate::mods::file_state::PLUGINS_DIR;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -102,6 +105,10 @@ pub(super) struct RecycleRecord {
     pub(super) removed_manifest_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) related_manifests: Vec<RelatedManifest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) map_resources: Vec<MapResource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) map_plugins: Vec<RegisteredLevelSetPlugin>,
     pub(super) files: Vec<StagedFile>,
     pub(super) state: RecordState,
     #[serde(default)]
@@ -166,6 +173,41 @@ pub(super) fn load_record(directory: &Path, id: &str) -> Result<RecycleRecord, S
             || !file.sha256.bytes().all(|value| value.is_ascii_hexdigit())
         {
             return Err(INVALID_RECORD.into());
+        }
+    }
+    if !record.map_resources.is_empty() || !record.map_plugins.is_empty() {
+        let file_paths: HashSet<_> = record.files.iter().map(|file| &file.relative).collect();
+        let mut resource_paths = HashSet::new();
+        if record.package_id.is_some() || record.state != RecordState::Ready {
+            return Err(INVALID_RECORD.into());
+        }
+        for asset in &record.map_resources {
+            asset.validate().map_err(|_| INVALID_RECORD.to_string())?;
+            if !file_paths.contains(&asset.path) || !resource_paths.insert(file_key(&asset.path)) {
+                return Err(INVALID_RECORD.into());
+            }
+        }
+        let mut files_by_key = std::collections::HashMap::new();
+        for file in &record.files {
+            *files_by_key.entry(file_key(&file.relative)).or_insert(0) += 1;
+        }
+        let plugin_root = format!("{}/", PLUGINS_DIR.to_lowercase());
+        for plugin in &record.map_plugins {
+            validate_relative(&plugin.dll)?;
+            let key = file_key(&plugin.dll);
+            if plugin.owner.name.trim().is_empty()
+                || key != plugin.dll.to_lowercase()
+                || !key.ends_with(".dll")
+                || !key.starts_with(&plugin_root)
+                || Path::new(&plugin.dll)
+                    .ancestors()
+                    .skip(1)
+                    .any(is_map_tree_path)
+                || files_by_key.get(&key) != Some(&1)
+                || !resource_paths.insert(key)
+            {
+                return Err(INVALID_RECORD.into());
+            }
         }
     }
     for relative in &record.removed_manifest_files {

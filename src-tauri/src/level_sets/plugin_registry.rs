@@ -5,7 +5,7 @@ use super::paths::is_safe_relative;
 use crate::asset_bundle::LevelSetMetadata;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, hash_map::Entry};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -237,32 +237,4 @@ pub(super) fn merge_registered_plugins(
     }
     merged.sort_by(|left, right| left.dll.to_lowercase().cmp(&right.dll.to_lowercase()));
     merged
-}
-
-/// 从登记表里删掉 `owned` 里的条目（卸载关卡集时用）。
-///
-/// 写失败只 warn：集目录与 DLL 已经处理完，这里失败最多留下几条指向不存在
-/// 文件的记录 —— 扫描会跳过它们，不值得把「卸载成功」变成错误。
-pub(super) fn forget_registered_plugins(
-    manifests_dir: &Path,
-    registered: &[RegisteredLevelSetPlugin],
-    owned: &[RegisteredLevelSetPlugin],
-    dir_name: &str,
-) {
-    if owned.is_empty() {
-        return;
-    }
-    let owned_keys: HashSet<String> = owned.iter().map(|entry| entry.dll.to_lowercase()).collect();
-    let remaining: Vec<RegisteredLevelSetPlugin> = registered
-        .iter()
-        .filter(|entry| !owned_keys.contains(&entry.dll.to_lowercase()))
-        .cloned()
-        .collect();
-    if let Err(error) = write_registered_plugins(manifests_dir, &remaining) {
-        log::warn!(
-            "清随包插件登记失败，可能留下指向不存在文件的记录：目录={}，原因={}",
-            dir_name,
-            error
-        );
-    }
 }

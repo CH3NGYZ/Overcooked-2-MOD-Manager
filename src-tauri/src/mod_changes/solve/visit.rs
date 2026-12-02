@@ -161,7 +161,7 @@ impl Search<'_, '_> {
             for (owned, issue) in scoped_evaluations(node, evaluation, self.readiness(index, node))
             {
                 if issue.state.is_issue()
-                    && self.relevant(&state, index, &issue.relation, &protected, &changed_guids)
+                    && self.relevant(&state, index, owned, &protected, &changed_guids)
                     && !self.preserves_detached_map_issue(&state, index, owned, issue, &protected)
                     && !(protected.contains(&index)
                         && matches!(

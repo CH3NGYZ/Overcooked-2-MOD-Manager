@@ -18,7 +18,7 @@ import { levelSetSearchText, matchesLocalSearch, modSearchText } from '../localI
 import { mapForLevelSet } from '../levelSetStatus'
 import { api } from '../services/tauri'
 import { isReplacementRepository, repositoryForMod, updateRepositoryForMod } from '../modStatus'
-import { conflictRemovalTarget, dependencyRepairStatus, dependencyTagFor, isRelationCardKey, relationJumpTarget, type RelationStatus } from '../modRelations'
+import { conflictRepairStatus, dependencyRepairStatus, dependencyTagFor, isRelationCardKey, relationJumpTarget, type RelationStatus } from '../modRelations'
 import { installedModTags, modUpdateVerdict } from '../statusTags'
 import {
   buildLocalModGroups,
@@ -125,12 +125,6 @@ const deletePackageConfirm = computed(() => recyclesOnDelete.value
       done: t('modsLocal.deleted'),
     })
 
-/**
- * 卸载单个 MOD：确认 → 后端 → （可能）整包确认 → 刷新。
- *
- * 与 MOD 安装页的「卸载冲突」共用同一份实现 —— 那段流程里
- * 「后端要求二次确认」的分支很容易漏，漏了就会让包内 DLL 删不掉。
- */
 const { remove } = useModRemoval({
   gameBlocked: blockModOperation,
   deleteCopy: () => deleteConfirm.value,
@@ -537,21 +531,20 @@ function bindingRepositoryId(mod: InstalledMod): string | undefined {
  * 但「能不能做」还要看实际条件，这些条件各状态不同，所以留在视图层：
  *   - update：必须有可安装的仓库，且不是仓库文件模式（无版本可比）；
  *   - refresh：必须有绑定的仓库 id（否则不知道该刷哪一条）；
- *   - uninstall-conflict：必须解析出要卸载的那个 MOD。
+ *   - resolve-conflict：必须有后端确认的已安装修复目标。
  *
  * 返回 undefined 表示这个状态不适合给按钮（例如未绑定、依赖 DLL），
  * 卡片就不留按钮位，避免出现点了没反应的死按钮。
  */
-function actionContext(labels: readonly string[] | undefined, mod: InstalledMod, conflictMod?: InstalledMod): {
+function actionContext(labels: readonly string[] | undefined, mod: InstalledMod, conflict?: RelationStatus): {
   action: StatusActionSpec
   repository?: ModRepository
   releaseTag?: string
-  /** 冲突要卸载的目标：可能是别的 MOD，不一定是当前这张卡片。 */
-  conflictMod?: InstalledMod
+  conflict?: RelationStatus
 } | undefined {
   // 纯依赖 DLL 没有版本语义，任何快捷动作都没有意义
   if (mod.is_dependency) return undefined
-  const action = statusActionFor(labels, !!conflictMod)
+  const action = statusActionFor(labels, !!conflict)
   if (!action) return undefined
 
   const repository = updateRepositoryForMod(repositories.value, mod)
@@ -572,13 +565,13 @@ function actionContext(labels: readonly string[] | undefined, mod: InstalledMod,
       // 刷新针对仓库而不是某个 DLL，解析不出仓库就不给按钮
       if (!repository) return undefined
       return { action, repository }
-    case 'uninstall-conflict': return conflictMod ? { action, conflictMod } : undefined
+    case 'resolve-conflict': return { action, conflict }
   }
 }
 
 /** 单 MOD 卡片的快捷动作。 */
 function cardAction(mod: InstalledMod) {
-  return actionContext(mod.labels, mod, conflictRemovalTarget(relationsByDll.value[mod.dll_file] ?? []))
+  return actionContext(mod.labels, mod, conflictRepairStatus(relationsByDll.value[mod.dll_file] ?? []))
 }
 
 /**
@@ -601,28 +594,20 @@ function packageAction(pkg: ModPackageNode) {
   if (!base) return undefined
   // Only member cards can unambiguously identify the duplicate DLL to remove.
   const keys = pkg.statuses.map(entry => entry.key).filter(key => key !== 'duplicate_lower_version')
-  return actionContext(keys, base, conflictRemovalTarget(packageRelations(pkg)))
+  return actionContext(keys, base, conflictRepairStatus(packageRelations(pkg)))
 }
 
-/**
- * 执行快捷动作。
- *
- * 三个动作走的是不同链路，这是它们唯一的分歧点：
- *   - update：预下载 → 安装详情弹窗 → 用户确认（与仓库卡片安装同一套）
- *   - refresh：只重拉这一条仓库的 Release，不下载任何文件
- *   - uninstall-conflict：把关系里指名的那个 MOD 交给统一卸载确认链
- */
 function runCardAction(mod: InstalledMod) {
   const context = cardAction(mod)
   if (!context) return
-  if (context.action.kind === 'update' && blockModOperation()) return
-  if (context.action.kind === 'uninstall-duplicate') {
+  const { conflict } = context
+  if ((conflict || context.action.kind === 'update') && blockModOperation()) return
+  if (conflict) {
+    dependencyNavigation.request(() => dependencyRow(conflict))
+  } else if (context.action.kind === 'uninstall-duplicate') {
     removeOlderCopy(mod)
   } else if (context.action.kind === 'update' && context.repository) {
     void previewModRepository(context.repository, context.releaseTag)
-  } else if (context.action.kind === 'uninstall-conflict' && context.conflictMod) {
-    // 冲突目标是对方 MOD；复用右侧垃圾桶的完整确认、整包确认、忙碌与刷新流程。
-    remove(context.conflictMod)
   } else if (context.repository) {
     void refreshModRepository(context.repository)
   }
@@ -644,10 +629,10 @@ function removeCardMod(mod: InstalledMod) {
 function runPackageAction(pkg: ModPackageNode) {
   const context = packageAction(pkg)
   if (!context) return
-  if (context.action.kind === 'update' && blockModOperation()) return
-  if (context.action.kind === 'uninstall-conflict' && context.conflictMod) {
-    // 包级冲突同样直接卸载关系目标，不能误删当前包或只做页面定位。
-    remove(context.conflictMod)
+  const { conflict } = context
+  if ((conflict || context.action.kind === 'update') && blockModOperation()) return
+  if (conflict) {
+    dependencyNavigation.request(() => dependencyRow(conflict))
     return
   }
   if (context.repository && context.action.kind === 'update') void previewModRepository(context.repository, context.releaseTag)

@@ -67,9 +67,11 @@ test('重复、加载警告这类需要人工处理的状态不给一键动作',
   assert.equal(statusActionFor(['duplicate', 'load_warning']), undefined)
 })
 
-test('只有调用方提供明确排斥目标时，关系提示才会对应卸载动作', () => {
+test('已确认的排斥关系优先显示处理冲突', () => {
   assert.equal(statusActionFor(['relation_needs_action']), undefined)
   assert.equal(statusActionFor(['relation_unconfirmed']), undefined)
   assert.equal(statusActionFor(['relation_needs_action', 'update_available']).kind, 'update')
-  assert.equal(statusActionFor(['relation_needs_action', 'update_available'], true).kind, 'uninstall-conflict')
+  assert.deepEqual(statusActionFor(['relation_needs_action', 'update_available'], true), {
+    kind: 'resolve-conflict', label: 'modChanges.resolveConflict', tone: 'critical',
+  })
 })

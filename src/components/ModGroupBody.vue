@@ -2,6 +2,7 @@
 import { computed, inject } from 'vue'
 import { NButton, NCollapseTransition, NSwitch, NTag } from 'naive-ui'
 import {
+  AlertCircleOutline,
   ArrowUpCircleOutline,
   DocumentTextOutline,
   FolderOpenOutline,
@@ -85,7 +86,8 @@ const packageActions = computed(() => Object.fromEntries(packages.value.map(pkg 
               :loading="!!ctx.busy[mod.dll_file] || !!ctx.previewing[ctx.bindingRepositoryId(mod) ?? ''] || !!ctx.refreshing[ctx.bindingRepositoryId(mod) ?? '']"
               @click.stop="ctx.runCardAction(mod)">
               <ArrowUpCircleOutline v-if="ctx.actionByDll[mod.dll_file].kind === 'update'" width="14" height="14" />
-              <TrashOutline v-else-if="ctx.actionByDll[mod.dll_file].kind.startsWith('uninstall-')" width="14" height="14" />
+              <AlertCircleOutline v-else-if="ctx.actionByDll[mod.dll_file].kind === 'resolve-conflict'" width="14" height="14" />
+              <TrashOutline v-else-if="ctx.actionByDll[mod.dll_file].kind === 'uninstall-duplicate'" width="14" height="14" />
               <RefreshOutline v-else width="14" height="14" />
               {{ t(ctx.actionByDll[mod.dll_file].label) }}
             </n-button>
@@ -100,9 +102,7 @@ const packageActions = computed(() => Object.fromEntries(packages.value.map(pkg 
           <span class="tag-group" :class="{ 'status-pulse': ctx.isStatusPulsing(mod) }">
             <!--
               配色走 Naive n-tag 原生 :color，由 theme.ts 统一计算。
-              「缺依赖」/「冲突」跳到**依赖的**仓库；解析不出可安装来源时
-              没有跳转目标，此时不给链接样式也不可点 —— 一个点了没反应、
-              却长得像能点的标签比纯文字更糟。
+              关系标签使用后端评估给出的修复目标或安装来源。
             -->
             <ModStatusTags :dll-file="mod.dll_file" />
           </span>
@@ -198,7 +198,7 @@ const packageActions = computed(() => Object.fromEntries(packages.value.map(pkg 
                 :loading="!!ctx.previewing[pkg.repositoryId ?? ''] || !!ctx.refreshing[pkg.repositoryId ?? '']"
                 @click.stop="ctx.runPackageAction(pkg)">
                 <ArrowUpCircleOutline v-if="packageActions[pkg.key]?.kind === 'update'" width="14" height="14" />
-                <TrashOutline v-else-if="packageActions[pkg.key]?.kind === 'uninstall-conflict'" width="14" height="14" />
+                <AlertCircleOutline v-else-if="packageActions[pkg.key]?.kind === 'resolve-conflict'" width="14" height="14" />
                 <RefreshOutline v-else width="14" height="14" />
                 {{ t(packageActions[pkg.key]!.label) }}
               </n-button>

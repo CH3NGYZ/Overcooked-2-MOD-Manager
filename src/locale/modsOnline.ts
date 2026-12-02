@@ -43,7 +43,6 @@ export const modsOnline: DomainMessages = {
   // 有冲突（被动描述：卡片自己装上了，但和别的插件撞了，唯一出路是卸载）
   conflict: { 'zh-CN': '有冲突', 'zh-TW': '有衝突', en: 'Has conflict', ko: '충돌 있음', ja: '競合あり', de: "Hat einen Konflikt", fr: "A un conflit", it: "Ha un conflitto", 'es-ES': "Tiene conflicto", ru: "Есть конфликт", pl: "Ma konflikt", 'pt-BR': "Tem conflito" },
   // 去卸载
-  uninstall: { 'zh-CN': '去卸载', 'zh-TW': '去解除安裝', en: 'Uninstall', ko: '제거하기', ja: 'アンインストールへ', de: "Deinstallieren", fr: "Désinstaller", it: "Disinstallare", 'es-ES': "Desinstalación", ru: "Удалить", pl: "Odinstaluj", 'pt-BR': "Desinstalar" },
   // 卸载冲突的 MOD
   uninstallConflictingMod: { 'zh-CN': '卸载冲突的 MOD', 'zh-TW': '解除安裝衝突的 MOD', en: 'Uninstall conflicting MOD', ko: '충돌 MOD 제거', ja: '競合 MOD をアンインストール', de: "Deinstallieren von Konflikt-MOD", fr: "Désinstaller le MOD en conflit", it: "Disinstallare MOD in conflitto", 'es-ES': "Desinstalación de MOD conflictiva", ru: "Удалить конфликтный MOD", pl: "Odinstaluj sprzeczny MOD", 'pt-BR': "Desinstalar o MOD conflitante" },
   // 「{owner}」与「{target}」不兼容，需要卸载

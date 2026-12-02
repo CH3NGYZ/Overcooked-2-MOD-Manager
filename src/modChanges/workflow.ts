@@ -140,7 +140,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     resolve?.(value)
   }
 
-  async function run(request: ChangeRequest): Promise<ChangeExecutionResult | null> {
+  async function run(request: ChangeRequest, requireReview = false): Promise<ChangeExecutionResult | null> {
     if (current) throw new Error('modChanges.busy')
     ensureOperationsAllowed()
     // IPC input is JSON data and may contain Vue proxies; detach it before retry.
@@ -149,7 +149,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     automaticReplanUsed = false
     const mine = ++generation
     const result = new Promise<ChangeExecutionResult | null>((resolve) => { settle = resolve })
-    await planRequest(submitted, mine)
+    await planRequest(submitted, mine, undefined, requireReview)
     return result
   }
 

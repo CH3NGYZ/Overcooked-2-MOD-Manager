@@ -39,7 +39,7 @@ const sets = computed(
 /** 图标按动作类型取；模板里据此渲染唯一那颗按钮。 */
 const ACTION_ICONS = {
   update: ArrowUpCircleOutline,
-  'review-conflict': AlertCircleOutline,
+  'resolve-conflict': AlertCircleOutline,
 }
 
 /**

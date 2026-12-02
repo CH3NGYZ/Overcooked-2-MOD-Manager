@@ -3,9 +3,10 @@ import { aggregateLevelSetVersion, isSameLevelSet, mapsForLevelSet, mapVersionRe
   type MapRefreshHint, type MapVersionRef } from './mapVersion.ts'
 export { aggregateLevelSetVersion, isSameLevelSet, mapsForLevelSet, mapUpdateState, type MapVersionRef, type MapVersionOrder } from './mapVersion.ts'
 import {
-  conflictRemovalTarget, dependencyTagFor, relationsForMapRelease, relationStatusesForSubject, unmetRelations,
+  conflictRepairStatus, dependencyTagFor, relationsForMapRelease, relationStatusesForSubject, unmetRelations,
   type RelationStatus,
 } from './modRelations.ts'
+import { RESOLVE_CONFLICT_ACTION } from './statusActions.ts'
 import type { InstalledMod, LevelSetInfo, MapCatalogIdentity, MapInfo, ModRepository, RepositoryRelation } from './types'
 
 /**
@@ -388,30 +389,10 @@ export function levelSetCardTags(
   return tags
 }
 
-/** 地图管理卡片上的一键动作类型。 */
-export type LevelSetCardActionKind = 'update' | 'review-conflict'
-
-/**
- * 地图管理卡片状态区的一键动作。
- *
- * 与 MOD 管理页的 `StatusActionSpec` 同一职责边界：这里只回答「显示什么按钮、
- * 点了去哪儿」，真正执行（预检 / 下载 / 导入 / 跳转）留在视图层 —— 本模块
- * 不能依赖 Vue、i18n 或任何 IPC。
- */
-export interface LevelSetCardAction {
-  kind: LevelSetCardActionKind
-  /** 按钮文案的 i18n key。 */
-  label: string
-  tone: LevelSetTone
-  /** `update` 要装的地图 id。 */
-  mapId?: string
-  /** `update` 捕获的实际安装 tag。 */
-  tag?: string
-  /** `review-conflict` 要跳转的 MOD 仓库 id。 */
-  repositoryId?: string
-  /** `review-conflict` 命中的 GUID，用来在提示里说清是哪一个依赖。 */
-  guid?: string
-}
+export type LevelSetCardAction =
+  | { kind: 'update'; label: string; tone: LevelSetTone; mapId: string; tag: string }
+  | (typeof RESOLVE_CONFLICT_ACTION & { conflict: RelationStatus })
+export type LevelSetCardActionKind = LevelSetCardAction['kind']
 
 /**
  * 冲突优先于更新；依赖修复有独立入口，不受这两个动作的优先级影响。
@@ -428,16 +409,8 @@ export function levelSetCardAction(
   const statuses = gameProbed && set.enabled
     ? levelSetRelationStatuses(set, maps, mods, repositories)
     : []
-  const conflict = conflictRemovalTarget(statuses)
-  if (conflict) {
-    return {
-      kind: 'review-conflict',
-      label: 'levelSet.resolveConflict',
-      tone: 'critical',
-      repositoryId: conflict.repository_id,
-      guid: conflict.guid,
-    }
-  }
+  const conflict = conflictRepairStatus(statuses)
+  if (conflict) return { ...RESOLVE_CONFLICT_ACTION, conflict }
 
   const aggregate = aggregateLevelSetVersion(set, maps, refreshing)
   const target = aggregate.primaryTarget

@@ -168,11 +168,11 @@ function finishPackageReview() {
   settle(appUpdateBlocksOperations() ? null : notes)
 }
 
-async function run(request: ChangeRequest, reviewed: readonly InstallNote[] = []) {
+async function run(request: ChangeRequest, reviewed: readonly InstallNote[] = [], requireReview = false) {
   if (reviewingPackage || state.value) throw new Error('modChanges.busy')
   if (appUpdateBlocksOperations()) throw new Error('update.inProgress')
   readNotes.value = new Set(reviewed.map(installNoteKey))
-  return workflow.run(request)
+  return workflow.run(request, requireReview)
 }
 
 function acceptInstallNotes(notes: readonly InstallNote[], planId: string, applyOnRead: boolean) {

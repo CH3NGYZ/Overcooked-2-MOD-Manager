@@ -622,13 +622,16 @@ pub(crate) fn validate_solution(
     use super::evaluate::targets;
     let trusted = &session.trusted;
     let request = &session.request;
-    if let Some(id) = request.repair_dependencies_of.as_deref() {
+    let kept_enabled = if let Some(id) = request.repair_dependencies_of.as_deref() {
         let before = trusted.inventory.nodes.iter().find(|node| node.id == id);
         let after = solved.nodes.iter().find(|node| node.id == id);
         if before.is_none() || before != after {
             return Err("modChanges.targetChanged".into());
         }
-    }
+        before.filter(|node| node.enabled).map(|_| id)
+    } else {
+        None
+    };
     let affected = affected_nodes(&trusted.inventory, request, solved, suppressed);
     // Plugin GUIDs cannot represent the native loader. Reuse its real disk
     // detection at every approval/write gate, including local ZIP installs.
@@ -675,10 +678,18 @@ pub(crate) fn validate_solution(
                 &[("name", node_label(trusted, &node.id))],
             ));
         }
-        if !affected.contains(node.id.as_str()) {
+        let writes_or_switches = affected.contains(node.id.as_str());
+        let kept_runtime = kept_enabled.is_some_and(|id| {
+            node.id == id
+                || trusted
+                    .files
+                    .get(&node.id)
+                    .is_some_and(|files| files.summary.bundle_parent_node_id.as_deref() == Some(id))
+        });
+        if !writes_or_switches && !kept_runtime {
             continue;
         }
-        if !node.mutable {
+        if writes_or_switches && !node.mutable {
             return Err(report_install_block(
                 "modChanges.installTargetOwnershipUnverified",
                 &node.id,
@@ -690,7 +701,7 @@ pub(crate) fn validate_solution(
         };
         let mut members = BTreeSet::new();
         for plugin in &candidate.provides {
-            if let Some(member) = &plugin.member_key {
+            if writes_or_switches && let Some(member) = &plugin.member_key {
                 let normalized = key(member);
                 if !members.insert(normalized.clone()) {
                     return Err(InstallBlock::PathCollision.report(&node.id, member));

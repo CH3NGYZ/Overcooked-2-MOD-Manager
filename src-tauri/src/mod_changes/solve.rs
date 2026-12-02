@@ -1,5 +1,7 @@
 use super::actions::ActionReasons;
-use super::evaluate::{evaluate, matches, owned_targets, same_guid, scoped_relations, targets};
+use super::evaluate::{
+    evaluate, incompatible, matches, owned_targets, same_guid, scoped_relations, targets,
+};
 use super::inventory::TrustedInventory;
 use super::model::*;
 use super::mutations::LooseReleaseSearch;
@@ -331,16 +333,43 @@ impl Search<'_, '_> {
         &self,
         state: &SearchState,
         index: usize,
-        relation: &RepositoryRelation,
+        owned: &OwnedRelation,
         protected: &BTreeSet<usize>,
         changed_guids: &BTreeSet<String>,
     ) -> bool {
+        let relation = &owned.relation;
         protected.contains(&index)
             || changed(self.original, &state.inventory, index)
             || changed_guids.contains(&relation.guid.trim().to_lowercase())
             || !self
                 .baseline
                 .contains(&relation_key(&state.inventory.nodes[index].id, relation))
+            || self.inbound_conflict_for_repair(state, index, owned)
+    }
+
+    fn inbound_conflict_for_repair(
+        &self,
+        state: &SearchState,
+        index: usize,
+        owned: &OwnedRelation,
+    ) -> bool {
+        let Some(target) = self
+            .repair_owner
+            .filter(|&target| state.inventory.nodes[target].enabled)
+        else {
+            return false;
+        };
+        let relation = &owned.relation;
+        if relation.kind == RelationKind::Requires {
+            return false;
+        }
+        let owner = &state.inventory.nodes[index];
+        owned_targets(&state.inventory, owner, owned, true)
+            .into_iter()
+            .any(|(provider, plugin)| {
+                (provider == target || self.map_bundles.owner(provider) == Some(target))
+                    && incompatible(relation.kind, matches(relation, plugin))
+            })
     }
 
     fn mark_failure(
@@ -599,12 +628,7 @@ impl Search<'_, '_> {
                 .filter(|owned| owned.relation == *relation)
                 .flat_map(|owned| owned_targets(&state.inventory, owner_node, owned, true));
             for (index, plugin) in active_targets {
-                let incompatible = match relation.kind {
-                    RelationKind::Conflicts => matches(relation, plugin) == Some(true),
-                    RelationKind::Compatible => matches(relation, plugin) == Some(false),
-                    _ => false,
-                };
-                if incompatible {
+                if incompatible(relation.kind, matches(relation, plugin)) {
                     incompatible_nodes.push(state.inventory.nodes[index].id.clone());
                     if let Some(next) = self.disable(
                         state,

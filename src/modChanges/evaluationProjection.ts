@@ -67,9 +67,6 @@ export function targetMod(evaluation: RelationEvaluation, mods: readonly Install
     && targets.some(node => node.dll_files.includes(mod.dll_file)))
   if (evaluation.state !== 'conflict' || evaluation.relation.kind !== 'conflicts') return matches[0]
 
-  // The evaluation lists installed nodes, not the exact conflicting DLL. Never
-  // offer a standalone uninstall if the conflict might belong to another node
-  // or to a different member of the same package.
   const target = targets[0]
   return targets.length === 1 && evaluation.targets.length === 1 && target?.kind === 'mod'
     && target.node_id !== evaluation.owner_id && matches.length === 1 && matches[0]?.enabled

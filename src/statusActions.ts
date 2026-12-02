@@ -17,7 +17,7 @@ import type { TagTone } from './theme'
 export type StatusActionKind =
   | 'update'
   | 'refresh'
-  | 'uninstall-conflict'
+  | 'resolve-conflict'
   | 'uninstall-duplicate'
 
 export interface StatusActionSpec {
@@ -54,9 +54,9 @@ const STATUS_ACTIONS: Record<string, StatusActionSpec> = {
   bound_repository_missing: { kind: 'refresh', label: 'common.action.refresh', tone: 'critical' },
 }
 
-const CONFLICT_ACTION: StatusActionSpec = {
-  kind: 'uninstall-conflict', label: 'modsOnline.uninstall', tone: 'critical',
-}
+export const RESOLVE_CONFLICT_ACTION = {
+  kind: 'resolve-conflict', label: 'modChanges.resolveConflict', tone: 'critical',
+} as const satisfies StatusActionSpec
 
 /**
  * 标签列表里可能同时有多件该处理的事，按钮位只有一个，按这里选。
@@ -81,9 +81,8 @@ const ACTION_PRIORITY: StatusActionKind[] = [
  * 同一标签列表里可能有多个可执行动作，按 `ACTION_PRIORITY` 取最优先的；
  * 同一 kind 只保留第一次出现（不需要再比较，标签已按严重度排好）。
  */
-export function statusActionFor(labels: readonly string[] | undefined, hasConflictTarget = false): StatusActionSpec | undefined {
-  // 「需处理」不是卸载依据；优先处理确有目标的排斥关系。
-  if (hasConflictTarget) return CONFLICT_ACTION
+export function statusActionFor(labels: readonly string[] | undefined, hasConflictRepair = false): StatusActionSpec | undefined {
+  if (hasConflictRepair) return RESOLVE_CONFLICT_ACTION
   const available = new Map<StatusActionKind, StatusActionSpec>()
   for (const label of labels ?? []) {
     const action = STATUS_ACTIONS[label]

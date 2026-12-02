@@ -39,6 +39,13 @@ pub(crate) fn matches(
     Some(range.matches(version, crate::releases::compare_release_versions))
 }
 
+pub(super) fn incompatible(kind: RelationKind, matched: Option<bool>) -> bool {
+    matches!(
+        (kind, matched),
+        (RelationKind::Conflicts, Some(true)) | (RelationKind::Compatible, Some(false))
+    )
+}
+
 pub(crate) fn relation_active(
     candidate: &Candidate,
     owned: &OwnedRelation,
@@ -216,12 +223,11 @@ pub(super) fn evaluate_relation(
                     EvaluationState::VersionMismatch
                 }
             }
-            RelationKind::Conflicts if states.contains(&Some(true)) => EvaluationState::Conflict,
-            RelationKind::Conflicts if states.contains(&None) => EvaluationState::Unknown,
-            RelationKind::Conflicts => EvaluationState::Satisfied,
-            RelationKind::Compatible if states.contains(&Some(false)) => EvaluationState::Conflict,
-            RelationKind::Compatible if states.contains(&None) => EvaluationState::Unknown,
-            RelationKind::Compatible => EvaluationState::Satisfied,
+            kind if states.iter().any(|matched| incompatible(kind, *matched)) => {
+                EvaluationState::Conflict
+            }
+            _ if states.contains(&None) => EvaluationState::Unknown,
+            _ => EvaluationState::Satisfied,
         }
     };
     let reason =

@@ -3,10 +3,11 @@ import { useModChanges } from './store'
 import type { ChangeExecutionResult, ChangeNode, DependencyRepairTarget, RootIntent } from './types'
 
 /** Exact release previews still request that release, unlike an installed owner's dependency action. */
-export function requestDependencyRepair(target: DependencyRepairTarget) {
-  return useModChanges().run(target.candidate_id == null
+export function requestDependencyRepair(target: DependencyRepairTarget, requireReview: boolean) {
+  const request = target.candidate_id == null
     ? { repair_dependencies_of: target.node_id }
-    : { roots: [{ ...target, enabled: true }] })
+    : { roots: [{ ...target, enabled: true }] }
+  return useModChanges().run(request, [], requireReview)
 }
 
 export interface ToggleTargets {

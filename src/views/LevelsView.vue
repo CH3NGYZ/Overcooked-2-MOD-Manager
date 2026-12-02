@@ -2,7 +2,6 @@
 import { requestToggleChanges, requestAllToggleChanges } from '../modChanges/requests'
 import { useGameOperationGate } from '../composables/useGameOperationGate'
 import { computed, onMounted, provide, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import { NCollapse, NCollapseItem, NTag, useDialog } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import ChangeEvidenceList from '../modChanges/ChangeEvidenceList.vue'
@@ -18,7 +17,7 @@ import { useNotify } from '../useNotify'
 import { useDashboard } from '../composables/useDashboardStore'
 import { useMapSources } from '../composables/useMapSources'
 import { useLevelSetScan } from '../composables/useLevelSetScan'
-import { useFocusHighlight, useLocalModLink, useMapLink, useModRepositoryLink } from '../crossLink'
+import { useFocusHighlight, useMapLink, useModRepositoryLink } from '../crossLink'
 import { useListVisibility } from '../composables/useListVisibility'
 import { bulkSwitchValue as bulkSwitchValueOf } from '../listVisibility'
 import { cachedInstallRelease } from '../repositoryAssets'
@@ -124,15 +123,7 @@ const diyLevelMissing = computed(() => !demoActive.value && modsStatus.value ===
 // changes. During a same-target rescan the cards and their scroll range stay mounted.
 const showMapList = computed(() => demoActive.value || (hasResult.value && !!diyLevelTarget.value))
 const { linkToMap } = useMapLink()
-/**
- * 「缺依赖」的安装入口与 MOD 管理页同一个落点：跳到 MOD 安装页并高亮那张
- * 能提供这个依赖的仓库卡片。地图的前置（DIYLevel、Web Runtime）本身就是
- * 仓库里的 MOD，所以这条跳转对地图同样成立。
- */
 const { linkToModRepository } = useModRepositoryLink()
-/** 依赖版本冲突的落点：MOD 管理页里那张装错的依赖（没有仓库绑定时只跳页）。 */
-const { linkToLocalMods } = useLocalModLink()
-const router = useRouter()
 /** 跨页跳转落点（从地图下载页点状态标签跳过来时带 `focus=<地图 id>`）。 */
 const { highlightId } = useFocusHighlight()
 /* 页头聚合标签现在切换列表可见性（见下方 `visibility`）；跨页定位只保留 `useFocusHighlight`。 */
@@ -449,13 +440,8 @@ function actionBusy(set: LevelSetInfo) {
   return actionInFlight.value === set.dir_name
 }
 
-/**
- * 别的动作正占着安装链路时禁用其余「更新」按钮。
- *
- * 跳转类动作（去安装 / 处理冲突）不占用链路，照常可点 —— 它们不改磁盘。
- */
 function actionDisabled(set: LevelSetInfo) {
-  return actionOf(set)?.kind === 'update' && importing.value && !actionBusy(set)
+  return importing.value && !actionBusy(set)
 }
 
 /**
@@ -466,11 +452,8 @@ function actionDisabled(set: LevelSetInfo) {
 async function runCardAction(set: LevelSetInfo) {
   const action = actionOf(set)
   if (!action) return
-  if (action.kind === 'review-conflict') {
-    // 排斥关系指向另一个已安装的 MOD：能定位到其绑定仓库就高亮那张卡，
-    // 没绑仓库的只能落到 MOD 管理页让用户自己找 —— 仍比点了没反应好。
-    if (action.repositoryId) linkToLocalMods(action.repositoryId)
-    else void router.push({ name: 'mods-local' })
+  if (action.kind === 'resolve-conflict') {
+    if (!blockModOperation()) dependencyNavigation.request(() => dependencyRow(action.conflict))
     return
   }
 

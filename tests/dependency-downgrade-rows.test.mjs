@@ -3,7 +3,7 @@ import test from 'node:test'
 import { dependencyRowFromRelation, dependencyRowsFor, installedModDependencyRows,
   mapDependencyRows, levelSetDependencyRows, mergedModDependencyRows } from '../src/dependencyRows.ts'
 import { relationsForSubject } from '../src/modChanges/evaluationProjection.ts'
-import { conflictRemovalTarget, relationStatusesForSubject } from '../src/modRelations.ts'
+import { conflictRepairStatus, relationStatusesForSubject } from '../src/modRelations.ts'
 import { evaluationSnapshot, clearEvaluation } from './helpers/mod-change-evaluations.mjs'
 
 const relation = { kind: 'requires', guid: 'dev.runtime', version: '>=3.10.2,<4' }
@@ -135,20 +135,23 @@ test('a partially enabled package reports active requirements; a newer all-off s
   clearEvaluation()
 })
 
-test('duplicate physical owner matches are unknown and conflict targets follow physical inventory ownership', () => {
+test('a proven peer is shown while conflict repair pins the installed owner', () => {
   const conflict = { ...relation, kind: 'conflicts' }
   evaluationSnapshot([{ id: 'mod:owner', repo: 'owner', dlls: ['Owner.dll'], rows: [{ relation: conflict, state: 'conflict', targets: ['mod:real'] }] }],
     [{ node_id: 'mod:real', kind: 'mod', enabled: true, dll_files: ['Real.dll'] }])
   const duplicate = { ...target, dll_file: 'Other.dll' }, real = { ...target, dll_file: 'Real.dll' }
   const statuses = relationStatusesForSubject({ dll_file: owner.dll_file }, [duplicate, real])
-  assert.equal(conflictRemovalTarget(statuses), real)
+  const issue = conflictRepairStatus(statuses)
+  assert.equal(issue?.installedMod, real)
+  assert.deepEqual(issue?.repair, { node_id: 'mod:owner' })
   const snapshot = evaluationSnapshot([{ id: 'mod:a', dlls: ['Owner.dll'] }, { id: 'mod:b', dlls: ['Owner.dll'] }])
   assert.equal(relationsForSubject({ dll_file: 'Owner.dll' }, [owner]), undefined)
+  assert.equal(conflictRepairStatus(relationStatusesForSubject({ dll_file: owner.dll_file }, [owner])), undefined)
   assert.equal(snapshot.nodes.length, 2)
   clearEvaluation()
 })
 
-test('a backend conflict with multiple same-GUID recipients keeps whole-chain repair but never picks a DLL to uninstall', () => {
+test('a confirmed conflict with ambiguous recipients still offers repair for the installed owner', () => {
   const declared = { ...relation, kind: 'conflicts' }
   evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [{ relation: declared, state: 'conflict',
     targets: ['mod:old', 'mod:new'] }] }], [
@@ -156,8 +159,33 @@ test('a backend conflict with multiple same-GUID recipients keeps whole-chain re
     { node_id: 'mod:new', kind: 'mod', enabled: true, dll_files: ['New.dll'] },
   ])
   const mods = [{ ...target, dll_file: 'Old.dll.disabled', enabled: false }, { ...target, dll_file: 'New.dll' }]
-  assert.equal(conflictRemovalTarget(relationStatusesForSubject({ dll_file: owner.dll_file }, mods)), undefined)
+  const issue = conflictRepairStatus(relationStatusesForSubject({ dll_file: owner.dll_file }, mods))
+  assert.equal(issue?.installedMod, undefined)
+  assert.deepEqual(issue?.repair, { node_id: 'mod:owner' })
   assert.deepEqual(installedModDependencyRows(owner, { ...options, mods })[0].jump.repair, { node_id: 'mod:owner' })
+  clearEvaluation()
+})
+
+test('the conflict shortcut requires a confirmed exclusion and an installed repair owner', () => {
+  const exclusion = { ...relation, kind: 'conflicts' }
+  const issue = { relation: exclusion, state: 'conflict', installedVersion: null, repair: { node_id: 'mod:owner' } }
+  for (const status of [
+    { ...issue, repair: undefined },
+    { ...issue, repair: { ...issue.repair, candidate_id: 'release:owner:v2' } },
+    { ...issue, state: 'unknown' },
+    { ...issue, relation: { ...exclusion, kind: 'compatible' } },
+  ]) {
+    assert.equal(conflictRepairStatus([status]), undefined)
+  }
+  assert.equal(conflictRepairStatus([issue]), issue)
+})
+
+test('an enabled MOD conflict assessment stops offering repair after the local MOD is disabled', () => {
+  const conflict = { ...relation, kind: 'conflicts' }
+  const stopped = { ...owner, enabled: false }
+  evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [{ relation: conflict, state: 'conflict' }] }])
+  assert.ok(conflictRepairStatus(relationStatusesForSubject({ dll_file: owner.dll_file }, [owner])))
+  assert.equal(conflictRepairStatus(relationStatusesForSubject({ dll_file: stopped.dll_file }, [stopped])), undefined)
   clearEvaluation()
 })
 

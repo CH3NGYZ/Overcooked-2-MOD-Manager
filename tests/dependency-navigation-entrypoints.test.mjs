@@ -8,7 +8,7 @@ import { effectScope } from 'vue'
 import { dependencyRowFromStatus, dependencyTagTitle, installedModDependencyRows, levelSetDependencyRows } from '../src/dependencyRows.ts'
 import { levelSetCardAction, levelSetCardTags, levelSetForMap, levelSetRelationStatuses } from '../src/levelSetStatus.ts'
 import { levelSetTagKey } from '../src/levelSetStatusSummary.ts'
-import { conflictRemovalTarget, dependencyRepairStatus, dependencyTagFor, isRelationCardKey,
+import { conflictRepairStatus, dependencyRepairStatus, dependencyTagFor, isRelationCardKey,
   relationJumpTarget, relationStatusesForSubject } from '../src/modRelations.ts'
 import { runtimeModStatus } from '../src/modRuntimeStatus.ts'
 import { isReplacementRepository, modsForRepository, updateRepositoryForMod } from '../src/modStatus.ts'
@@ -24,7 +24,7 @@ registerHooks({
     return next(specifier, context)
   },
   load(url, context, next) {
-    if (url.endsWith('/src/modChanges/store.ts')) return { format:'module',shortCircuit:true,source:'export const useModChanges=()=>({run:async request=>{globalThis.__repairRequests.push(request);return null}})' }
+    if (url.endsWith('/src/modChanges/store.ts')) return { format: 'module', shortCircuit: true, source: 'export const useModChanges = () => ({run: async (request, reviewed, requireReview) => { globalThis.__repairRequests.push(request); globalThis.__repairReviews.push(requireReview); return null }})' }
     if (url.endsWith('/src/composables/useDashboardStore.ts')) return { format:'module',shortCircuit:true,
       source:'export const useDashboard=()=>{throw new Error("Repair must not run the toggle path")}' }
     if (url.endsWith('/src/i18n.ts')) return { format: 'module', shortCircuit: true, source: 'export const t = key => key' }
@@ -52,18 +52,19 @@ function handlers(path, names, bindings) {
   `)}\nreturn { ${names.join(',')} }`)
 }
 const createMap = handlers('../src/views/LevelsView.vue', [
-  'actionOf', 'dependencyRow', 'repairOf', 'repairDependencies', 'onTagClick', 'openDependencyJump',
+  'actionOf', 'runCardAction', 'dependencyRow', 'repairOf', 'repairDependencies', 'onTagClick', 'openDependencyJump',
 ], ['mods', 'maps', 'sets', 'repositories', 'gameProbed', 'refreshingHint', 'tagsOf',
   'levelSetCardAction', 'dependencyRepairStatus', 'levelSetRelationStatuses', 'levelSetTagKey',
-  'dependencyRowFromStatus', 'useDependencyNavigation',
+  'dependencyRowFromStatus', 'useDependencyNavigation', 'blockModOperation', 'linkToLocalMods', 'router',
   'linkToModRepository', 'linkToMap', 't', 'pickI18n'])
 const createMod = handlers('../src/views/ModsLocalView.vue', [
   'bindingRepositoryId', 'actionContext', 'cardAction', 'packageAction', 'packageRelations', 'packageRelationTag', 'currentPackage',
+  'runCardAction', 'runPackageAction',
   'modRepairStatus', 'packageRepairStatus', 'repairModDependencies', 'repairPackageDependencies',
   'packageTagTargetId', 'openPackageTag', 'dependencyRow', 'openDependencyJump',
 ], ['mods', 'effectiveMods', 'repositories', 'groups', 'relationsByDll', 'statusActionFor',
-  'isReplacementRepository', 'updateRepositoryForMod', 'modUpdateVerdict', 'dependencyRepairStatus', 'dependencyTagFor', 'relationJumpTarget', 'conflictRemovalTarget',
-  'dependencyRowFromStatus', 'useDependencyNavigation',
+  'isReplacementRepository', 'updateRepositoryForMod', 'modUpdateVerdict', 'dependencyRepairStatus', 'dependencyTagFor', 'relationJumpTarget', 'conflictRepairStatus',
+  'dependencyRowFromStatus', 'useDependencyNavigation', 'blockModOperation', 'remove',
   'linkToModRepository', 'isRelationCardKey', 't', 'pickI18n'])
 const createOnlineMap = handlers('../src/views/MapsOnlineView.vue', [
   'mapRelationTag', 'dependencyRow', 'dependencyOf', 'jumpToDependency', 'openDependencyJump',
@@ -86,30 +87,38 @@ const unconfirmed = 'relation_unconfirmed'
 
 function fixture(t, currentVersion = '4.0', targetVersion = 'v3.10.2', issueState = 'version_mismatch') {
   cancel(); leave()
-  const mods = { value: [installed('web.runtime', currentVersion)] }, maps = { value: [] }
+  const runtime = { ...installed('web.runtime', currentVersion), repository_id: 'runtime-source' }
+  const mods = { value: [runtime] }, maps = { value: [] }
   const repositories = { value: [repo('runtime-source', 'web.runtime', [targetVersion])] }
-  const relation = { guid: 'web.runtime', version: '>=3.10.2,<4', ...(issueState === 'conflict' ? { kind: 'conflicts' } : {}) }
+  const relation = issueState === 'conflict' ? { guid: 'web.runtime', version: '>=4', kind: 'conflicts' }
+    : { guid: 'web.runtime', version: '>=3.10.2,<4' }
   const owner = installed('owner', '1.0')
   owner.repository_id = 'owner'
   mods.value.push(owner)
   const set = { dir_name: 'Map', name: 'Map', author: '', version: '1.0', enabled: true, relations: [relation] }
-  const sets = { value: [set] }, jumps = [], scope = effectScope()
+  const sets = { value: [set] }, jumps = [], removals = [], scope = effectScope()
+  const blocked = { value: false }
+  const rows = [{ relation, state: issueState, targets: ['mod:runtime-source'] }]
   evaluationSnapshot([
-    {id:'map:Map',kind:'map',dir:'Map',rows:[{relation,state:issueState}]},
-    {id:'mod:owner',dlls:[owner.dll_file],rows:[{relation,state:issueState}]},
+    { id: 'map:Map', kind: 'map', dir: 'Map', rows },
+    { id: 'mod:owner', dlls: [owner.dll_file], rows },
+    { id: 'mod:runtime-source', dlls: [runtime.dll_file] },
   ])
   const ownerRuntime = () => runtimeModStatus(owner, mods.value, repositories.value, { refreshing: {}, queued: {}, sourceRefreshing: {}, entryStateUnavailable: false })
   const relationsByDll = { get value() { return { [owner.dll_file]: ownerRuntime().relations } } }
   globalThis.__repairRequests=[]
+  globalThis.__repairReviews=[]
   const pkg = { key: 'pkg:owner', mods: [owner], coreMods: [owner], statuses: [{ key: issueState === 'unknown' ? unconfirmed : needsAction }] }
   const effectiveMods = { get value() { return mods.value.map(mod => mod === owner ? ownerRuntime().mod : mod) } }
   const environment = { mods, maps, repositories, sets, effectiveMods, groups: { value: [{ packages: [pkg] }] },
     gameProbed: { value: true }, refreshingHint: { value: undefined }, relationsByDll,
     tagsOf: current => levelSetCardTags(current, maps.value, mods.value, true, repositories.value),
     levelSetCardAction, dependencyRepairStatus, levelSetRelationStatuses, levelSetTagKey,
-    dependencyRowFromStatus, useDependencyNavigation, relationJumpTarget, conflictRemovalTarget,
+    dependencyRowFromStatus, useDependencyNavigation, relationJumpTarget, conflictRepairStatus,
     statusActionFor, isReplacementRepository, updateRepositoryForMod, modUpdateVerdict, isRelationCardKey, dependencyTagFor,
     linkToModRepository: (...args) => jumps.push(args), linkToMap: () => assert.fail('must target a MOD'),
+    linkToLocalMods: id => jumps.push(['mods-local', id]), router: { push: route => jumps.push(route) },
+    remove: mod => removals.push(mod.dll_file), blockModOperation: () => blocked.value,
     t: key => key, pickI18n: (messages, fallback) => fallback }
   const map = scope.run(() => createMap(environment)), mod = scope.run(() => createMod(environment))
   const localModTags = scope.run(() => createModTags({ ...environment,
@@ -120,7 +129,33 @@ function fixture(t, currentVersion = '4.0', targetVersion = 'v3.10.2', issueStat
     focusRepository: (...args) => jumps.push(args) }
   const onlineMap = scope.run(() => createOnlineMap(onlineEnvironment)), onlineMod = scope.run(() => createOnlineMod(onlineEnvironment))
   t.after(() => { scope.stop(); cancel(); leave(); clearEvaluation() })
-  return { mods, maps, repositories, sets, set, owner, ownerRuntime, pkg, jumps, map, mod, relation, localModTags, onlineMap, onlineMod }
+  return { mods, maps, repositories, sets, set, owner, ownerRuntime, pkg, jumps, removals, blocked, map, mod, relation, localModTags, onlineMap, onlineMod }
+}
+
+for (const entry of ['map', 'mod', 'package']) {
+  test(`${entry} conflict button opens a plan that preserves the selected item`, async t => {
+    const f = fixture(t, '4.0', 'v3.10.2', 'conflict')
+    if (entry === 'package') {
+      const newer = { ...installed('other-member', '1.0'), update_available: true, repository_id: 'other-member' }
+      f.repositories.value.push(repo('other-member', newer.guid, ['v2']))
+      f.pkg.mods.unshift(newer)
+      f.pkg.coreMods.unshift(newer)
+    }
+    const activate = () => entry === 'map' ? f.map.runCardAction(f.set)
+      : entry === 'mod' ? f.mod.runCardAction(f.owner) : f.mod.runPackageAction(f.pkg)
+    await activate()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(f.jumps, [])
+    assert.deepEqual(f.removals, [])
+    assert.equal(open.value, false)
+    const request = { repair_dependencies_of: entry === 'map' ? 'map:Map' : 'mod:owner' }
+    assert.deepEqual(globalThis.__repairRequests, [request])
+    assert.deepEqual(globalThis.__repairReviews, [true])
+    f.blocked.value = true
+    await activate()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(globalThis.__repairRequests, [request])
+  })
 }
 
 for (const entry of ['map-action', 'map-tag', 'mod-action', 'package-action', 'package-tag']) {
@@ -135,6 +170,7 @@ for (const entry of ['map-action', 'map-tag', 'mod-action', 'package-action', 'p
     assert.equal(open.value, false, 'the only confirmation belongs to the complete change plan')
     assert.deepEqual(f.jumps, [])
     assert.deepEqual(globalThis.__repairRequests, [{ repair_dependencies_of: entry.startsWith('map') ? 'map:Map' : 'mod:owner' }])
+    assert.deepEqual(globalThis.__repairReviews, [false])
   })
 }
 

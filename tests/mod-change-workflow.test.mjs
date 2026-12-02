@@ -158,6 +158,22 @@ test('ordinary repair that is already satisfied executes the backend no-op', asy
   assert.deepEqual(f.calls, [['plan', intent], ['prepare', 'plan-1'], ['execute', 'plan-1']])
 })
 
+test('repair from a conflict action asks for confirmation even if the prepared plan is routine', async () => {
+  const intent = { repair_dependencies_of: 'mod:owner' }
+  const action = dependency('mod:dependency', 'mod:owner', 'enable')
+  for (const confirm of [false, true]) {
+    const f = fixture({ prepare: async id => plan(id, { prepared: true, actions: [action] }) })
+    const pending = f.run(intent, true)
+    await tick()
+    assert.equal(f.state.phase, 'reconfirming')
+    assert.deepEqual(f.calls, [['plan', intent]])
+    if (confirm) await f.confirm()
+    else await f.cancel()
+    assert.deepEqual(f.calls, [['plan', intent], [confirm ? 'execute' : 'cancel', 'plan-1']])
+    assert.equal((await pending)?.ok, confirm ? true : undefined)
+  }
+})
+
 test('routine repairs can reach a missing dependency through an unchanged compatible provider', async () => {
   const final = plan('verified', {
     prepared: true,

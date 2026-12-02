@@ -23,7 +23,7 @@ export interface RelationStatus {
   reason?: string
   /** 本地已装该 GUID 的版本（可能为 null：装了但没有版本元数据）。 */
   installedVersion: string | null
-  /** 命中的本地 MOD（冲突时就是需要卸载的那个）。 */
+  /** 命中的本地 MOD。 */
   installedMod?: InstalledMod
   /** 可安装来源：声明了同一 GUID 的仓库（仅 `installable` 有）。 */
   repository?: ModRepository
@@ -289,9 +289,8 @@ function isExclusionConflict(status: RelationStatus): boolean {
   return status.state === 'conflict' && status.relation.kind === 'conflicts'
 }
 
-/** 兼容范围不符可以换版；只有确切的排斥关系才给单独的卸载入口。 */
-export function conflictRemovalTarget(statuses: readonly RelationStatus[]): InstalledMod | undefined {
-  return statuses.find(status => isExclusionConflict(status) && status.installedMod)?.installedMod
+export function conflictRepairStatus(statuses: readonly RelationStatus[]): RelationStatus | undefined {
+  return statuses.find(status => isExclusionConflict(status) && status.repair && status.repair.candidate_id == null)
 }
 
 interface RelationStatusView {

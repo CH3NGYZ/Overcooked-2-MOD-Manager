@@ -45,7 +45,8 @@ export function useDependencyNavigation(navigate: (row: DependencyRow) => void) 
     if (!row?.jump) return
     if (row.jump.repair) {
       const target = { ...row.jump.repair }
-      void import('../modChanges/requests').then(({ requestDependencyRepair }) => requestDependencyRepair(target))
+      const requireReview = target.candidate_id == null && (row.kind === 'conflicts' || row.kind === 'compatible')
+      void import('../modChanges/requests').then(({ requestDependencyRepair }) => requestDependencyRepair(target, requireReview))
         .catch(reason => { void import('../locale/backend').then(({ backendMessageOf }) => message.error(backendMessageOf(reason))) })
       return
     }

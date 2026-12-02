@@ -1,4 +1,6 @@
 use crate::{
+    archive,
+    bepinex::install::BEPINEX_MANIFEST_ID,
     file_check,
     mod_changes::{
         mutations::{InstallBlock, InstallRecord, InstallRecords, data},
@@ -36,10 +38,27 @@ pub(super) fn mutations(
     let mut result = BTreeMap::new();
     let mut retained = BTreeSet::new();
     let mut copies = Vec::new();
+    let mut rewrites = Vec::new();
     for (key, record) in by_id(&old)? {
-        if !plugins_only(record)? {
+        let (has_plugins, has_other) = file_scopes(record)?;
+        if !has_plugins {
             retained.insert(key);
             continue;
+        }
+        if has_other {
+            if record.manifest.repository_id != BEPINEX_MANIFEST_ID
+                || record.manifest.repository_binding.is_some()
+                || record.manifest.is_manual()
+            {
+                return Err(InstallBlock::OutsidePackage.report(&record.owner, &record.relative));
+            }
+            retained.insert(key.clone());
+            let mut manifest = record.manifest.clone();
+            manifest.files.retain(|path| !is_plugin_path(path));
+            manifest
+                .installed_dll_versions
+                .retain(|path, _| !is_plugin_path(path));
+            rewrites.push((key.clone(), manifest));
         }
         let target = data(&record.relative);
         let path = target.resolve(roots)?;
@@ -56,7 +75,7 @@ pub(super) fn mutations(
         );
     }
     for (key, record) in by_id(&new)? {
-        if !plugins_only(record)? {
+        if file_scopes(record)? != (true, false) {
             return Err(InstallBlock::OutsidePackage.report(&record.owner, &record.relative));
         }
         if retained.contains(&key) {
@@ -85,6 +104,24 @@ pub(super) fn mutations(
                     },
                 );
             }
+        }
+    }
+    if !rewrites.is_empty() {
+        let directory = staged.join("rewritten-manifests");
+        validate_path(&directory)?;
+        fs::create_dir(&directory).map_err(|error| {
+            file_check::report_io(BACKUP_WRITE, &directory, error, file_check::WRITE)
+        })?;
+        for (key, manifest) in rewrites {
+            archive::write_manifest(&directory, &manifest)?;
+            let path = directory.join(format!("{}.toml", manifest.repository_id));
+            result
+                .get_mut(&key)
+                .ok_or("modChanges.targetChanged")?
+                .source = Some(StagedFile {
+                fingerprint: Fingerprint::capture(&path)?,
+                path,
+            });
         }
     }
     if !copies.is_empty() {
@@ -125,9 +162,8 @@ fn by_id(records: &InstallRecords) -> Result<BTreeMap<String, &InstallRecord>, S
     Ok(result)
 }
 
-fn plugins_only(record: &InstallRecord) -> Result<bool, String> {
+fn file_scopes(record: &InstallRecord) -> Result<(bool, bool), String> {
     let plugins = path_key(Path::new(PLUGINS_DIR));
-    let prefix = format!("{plugins}/");
     let mut has_plugins = false;
     let mut has_other = false;
     let mut seen = BTreeSet::new();
@@ -135,19 +171,20 @@ fn plugins_only(record: &InstallRecord) -> Result<bool, String> {
         validate_relative(path)
             .map_err(|_| InstallBlock::RecordInvalid.report(&record.owner, &record.relative))?;
         let key = path_key(Path::new(path));
-        if key == plugins || !seen.insert(key.clone()) {
+        if key == plugins || !seen.insert(key) {
             return Err(InstallBlock::RecordInvalid.report(&record.owner, &record.relative));
         }
-        if key.starts_with(&prefix) {
+        if is_plugin_path(path) {
             has_plugins = true;
         } else {
             has_other = true;
         }
     }
-    if has_plugins && has_other {
-        return Err(InstallBlock::OutsidePackage.report(&record.owner, &record.relative));
-    }
-    Ok(has_plugins)
+    Ok((has_plugins, has_other))
+}
+
+fn is_plugin_path(path: &str) -> bool {
+    path_key(Path::new(path)).starts_with("bepinex/plugins/")
 }
 
 #[cfg(test)]

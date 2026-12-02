@@ -1,6 +1,12 @@
 use super::*;
+use crate::bepinex::install::BEPINEX_MANIFEST_ID;
 use crate::diy_maintenance::progress::FINALIZE;
 use std::time::Instant;
+
+const FRAMEWORK_CORE: &str = "BepInEx/core/BepInEx.dll";
+const FRAMEWORK_LOADER: &str = "winhttp.dll";
+const FRAMEWORK_LOADER_BYTES: &[u8] = b"framework loader";
+const BUNDLED_PLUGIN: &str = "BepInEx/plugins/Unrelated/Mod.dll";
 
 async fn repair_from_assets(state: &AppState, cache: &str) -> PathBuf {
     let request = request_for(state, false, false);
@@ -78,7 +84,13 @@ async fn repair_from_assets(state: &AppState, cache: &str) -> PathBuf {
     backup
 }
 
-fn assert_player_data_preserved(state: &AppState, disabled: &Path, saves: &Path) -> PathBuf {
+fn assert_repair_preserved_data(
+    state: &AppState,
+    game: &Path,
+    disabled: &Path,
+    saves: &Path,
+    expected_framework: &archive::InstallManifest,
+) -> PathBuf {
     let final_scene = scene(state).unwrap();
     let level = final_scene.level.unwrap();
     assert_eq!(level.version.as_deref(), Some("0.11.1"));
@@ -102,7 +114,18 @@ fn assert_player_data_preserved(state: &AppState, disabled: &Path, saves: &Path)
         b"preserved save"
     );
     let manifests_dir = state.config.manifests_dir();
-    assert_eq!(archive::read_manifests(&manifests_dir).len(), 6);
+    assert_eq!(archive::read_manifests(&manifests_dir).len(), 7);
+    let framework = archive::read_manifest(&manifests_dir, BEPINEX_MANIFEST_ID).unwrap();
+    assert_eq!(
+        serde_json::to_value(framework).unwrap(),
+        serde_json::to_value(expected_framework).unwrap()
+    );
+    assert_eq!(fs::read(game.join(FRAMEWORK_CORE)).unwrap(), LOADER);
+    assert_eq!(
+        fs::read(game.join(FRAMEWORK_LOADER)).unwrap(),
+        FRAMEWORK_LOADER_BYTES
+    );
+    assert!(!game.join(BUNDLED_PLUGIN).exists());
     assert!(!manifests_dir.join("old.toml").exists());
     assert!(guard::list(state).unwrap().is_empty());
     live_saves
@@ -127,6 +150,18 @@ async fn exact_published_diy_repair_replaces_plugins_and_restores_player_data() 
         crate::mod_changes::diy_repair::staging::exact_assets_state(data, &fixture.game);
     fixture.state = state;
     old_framework(&fixture);
+    put(&fixture.game, FRAMEWORK_LOADER, FRAMEWORK_LOADER_BYTES);
+    let expected_framework = archive::new_manifest(
+        BEPINEX_MANIFEST_ID,
+        "5.4.23.5",
+        archive::single_language("BepInEx"),
+        Default::default(),
+        vec![FRAMEWORK_CORE.into(), FRAMEWORK_LOADER.into()],
+        Vec::new(),
+    );
+    let mut installed_framework = expected_framework.clone();
+    installed_framework.files.push(BUNDLED_PLUGIN.into());
+    archive::write_manifest(&fixture.state.config.manifests_dir(), &installed_framework).unwrap();
     let disabled = crate::level_sets::disabled_root(&fixture.game).join("oc1_story");
     put(
         &disabled,
@@ -138,10 +173,14 @@ async fn exact_published_diy_repair_replaces_plugins_and_restores_player_data() 
     let saves = PathBuf::from(backup_saves(state, &request.revision).unwrap().backup_path);
     let cold_backup = repair_from_assets(state, "cold").await;
     assert_eq!(server.request_count(), 5);
-    let installed_package = assert_player_data_preserved(state, &disabled, &saves);
+    let installed_package =
+        assert_repair_preserved_data(state, &fixture.game, &disabled, &saves, &expected_framework);
     assert!(!fixture.game.join(OLD).exists());
     assert!(!fixture.game.join("BepInEx/plugins/Unrelated").exists());
-    assert!(cold_backup.join("plugins/Unrelated/Mod.dll").is_file());
+    assert_eq!(
+        fs::read(cold_backup.join("plugins/Unrelated/Mod.dll")).unwrap(),
+        b"unrelated plugin"
+    );
     assert!(!cold_backup.join("plugins/OldFramework/savefiles").exists());
     assert!(!cold_backup.join("plugins/OldFramework/levels").exists());
 
@@ -153,7 +192,13 @@ async fn exact_published_diy_repair_replaces_plugins_and_restores_player_data() 
             "the warm repair must use only cached assets"
         );
         assert_eq!(
-            assert_player_data_preserved(state, &disabled, &saves),
+            assert_repair_preserved_data(
+                state,
+                &fixture.game,
+                &disabled,
+                &saves,
+                &expected_framework
+            ),
             installed_package
         );
         assert_ne!(warm_backup, cold_backup);

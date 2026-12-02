@@ -103,6 +103,53 @@ fn retires_only_plugin_manifests_and_retains_exact_old_bytes() {
 }
 
 #[test]
+fn drops_framework_plugin_claims_but_keeps_framework_metadata() {
+    let fixture = Fixture::new();
+    let id = crate::bepinex::install::BEPINEX_MANIFEST_ID;
+    let plugin = "BepInEx/plugins/OC2ModSettings.dll";
+    let core = "BepInEx/core/BepInEx.dll";
+    let manifest_path = manifest(
+        &fixture.roots.data_root,
+        id,
+        &[&format!("{plugin}.disabled"), core, "winhttp.dll"],
+    );
+    let manifests_dir = manifest_path.parent().unwrap();
+    let mut original = archive::read_manifest(manifests_dir, id).unwrap();
+    original.release_tag = "5.4.23.5".into();
+    original
+        .installed_dll_versions
+        .insert(plugin.into(), "1.2.1".into());
+    original
+        .installed_dll_versions
+        .insert(core.into(), "5.4.22.0".into());
+    archive::write_manifest(manifests_dir, &original).unwrap();
+    let bytes = fs::read(&manifest_path).unwrap();
+
+    let changes = fixture.plan().unwrap();
+    let [Mutation::File(change)] = changes.as_slice() else {
+        panic!("expected one framework manifest rewrite");
+    };
+    assert_eq!(change.target.relative, format!("manifests/{id}.toml"));
+    assert_eq!(
+        change.expected,
+        Fingerprint::capture(&manifest_path).unwrap()
+    );
+    let staged = &change.source.as_ref().unwrap().path;
+    let saved = archive::read_manifest(staged.parent().unwrap(), id).unwrap();
+    original.files.remove(0);
+    original.installed_dll_versions.remove(plugin);
+    assert_eq!(
+        toml::to_string(&saved).unwrap(),
+        toml::to_string(&original).unwrap()
+    );
+    assert_eq!(fs::read(&manifest_path).unwrap(), bytes);
+    assert_eq!(
+        fs::read(fixture.backup.join(&change.target.relative)).unwrap(),
+        bytes
+    );
+}
+
+#[test]
 fn refuses_mixed_scope_and_staged_collision_with_preserved_record() {
     let fixture = Fixture::new();
     let mixed = manifest(

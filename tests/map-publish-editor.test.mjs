@@ -105,7 +105,7 @@ test('本地准备先于远端创建，确认上传与独立维护使用不同�
   assert.match(upload, /const current = workingRelease.value/)
   assert.match(upload, /const rows = \[\.\.\.assetRows.value[\s\S]*pending.inspection.file_size/)
   assert.match(upload, /releaseId: current\?\.id \?\? null/)
-  assert.match(upload, /body: form.body, metadata: buildMetadata\(rows\)/)
+  assert.match(upload, /body: form.body, metadata: buildMetadata\(rows, levelNames\)/)
   assert.ok(upload.indexOf('publish.saveRelease(') < upload.indexOf('publish.uploadAsset('))
   assert.match(upload, /assetRows.value = rows\.map\(row => row\.mapsetVersion === version \?/)
   assert.ok(editor.includes('if (!workingRelease.value && !tagEdited)'))

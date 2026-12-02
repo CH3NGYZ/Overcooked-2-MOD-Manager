@@ -789,6 +789,11 @@ export interface RequiredFramework {
   installed_version?: string | null
 }
 
+export interface LevelName {
+  name: string
+  name_zh?: string
+}
+
 /**
  * 一个地图仓库（地图下载页的展示单元）。
  *
@@ -819,6 +824,7 @@ export interface MapInfo {
    * 老地图源不写这个字段，此时退回前两者比较。
    */
   level_set_name_zh?: string
+  level_names?: LevelName[]
   /** 绑定的本地作者（info 里的 author）。 */
   author: string
   note?: string
@@ -1012,6 +1018,7 @@ export interface PublishZipInspection {
   level_set_name_zh: string
   author: string
   level_count: number
+  level_names: LevelName[]
   file_count: number
   set_count: number
   requires: Record<string, string>
@@ -1042,6 +1049,7 @@ export interface AssetVersionEntry {
 export interface MapPublishMetadata {
   level_set_name: string
   level_set_name_zh: string
+  level_names: LevelName[]
   author: string
   name_i18n: Record<string, string>
   group_i18n: Record<string, string>

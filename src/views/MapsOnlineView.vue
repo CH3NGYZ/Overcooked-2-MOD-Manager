@@ -33,6 +33,7 @@ import {
   levelSetRelationStatuses,
 } from '../levelSetStatus'
 import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardVersion, type MapCardState } from '../mapCardStatus'
+import { matchesOnlineMap } from '../mapSearch'
 import OnlineCard, { type CardAction, type CardDependencyTag } from '../components/OnlineCard.vue'
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
 import SourceDirectory from '../components/SourceDirectory.vue'
@@ -189,33 +190,16 @@ const repositories = computed<ModRepository[]>(() =>
 /* ===== 搜索 =====
  *
  * 与 MOD 安装页同一套：纯前端过滤，不触发任何网络请求，也不影响刷新状态。
- * 匹配范围覆盖「用户可能记得的任何一个名字」—— 卡片展示名、原始名、五个
- * 语言的本地化名、分类、作者、绑定身份（关卡集名）与仓库坐标、备注。
+ * 匹配范围包括卡片名称、分类、作者、关卡集和包内关卡名称、仓库坐标、备注。
  */
 const search = ref('')
-const query = computed(() => search.value.trim().toLowerCase())
-
-function matches(map: MapInfo) {
-  if (!query.value) return true
-  const haystack = [
-    mapName(map),
-    map.name,
-    ...Object.values(map.name_i18n ?? {}),
-    map.group ?? '',
-    ...Object.values(map.group_i18n ?? {}),
-    map.author,
-    map.level_set_name,
-    map.username,
-    map.repository,
-    map.provider,
-    map.note ?? '',
-    ...Object.values(map.note_i18n ?? {}),
-  ].join(' ').toLowerCase()
-  return haystack.includes(query.value)
-}
+const query = computed(() => search.value.trim())
+const filteredMaps = computed(() => query.value
+  ? maps.value.filter(map => matchesOnlineMap(map, query.value, mapName(map)))
+  : maps.value)
 
 /** 页头计数：有搜索词时是过滤后的数量（与 MOD 安装页同一口径）。 */
-const visibleCount = computed(() => maps.value.filter(matches).length)
+const visibleCount = computed(() => filteredMaps.value.length)
 
 /**
  * 空状态文案。
@@ -240,8 +224,7 @@ const emptyDescription = computed(() =>
  * - 没有「社区源」这一层特例，所有源都正常显示分类标题。
  */
 const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() =>
-  maps.value
-    .filter(matches)
+  filteredMaps.value
     .map((map) => ({
       sourceId: map.source_id ?? '',
       sourceLabel: pickI18n(map.source_name_i18n, map.source_name ?? ''),

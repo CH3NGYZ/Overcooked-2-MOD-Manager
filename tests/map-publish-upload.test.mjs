@@ -33,10 +33,12 @@ const renderer = vue.createRenderer({
 const inspection = () => ({
   file_name: 'source-99.zip', file_size: 300, mapset_version: '99', info_version: '3',
   level_set_name: 'Map', level_set_name_zh: '地图', author: 'Author',
+  level_names: [{ name: 'new_stage', name_zh: '新关卡' }, { name: 'stage_without_translation' }],
   set_count: 1, level_count: 4, file_count: 5, requires: { 'example.base': '>=1' },
 })
 const metadata = () => ({
   level_set_name: 'Map', level_set_name_zh: '地图', author: 'Author',
+  level_names: [{ name: 'old_stage', name_zh: '旧关卡' }],
   name_i18n: { 'zh-CN': '旧地图', en: 'Saved map', fr: 'Carte' },
   group_i18n: { 'zh-CN': '作者', en: 'Author' }, note_i18n: {},
   asset: 'legacy_${version}_bundle.zip', latest_mapset_version: '1', latest_info_version: '0.9',
@@ -143,6 +145,7 @@ test('新图确认前只准备本地草稿，确认时先保存完整正文与�
   assert.equal(beforeUpload[0].input.metadata.latest_mapset_version, '3')
   assert.equal(beforeUpload[0].input.metadata.latest_info_version, '3')
   assert.equal(beforeUpload[0].input.metadata.level_set_name, 'Map')
+  assert.deepEqual(beforeUpload[0].input.metadata.level_names, inspection().level_names)
   assert.deepEqual(beforeUpload[0].input.metadata.requires, { 'example.base': '>=1' })
   assert.deepEqual(beforeUpload[0].rows, [], '生成上传快照不能预先修改可见版本表')
   assert.deepEqual(plain(f.editor.assetRows.value), [])
@@ -201,6 +204,7 @@ test('已有地图上传新版前保存说明、多语言、显式附件模板�
   assert.deepEqual(save.input.metadata.name_i18n, { 'zh-CN': '旧地图', en: 'Edited map', fr: 'Carte' })
   assert.deepEqual(save.input.metadata.note_i18n, { 'zh-CN': '新介绍', en: 'New description' })
   assert.deepEqual(versions(save.input.metadata), [['2', '1.9'], ['1', '0.9'], ['3', '3']])
+  assert.deepEqual(save.input.metadata.level_names, inspection().level_names)
   assert.deepEqual(save.rows.map(row => row.mapsetVersion), ['2', '1'])
   assert.deepEqual(upload.rows.map(row => row.mapsetVersion), ['2', '1'], '保存响应尚无附件时不丢原顺序或预先插入新行')
   assert.equal(upload.release.metadata.asset, 'legacy_${version}_bundle.zip')
@@ -334,6 +338,7 @@ for (const domain of ['release', 'metadata', 'versions']) {
       assert.equal(f.editor.metadataDirty.value, true)
       assert.equal(f.editor.versionsDirty.value, true)
     } else {
+      assert.deepEqual(save.input.metadata.level_names, metadata().level_names)
       assert.equal(save.input.body, '## 旧版\n保留历史说明')
       assert.equal(f.editor.form.body, '尚未独立保存的日志')
       assert.equal(save.input.metadata.asset, 'legacy_${version}_bundle.zip')

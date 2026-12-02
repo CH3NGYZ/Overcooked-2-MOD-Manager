@@ -1,6 +1,7 @@
 use super::assets::synthesize_releases;
 use super::context::MapSourceContext;
 use super::identity::map_tag;
+use crate::map_level_names::LevelName;
 use crate::models::MapRepositoryConfig;
 use crate::models::ReleaseAsset;
 use crate::models::ReleaseInfo;
@@ -65,11 +66,46 @@ pub(crate) async fn fetch_map_release_data(
         }
         return Ok(refreshed);
     }
+    project_static_map_snapshot(map, &releases)
+}
+
+pub(super) fn project_static_map_snapshot(
+    map: &MapRepositoryConfig,
+    releases: &[ReleaseInfo],
+) -> Result<MapRepositoryConfig, String> {
     let mut refreshed = map.clone();
-    refreshed.cached_releases = project_map_releases(map, &releases)?;
+    refreshed.cached_releases = project_map_releases(map, releases)?;
+    let note_release = match map_tag(map) {
+        Some(tag) => releases
+            .iter()
+            .find(|release| release.tag_name.trim() == tag),
+        None => refreshed.cached_releases.first(),
+    };
+    refreshed.cached_level_names = note_release
+        .map(|release| matching_level_names(map, &release.body))
+        .unwrap_or_default();
     refreshed.releases_cached_at = Some(crate::release_cache::freshness::now_millis());
     refreshed.last_error = None;
     Ok(refreshed)
+}
+
+fn matching_level_names(map: &MapRepositoryConfig, body: &str) -> Vec<LevelName> {
+    let Ok(Some(note)) = crate::map_note::parse_release_note(body) else {
+        return Vec::new();
+    };
+    let metadata = note.metadata;
+    if crate::level_sets::installed_map_identity_matches(
+        &map.level_set_name,
+        Some(&map.level_set_name_zh),
+        &map.author,
+        &metadata.level_set_name,
+        Some(&metadata.level_set_name_zh),
+        &metadata.author,
+    ) {
+        metadata.level_names
+    } else {
+        Vec::new()
+    }
 }
 
 /// One projection for fresh source declarations and individual map refreshes.
@@ -113,3 +149,6 @@ pub(crate) fn select_map_stage_asset<'a>(
     let probe = crate::releases::RepositoryRequest::from(map);
     crate::releases::select_install_asset(&probe, &map.asset_rules, release, asset_name)
 }
+
+#[cfg(test)]
+mod tests;

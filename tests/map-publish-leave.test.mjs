@@ -20,7 +20,7 @@ test('确认上传按统一顺序保存正文与声明，再按服务器 Release
   assert.match(editor, /const current = workingRelease.value/)
   assert.match(editor, /const rows = \[\.\.\.assetRows.value[\s\S]*pending.inspection.file_size/)
   assert.match(editor, /releaseId: current\?\.id \?\? null/)
-  assert.match(editor, /body: form.body, metadata: buildMetadata\(rows\)/)
+  assert.match(editor, /body: form.body, metadata: buildMetadata\(rows, levelNames\)/)
   assert.ok(editor.indexOf('publish.saveRelease(') < editor.indexOf('publish.uploadAsset('))
   assert.match(editor, /assetRows.value = rows\.map\(row => row\.mapsetVersion === version \?/)
   assert.doesNotMatch(editor.slice(editor.indexOf('async function saveDocument(')), /resetToList\(\)/)

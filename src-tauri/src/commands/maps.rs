@@ -239,10 +239,17 @@ pub async fn refresh_map_releases(
         }
         match fetched {
             Ok(refreshed) => {
-                let info = map_to_info(&refreshed);
                 // release-tags declarations (version table, dependencies, labels)
                 // belong to the same API snapshot as the asset projection.
-                *target = refreshed;
+                if target.release_derived {
+                    *target = refreshed;
+                } else {
+                    target.cached_releases = refreshed.cached_releases;
+                    target.cached_level_names = refreshed.cached_level_names;
+                    target.releases_cached_at = refreshed.releases_cached_at;
+                    target.last_error = refreshed.last_error;
+                }
+                let info = map_to_info(target);
                 state
                     .config
                     .save(&latest)

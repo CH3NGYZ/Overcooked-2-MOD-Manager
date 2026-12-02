@@ -45,6 +45,11 @@ pub(crate) fn map_to_info(map: &crate::models::MapRepositoryConfig) -> MapInfo {
         repository: map.repository.clone(),
         level_set_name: map.level_set_name.clone(),
         level_set_name_zh: map.level_set_name_zh.clone(),
+        level_names: if map.level_names.is_empty() {
+            map.cached_level_names.clone()
+        } else {
+            map.level_names.clone()
+        },
         author: map.author.clone(),
         // 详情面板要标出「安装时会选哪个资产」，与后端自动匹配共用同一份规则
         asset_rules: map.asset_rules.clone(),

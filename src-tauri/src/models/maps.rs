@@ -5,6 +5,7 @@ use super::releases::ReleaseInfo;
 use super::repositories::{
     AssetRule, Channel, Provider, default_download_threads, default_max_release_count,
 };
+use crate::map_level_names::LevelName;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -142,6 +143,8 @@ pub struct MapRepositoryConfig {
     /// 本地关卡集的 `author`（info 里的作者，官方导出常为空）。
     #[serde(default)]
     pub author: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) level_names: Vec<LevelName>,
     /// 依赖声明：地图需要 DIYLevel 与 Web Runtime 在特定版本以上才跑得起来。
     ///
     /// 复用 `RepositoryRelation`——「某 GUID 的版本必须在区间内」这个语义
@@ -188,6 +191,8 @@ pub struct MapRepositoryConfig {
     /// Release 缓存，与 `ModRepositoryConfig` 同一套字段与 TTL 语义。
     #[serde(default)]
     pub cached_releases: Vec<ReleaseInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cached_level_names: Vec<LevelName>,
     #[serde(default)]
     pub releases_cached_at: Option<i64>,
     #[serde(default)]
@@ -280,6 +285,8 @@ pub struct MapInfo {
     pub level_set_name_zh: String,
     /// 绑定的本地作者（info 里的 `author`）。
     pub author: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) level_names: Vec<LevelName>,
     /// 下载资产规则（与 `ModRepositoryConfig.asset_rules` 同语义）。
     ///
     /// 地图只分发 ZIP，资产却是作者随意命名的，所以必须把规则交给前端，

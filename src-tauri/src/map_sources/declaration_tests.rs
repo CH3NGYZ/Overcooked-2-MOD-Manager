@@ -154,6 +154,81 @@ requires = { "dev.gua.overcooked.diylevel" = ">=0.10.0" }
     assert!(map.asset_rules[0].value.ends_with('$'));
 }
 
+#[tokio::test]
+#[ignore = "requires the local Chanmao ZIP specified by OC2_CHANMAO_SEARCH_ZIP"]
+async fn real_chanmao_zip_publishes_searchable_level_names() {
+    use crate::models::{AssetVersionEntry, MapPublishMetadata, ReleaseAsset, ReleaseInfo};
+
+    let zip = std::env::var("OC2_CHANMAO_SEARCH_ZIP").unwrap();
+    let inspected = crate::map_publish::zip::inspect_publish_zip(zip)
+        .await
+        .unwrap();
+    assert_eq!((inspected.set_count, inspected.level_count), (1, 3));
+    assert_eq!(inspected.level_set_name, "chanmao");
+    assert_eq!(inspected.level_set_name_zh, "“馋猫”早餐铺");
+    let names: Vec<_> = inspected
+        .level_names
+        .iter()
+        .map(|level| (level.name.as_str(), level.name_zh.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("chanmao_1", Some("包子管饱喝粥养胃")),
+            ("s_chanmao_2", Some("请选择你的主食")),
+            ("s_chanmao_3", Some("咪香晨食坊")),
+        ]
+    );
+    let metadata = MapPublishMetadata {
+        level_set_name: inspected.level_set_name,
+        level_set_name_zh: inspected.level_set_name_zh,
+        level_names: inspected.level_names,
+        author: inspected.author,
+        asset_versions: vec![AssetVersionEntry {
+            mapset_version: inspected.info_version.clone(),
+            info_version: inspected.info_version.clone(),
+        }],
+        ..Default::default()
+    };
+    let file_name = format!("chanmao_v{}.zip", inspected.info_version);
+    let release = ReleaseInfo {
+        release_id: Some(1),
+        tag_name: "chanmao".into(),
+        name: "chanmao".into(),
+        version: None,
+        body: crate::map_note::render_release_body(&metadata, "## 地图更新"),
+        published_at: None,
+        api_prerelease: None,
+        prerelease: false,
+        draft: false,
+        assets: vec![ReleaseAsset {
+            name: file_name.clone(),
+            size: inspected.file_size,
+            download_count: None,
+            download_url: format!("https://example.invalid/fixture/maps/{file_name}"),
+            digest: None,
+        }],
+    };
+    let doc = parse("[[map_sources]]\nid = 'breakfast-fixture'\nmode = 'release-tags'\nusername = 'fixture'\nrepository = 'maps'\n").unwrap();
+    let label = SourceLabel {
+        id: doc.map_sources[0].id.clone(),
+        ..Default::default()
+    };
+    let maps = super::release_tags::project_release_tag_maps(
+        &doc.map_sources[0],
+        &label,
+        false,
+        &origin(),
+        &[release],
+        None,
+    );
+    assert_eq!(maps.len(), 1);
+    assert_eq!(maps[0].cached_releases[0].body, "## 地图更新");
+    let info = super::view::map_to_info(&maps[0]);
+    assert_eq!(info.level_names, metadata.level_names);
+    println!("CHANMAO_MAP_INFO={}", serde_json::to_string(&info).unwrap());
+}
+
 #[test]
 fn a_block_without_declared_names_falls_back_to_info_and_the_release_body() {
     // 只写身份和资产、其余全靠 info 与正文，是最常见的发布方式：显示名要

@@ -1,5 +1,6 @@
 use super::relations::NoteReleaseRelations;
 use super::relations::RelationSpec;
+use crate::map_level_names::LevelName;
 use crate::models::AssetVersionEntry;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -15,6 +16,8 @@ pub struct MapNoteMetadata {
     pub level_set_name: String,
     #[serde(default)]
     pub level_set_name_zh: String,
+    #[serde(default)]
+    pub(crate) level_names: Vec<LevelName>,
     /// 本地关卡集的 `author`（官方导出常为空串，此时绑定按空串比对）。
     #[serde(default)]
     pub author: String,

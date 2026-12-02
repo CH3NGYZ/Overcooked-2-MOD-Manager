@@ -76,12 +76,21 @@ requires = { "only-this-version" = { version = "*", optional = true } }
 fn replacing_the_body_keeps_the_existing_block() {
     let metadata = MapPublishMetadata {
         level_set_name: "Gaoda".to_string(),
+        level_names: vec![crate::map_level_names::LevelName {
+            name: "quoted \"title\"\nwith --> and \u{007f}".into(),
+            name_zh: Some("请选择你的主食".into()),
+        }],
         ..MapPublishMetadata::default()
     };
     let remote = render_release_body(&metadata, "旧说明");
     let updated = replace_body_keeping_block(&remote, "新说明");
     let parsed = parse_release_note(&updated).unwrap().expect("block kept");
     assert_eq!(parsed.metadata.level_set_name, "Gaoda");
+    assert_eq!(parsed.metadata.level_names, metadata.level_names);
+    assert_eq!(
+        publish_metadata_from_note(&parsed.metadata).level_names,
+        metadata.level_names
+    );
     assert_eq!(parsed.body, "新说明");
     assert!(!updated.contains("旧说明"));
     // 清空说明也不能把块带走
@@ -100,6 +109,7 @@ fn rendered_metadata_round_trips_through_the_parser() {
     let metadata = MapPublishMetadata {
         level_set_name: "GAODA".into(),
         level_set_name_zh: "胡闹达学".into(),
+        level_names: vec![],
         author: "GAODA".into(),
         name_i18n: [("zh-CN".to_string(), "胡闹达学".to_string())]
             .into_iter()

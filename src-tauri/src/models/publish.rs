@@ -1,5 +1,6 @@
 use super::maps::AssetVersionEntry;
 use super::relations::ReleaseRelationOverride;
+use crate::map_level_names::LevelName;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -163,6 +164,7 @@ pub struct PublishZipInspection {
     pub level_set_name_zh: String,
     pub author: String,
     pub level_count: usize,
+    pub(crate) level_names: Vec<LevelName>,
     pub file_count: usize,
     /// 发布只接受单地图，数量不为 1 时拒绝上传。
     pub set_count: usize,
@@ -199,6 +201,8 @@ pub struct MapPublishMetadata {
     pub level_set_name: String,
     #[serde(default)]
     pub level_set_name_zh: String,
+    #[serde(default)]
+    pub(crate) level_names: Vec<LevelName>,
     #[serde(default)]
     pub author: String,
     #[serde(default)]

@@ -17,6 +17,7 @@ pub fn publish_metadata_from_note(note: &MapNoteMetadata) -> MapPublishMetadata 
     MapPublishMetadata {
         level_set_name: note.level_set_name.clone(),
         level_set_name_zh: note.level_set_name_zh.clone(),
+        level_names: note.level_names.clone(),
         author: note.author.clone(),
         name_i18n: note.name_i18n.clone(),
         group_i18n: note.group_i18n.clone(),
@@ -112,6 +113,9 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
         block.push_str(" = ");
         block.push_str(value);
         block.push('\n');
+    }
+    if let Some(names) = crate::map_level_names::render(&metadata.level_names) {
+        block.push_str(&format!("level_names = {names}\n"));
     }
     /*
      * 数组排在所有标量键之后（见函数文档）。空值不写：解析端有 default，

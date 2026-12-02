@@ -278,6 +278,7 @@ pub(super) fn note_block_map(
         "tag": tag,
         "level_set_name": metadata.level_set_name.trim(),
         "level_set_name_zh": metadata.level_set_name_zh.trim(),
+        "level_names": metadata.level_names,
         "author": metadata.author.trim(),
         "name": name,
         "group": group,

@@ -51,6 +51,7 @@ mod manager_data;
 mod map_sources;
 // Release note 里的地图元数据块（`<!-- oc2-map ... -->`）：一个仓库放多张地图时
 // 每张地图的信息跟着自己的 Release 走，不再需要一份集中式 TOML
+mod map_level_names;
 mod map_note;
 // 社区地图发布：GitHub App 网页授权、安装范围查询与 Release / 附件写入
 mod map_publish;

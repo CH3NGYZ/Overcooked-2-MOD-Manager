@@ -41,6 +41,7 @@ pub(super) fn merge_maps_keeping_runtime_state(
             && same_release_binding(old, &map)
         {
             map.cached_releases = old.cached_releases.clone();
+            map.cached_level_names = old.cached_level_names.clone();
             map.releases_cached_at = old.releases_cached_at;
             map.last_error = old.last_error.clone();
         }
@@ -66,6 +67,14 @@ pub(crate) fn same_release_binding(
     right: &MapRepositoryConfig,
 ) -> bool {
     left.release_derived == right.release_derived
+        && crate::level_sets::installed_map_identity_matches(
+            &left.level_set_name,
+            Some(&left.level_set_name_zh),
+            &left.author,
+            &right.level_set_name,
+            Some(&right.level_set_name_zh),
+            &right.author,
+        )
         && left.provider == right.provider
         && left
             .username

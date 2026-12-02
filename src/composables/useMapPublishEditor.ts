@@ -10,7 +10,7 @@ import { useMapPublishDraft } from './useMapPublishDraft'
 import { usePublishValidation } from './usePublishValidation'
 import { usePublishLeaveGuard } from './usePublishLeaveGuard'
 import type { useMapPublish } from './useMapPublish'
-import type { MapPublishMetadata, PublishRelease, PublishZipInspection } from '../types'
+import type { LevelName, MapPublishMetadata, PublishRelease, PublishZipInspection } from '../types'
 
 /** 本地准备和上传共用草稿；非上传场景的日志、资料、版本保持独立保存。 */
 export function useMapPublishEditor(publish: ReturnType<typeof useMapPublish>, root: Ref<HTMLElement | null>) {
@@ -247,6 +247,7 @@ export function useMapPublishEditor(publish: ReturnType<typeof useMapPublish>, r
     const epoch = editorEpoch
     const version = pending.version
     const infoVersion = pending.inspection.info_version.trim()
+    const levelNames = pending.inspection.level_names
     // 只在本次声明快照里加入待上传版，尚无附件的行不能参与实际版本表协调。
     const rows = [...assetRows.value.filter(row => row.mapsetVersion !== version),
       { mapsetVersion: version, infoVersion, size: pending.inspection.file_size }]
@@ -254,7 +255,7 @@ export function useMapPublishEditor(publish: ReturnType<typeof useMapPublish>, r
     try {
       // 新图与新版本同一顺序：后端合并声明块和日志，保存 Release 后再上传。
       const release = await publish.saveRelease({ releaseId: current?.id ?? null, tag: current?.tag ?? form.tag.trim(),
-        body: form.body, metadata: buildMetadata(rows) }, { quiet: true })
+        body: form.body, metadata: buildMetadata(rows, levelNames) }, { quiet: true })
       if (!release || epoch !== editorEpoch) return false
       activeTag.value = release.tag
       form.tag = release.tag
@@ -270,10 +271,14 @@ export function useMapPublishEditor(publish: ReturnType<typeof useMapPublish>, r
     } finally { stepBusy.value = null }
   }
 
-  function buildMetadata(rows: readonly AssetVersionRow[] = assetRows.value): MapPublishMetadata {
+  function buildMetadata(
+    rows: readonly AssetVersionRow[] = assetRows.value,
+    levelNames: LevelName[] = workingRelease.value?.metadata?.level_names ?? [],
+  ): MapPublishMetadata {
     const latest = rows.at(-1)
     return {
       ...document.buildFields(), asset: existingRule.value,
+      level_names: levelNames,
       latest_mapset_version: latest?.mapsetVersion.trim() ?? '',
       latest_info_version: latest?.infoVersion.trim() ?? '',
       asset_versions: rows.filter(row => row.mapsetVersion.trim()).map(row => ({

@@ -110,6 +110,7 @@ fn inspect_publish_zip_blocking(path: &std::path::Path) -> Result<PublishZipInsp
         level_set_name_zh: first.metadata.name_zh.clone().unwrap_or_default(),
         author: first.metadata.author.clone(),
         level_count: first.metadata.levels.len(),
+        level_names: crate::map_level_names::from_levels(&first.metadata.levels),
         file_count: first.files.len(),
         set_count: sets.len(),
         requires,

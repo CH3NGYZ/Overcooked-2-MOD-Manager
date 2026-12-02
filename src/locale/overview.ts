@@ -36,6 +36,8 @@ export const overview: DomainMessages = {
   modUpdatesAvailable: { 'zh-CN': '有可更新的 MOD', 'zh-TW': '有可更新的 MOD', en: 'MOD updates available', ko: '업데이트 가능한 MOD 있음', ja: '更新可能なMODがあります', de: "MOD Updates verfügbar", fr: "Mises à jour du MOD disponibles", it: "Aggiornamenti MOD disponibili", 'es-ES': "Actualizaciones de MOD disponibles", ru: "Доступны обновления MOD", pl: "Dostępne aktualizacje MOD", 'pt-BR': "Atualizações do MOD disponíveis" },
   // 去更新
   review: { 'zh-CN': '去更新', 'zh-TW': '去更新', en: 'Review', ko: '업데이트하기', ja: '更新へ', de: "Überprüfung", fr: "Révision", it: "Recensione", 'es-ES': "Examen", ru: "Обзор", pl: "Przegląd", 'pt-BR': "Revisão" },
+  // 去处理
+  resolve: { 'zh-CN': '去处理', 'zh-TW': '去處理', en: 'Resolve', ko: '문제 해결', ja: '対処する', de: 'Beheben', fr: 'Résoudre', it: 'Risolvi', 'es-ES': 'Resolver', ru: 'Устранить', pl: 'Rozwiąż', 'pt-BR': 'Resolver' },
   // 去管理
   manage: { 'zh-CN': '去管理', 'zh-TW': '去管理', en: 'Manage', ko: '관리하기', ja: '管理へ', de: "Verwalten", fr: "Gérer", it: "Gestione", 'es-ES': "Gestionaje", ru: "Управлять", pl: "Zarządzanie", 'pt-BR': "Gerenciar" },
   // 去安装

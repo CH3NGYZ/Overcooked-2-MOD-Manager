@@ -115,12 +115,7 @@ export function localModCategory(
   return { key: '__unbound__', label: texts.unbound }
 }
 
-/**
- * Project sorted installed MODs into group/package cards.
- * Search narrows visible members only; package operations retain the full member list.
- */
-export function buildLocalModGroups(options: LocalModGroupOptions): ModGroupNode[] {
-  const { mods, repositories, matchedDllFiles, categoryTexts, pickI18n, displayTitle } = options
+export function collectLocalModPackages(mods: readonly InstalledMod[]) {
   const byDll = new Map(mods.map((mod) => [mod.dll_file, mod]))
   const anchors = new Set<string>()
   const packagesByKey = new Map<string, InstalledMod[]>()
@@ -133,7 +128,16 @@ export function buildLocalModGroups(options: LocalModGroupOptions): ModGroupNode
     if (members) members.push(mod)
     else packagesByKey.set(key, [mod])
   }
+  return { packagesByKey, anchors }
+}
 
+/**
+ * Project sorted installed MODs into group/package cards.
+ * Search narrows visible members only; package operations retain the full member list.
+ */
+export function buildLocalModGroups(options: LocalModGroupOptions): ModGroupNode[] {
+  const { mods, repositories, matchedDllFiles, categoryTexts, pickI18n, displayTitle } = options
+  const { packagesByKey, anchors } = collectLocalModPackages(mods)
   const representative = (members: readonly InstalledMod[]): InstalledMod =>
     members.find((mod) => anchors.has(mod.dll_file))
       ?? members.find((mod) => repositoryForMod(repositories, mod))

@@ -10,6 +10,7 @@ import { waitForPageReady } from './pageTransition'
  * 跳转目标通过路由 query `focus` 传递，只用于高亮，不参与任何业务判断。
  */
 export const FOCUS_QUERY = 'focus'
+export const localMapFocusId = (dirName: string) => `local-map:${dirName}`
 /** 依赖修复专用意图：精确 tag；普通 focus 仍只定位，不展开。 */
 export const INSTALL_TAG_QUERY = 'installTag'
 /** 高亮持续时间（毫秒）。 */
@@ -144,7 +145,7 @@ export function useFocusHighlight() {
     highlightId.value = id
     // 等页面切换过渡结束再滚动，避免和滑入动画抢位置
     void waitForPageReady().then(() => {
-      if (disposed) return
+      if (disposed || highlightId.value !== id) return
       cancelScroll = scrollIntoViewWhenReady(() => document.querySelector<HTMLElement>(focusSelector(id)))
     })
     fadeTimer = window.setTimeout(stop, FOCUS_DURATION)

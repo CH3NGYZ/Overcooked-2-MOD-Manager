@@ -56,7 +56,7 @@ const packageActions = computed(() => Object.fromEntries(packages.value.map(pkg 
       <LocalItemCard v-if="!pkg.grouped" v-for="mod in pkg.visibleMods" :key="mod.dll_file"
         :data-expand-key="ctx.modCardKey(mod.dll_file)"
         :data-dll-file="mod.dll_file"
-        :data-focus-id="ctx.bindingRepositoryId(mod)"
+        :data-focus-id="ctx.highlightId === pkg.key ? pkg.key : ctx.bindingRepositoryId(mod)"
         :data-mod-anchor="ctx.modAnchor(mod)"
         :switchable="!mod.is_dependency"
         :enabled="mod.enabled"
@@ -66,7 +66,7 @@ const packageActions = computed(() => Object.fromEntries(packages.value.map(pkg 
         :title-tag="mod.is_dependency ? t('modsLocal.bundledDependency') : undefined"
         :disabled="!mod.enabled"
         :expanded="ctx.expansion.isOuterOpen(ctx.modCardKey(mod.dll_file))"
-        :focus-flash="ctx.highlightId === ctx.bindingRepositoryId(mod)"
+        :focus-flash="ctx.highlightId === pkg.key || ctx.highlightId === ctx.bindingRepositoryId(mod)"
         :tools-min-width="ctx.toolsMinWidth"
         :tool-gap="TOOL_GAP"
         :tool-button-width="TOOL_BUTTON_WIDTH"
@@ -156,11 +156,11 @@ const packageActions = computed(() => Object.fromEntries(packages.value.map(pkg 
       -->
       <section v-else class="package-shell"
         :data-expand-key="pkg.key"
-        :data-focus-id="pkg.repositoryId"
+        :data-focus-id="ctx.highlightId === pkg.key ? pkg.key : pkg.repositoryId"
         :data-mod-anchor="`unit:${pkg.key}`"
         :class="{
           expanded: ctx.expansion.isOuterOpen(pkg.key),
-          'focus-flash': !!pkg.repositoryId && ctx.highlightId === pkg.repositoryId,
+          'focus-flash': ctx.highlightId === pkg.key || ctx.highlightId === pkg.repositoryId,
         }">
         <header class="package-head"
           @click="ctx.togglePackage(pkg, $event)">

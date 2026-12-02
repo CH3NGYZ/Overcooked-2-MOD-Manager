@@ -430,7 +430,15 @@ const allGroupKeys = computed(() => [
 const {
   expandedKeys: groupsExpanded,
   onExpanded: onGroupsExpanded,
+  expandGroup: expandLocalGroup,
 } = useLocalGroupExpansion(allGroupKeys, visibility.forceExpand, visibility.ignoringCollapse)
+
+watch([highlightId, groups], ([id, nodes]) => {
+  if (!id) return
+  const group = nodes.find((node) => node.packages.some((pkg) =>
+    pkg.key === id || pkg.repositoryId === id || pkg.mods.some((mod) => bindingRepositoryId(mod) === id)))
+  if (group) expandLocalGroup(group.key)
+}, { immediate: true })
 
 /**
  * 页头聚合标签：按状态汇总整页的**展示单元**数量。

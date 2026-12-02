@@ -24,7 +24,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { NButton, NSwitch } from 'naive-ui'
 import {
-  AddCircleOutline, CloudDownloadOutline, RefreshOutline, SettingsOutline,
+  AddCircleOutline, AlertCircleOutline, CloudDownloadOutline, RefreshOutline, SettingsOutline,
 } from '@vicons/ionicons5'
 import StatCard from '../components/StatCard.vue'
 import { useDashboard } from '../composables/useDashboardStore'
@@ -35,11 +35,14 @@ import { api } from '../services/tauri'
 import { modRepositoryIsAvailable } from '../repositoryAvailability'
 import { t } from '../i18n'
 import { runtimeModStatus } from '../modRuntimeStatus'
+import { collectLocalModPackages } from '../localModGroups'
+import { dependencyTagFor, RELATION_STATUS } from '../modRelations'
+import { buttonColorFor } from '../theme'
 import {
-  levelSetAggregateState, aggregateLevelSetVersion, levelSetIsRefreshing,
+  levelSetAggregateState, aggregateLevelSetVersion, levelSetIsRefreshing, levelSetRelationStatuses,
 } from '../levelSetStatus.ts'
 import { useNotify } from '../useNotify'
-import { FOCUS_QUERY } from '../crossLink'
+import { FOCUS_QUERY, localMapFocusId } from '../crossLink'
 import type { LevelSetInfo } from '../types'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { demoActive, withDemoConfig, withDemoDiyLevelTarget, withDemoGame, withDemoLevelSets, withDemoMaps, withDemoMods } from '../tutorial/demo'
@@ -72,24 +75,11 @@ function localInstalledStats(items: readonly { enabled: boolean }[] | null, read
   }
 }
 
-/** Counts publish after scanning; each version conclusion follows its own online entry. */
+const repositories = computed(() => config.value?.repositories ?? [])
 const modStatuses = computed(() => mods.value.map((mod) =>
-  runtimeModStatus(mod, mods.value, config.value?.repositories ?? [], runtimeState.value)))
-const localReposChecking = computed(() => modsLoading.value || runtimeState.value.entryStateUnavailable
+  runtimeModStatus(mod, mods.value, repositories.value, runtimeState.value)))
+const checkingModVersions = computed(() => runtimeState.value.entryStateUnavailable
   || modStatuses.value.some((entry) => entry.refreshing))
-
-/**
- * 本地 MOD 卡的按钮文案与状态。
- *
- * 检测中显示「检测中」+ Naive 原生 loading（转圈且不可点）—— 这是
- * 用户明确要的交互：正在查的时候不让他点，避免跳到一半数据又变。
- *
- * 检测范围只算「与本地 MOD 绑定的仓库」，不等整批刷新结束。
- */
-const buttonLabel = computed(() => {
-  if (localReposChecking.value) return t('tools.checking')
-  return updatable.value.length ? t('overview.review') : t('overview.manage')
-})
 
 onMounted(() => {
   if (demoActive.value) return
@@ -190,29 +180,36 @@ const localModsStats = computed(() => localInstalledStats(
   modsLoading.value,
 ))
 
-/**
- * 可更新的 MOD。
- *
- * 与管理页和卡片共用 runtimeModStatus：源文档准备后，按各仓库的排队/
- * 在飞状态逐个给出结论，不等待其它仓库，也不依赖扫描时的旧更新标志。
- */
-const updatable = computed(() => modStatuses.value
-  .filter((entry) => !entry.mod.is_dependency && entry.mod.update_available).map((entry) => entry.mod))
-
-/**
- * 跳到 MOD 管理页。
- *
- *   · 有更新 → 定位到第一条可更新的 MOD（复用包外壳的 `data-focus-id`）
- *   · 无更新 → 直接进管理页，不带定位
- */
-function openLocalMods() {
-  const first = updatable.value[0]
-  if (!first) {
-    void router.push({ name: 'mods-local' })
-    return
+const localModsAction = computed(() => {
+  const { packagesByKey } = collectLocalModPackages(modStatuses.value.map(({ mod }) => mod))
+  const pending: string[] = []
+  const updates: string[] = []
+  for (const [key, members] of packagesByKey) {
+    if (members.some((mod) => mod.labels?.includes('relation_needs_action'))) pending.push(key)
+    if (members.some((mod) => !mod.is_dependency && mod.update_available)) updates.push(key)
   }
-  const anchor = first.package_id || first.repository_id || first.dll_file
-  void router.push({ name: 'mods-local', query: { [FOCUS_QUERY]: anchor } })
+  return localAction(pending, updates, modsLoading.value || checkingModVersions.value, 'tools.checking')
+})
+
+function localAction(pending: readonly string[], updates: readonly string[], checking: boolean, checkingLabel: string) {
+  const needsAction = pending.length > 0
+  const loading = !needsAction && checking
+  return {
+    needsAction,
+    loading,
+    updating: updates.length > 0,
+    anchor: pending[0] ?? updates[0],
+    label: needsAction ? 'overview.resolve' : loading ? checkingLabel : updates.length ? 'overview.review' : 'overview.manage',
+    extra: needsAction
+      ? { count: pending.length, label: t(RELATION_STATUS.relation_needs_action.text), tone: RELATION_STATUS.relation_needs_action.tone }
+      : { count: updates.length, label: t('tools.update') },
+  }
+}
+
+function openLocalItems(name: 'mods-local' | 'levels', action: ReturnType<typeof localAction>) {
+  if (action.loading) return
+  const query = action.anchor ? { [FOCUS_QUERY]: action.anchor } : undefined
+  void router.push({ name, query })
 }
 
 /* ===== 在线 MOD（含刷新失败提示） ===== */
@@ -303,25 +300,25 @@ const onlineMapsSub = computed(() => {
   return t('overview.mapsFailedToRefresh', { count, failed })
 })
 
-const localMapsChecking = computed(() => levelSetScanning.value
-  || !!refreshingHint.value.entryStateUnavailable
+const checkingMapVersions = computed(() => !!refreshingHint.value.entryStateUnavailable
   || levelSets.value.some((set) => levelSetIsRefreshing(set, maps.value, refreshingHint.value)))
 const localMapsStats = computed(() => localInstalledStats(
   demoActive.value || hasLocalMaps.value ? levelSets.value : null,
   levelSetScanning.value,
 ))
 
-/**
- * 本地地图卡的按钮文案：读取中 → 「读取中」+ 转圈；读完 → 「去更新」/「去管理」。
- *
- * 与本地 MOD 卡（`buttonLabel`）同一套交互：正在读的时候不让用户跳走，避免
- * 跳到一半列表又变。扫描状态来自 `useLevelSetScan` 的模块级单例，所以任何
- * 页面发起读取时这里都会转。
- */
-const localMapsButtonLabel = computed(() => {
-  if (levelSetScanning.value) return t('levelSet.scanning')
-  if (!updatableMaps.value.length && localMapsChecking.value) return t('tools.checking')
-  return updatableMaps.value.length ? t('overview.review') : t('overview.manage')
+const localMapsAction = computed(() => {
+  const pending = game.value?.path
+    ? levelSets.value.filter((set) => dependencyTagFor(
+      levelSetRelationStatuses(set, maps.value, mods.value, repositories.value), true,
+    )?.key === 'relation_needs_action')
+    : []
+  return localAction(
+    pending.map((set) => localMapFocusId(set.dir_name)),
+    updatableMaps.value.map((set) => localMapFocusId(set.dir_name)),
+    levelSetScanning.value || checkingMapVersions.value,
+    levelSetScanning.value ? 'levelSet.scanning' : 'tools.checking',
+  )
 })
 
 /**
@@ -335,23 +332,6 @@ function openOnlineMaps() {
     return
   }
   void router.push({ name: 'maps-online', query: { [FOCUS_QUERY]: first.id } })
-}
-
-/**
- * 本地地图卡：有更新 → 定位第一张有更新的地图。
- *
- * 管理页卡片的 `data-focus-id` 是它**绑定的地图 id**（见 `LevelsView`
- * 的 `focusIdOf`，身份判定同为 `mapForLevelSet`），不是目录名，
- * 所以这里也传地图 id，跳过去才能命中高亮。
- */
-function openLocalMaps() {
-  const first = updatableMaps.value[0]
-  const mapId = first ? mapVersionsOf(first).primaryTarget?.mapId : undefined
-  if (!mapId) {
-    void router.push({ name: 'levels' })
-    return
-  }
-  void router.push({ name: 'levels', query: { [FOCUS_QUERY]: mapId } })
 }
 
 watch(demoActive, active => {
@@ -415,33 +395,24 @@ watch(demoActive, active => {
             </template>
           </StatCard>
 
-          <!--
-            本地 MOD：整张卡可点，跳 MOD 管理页。
-            主数值是启用数，旁边并列「N 可更新」；副标题保留安装总数。
-            按钮随状态分支：有更新 →「去更新」并定位第一条；无更新 →「去管理」。
-          -->
           <StatCard data-tutorial="overview-card-local-mods"
             :label="t('overview.localMods')" :value="localModsStats.value"
-            :extra="{ count: updatable.length, label: t('tools.update') }"
+            :extra="localModsAction.extra"
             :sub="localModsStats.sub"
-            :tone="updatable.length ? 'warning' : 'success'"
-            clickable @click="openLocalMods">
+            :tone="localModsAction.updating ? 'warning' : 'success'"
+            clickable @click="openLocalItems('mods-local', localModsAction)">
             <template #action>
-              <!--
-                用 Naive 原生 loading：转圈 + 不可点。
-                检测期间按钮停用是刻意的 —— 数据还在变，跳过去定位到的可能是
-                即将被覆盖的旧结论。loading 只看「本地 MOD 相关仓库」，
-                不等整批刷新结束（见 localReposChecking）。
-              -->
-              <n-button size="small" :secondary="!updatable.length"
-                :type="updatable.length ? 'warning' : 'default'"
-                :loading="localReposChecking"
-                :disabled="!mods.length" @click.stop="openLocalMods">
+              <n-button size="small" :secondary="!localModsAction.updating && !localModsAction.needsAction"
+                :type="localModsAction.needsAction ? 'error' : localModsAction.updating ? 'warning' : 'default'"
+                :style="localModsAction.needsAction ? buttonColorFor('critical') : undefined"
+                :loading="localModsAction.loading"
+                :disabled="!mods.length" @click.stop="openLocalItems('mods-local', localModsAction)">
                 <template #icon>
-                  <CloudDownloadOutline v-if="updatable.length" width="14" height="14" />
+                  <AlertCircleOutline v-if="localModsAction.needsAction" width="14" height="14" />
+                  <CloudDownloadOutline v-else-if="localModsAction.updating" width="14" height="14" />
                   <SettingsOutline v-else width="14" height="14" />
                 </template>
-                {{ buttonLabel }}
+                {{ t(localModsAction.label) }}
               </n-button>
             </template>
           </StatCard>
@@ -503,26 +474,24 @@ watch(demoActive, active => {
             </template>
           </StatCard>
 
-          <!--
-            本地地图：主数值是启用数，并列「N 可更新」；副标题保留安装总数。
-            有更新 →「去更新」并定位第一张；无更新 →「去管理」。
-          -->
           <StatCard data-tutorial="overview-card-local-maps"
             :label="t('overview.localMaps')" :value="localMapsStats.value"
-            :extra="{ count: updatableMaps.length, label: t('tools.update') }"
+            :extra="localMapsAction.extra"
             :sub="localMapsStats.sub"
-            :tone="updatableMaps.length ? 'warning' : 'success'"
-            clickable @click="openLocalMaps">
+            :tone="localMapsAction.updating ? 'warning' : 'success'"
+            clickable @click="openLocalItems('levels', localMapsAction)">
             <template #action>
-              <n-button size="small" :secondary="!updatableMaps.length"
-                :type="updatableMaps.length ? 'warning' : 'default'"
-                :loading="localMapsChecking"
-                :disabled="!levelSets.length" @click.stop="openLocalMaps">
-                <template v-if="!levelSetScanning" #icon>
-                  <CloudDownloadOutline v-if="updatableMaps.length" width="14" height="14" />
+              <n-button size="small" :secondary="!localMapsAction.updating && !localMapsAction.needsAction"
+                :type="localMapsAction.needsAction ? 'error' : localMapsAction.updating ? 'warning' : 'default'"
+                :style="localMapsAction.needsAction ? buttonColorFor('critical') : undefined"
+                :loading="localMapsAction.loading"
+                :disabled="!levelSets.length" @click.stop="openLocalItems('levels', localMapsAction)">
+                <template #icon>
+                  <AlertCircleOutline v-if="localMapsAction.needsAction" width="14" height="14" />
+                  <CloudDownloadOutline v-else-if="localMapsAction.updating" width="14" height="14" />
                   <SettingsOutline v-else width="14" height="14" />
                 </template>
-                {{ localMapsButtonLabel }}
+                {{ t(localMapsAction.label) }}
               </n-button>
             </template>
           </StatCard>

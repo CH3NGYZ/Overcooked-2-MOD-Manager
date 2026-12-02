@@ -17,7 +17,7 @@ import { useNotify } from '../useNotify'
 import { useDashboard } from '../composables/useDashboardStore'
 import { useMapSources } from '../composables/useMapSources'
 import { useLevelSetScan } from '../composables/useLevelSetScan'
-import { useFocusHighlight, useMapLink, useModRepositoryLink } from '../crossLink'
+import { localMapFocusId, useFocusHighlight, useMapLink, useModRepositoryLink } from '../crossLink'
 import { useListVisibility } from '../composables/useListVisibility'
 import { bulkSwitchValue as bulkSwitchValueOf } from '../listVisibility'
 import { cachedInstallRelease } from '../repositoryAssets'
@@ -124,7 +124,7 @@ const diyLevelMissing = computed(() => !demoActive.value && modsStatus.value ===
 const showMapList = computed(() => demoActive.value || (hasResult.value && !!diyLevelTarget.value))
 const { linkToMap } = useMapLink()
 const { linkToModRepository } = useModRepositoryLink()
-/** 跨页跳转落点（从地图下载页点状态标签跳过来时带 `focus=<地图 id>`）。 */
+/** 总览按本地目录定位，地图下载页按源条目定位。 */
 const { highlightId } = useFocusHighlight()
 /* 页头聚合标签现在切换列表可见性（见下方 `visibility`）；跨页定位只保留 `useFocusHighlight`。 */
 
@@ -253,7 +253,7 @@ const {
 /**
  * 跨页跳转的落点如果落在收起的组里，先把那个组展开。
  *
- * `highlightId` 来自地图下载页的 `focus=<地图 id>`；折叠组的卡片根本不会
+ * 折叠组的卡片根本不会
  * 渲染，`useFocusHighlight` 靠 `data-focus-id` 找元素就一直落空（它最多重试
  * 3 秒），高亮与滚动会静默失效。监听 `groups` 而不是只在挂载时判断一次：
  * 路由参数比 `sets` / `maps` 先到是常态，等数据到了分组才有内容可查。
@@ -352,12 +352,12 @@ function boundMapOf(set: LevelSetInfo): MapInfo | undefined {
   return mapForLevelSet(set, maps.value)
 }
 
-/** 跨页定位锚点：绑定的地图 id（未绑定时没有锚点）。 */
 function focusIdOf(set: LevelSetInfo): string | undefined {
-  const candidates = versionsOf(set).candidates
   const requested = highlightId.value
+  if (requested === localMapFocusId(set.dir_name)) return requested
+  const { candidates, primaryTarget } = versionsOf(set)
   return candidates.some(candidate => candidate.mapId === requested) ? requested!
-    : versionsOf(set).primaryTarget?.mapId ?? candidates[0]?.mapId
+    : primaryTarget?.mapId ?? candidates[0]?.mapId
 }
 
 /**

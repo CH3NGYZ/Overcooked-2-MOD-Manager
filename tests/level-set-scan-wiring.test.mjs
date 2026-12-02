@@ -44,10 +44,10 @@ test('本地关卡集扫描只有 useLevelSetScan 一个入口', () => {
 test('总览「本地地图」卡显示读取状态', () => {
   const overview = read('views/OverviewView.vue')
   assert.match(overview, /scanning: levelSetScanning, levelSets: realLevelSets, hasResult: hasLocalMaps/)
-  assert.match(overview, /:loading="localMapsChecking"/)
+  assert.match(overview, /:loading="localMapsAction\.loading"/)
   assert.doesNotMatch(overview, /loadLocalMaps|scanLevelSets\(/)
   assert.match(overview, /const levelSets = computed\(\(\) => withDemoLevelSets\(realLevelSets\.value\)\)/)
-  assert.match(overview, /if \(levelSetScanning\.value\) return t\('levelSet\.scanning'\)/)
+  assert.match(overview, /levelSetScanning\.value \? 'levelSet\.scanning' : 'tools\.checking'/)
   assert.match(overview, /demoActive\.value \|\| hasLocalMaps\.value \? levelSets\.value : null/)
   assert.match(overview, /if \(items === null\) \{\s*return \{ value: '—'/)
   assert.match(overview, /String\(items\.filter\(\(item\) => item\.enabled\)\.length\)/)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NCard } from 'naive-ui'
-import { tagColorFor } from '../theme'
+import { tagColorFor, type TagTone } from '../theme'
 
 /**
  * 总览页统计卡的唯一实现。
@@ -11,7 +11,7 @@ import { tagColorFor } from '../theme'
  * 四张业务卡（在线/本地 × MOD/地图）都走这一个组件，页面只传数据 ——
  * 标题行、数值行、计数排版的规则因此只维护一份。
  */
-defineProps<{
+const props = defineProps<{
   label: string
   value: string
   sub?: string
@@ -22,20 +22,13 @@ defineProps<{
    * `count` 为 0 时组件自己隐藏：四张卡的隐藏规则完全一致，
    * 留在组件里比让每个调用方各写一次 `v-if` 更不容易漏。
    */
-  extra?: { count: number; label: string }
+  extra?: { count: number; label: string; tone?: TagTone }
   /** 整张卡可点（打开详情/跳转）。内部控件需要 @click.stop 阻止冒泡。 */
   clickable?: boolean
 }>()
 defineEmits<{ (event: 'click'): void }>()
 
-/**
- * 次要计数的文字色 = 同卡按钮的填充色。
- *
- * `tagColorFor('moderate').textColor` 与 Naive `type="warning"` 按钮的
- * `warningColor` 是同一个值（都是主题对比色），所以文字与按钮永远同色，
- * 用户换主色时一起变。计数由本组件渲染，颜色因此只在这里定一次。
- */
-const extraColor = computed(() => tagColorFor('moderate').textColor)
+const extraColor = computed(() => tagColorFor(props.extra?.tone ?? 'moderate').textColor)
 </script>
 
 <template>

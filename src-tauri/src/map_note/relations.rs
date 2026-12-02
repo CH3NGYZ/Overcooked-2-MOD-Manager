@@ -1,11 +1,11 @@
 use super::metadata::MapNoteMetadata;
-use crate::models::RelationKind;
 use crate::models::ReleaseRelationOverride;
 use crate::models::RepositoryRelation;
-use serde::Deserialize;
+use crate::models::{MapFileConflict, RelationKind};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 关系值的两种写法：区间字符串，或显式表。
+/// 关系值可写成区间字符串、GUID 选项表或普通文件冲突表。
 ///
 /// ```toml
 /// requires = { "dev.gua.overcooked.diylevel" = ">=0.10.0,<=0.11.9" }
@@ -13,26 +13,54 @@ use std::collections::BTreeMap;
 /// ```
 ///
 /// 区间语法与仓库源、管理器配置完全一致（见 `version_range`）；显式表只在
-/// 需要 `prerelease` / `optional` 时用，`version` 留空表示不限版本。
+/// 需要 `prerelease` / `optional` / `location` 时用，`version` 留空表示不限版本。
 /// 旧写法 `min_version` / `max_version` 仍能读，由 `fold_bounds` 折成区间。
 /// 与 `oc2-info` 的 `--requires` / `--compatible` / `--conflicts` 参数同构。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum RelationSpec {
     Range(String),
+    File {
+        filepath: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+    },
     Detailed {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         version: String,
         /// 旧写法，仍接受。
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         min_version: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         max_version: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         prerelease: Option<bool>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         optional: bool,
     },
+}
+
+pub(super) fn deserialize_relation_table<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, RelationSpec>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
+    Ok(entries
+        .into_iter()
+        .filter_map(|(target, value)| match value.try_into::<RelationSpec>() {
+            Ok(spec) => Some((target, spec)),
+            Err(error) => {
+                log::warn!(
+                    "Release note 里的关系格式无效，跳过这一条：目标={target}，原因={error}"
+                );
+                None
+            }
+        })
+        .collect())
 }
 
 impl RelationSpec {
@@ -41,11 +69,12 @@ impl RelationSpec {
     /// 能规范化就规范化（`=1.2` → `==1.2`），写错的区间原样返回 —— 上传页
     /// 不该因为作者上一版手抖写坏了一个区间，就把这张地图的元数据整份丢掉。
     pub(crate) fn display_range(&self) -> String {
-        if let Some((range, _, _)) = self.spec() {
+        if let Some((range, _, _, _)) = self.spec() {
             return range;
         }
         match self {
             Self::Range(raw) => raw.trim().to_string(),
+            Self::File { .. } => String::new(),
             Self::Detailed {
                 version,
                 min_version,
@@ -62,30 +91,50 @@ impl RelationSpec {
         }
     }
 
-    /// 展开成 (规范化区间, 预发布三态, 可选)。区间写错返回 `None`。
+    /// 展开成 (规范化区间, 预发布三态, 可选, 冲突目录)。区间写错返回 `None`。
     ///
     /// 规范化让两种写法落到同一段文本上（`=1.2` → `==1.2`、旧
     /// `min_version = "1.0"` → `>=1.0`），前端与 `oc2-info` 都只需认一种形态。
-    fn spec(&self) -> Option<(String, Option<bool>, bool)> {
-        let (raw, prerelease, optional) = match self {
-            Self::Range(raw) => (raw.trim().to_string(), None, false),
+    fn spec(&self) -> Option<(String, Option<bool>, bool, Option<String>)> {
+        let (raw, prerelease, optional, location) = match self {
+            Self::Range(raw) => (raw.trim().to_string(), None, false, None),
+            Self::File { .. } => return None,
             Self::Detailed {
                 version,
                 min_version,
                 max_version,
                 prerelease,
                 optional,
+                location,
             } => {
                 let raw = if version.trim().is_empty() {
                     crate::version_range::fold_bounds(min_version.trim(), max_version.trim())
                 } else {
                     version.trim().to_string()
                 };
-                (raw, *prerelease, *optional)
+                (raw, *prerelease, *optional, location.clone())
             }
         };
         let range = crate::version_range::VersionRange::parse(&raw).ok()?;
-        Some((range.canonical(), prerelease, optional))
+        Some((range.canonical(), prerelease, optional, location))
+    }
+
+    pub(crate) fn location(&self) -> Option<&str> {
+        match self {
+            Self::Detailed { location, .. } => location.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn file_conflict(&self, filename: &str) -> Option<MapFileConflict> {
+        let Self::File { filepath, hash } = self else {
+            return None;
+        };
+        Some(MapFileConflict {
+            filename: filename.trim().to_owned(),
+            filepath: filepath.trim().to_owned(),
+            hash: hash.clone(),
+        })
     }
 }
 
@@ -105,17 +154,24 @@ pub struct NoteReleaseRelations {
     pub min_version: String,
     #[serde(default)]
     pub max_version: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub requires: BTreeMap<String, RelationSpec>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub compatible: BTreeMap<String, RelationSpec>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub conflicts: BTreeMap<String, RelationSpec>,
     #[serde(default)]
     pub relations: Vec<RepositoryRelation>,
 }
 
 impl MapNoteMetadata {
+    pub(crate) fn file_conflicts(&self) -> Vec<MapFileConflict> {
+        self.conflicts
+            .iter()
+            .filter_map(|(filename, spec)| spec.file_conflict(filename))
+            .collect()
+    }
+
     /// 三张关系表展开成统一的 `RepositoryRelation` 列表。
     ///
     /// 单条区间写错只丢这一条并记 warn：一份 note 写错一个依赖不应该让整张
@@ -161,17 +217,30 @@ impl MapNoteMetadata {
             push_relations(&mut relations, RelationKind::Compatible, &entry.compatible);
             push_relations(&mut relations, RelationKind::Conflicts, &entry.conflicts);
             // 「可选的冲突」没有含义，只有 requires 保留 optional
-            relations.extend(entry.relations.iter().map(|relation| RepositoryRelation {
-                optional: relation.optional && matches!(relation.kind, RelationKind::Requires),
-                ..relation.clone()
+            relations.extend(entry.relations.iter().filter_map(|relation| {
+                Some(RepositoryRelation {
+                    optional: relation.optional && relation.kind == RelationKind::Requires,
+                    location: checked_location(
+                        relation.kind,
+                        &relation.guid,
+                        relation.location.as_deref(),
+                    )?,
+                    ..relation.clone()
+                })
             }));
-            if relations.is_empty() {
+            let file_conflicts = entry
+                .conflicts
+                .iter()
+                .filter_map(|(filename, spec)| spec.file_conflict(filename))
+                .collect::<Vec<_>>();
+            if relations.is_empty() && file_conflicts.is_empty() {
                 log::warn!("Release note 里的覆盖表没有任何关系，已忽略");
                 continue;
             }
             overrides.push(ReleaseRelationOverride {
                 version: range.canonical(),
                 relations,
+                file_conflicts,
             });
         }
         overrides
@@ -185,15 +254,18 @@ fn push_relations(
 ) {
     for (guid, spec) in table {
         let guid = guid.trim();
-        if guid.is_empty() {
+        if guid.is_empty() || matches!(spec, RelationSpec::File { .. }) {
             continue;
         }
-        let Some((version, prerelease, optional)) = spec.spec() else {
+        let Some((version, prerelease, optional, location)) = spec.spec() else {
             log::warn!(
                 "Release note 里的关系区间无法解析，跳过这一条：关系={}，目标={}",
                 kind.as_str(),
                 guid
             );
+            continue;
+        };
+        let Some(location) = checked_location(kind, guid, location.as_deref()) else {
             continue;
         };
         relations.push(RepositoryRelation {
@@ -203,8 +275,31 @@ fn push_relations(
             // 「可选的冲突」没有含义，只有 requires 保留 optional
             optional: optional && matches!(kind, RelationKind::Requires),
             prerelease,
+            location,
         });
     }
+}
+
+fn checked_location(
+    kind: RelationKind,
+    guid: &str,
+    location: Option<&str>,
+) -> Option<Option<String>> {
+    let Some(location) = location else {
+        return Some(None);
+    };
+    if kind == RelationKind::Conflicts
+        && let Some(path) = crate::models::normalize_conflict_location(location)
+    {
+        return Some(Some(path));
+    }
+    log::warn!(
+        "Release note 里的关系目录无效，跳过这一条：关系={}，目标={}，目录={}",
+        kind.as_str(),
+        guid,
+        location
+    );
+    None
 }
 
 #[cfg(test)]

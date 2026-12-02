@@ -1,4 +1,4 @@
-import type { DownloadProgress, MapInstallOrigin, ModRepositoryBinding, Provider, RepositoryRelation } from '../types'
+import type { DownloadProgress, MapFileConflict, MapInstallOrigin, ModRepositoryBinding, Provider, RepositoryRelation } from '../types'
 
 /** Rust mod_changes/model.rs is the authority for relation and action semantics. */
 export interface RootIntent { node_id: string; candidate_id?: string; enabled: boolean; member_key?: string; asset_name?: string }
@@ -61,6 +61,12 @@ export interface NodeEvaluation {
   metadata_known: boolean
   runtime: RelationEvaluation[]
   readiness: RelationEvaluation[]
+  file_conflicts?: FileConflictEvaluation[]
+}
+export interface FileConflictEvaluation {
+  rule: MapFileConflict
+  state: 'satisfied' | 'conflict' | 'unknown'
+  paths: string[]
 }
 export interface DiagnosticStep {
   owner_id: string
@@ -138,6 +144,7 @@ export interface ChangePlan {
   retired_mod_copies?: Record<string, RetiredModCopy[]>
   /** Existing files that require overwrite approval in the prepared plan. */
   untracked_overwrites?: { node_id: string; path: string; unverified_source?: boolean; backup_path?: string }[]
+  file_conflict_removals?: { node_id: string; path: string }[]
   recovery_conflicts?: ChangeRecoveryConflict[]
   recovery_approval?: string
   provider_choices?: ProviderEvidence[]

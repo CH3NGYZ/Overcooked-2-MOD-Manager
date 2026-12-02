@@ -115,6 +115,7 @@ fn conflicts_with(prerelease: bool) -> RepositoryRelation {
         guid: GUID.into(),
         version: String::new(),
         prerelease: Some(prerelease),
+        location: None,
         optional: false,
     }
 }

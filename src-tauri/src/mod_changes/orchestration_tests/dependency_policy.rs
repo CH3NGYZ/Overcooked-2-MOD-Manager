@@ -33,6 +33,7 @@ fn sources(server: &Server, downloads: &[Vec<u8>]) -> Vec<ModRepositoryConfig> {
     );
     web.release_relations = vec![ReleaseRelationOverride {
         version: ">=4.0.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![requires(DIY_GUID, ">=0.11.0,<0.12.0")],
     }];
     web.cached_releases[1].assets = vec![served(server, 1, "WebRuntime.dll", &downloads[1])];
@@ -107,6 +108,7 @@ async fn online_mod_update_backtracks_ordinary_dependencies_to_keep_installed_ru
     );
     helper.release_relations = vec![ReleaseRelationOverride {
         version: ">=3.0.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![requires(WEB_GUID, ">=4.0.0")],
     }];
     helper.cached_releases[1].assets = vec![served(&server, 4, "Helper.dll", &downloads[4])];

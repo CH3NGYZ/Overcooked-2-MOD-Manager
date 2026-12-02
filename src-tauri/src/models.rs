@@ -42,8 +42,8 @@ pub use levels::{
     LevelSetZipProgress, MapInstallOrigin, StagedMapSource, ZipLevelSet, ZipLevelSetPlugin,
 };
 pub use maps::{
-    AssetVersionEntry, MapInfo, MapRelationSnapshot, MapRelationSnapshots, MapRepositoryConfig,
-    RequiredFramework,
+    AssetVersionEntry, MapFileConflict, MapInfo, MapRelationSnapshot, MapRelationSnapshots,
+    MapRepositoryConfig, RequiredFramework,
 };
 pub use mods::{
     DllPluginInfo, DllRole, InstalledMod, InstalledModStatusLabel, ModNote, ModRecycleEntry,
@@ -60,6 +60,7 @@ pub use publish::{
     PublishSessionCheck, PublishSessionOutcome, PublishTokens, PublishUploadProgress,
     PublishUploadRequest, PublishZipInspection,
 };
+pub(crate) use relations::{DEFAULT_CONFLICT_LOCATION, normalize_conflict_location};
 pub use relations::{
     DependencySyncResult, RelationKind, ReleaseRelationOverride, RepositoryRelation,
 };

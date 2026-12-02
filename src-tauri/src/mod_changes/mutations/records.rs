@@ -29,7 +29,10 @@ pub(super) fn install_record_path(repository_id: &str) -> TransactionPath {
 }
 
 impl InstallRecords {
-    pub(super) fn read(roots: &TransactionRoots, session: &PlanSession) -> Result<Self, String> {
+    pub(in crate::mod_changes) fn read(
+        roots: &TransactionRoots,
+        session: &PlanSession,
+    ) -> Result<Self, String> {
         Self::read_with_owner(roots, session.operation_id(), |manifest| {
             let mut owners = session.trusted.files.iter().filter(|(_, node)| {
                 node.manifests

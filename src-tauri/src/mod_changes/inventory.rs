@@ -94,6 +94,7 @@ pub(crate) struct NodeFiles {
     /// All paths are backend-created game-relative paths, not display paths.
     pub map_path: Option<String>,
     pub map_metadata: Option<crate::asset_bundle::LevelSetMetadata>,
+    pub file_conflicts: Vec<MapFileConflict>,
 }
 
 #[derive(Clone)]
@@ -466,6 +467,7 @@ pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
                 manifests: owned_manifests,
                 map_path: None,
                 map_metadata: None,
+                file_conflicts: Vec::new(),
             },
         );
     }
@@ -512,6 +514,7 @@ pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
                 manifests: vec![],
                 map_path: None,
                 map_metadata: None,
+                file_conflicts: Vec::new(),
             },
         );
     }

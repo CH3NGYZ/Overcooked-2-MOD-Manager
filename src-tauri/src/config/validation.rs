@@ -207,6 +207,19 @@ fn validate_relation(
             &[("repo", repository_name), ("guid", relation.guid.trim())],
         )));
     }
+    if let Some(location) = &relation.location
+        && (relation.kind != RelationKind::Conflicts
+            || crate::models::normalize_conflict_location(location).is_none())
+    {
+        return Err(ConfigError::Invalid(crate::locale_tag::with_params(
+            "config.relationLocationInvalid",
+            &[
+                ("repo", repository_name),
+                ("guid", relation.guid.trim()),
+                ("value", location),
+            ],
+        )));
+    }
     if relation.kind != RelationKind::Requires
         && relation.prerelease.is_none()
         && !owner_guid.trim().is_empty()

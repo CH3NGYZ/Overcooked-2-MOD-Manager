@@ -40,7 +40,7 @@ async function confirmRelations() {
   const entry = editingRelations.value
   // 没有任何生效关系时，打开空表再确认不应生成后端拒绝的空覆盖。
   const original = assetRelationOverride(draft, draft.releaseRelations, editingVersion.value)
-  const empty = (value: PublishRelationOverride) => !value.requires.length && !value.compatible.length && !value.conflicts.length
+  const empty = (value: PublishRelationOverride) => !value.requires.length && !value.compatible.length && !value.conflicts.length && !value.fileConflicts.length
   if (empty(entry) && empty(original)) { closeRelations(); return }
   const issue = relationIssue(emptyRelationTables(), [entry])
   if (issue) {
@@ -76,7 +76,8 @@ async function confirmRelations() {
       <p class="hint no-top">{{ t('mapPublish.assetRelationsHint') }}</p>
       <div v-if="editingRelations" data-validation-field="relation-override-0-version" tabindex="-1">
         <PublishRelationTables :tables="editingRelations" prefix="relation-override-0" :disabled="busyAny"
-          @update="(kind, rows) => { if (editingRelations) editingRelations[kind] = rows }" />
+          @update="(kind, rows) => { if (editingRelations) editingRelations[kind] = rows }"
+          @files="rows => { if (editingRelations) editingRelations.fileConflicts = rows }" />
       </div>
     </div>
     <template #footer>

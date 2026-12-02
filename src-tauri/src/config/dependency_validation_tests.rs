@@ -47,6 +47,7 @@ fn relation(kind: RelationKind, version: &str, optional: bool) -> RepositoryRela
         guid: "com.example.dep".into(),
         version: version.into(),
         prerelease: None,
+        location: None,
         optional,
     }
 }
@@ -126,6 +127,7 @@ fn release_relations_without_any_bound_is_rejected() {
     export.release_relations.push(ReleaseRelationOverride {
         version: String::new(),
         relations: Vec::new(),
+        file_conflicts: Vec::new(),
     });
     let error = validate_mod_repository(&export).unwrap_err();
     assert!(error.to_string().contains("relationsEmpty"), "{error}");
@@ -169,4 +171,24 @@ fn prerelease_is_rejected_for_requires() {
         error.to_string().contains("relationRequiresPrerelease"),
         "{error}"
     );
+}
+
+#[test]
+fn conflict_location_must_be_a_game_relative_directory() {
+    let mut entry = relation(RelationKind::Conflicts, "", false);
+    for good in ["BepInEx/plugins/Legacy", r"BepInEx\plugins\Legacy"] {
+        entry.location = Some(good.into());
+        assert!(validate_mod_repository(&base_export(vec![entry.clone()])).is_ok());
+    }
+    for bad in ["", "/tmp", r"C:\Temp", "../Legacy", "BepInEx//plugins"] {
+        entry.location = Some(bad.into());
+        let error = validate_mod_repository(&base_export(vec![entry.clone()])).unwrap_err();
+        assert!(
+            error.to_string().contains("relationLocationInvalid"),
+            "{error}"
+        );
+    }
+    entry.kind = RelationKind::Compatible;
+    entry.location = Some("BepInEx/plugins".into());
+    assert!(validate_mod_repository(&base_export(vec![entry])).is_err());
 }

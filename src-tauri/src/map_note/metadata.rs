@@ -1,5 +1,5 @@
 use super::relations::NoteReleaseRelations;
-use super::relations::RelationSpec;
+use super::relations::{RelationSpec, deserialize_relation_table};
 use crate::map_level_names::LevelName;
 use crate::models::AssetVersionEntry;
 use serde::Deserialize;
@@ -61,11 +61,11 @@ pub struct MapNoteMetadata {
     /// 0.20 而不是 0.10」。多数地图用不到，留空即可。
     #[serde(default)]
     pub release_relations: Vec<NoteReleaseRelations>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub requires: BTreeMap<String, RelationSpec>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub compatible: BTreeMap<String, RelationSpec>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub conflicts: BTreeMap<String, RelationSpec>,
 }
 

@@ -193,11 +193,7 @@ fn apply_table_tail(metadata: &mut MapPublishMetadata) {
 
 fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), String> {
     let invalid = || "mapPublish.invalidRelations".to_string();
-    for table in [
-        &metadata.requires,
-        &metadata.compatible,
-        &metadata.conflicts,
-    ] {
+    for table in [&metadata.requires, &metadata.compatible] {
         for (guid, range) in table {
             if guid.trim().is_empty() {
                 return Err(invalid());
@@ -205,10 +201,26 @@ fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), Strin
             crate::config::check_version_spec(range).map_err(|_| invalid())?;
         }
     }
+    for (target, spec) in &metadata.conflicts {
+        if target.trim().is_empty() {
+            return Err(invalid());
+        }
+        if let Some(file) = spec.file_conflict(target) {
+            crate::mod_changes::map_file_conflicts::validate_rule(&file).map_err(|_| invalid())?;
+        } else {
+            crate::config::check_version_spec(&spec.display_range()).map_err(|_| invalid())?;
+            if spec
+                .location()
+                .is_some_and(|path| crate::models::normalize_conflict_location(path).is_none())
+            {
+                return Err(invalid());
+            }
+        }
+    }
     for entry in &metadata.release_relations {
         let range =
             crate::version_range::VersionRange::parse(&entry.version).map_err(|_| invalid())?;
-        if range.is_any() || entry.relations.is_empty() {
+        if range.is_any() || (entry.relations.is_empty() && entry.file_conflicts.is_empty()) {
             return Err(invalid());
         }
         crate::config::check_version_spec(&entry.version).map_err(|_| invalid())?;
@@ -217,6 +229,15 @@ fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), Strin
                 return Err(invalid());
             }
             crate::config::check_version_spec(&relation.version).map_err(|_| invalid())?;
+            if relation.location.as_deref().is_some_and(|path| {
+                relation.kind != crate::models::RelationKind::Conflicts
+                    || crate::models::normalize_conflict_location(path).is_none()
+            }) {
+                return Err(invalid());
+            }
+        }
+        for rule in &entry.file_conflicts {
+            crate::mod_changes::map_file_conflicts::validate_rule(rule).map_err(|_| invalid())?;
         }
     }
     Ok(())

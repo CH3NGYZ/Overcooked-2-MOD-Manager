@@ -104,7 +104,7 @@ function describeCondition(reason: Reason) {
           :data-change-bundled-parent="row.bundled ? row.bundledParentId : undefined"
           :data-change-bundled-node="row.bundled ? row.nodeId : undefined" :data-change-retired="row.retired">
           <td class="details-operation">
-            <NTag v-if="row.kind" size="small" :type="row.kind === 'retire' ? 'error' : row.kind === 'disable' ? 'warning' : 'info'">{{ t(`modChanges.action.${row.kind}`) }}</NTag>
+            <NTag v-if="row.kind" size="small" :type="row.kind === 'retire' || row.kind === 'recycle_file' ? 'error' : row.kind === 'disable' ? 'warning' : 'info'">{{ t(`modChanges.action.${row.kind}`) }}</NTag>
           </td>
           <td class="details-category" :data-change-category="row.category">
             <span v-if="row.category" class="details-category-label">{{ t(`modChanges.category.${row.category}`) }}</span>
@@ -120,6 +120,7 @@ function describeCondition(reason: Reason) {
           </th>
           <td class="details-version oc2-table-version">{{ row.version ? `${row.version.from ? `${row.version.from} → ` : ''}${row.version.to || '—'}` : row.diagnostic?.edge && !row.diagnostic.providers?.length ? '—' : '' }}</td>
           <td class="details-reason">
+            <span v-if="row.fileConflictWith">{{ t('modChanges.cause.conflicts_with', { names: row.fileConflictWith }) }}</span>
             <span v-if="row.mapName" class="map-name-tags">
               <NTag size="small" :bordered="false">{{ row.mapName }}</NTag>
             </span>

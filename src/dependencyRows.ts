@@ -221,11 +221,15 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
   const row: DependencyRow = {
     // key 必须带上发布线：同一 GUID 的「与测试版互斥 / 与正式版互斥」是两条
     // 不同声明，只用 guid:kind 会让 v-for 出现重复 key
-    key: `${relation.guid}:${kind}:${line ?? 'any'}:${relation.version ?? ''}`,
-    name: dependencyTargetName(relation, options),
+    key: status.file ? JSON.stringify(status.file)
+      : `${relation.guid}:${kind}:${line ?? 'any'}:${relation.version ?? ''}:${relation.location ?? ''}`,
+    name: status.file?.filename ?? dependencyTargetName(relation, options),
     kind,
     line,
-    requirement: dependencyRequirement(relation),
+    requirement: status.matchedPaths?.length ? status.matchedPaths.join(', ')
+      : status.file?.filepath ?? (relation.location
+        ? [dependencyRequirement(relation), relation.location].filter(Boolean).join(' · ')
+        : dependencyRequirement(relation)),
   }
   if (view) {
     row.status = translate(view.text)

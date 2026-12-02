@@ -24,6 +24,7 @@ fn repositories(fast_floor: &str) -> Vec<ModRepositoryConfig> {
     let mut framework = repository(FRAMEWORK, FW_GUID, &["0.10", "0.9"], vec![]);
     framework.release_relations = vec![ReleaseRelationOverride {
         version: ">=0.10.0,<=0.11.1".into(),
+        file_conflicts: Vec::new(),
         relations: vec![
             requires(MESSAGE_FIX, ">=0.2.3"),
             requires(EXPERIENCE, ">=1.14.2"),

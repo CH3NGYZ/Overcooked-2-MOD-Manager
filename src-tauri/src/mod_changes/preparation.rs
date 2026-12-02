@@ -426,7 +426,8 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
     drop(verify_time);
     let changes = {
         let _phase = time_phase(&op, "chain_freeze_assemble_changes");
-        mutations::assemble(session, roots.clone())?
+        let changes = mutations::assemble(session, roots.clone())?;
+        super::map_file_conflicts::stage(state, session, &roots, changes)?
     };
     let _verify_time = time_phase(&op, "chain_freeze_verify_changes");
     // FileChange already keeps the exact file source stamps. Freeze composed map
@@ -569,6 +570,12 @@ pub(super) fn approval_signature(session: &PlanSession) -> Result<Vec<u8>, Strin
         members,
         &session.plan.retired_mod_copies,
         &session.plan.untracked_overwrites,
+        session
+            .plan
+            .file_conflict_removals
+            .iter()
+            .map(|file| (&file.node_id, &file.path, &file.expected, &file.identity))
+            .collect::<Vec<_>>(),
         &session.plan.install_notes,
     ))
     .map_err(|e| e.to_string())

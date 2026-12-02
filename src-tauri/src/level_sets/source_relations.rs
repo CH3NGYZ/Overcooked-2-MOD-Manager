@@ -1,10 +1,11 @@
-use crate::models::{AppConfig, MapRepositoryConfig, RepositoryRelation};
+use crate::models::{AppConfig, MapFileConflict, MapRepositoryConfig, RepositoryRelation};
 use crate::releases::compare_release_versions;
 use std::cmp::Ordering;
 
 #[derive(Default)]
 pub(crate) struct LocalRelations {
     pub relations: Vec<RepositoryRelation>,
+    pub file_conflicts: Vec<MapFileConflict>,
     pub source_labels: Vec<String>,
     pub applicable_sources: usize,
     pub conflict: bool,
@@ -18,30 +19,55 @@ pub(crate) fn resolve<'a>(
 ) -> LocalRelations {
     let mut resolved = LocalRelations::default();
     let mut declarations = Vec::new();
+    let mut common_files: Option<Vec<MapFileConflict>> = None;
     for source in sources {
         let label = source_label(source);
         resolved.source_labels.push(label.clone());
         let version = (!info_version.trim().is_empty()).then_some(info_version);
-        let applicable = crate::mods::select_release_relations(&source.release_relations, version)
-            .or_else(|| {
-                (!source.release_derived || records_info_version(source, info_version))
-                    .then_some(source.relations.as_slice())
-            });
-        let Some(applicable) = applicable else {
-            if !source.relations.is_empty() || !source.release_relations.is_empty() {
+        let applicable =
+            crate::mods::select_release_relation_override(&source.release_relations, version)
+                .map(|entry| (entry.relations.as_slice(), entry.file_conflicts.as_slice()))
+                .or_else(|| {
+                    (!source.release_derived || records_info_version(source, info_version))
+                        .then_some((
+                            source.relations.as_slice(),
+                            source.file_conflicts.as_slice(),
+                        ))
+                });
+        let Some((relations, file_conflicts)) = applicable else {
+            if !source.relations.is_empty()
+                || !source.release_relations.is_empty()
+                || !source.file_conflicts.is_empty()
+            {
                 resolved.uncovered_sources.push(label);
             }
             continue;
         };
-        declarations.push(applicable);
+        declarations.push(relations);
+        if let Some(common) = &mut common_files {
+            let previous = common.len();
+            common.retain(|file| file_conflicts.contains(file));
+            resolved.conflict |= common.len() != previous
+                || file_conflicts.iter().any(|file| !common.contains(file));
+        } else {
+            let mut files = Vec::new();
+            for file in file_conflicts {
+                if !files.contains(file) {
+                    files.push(file.clone());
+                }
+            }
+            common_files = Some(files);
+        }
     }
     resolved.source_labels.sort();
     resolved.source_labels.dedup();
     resolved.uncovered_sources.sort();
     resolved.uncovered_sources.dedup();
     resolved.applicable_sources = declarations.len();
-    (resolved.relations, resolved.conflict) =
-        crate::mods::common_source_relations(declarations, bundled);
+    let (relations, conflict) = crate::mods::common_source_relations(declarations, bundled);
+    resolved.relations = relations;
+    resolved.file_conflicts = common_files.unwrap_or_default();
+    resolved.conflict |= conflict;
     resolved
 }
 

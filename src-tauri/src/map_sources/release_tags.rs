@@ -292,6 +292,7 @@ pub(super) fn note_block_map(
         "latest_info_version": metadata.normalized_info_version(),
         "asset_versions": metadata.asset_versions,
         "relations": metadata.relations(),
+        "file_conflicts": metadata.file_conflicts(),
         "release_relations": metadata.release_relation_overrides(),
         "enabled": true,
     });

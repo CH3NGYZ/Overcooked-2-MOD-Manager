@@ -126,6 +126,8 @@ pub struct LevelSetInfo {
     /// 地图源被删之后退回这份快照。
     #[serde(default)]
     pub relations: Vec<RepositoryRelation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_conflicts: Vec<super::maps::MapFileConflict>,
     /// 随这张地图集一起装进集目录的插件（作者随包的修复 DLL）。
     ///
     /// 同时涵盖集目录内 DLL 与表层包登记 DLL；后者不与 info 同处目录，

@@ -107,6 +107,7 @@ async fn local_zip_without_chinese_name_preserves_another_map_and_its_asset_vers
         group_i18n: Default::default(),
         group: String::new(),
         relations: Vec::new(),
+        file_conflicts: Vec::new(),
         release_relations: Vec::new(),
     };
     snapshots.entries.insert(MAP_REPO.into(), history.clone());

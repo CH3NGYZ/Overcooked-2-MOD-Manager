@@ -130,7 +130,7 @@ fn conflict_can_disable_unrelated_member_of_required_asset() {
     );
     let mut package = candidate("dep", "1.0", vec![]);
     package.provides.push(ProvidedPlugin {
-        member_key: Some("extra.dll".into()),
+        member_key: Some("BepInEx/plugins/extra.dll".into()),
         guid: "extra".into(),
         version: Some("1.0".into()),
         prerelease: None,
@@ -148,7 +148,7 @@ fn conflict_can_disable_unrelated_member_of_required_asset() {
         action_for(&result, "package", ActionKind::Disable)
             .member_key
             .as_deref(),
-        Some("extra.dll")
+        Some("BepInEx/plugins/extra.dll")
     );
     assert_eq!(
         result.evaluations[0].runtime[0].state,
@@ -203,7 +203,7 @@ fn overlapping_member_and_package_roots_cannot_silently_override_each_other() {
         node_id: "dep".into(),
         candidate_id: None,
         enabled: true,
-        member_key: Some("dep.dll".into()),
+        member_key: Some("BepInEx/plugins/dep.dll".into()),
     });
     assert_eq!(
         solve(&inventory, &request).status,

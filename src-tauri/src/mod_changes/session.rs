@@ -94,6 +94,8 @@ pub(crate) struct ChangePlan {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub untracked_overwrites: Vec<UntrackedOverwrite>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_conflict_removals: Vec<super::map_file_conflicts::FileConflictRemoval>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provider_choices: Vec<super::evidence::ProviderEvidence>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recovery_conflicts: Vec<super::recovery_scope::Conflict>,
@@ -497,6 +499,7 @@ pub(crate) fn presentation(
         bundled_dlls: Default::default(),
         retired_mod_copies: BTreeMap::new(),
         untracked_overwrites: Vec::new(),
+        file_conflict_removals: Vec::new(),
         provider_choices: Vec::new(),
         recovery_conflicts: Vec::new(),
         recovery_approval: None,

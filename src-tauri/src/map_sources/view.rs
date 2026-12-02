@@ -79,6 +79,7 @@ pub(crate) fn map_to_info(map: &crate::models::MapRepositoryConfig) -> MapInfo {
         cached_at: map.releases_cached_at,
         last_error: map.last_error.clone(),
         relations: map.relations.clone(),
+        file_conflicts: map.file_conflicts.clone(),
         release_relations: map.release_relations.clone(),
         required_frameworks: declared,
         unmet_frameworks: Vec::new(),

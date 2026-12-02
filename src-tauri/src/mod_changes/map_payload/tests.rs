@@ -53,6 +53,7 @@ fn loose_loader_input_never_escapes_the_graph() {
         external: vec![],
         member_roles: Default::default(),
         member_files: Default::default(),
+        file_conflicts: Default::default(),
         extra_files: vec![],
         exclusive_resource_owner: None,
     };
@@ -131,6 +132,14 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
                     "id": id, "level_set_name": "Fixture", "author": "Tests",
                     "group": id,
                     "relations": [{"kind": "compatible", "guid": format!("fixture-{id}")}],
+                    "release_relations": [{
+                        "version": "==2.1",
+                        "relations": [{"kind": "compatible", "guid": format!("fixture-{id}")}],
+                        "file_conflicts": [{
+                            "filename": format!("{id}.bundle"),
+                            "filepath": format!("BepInEx/plugins/Legacy/{id}.bundle"),
+                        }],
+                    }],
                 }))
                 .unwrap()
             })
@@ -283,6 +292,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         relation_labels: Default::default(),
         retired_mod_copies: Default::default(),
         untracked_overwrites: Vec::new(),
+        file_conflict_removals: Vec::new(),
         provider_choices: Vec::new(),
         recovery_conflicts: Vec::new(),
         recovery_approval: None,
@@ -319,6 +329,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         external: vec![],
         member_roles: Default::default(),
         member_files: Default::default(),
+        file_conflicts: Default::default(),
         extra_files: vec![],
         exclusive_resource_owner: None,
     };
@@ -357,10 +368,21 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
 fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity() {
     let origin = serde_json::from_value(serde_json::json!({
         "repository_id": "selected", "level_set_name": "Fixture", "level_set_name_zh": "",
-        "author": "Tests", "mapset_version": "2.0",
+        "author": "Tests", "mapset_version": "2.1",
     }))
     .unwrap();
     let fixture = fixture_with_release(Some(origin));
+    for id in ["selected", "mirror"] {
+        write(
+            &fixture.roots.game_root,
+            &format!("BepInEx/plugins/Legacy/{id}.bundle"),
+            b"old bundle",
+        );
+    }
+    let solved = fixture.session.solved.as_ref().unwrap();
+    let removals = super::super::map_file_conflicts::collect(&fixture.session, solved).unwrap();
+    assert_eq!(removals.len(), 1);
+    assert_eq!(removals[0].path, "BepInEx/plugins/Legacy/selected.bundle");
     let planned = fixture
         .session
         .solved
@@ -430,10 +452,12 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
         &snapshots,
     );
     assert_eq!(info.map_id.as_deref(), Some("selected"));
-    assert_eq!(info.installed_mapset_version, "2.0");
+    assert_eq!(info.installed_mapset_version, "2.1");
     assert_eq!(info.map_group.as_deref(), Some("selected"));
     assert_eq!(info.version, "2.0");
     assert_eq!(info.relations[0].guid, "fixture-selected");
+    assert_eq!(info.file_conflicts.len(), 1);
+    assert_eq!(info.file_conflicts[0].filepath, removals[0].path);
 }
 
 #[test]
@@ -883,6 +907,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
             manifests: vec![],
             map_path: Some(before),
             map_metadata: None,
+            file_conflicts: Vec::new(),
         };
         fixture.session.trusted.files.insert(node.id.clone(), files);
         fixture.session.trusted.inventory.nodes.push(node.clone());
@@ -940,6 +965,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
             manifests: vec![old_manifest.clone()],
             map_path: None,
             map_metadata: None,
+            file_conflicts: Vec::new(),
         },
     );
     write(

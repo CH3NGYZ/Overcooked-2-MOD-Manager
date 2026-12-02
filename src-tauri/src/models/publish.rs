@@ -222,7 +222,7 @@ pub struct MapPublishMetadata {
     #[serde(default)]
     pub compatible: BTreeMap<String, String>,
     #[serde(default)]
-    pub conflicts: BTreeMap<String, String>,
+    pub conflicts: BTreeMap<String, crate::map_note::RelationSpec>,
     /// 版本表（末项最新）；空表 = 退回按附件名里的数字段排。
     #[serde(default)]
     pub asset_versions: Vec<AssetVersionEntry>,

@@ -51,6 +51,7 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
             manifests: vec![old_manifest],
             map_path: None,
             map_metadata: None,
+            file_conflicts: Vec::new(),
         },
     );
     let stage = f.session.staging.join("framework");

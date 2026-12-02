@@ -25,7 +25,9 @@ pub(crate) use delete::purge_entry;
 pub(crate) use delete::{
     delete, delete_all, purge_mod_dll, purge_package, purge_selected_mod, purge_unmanaged,
 };
-pub(crate) use directories::{directory_files, recycle_directories, stage_directory_snapshot};
+pub(crate) use directories::{
+    directory_files, recycle_directories, stage_directory_snapshot, stage_file_snapshot,
+};
 pub(crate) use legacy_resources::ensure_resource_root_unshared;
 pub(crate) use payload::{VerifiedPayloadFile, VerifiedPayloadRecord, verified_payload_records};
 pub(crate) use records::{list, original_game_path, set_diychef_resources_imported};

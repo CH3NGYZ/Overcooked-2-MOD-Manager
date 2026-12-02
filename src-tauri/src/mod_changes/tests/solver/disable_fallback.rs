@@ -342,7 +342,7 @@ fn all_version_only_branches_finish_before_a_deep_owner_can_be_disabled() {
 #[test]
 fn fallback_never_disables_a_whole_root_fixed_enabled_member_or_required_closure() {
     let (inventory, request) = incompatible_web();
-    for member_key in [None, Some("web.dll".to_string())] {
+    for member_key in [None, Some("BepInEx/plugins/web.dll".to_string())] {
         let mut request = request.clone();
         request.roots.push(RootIntent {
             node_id: "web".into(),

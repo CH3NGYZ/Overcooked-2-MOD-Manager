@@ -15,6 +15,26 @@ const localMap = { dir_name: 'Map', name: 'Map', author: 'A', relations: [relati
 const options = { mods: [owner, target], repositories: [{ id: 'runtime', name: 'Runtime', plugin_guid: relation.guid,
   cached_releases: [{ tag_name: 'v3.10.2' }, { tag_name: 'v4.0' }] }], jumpToRepository: true }
 
+test('a map file conflict displays the matched path and repairs the installed map', () => {
+  const file = { filename: 'old-common', filepath: 'BepInEx/plugins/old-common', hash: 'a'.repeat(64) }
+  const path = 'BepInEx/plugins/Other/renamed-common'
+  const snapshot = evaluationSnapshot([{ id: 'map:Map', kind: 'map', dir: 'Map' }])
+  try {
+    snapshot.evaluations[0].file_conflicts = [{ rule: file, state: 'conflict', paths: [path] }]
+    const [row] = levelSetDependencyRows(localMap, options)
+    assert.equal(row.name, file.filename)
+    assert.equal(row.requirement, path)
+    assert.equal(row.tone, 'critical')
+    assert.deepEqual(row.jump?.repair, { node_id: 'map:Map' })
+    snapshot.evaluations[0].file_conflicts = [{ rule: file, state: 'unknown', paths: [] }]
+    const [unknown] = levelSetDependencyRows(localMap, options)
+    assert.equal(unknown.status, 'tools.relationUnconfirmed')
+    assert.equal(unknown.jump, undefined)
+  } finally {
+    clearEvaluation()
+  }
+})
+
 test('absent backend evaluation stays unassessed even when local data appears to satisfy a range', () => {
   clearEvaluation()
   const compatible = { ...options, mods: [{ ...target, version: '3.10.2' }] }

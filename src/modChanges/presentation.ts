@@ -59,8 +59,8 @@ interface ChangePlanDetailRow {
   key: string
   nodeId: string
   statusKey?: string
-  kind?: ChangeActionKind | 'retire'
-  category?: ChangePresentationKind | 'mod' | 'map'
+  kind?: ChangeActionKind | 'retire' | 'recycle_file'
+  category?: ChangePresentationKind | 'mod' | 'map' | 'file'
   label?: string
   member?: ReturnType<typeof namedPlugin>
   mapName?: string
@@ -69,6 +69,7 @@ interface ChangePlanDetailRow {
   bundledParentId?: string
   retired?: string
   remainsDisabled?: boolean
+  fileConflictWith?: string
   bundleReason?: 'enabled' | 'disabled' | 'included'
   selected?: boolean
   reason?: string
@@ -105,7 +106,7 @@ interface DiagnosticBranch {
 
 function diagnosticEdgeKey({ owner_id, owner_version, relation, targets, state, reason }: FailureStep) {
   return JSON.stringify([owner_id, owner_version ?? null, state, reason,
-    relation ? [relation.kind, relation.guid, relation.version, relation.prerelease, relation.optional] : null,
+    relation ? [relation.kind, relation.guid, relation.version, relation.prerelease, relation.optional, relation.location] : null,
     targets.map(({ node_id, version, enabled }) => [node_id, version ?? null, enabled]),
   ])
 }
@@ -294,6 +295,11 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
     if (!labels.has(nodeId) || (coveredNodes.has(nodeId) && (!root.tag || root.tag === coveredTags.get(nodeId)))
       || (!coveredNodes.has(nodeId) && items.has(nodeId) && (!root.tag || root.tag === items.get(nodeId)?.tag))) continue
     rows.push({ key: `selected:${nodeId}`, nodeId, label: labels.get(nodeId), category: nodeCategory(nodes.get(nodeId)), version: versionPair(undefined, root.tag), selected: true })
+  }
+  for (const { node_id, path } of plan.file_conflict_removals ?? []) {
+    const statusKey = changeStatusKey(node_id, path)
+    rows.push({ key: `file:${statusKey}`, nodeId: node_id, statusKey, kind: 'recycle_file',
+      category: 'file', label: path, fileConflictWith: labels.get(node_id) })
   }
   return { rows }
 }

@@ -32,7 +32,8 @@ pub(crate) use metadata::{
     placeholder_dll_details, read_dll_details,
 };
 pub(crate) use relations::{
-    common_source_relations, effective_map_relations, effective_relations, select_release_relations,
+    common_source_relations, effective_map_relations, effective_relations,
+    select_release_relation_override, select_release_relations,
 };
 pub(crate) use replacements::orphan_replacement_repository;
 pub(crate) use scan::{scan_mods, scan_mods_with_manifests};

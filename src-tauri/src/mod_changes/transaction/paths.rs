@@ -84,7 +84,7 @@ pub(super) fn log_io(path: &Path, operation: &str, error: &std::io::Error) {
     );
 }
 
-pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
+pub(in crate::mod_changes) fn is_link(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }

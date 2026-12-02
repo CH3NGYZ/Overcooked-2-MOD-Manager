@@ -18,7 +18,7 @@ export function isChangePlanLocked(phase?: ChangePhase) {
 
 function needsReview(plan: ChangePlan) {
   return plan.status !== 'ready' || plan.blockers.length || plan.notices?.length
-    || plan.untracked_overwrites?.length || needsRecoveryApproval(plan)
+    || plan.untracked_overwrites?.length || plan.file_conflict_removals?.length || needsRecoveryApproval(plan)
     || Object.values(plan.retired_mod_copies ?? {}).some(copies => copies.length)
 }
 
@@ -187,6 +187,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     const mine = generation
     const request = originalRequest!
     const initialPlanId = plan.plan_id
+    const initialFileRemovals = new Set(plan.file_conflict_removals?.map(file => JSON.stringify([file.node_id, file.path])))
     const silent = mode === 'toggle'
     let preparing = false
     let replanAvailable = false
@@ -220,8 +221,10 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
         return
       }
       const routinePackage = !applyReview && mode === 'package' && !requireReview && canApplyPackage(request, prepared, previous)
+      const addedFileRemoval = prepared.file_conflict_removals?.some(file =>
+        !initialFileRemovals.has(JSON.stringify([file.node_id, file.path])))
       if (!applyReview && (manifestOverwrite || (mode === 'package' ? !routinePackage || hasUnreadNotes(prepared)
-        : changed || hasPackages || prepared.untracked_overwrites?.length))) {
+        : changed || hasPackages || prepared.untracked_overwrites?.length || addedFileRemoval))) {
         update({ phase: 'reconfirming', plan: prepared, error: null,
           applyReview: mode !== 'package' && prepared.plan_id !== initialPlanId ? 'changed' : 'prepared',
           noteOnlyReview: routinePackage && !manifestOverwrite, manifestOverwrite })

@@ -21,6 +21,7 @@ fn requires(guid: &str, version: &str) -> RepositoryRelation {
         guid: guid.into(),
         version: version.into(),
         prerelease: None,
+        location: None,
         optional: false,
     }
 }

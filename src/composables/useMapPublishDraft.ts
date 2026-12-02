@@ -2,7 +2,7 @@ import { computed, reactive, watch } from 'vue'
 import { I18N_FIELD_ORDER, blankI18nField, defaultI18nValues, followDefaults, i18nDraftFrom, i18nTableOf, missingRequiredLanguages, type I18nFieldId } from '../mapPublishI18n'
 import type { MapPublishMetadata, PublishZipInspection } from '../types'
 
-import { RELATION_KINDS, emptyRelationTables, recordToRows, relationsToRecord, overrideDrafts, buildOverrides, relationIssue, type PublishRelationOverride } from '../mapPublishRelations'
+import { emptyRelationTables, recordToRows, relationsToRecord, readConflicts, writeConflicts, overrideDrafts, buildOverrides, relationIssue, type PublishRelationOverride } from '../mapPublishRelations'
 
 /** 资料草稿负责默认语言、作者修改标记和关系表，不持有发布会话。 */
 export function useMapPublishDraft() {
@@ -26,7 +26,9 @@ export function useMapPublishDraft() {
       draft.levelSetName = metadata?.level_set_name ?? ''
       draft.levelSetNameZh = metadata?.level_set_name_zh ?? ''
       draft.author = metadata?.author ?? ''
-      for (const kind of RELATION_KINDS) draft[kind] = recordToRows(metadata?.[kind] ?? {})
+      draft.requires = recordToRows(metadata?.requires ?? {})
+      draft.compatible = recordToRows(metadata?.compatible ?? {})
+      Object.assign(draft, readConflicts(metadata?.conflicts ?? {}))
       inferredRequires = JSON.stringify(draft.requires)
       draft.releaseRelations = overrideDrafts(metadata?.release_relations)
       draft.nameI18n = i18nDraftFrom('nameI18n', metadata?.name_i18n, defaults())
@@ -62,7 +64,7 @@ export function useMapPublishDraft() {
     return {
       level_set_name: draft.levelSetName.trim(), level_set_name_zh: draft.levelSetNameZh.trim(), author: draft.author.trim(),
       name_i18n: table('nameI18n'), group_i18n: table('groupI18n'), note_i18n: table('noteI18n'),
-      requires: relationsToRecord(draft.requires), compatible: relationsToRecord(draft.compatible), conflicts: relationsToRecord(draft.conflicts),
+      requires: relationsToRecord(draft.requires), compatible: relationsToRecord(draft.compatible), conflicts: writeConflicts(draft),
       release_relations: buildOverrides(draft.releaseRelations),
     }
   }

@@ -58,7 +58,8 @@ function isRequired(field: I18nFieldId, language: Locale) {
     </section>
 
     <section v-else class="metadata-section" :aria-label="t('mapPublish.relationsSection')">
-      <PublishRelationTables :tables="draft" prefix="relation-default" :disabled="busyAny" @update="(kind, rows) => draft[kind] = rows" />
+      <PublishRelationTables :tables="draft" prefix="relation-default" :disabled="busyAny"
+        @update="(kind, rows) => draft[kind] = rows" @files="rows => draft.fileConflicts = rows" />
     </section>
     <div class="metadata-footer">
       <n-button size="small" type="primary" :loading="stepBusy === 'metadata'" :disabled="busyAny" @click="() => saveDocument()">{{ preparing ? t('mapPublish.continueToUpload') : t('mapPublish.saveMetadata') }}</n-button>

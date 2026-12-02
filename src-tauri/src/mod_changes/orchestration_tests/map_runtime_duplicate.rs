@@ -68,6 +68,7 @@ fn configure_map_requirements(
                     group_i18n: Default::default(),
                     group: String::new(),
                     relations,
+                    file_conflicts: Vec::new(),
                     release_relations: vec![],
                     installed_mapset_version: metadata.version.clone(),
                 },

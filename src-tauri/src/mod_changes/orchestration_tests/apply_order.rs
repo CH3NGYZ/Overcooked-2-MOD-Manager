@@ -63,6 +63,7 @@ fn scenario(map: bool) -> Scenario {
                         group: String::new(),
                         group_i18n: BTreeMap::new(),
                         relations,
+                        file_conflicts: Vec::new(),
                         release_relations: vec![],
                         installed_mapset_version: metadata.version,
                     },

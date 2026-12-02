@@ -141,6 +141,7 @@ pub(crate) fn append_at(
                 manifests: vec![],
                 map_path: Some(path),
                 map_metadata: set.metadata.clone(),
+                file_conflicts: info.file_conflicts,
             },
         );
     }
@@ -213,6 +214,7 @@ pub(crate) fn require_framework(relations: &mut Vec<RepositoryRelation>) {
             guid: crate::mods::plugin_target::DIYLEVEL_GUID.into(),
             version: String::new(),
             prerelease: None,
+            location: None,
             optional: false,
         });
     }
@@ -335,6 +337,7 @@ fn append_external(
             manifests: vec![],
             map_path: None,
             map_metadata: None,
+            file_conflicts: Vec::new(),
         },
     );
     Ok(())

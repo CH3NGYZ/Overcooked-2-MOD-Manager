@@ -306,6 +306,7 @@ fn installed_asset_version_follows_identity_and_survives_missing_entries() {
             group_i18n: Default::default(),
             group: String::new(),
             relations: Vec::new(),
+            file_conflicts: Vec::new(),
             release_relations: Vec::new(),
             installed_mapset_version: String::new(),
         },

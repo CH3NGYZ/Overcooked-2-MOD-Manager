@@ -122,6 +122,7 @@ pub(super) fn seed_snapshots(
                     group_i18n: map.group_i18n.clone(),
                     group: map.group.clone(),
                     relations: map.relations.clone(),
+                    file_conflicts: map.file_conflicts.clone(),
                     release_relations: map.release_relations.clone(),
                     installed_mapset_version,
                 },
@@ -359,6 +360,10 @@ pub(super) fn merge(
             target_dir: name,
             old_path,
         };
+        batch.file_conflicts.insert(
+            candidate.id.clone(),
+            std::mem::take(&mut files.file_conflicts),
+        );
         insert_candidate(session, &id, candidate, files, NodeKind::Map, enabled)?;
         batch.node_ids.insert(id);
         batch.maps.push(staged);

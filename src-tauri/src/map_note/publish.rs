@@ -29,7 +29,7 @@ pub fn publish_metadata_from_note(note: &MapNoteMetadata) -> MapPublishMetadata 
         asset_versions: note.asset_versions.clone(),
         requires: relations(&note.requires),
         compatible: relations(&note.compatible),
-        conflicts: relations(&note.conflicts),
+        conflicts: note.conflicts.clone(),
         release_relations: note.release_relation_overrides(),
     }
 }
@@ -93,11 +93,30 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
     for (key, table) in [
         ("requires", &metadata.requires),
         ("compatible", &metadata.compatible),
-        ("conflicts", &metadata.conflicts),
     ] {
         if let Some(rendered) = render_inline_table(table) {
             lines.push((key.to_string(), rendered));
         }
+    }
+    let conflicts = metadata
+        .conflicts
+        .iter()
+        .map(|(target, spec)| {
+            let value = match spec {
+                RelationSpec::Range(range) => toml_string(&canonical_range(range)),
+                _ => toml::Value::try_from(spec)
+                    .expect("relation spec contains only TOML scalars and tables")
+                    .to_string()
+                    .replace("-->", "--\\u003E"),
+            };
+            format!("{} = {value}", toml_string(target.trim()))
+        })
+        .collect::<Vec<_>>();
+    if !conflicts.is_empty() {
+        lines.push((
+            "conflicts".into(),
+            format!("{{ {} }}", conflicts.join(", ")),
+        ));
     }
 
     let width = lines
@@ -178,6 +197,9 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
                     if let Some(prerelease) = row.prerelease {
                         fields.push(format!("prerelease = {prerelease}"));
                     }
+                    if let Some(location) = &row.location {
+                        fields.push(format!("location = {}", toml_string(location)));
+                    }
                     if row.optional {
                         fields.push("optional = true".to_string());
                     }
@@ -185,6 +207,14 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
                 })
                 .collect::<Vec<_>>();
             block.push_str(&format!("relations = [{}]\n", rows.join(", ")));
+            let files = entry
+                .file_conflicts
+                .iter()
+                .map(render_file_conflict)
+                .collect::<Vec<_>>();
+            if !files.is_empty() {
+                block.push_str(&format!("conflicts = {{ {} }}\n", files.join(", ")));
+            }
             continue;
         }
         for kind in [
@@ -192,27 +222,34 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
             RelationKind::Compatible,
             RelationKind::Conflicts,
         ] {
-            let rows = entry
+            let mut rows = entry
                 .relations
                 .iter()
                 .filter(|row| row.kind == kind)
                 .map(|row| {
                     let range = canonical_range(&row.version);
-                    let value = if row.prerelease.is_some() || row.optional {
-                        let mut fields = vec![format!("version = {}", toml_string(&range))];
-                        if let Some(prerelease) = row.prerelease {
-                            fields.push(format!("prerelease = {prerelease}"));
-                        }
-                        if row.optional {
-                            fields.push("optional = true".to_string());
-                        }
-                        format!("{{ {} }}", fields.join(", "))
-                    } else {
-                        toml_string(&range)
-                    };
+                    let value =
+                        if row.prerelease.is_some() || row.optional || row.location.is_some() {
+                            let mut fields = vec![format!("version = {}", toml_string(&range))];
+                            if let Some(prerelease) = row.prerelease {
+                                fields.push(format!("prerelease = {prerelease}"));
+                            }
+                            if let Some(location) = &row.location {
+                                fields.push(format!("location = {}", toml_string(location)));
+                            }
+                            if row.optional {
+                                fields.push("optional = true".to_string());
+                            }
+                            format!("{{ {} }}", fields.join(", "))
+                        } else {
+                            toml_string(&range)
+                        };
                     format!("{} = {value}", toml_string(row.guid.trim()))
                 })
                 .collect::<Vec<_>>();
+            if kind == RelationKind::Conflicts {
+                rows.extend(entry.file_conflicts.iter().map(render_file_conflict));
+            }
             if !rows.is_empty() {
                 block.push_str(&format!("{} = {{ {} }}\n", kind.as_str(), rows.join(", ")));
             }
@@ -221,6 +258,18 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
     block.push_str(NOTE_BLOCK_CLOSE);
     block.push('\n');
     block
+}
+
+fn render_file_conflict(row: &crate::models::MapFileConflict) -> String {
+    let mut fields = vec![format!("filepath = {}", toml_string(row.filepath.trim()))];
+    if let Some(hash) = &row.hash {
+        fields.push(format!("hash = {}", toml_string(hash.trim())));
+    }
+    format!(
+        "{} = {{ {} }}",
+        toml_string(row.filename.trim()),
+        fields.join(", ")
+    )
 }
 
 /// 只换块外的说明文字，远端原有的元数据块原样保留。

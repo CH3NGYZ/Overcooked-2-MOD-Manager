@@ -75,6 +75,9 @@ pub struct RepositoryRelation {
     /// 用这个标志直接按「是不是预发布」筛，两边各写一条即可。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerelease: Option<bool>,
+    /// Game-relative directory for a GUID conflict. The default is BepInEx/plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
     /// 仅对 `requires` 有意义：缺失时不提示、不显示按钮。
     ///
     /// 其它种类写 `optional = true` 属于配置错误 —— 「可选的冲突」没有含义。
@@ -112,6 +115,8 @@ where
         max_version: String,
         #[serde(default)]
         prerelease: Option<bool>,
+        #[serde(default)]
+        location: Option<String>,
         #[serde(default)]
         optional: bool,
         /*
@@ -168,10 +173,19 @@ where
             guid: entry.guid,
             version,
             prerelease: entry.prerelease,
+            location: entry.location,
             optional: entry.optional,
         });
     }
     Ok(relations)
+}
+
+pub(crate) const DEFAULT_CONFLICT_LOCATION: &str = "BepInEx/plugins";
+
+pub(crate) fn normalize_conflict_location(location: &str) -> Option<String> {
+    let path = location.trim().replace('\\', "/");
+    crate::mod_changes::transaction::validate_relative(&path).ok()?;
+    Some(path)
 }
 
 /// 关系的版本区间：新字段 `version` 优先，旧 `min_version`/`max_version` 折成它。
@@ -247,6 +261,8 @@ pub struct ReleaseRelationOverride {
     /// 命中的区间内使用的关系表（整体替换，不合并）。
     #[serde(default, alias = "requires")]
     pub relations: Vec<RepositoryRelation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_conflicts: Vec<super::maps::MapFileConflict>,
 }
 
 impl<'de> Deserialize<'de> for ReleaseRelationOverride {
@@ -269,6 +285,8 @@ impl<'de> Deserialize<'de> for ReleaseRelationOverride {
                 deserialize_with = "deserialize_relations"
             )]
             relations: Vec<RepositoryRelation>,
+            #[serde(default)]
+            file_conflicts: Vec<super::maps::MapFileConflict>,
         }
         let wire = Wire::deserialize(deserializer)?;
         Ok(Self {
@@ -279,6 +297,7 @@ impl<'de> Deserialize<'de> for ReleaseRelationOverride {
                 "<release_relations>",
             ),
             relations: wire.relations,
+            file_conflicts: wire.file_conflicts,
         })
     }
 }

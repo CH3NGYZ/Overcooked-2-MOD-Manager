@@ -196,6 +196,7 @@ pub(super) fn record_installed_mapset_versions(
                     group_i18n: Default::default(),
                     group: String::new(),
                     relations: Vec::new(),
+                    file_conflicts: Vec::new(),
                     release_relations: Vec::new(),
                     installed_mapset_version: version.to_string(),
                 },

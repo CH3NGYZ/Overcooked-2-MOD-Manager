@@ -9,6 +9,15 @@ use crate::map_level_names::LevelName;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// A regular file declared incompatible with a map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapFileConflict {
+    pub filename: String,
+    pub filepath: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+}
+
 /// 版本表里的一项：某一版地图的「资产版本 + info 版本」。
 ///
 /// 用数组而不是 map：顺序本身就是信息（末项最新），拖动排序就是移动元素。
@@ -156,6 +165,8 @@ pub struct MapRepositoryConfig {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub relations: Vec<RepositoryRelation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_conflicts: Vec<MapFileConflict>,
     /// 按地图版本覆盖上面的关系表（与仓库源 `release_relations` 同语义）。
     ///
     /// 同一个地图集的大版本可能依赖不同版本的 DIYLevel / Web Runtime，
@@ -221,6 +232,8 @@ pub struct MapRelationSnapshot {
     pub group: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<RepositoryRelation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_conflicts: Vec<MapFileConflict>,
     /// 按版本覆盖的依赖表：快照必须带上它，否则「已经装了 1.x、线上声明的是
     /// 2.x 的依赖」时，依赖表会显示成 2.x 那一套。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -359,7 +372,9 @@ pub struct MapInfo {
     /// 所以冲突/兼容、发布线、可选标记也必须给前端。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<RepositoryRelation>,
-    /// 按地图版本覆盖 `relations` 的表（前端按「要装/已装版本」选一张）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_conflicts: Vec<MapFileConflict>,
+    /// 按地图版本覆盖 `relations` 和 `file_conflicts`。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub release_relations: Vec<ReleaseRelationOverride>,
     /// 需要的框架与版本要求（来自 `relations`），供界面提示升级框架。

@@ -114,6 +114,7 @@ fn map(f: &Fixture, enabled: bool, relations: Vec<RepositoryRelation>) -> std::p
                         group_i18n: BTreeMap::new(),
                         group: String::new(),
                         relations,
+                        file_conflicts: Vec::new(),
                         release_relations: vec![],
                         installed_mapset_version: metadata.version,
                     },

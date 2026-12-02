@@ -24,6 +24,7 @@ export function sameRelation(left: RepositoryRelation, right: RepositoryRelation
     && (left.kind ?? 'requires') === (right.kind ?? 'requires')
     && (left.version ?? '') === (right.version ?? '')
     && left.prerelease === right.prerelease && !!left.optional === !!right.optional
+    && (left.location ?? '').replaceAll('\\', '/').toLowerCase() === (right.location ?? '').replaceAll('\\', '/').toLowerCase()
 }
 
 function modRuntimeMatchesScan(node: ChangeNode, dll: string, mods: readonly InstalledMod[]) {
@@ -56,7 +57,9 @@ export function relationsForSubject(subject: EvaluationSubject, mods: readonly I
     || !modRuntimeMatchesScan(node, subject.dll_file, mods))
   const rows = result.enabled && !declarationsOnly ? result.runtime : result.readiness
   // No known declarations is different from an authoritative empty relation table.
-  return rows.length || result.metadata_known ? { rows, assessed: !declarationsOnly } : undefined
+  const fileConflicts = result.file_conflicts ?? []
+  return rows.length || fileConflicts.length || result.metadata_known
+    ? { rows, fileConflicts, ownerId: node.node_id, assessed: !declarationsOnly } : undefined
 }
 
 export function targetMod(evaluation: RelationEvaluation, mods: readonly InstalledMod[]) {

@@ -68,7 +68,7 @@ fn web_runtime_upgrade_preserves_both_tried_framework_branches_to_missing_fix() 
                 version: Some(version.into()),
                 enabled: true,
                 candidate_id: Some(format!("{DIY}@{version}")),
-                member_key: Some(format!("{DIY}.dll")),
+                member_key: Some(format!("BepInEx/plugins/{DIY}.dll")),
                 source: Some(DIY.into()),
             }]
         );
@@ -117,7 +117,7 @@ fn web_runtime_failed_traces_distinguish_installed_version_mismatch_and_unknown(
                     version: actual_version.map(str::to_owned),
                     enabled: true,
                     candidate_id: Some(format!("{FIX}@0.2.2")),
-                    member_key: Some(format!("{FIX}.dll")),
+                    member_key: Some(format!("BepInEx/plugins/{FIX}.dll")),
                     source: Some(FIX.into()),
                 }]
             );
@@ -181,7 +181,7 @@ fn trace_uses_actual_disabled_provider_and_retains_intermediate_links() {
             version: Some("1".into()),
             enabled: false,
             candidate_id: Some("c@1".into()),
-            member_key: Some("c.dll".into()),
+            member_key: Some("BepInEx/plugins/c.dll".into()),
             source: Some("c".into()),
         }]
     );

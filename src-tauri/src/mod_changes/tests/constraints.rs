@@ -193,7 +193,7 @@ fn sibling_member_switch_does_not_pull_unrelated_baseline_version_errors() {
             node_id: "package".into(),
             candidate_id: None,
             enabled: true,
-            member_key: Some("first.dll".into()),
+            member_key: Some("BepInEx/plugins/first.dll".into()),
         }],
         ..Default::default()
     };

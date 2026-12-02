@@ -319,6 +319,74 @@ async fn exact_release_and_asset_prepare_directly_then_reuse_and_commit() {
 }
 
 #[tokio::test]
+async fn prepared_release_rechecks_reverse_conflict_against_the_actual_dll_directory() {
+    const OWNER: &str = "LocationOwner";
+    const OWNER_GUID: &str = "fixture.location-owner";
+    let dll = mod_dll();
+    let asset = "Selected.zip";
+    let bytes = zip(&[(DLL, &dll)]);
+    // A ZIP containing only top-level DLLs installs directly into the
+    // repository's configured directory, without using the archive name.
+    let directory = format!("BepInEx/plugins/{REPO}");
+    for scope in [&directory[..], "BepInEx/plugins/Elsewhere"] {
+        let server = Server::new(vec![bytes.clone()], false);
+        let mut repo = repository(REPO, GUID, &["2.0.0"], vec![]);
+        repo.asset_rules[0].value = asset.into();
+        repo.cached_releases[0].assets = vec![served(&server, 0, asset, &bytes)];
+        let conflict = RepositoryRelation {
+            kind: RelationKind::Conflicts,
+            location: Some(scope.into()),
+            ..requires(GUID, "")
+        };
+        let f = fixture(vec![
+            repo,
+            repository(OWNER, OWNER_GUID, &[], vec![conflict]),
+        ]);
+        write(&f.game.join("BepInEx/core/BepInEx.dll"), PE);
+        let owner = install(&f, OWNER, OWNER_GUID, "1.0.0", true);
+        let before = Fingerprint::capture(&f.game).unwrap();
+        let plan = select_plan(&f, REPO, TAG, asset);
+        assert!(
+            !plan
+                .result
+                .actions
+                .iter()
+                .any(|action| action.kind == ActionKind::Disable)
+        );
+
+        let outcome = preparation::prepare(f.state.clone(), plan.plan_id.clone(), |_| {}).await;
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.progress.stage, PreparationStage::Ready);
+        assert!(outcome.progress.items.iter().any(|item| {
+            item.node_id == format!("mod:{REPO}")
+                && item.tag.as_deref() == Some(TAG)
+                && item.stage == ItemStage::Ready
+        }));
+        let ready = outcome.plan.unwrap();
+        assert!(ready.prepared);
+        assert_eq!(
+            ready.result.status,
+            SolveStatus::Ready,
+            "{:?}",
+            ready.result
+        );
+        if scope == directory {
+            assert_ne!(ready.plan_id, plan.plan_id);
+        }
+        assert_eq!(server.request_count(), 1);
+        assert_eq!(Fingerprint::capture(&f.game).unwrap(), before);
+        assert_eq!(
+            ready.result.actions.iter().any(|action| {
+                action.kind == ActionKind::Disable && action.node_id == format!("mod:{OWNER}")
+            }),
+            scope == directory
+        );
+        super::super::execution::cancel(&f.state, &ready.plan_id).unwrap();
+        assert!(f.game.join(owner).is_file());
+    }
+}
+
+#[tokio::test]
 async fn split_release_proof_reaches_private_staging_on_download_and_cache_hit() {
     let dll = mod_dll();
     let padding = vec![b'x'; 150_000];

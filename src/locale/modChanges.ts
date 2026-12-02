@@ -3,6 +3,8 @@ import { modChangeInstallErrors } from './modChangeInstallErrors.ts'
 
 export const modChanges: DomainMessages = {
   ...modChangeInstallErrors,
+  'category.file': { 'zh-CN': '文件', 'zh-TW': '檔案', en: 'File', ko: '파일', ja: 'ファイル', de: 'Datei', fr: 'Fichier', it: 'File', 'es-ES': 'Archivo', ru: 'Файл', pl: 'Plik', 'pt-BR': 'Arquivo' },
+  'action.recycle_file': { 'zh-CN': '移入回收站', 'zh-TW': '移至資源回收筒', en: 'Move to recycle bin', ko: '휴지통으로 이동', ja: 'ごみ箱に移動', de: 'In den Papierkorb verschieben', fr: 'Mettre à la corbeille', it: 'Sposta nel cestino', 'es-ES': 'Mover a la papelera', ru: 'Переместить в корзину', pl: 'Przenieś do kosza', 'pt-BR': 'Mover para a lixeira' },
   title: { 'zh-CN': '处理变更', 'zh-TW': '處理變更', en: 'Process Changes', ko: '변경 처리', ja: '変更の処理', de: "Prozessänderungen", fr: "Changements apportés au processus", it: "Cambiamenti di processo", 'es-ES': "Cambios de Procesos", ru: "Изменения в процессе", pl: "Zmiany procesu", 'pt-BR': "Alterações do Processo" },
   detailsTable: { 'zh-CN': '变更详情', 'zh-TW': '變更詳情', en: 'Change details', ko: '변경 세부 정보', ja: '変更の詳細', de: "Angaben zu Änderungen", fr: "Modifier les détails", it: "Modifica dei dettagli", 'es-ES': "Cambio de detalles", ru: "Изменить детали", pl: "Zmień szczegóły", 'pt-BR': "Mudar os detalhes" },
   detailsSelection: { 'zh-CN': '所选目标', 'zh-TW': '所選目標', en: 'Selected target', ko: '선택한 대상', ja: '選択した対象', de: "Ausgewähltes Ziel", fr: "Objectif sélectionné", it: "Obiettivo selezionato", 'es-ES': "Objetivo seleccionado", ru: "Выбранная цель", pl: "Wybrany cel", 'pt-BR': "Alvo seleccionado" },

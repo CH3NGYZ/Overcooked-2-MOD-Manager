@@ -96,6 +96,7 @@ fn fixture() -> Fixture {
             relation_labels: Default::default(),
             retired_mod_copies: Default::default(),
             untracked_overwrites: Vec::new(),
+            file_conflict_removals: Vec::new(),
             provider_choices: Vec::new(),
             recovery_conflicts: Vec::new(),
             recovery_approval: None,
@@ -190,6 +191,7 @@ fn add_mod(fixture: &mut Fixture, id: &str, provides: Vec<ProvidedPlugin>, owned
             manifests: vec![manifest],
             map_path: None,
             map_metadata: None,
+            file_conflicts: Vec::new(),
         },
     );
 }
@@ -608,6 +610,7 @@ fn map_with_member(f: &mut Fixture, id: &str, path: &str, enabled: bool, member_
             manifests: vec![],
             map_path: Some(path.into()),
             map_metadata: None,
+            file_conflicts: Vec::new(),
         },
     );
 }

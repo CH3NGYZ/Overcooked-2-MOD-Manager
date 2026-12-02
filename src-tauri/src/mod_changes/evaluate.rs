@@ -7,11 +7,38 @@ pub(crate) fn same_guid(left: &str, right: &str) -> bool {
     left.trim().eq_ignore_ascii_case(right.trim())
 }
 
+pub(super) fn matches_location(
+    relation: &crate::models::RepositoryRelation,
+    plugin: &ProvidedPlugin,
+) -> Option<bool> {
+    if relation.kind != RelationKind::Conflicts {
+        return Some(true);
+    }
+    let location = conflict_location(relation)?;
+    let path = plugin.member_key.as_deref()?;
+    // A DLL whose path equals the directory itself is outside that directory.
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    Some(super::mutations::within(parent, &location))
+}
+
+pub(super) fn conflict_location(relation: &crate::models::RepositoryRelation) -> Option<String> {
+    crate::models::normalize_conflict_location(
+        relation
+            .location
+            .as_deref()
+            .unwrap_or(crate::models::DEFAULT_CONFLICT_LOCATION),
+    )
+}
+
 /// None is unknown metadata/syntax; never turn it into a known incompatibility.
 pub(crate) fn matches(
     relation: &crate::models::RepositoryRelation,
     plugin: &ProvidedPlugin,
 ) -> Option<bool> {
+    let location_matches = matches_location(relation, plugin);
+    if location_matches == Some(false) {
+        return Some(false);
+    }
     if relation.prerelease.is_some() && plugin.prerelease.is_none() && plugin.version.is_none() {
         return None;
     }
@@ -23,7 +50,7 @@ pub(crate) fn matches(
     }
     let range = crate::version_range::VersionRange::parse(&relation.version).ok()?;
     if range.clauses().is_empty() {
-        return Some(true);
+        return location_matches;
     }
     let version = plugin.version.as_deref()?;
     if crate::releases::compare_release_versions(version, version).is_none() {
@@ -36,7 +63,10 @@ pub(crate) fn matches(
     {
         return None;
     }
-    Some(range.matches(version, crate::releases::compare_release_versions))
+    if !range.matches(version, crate::releases::compare_release_versions) {
+        return Some(false);
+    }
+    location_matches
 }
 
 pub(super) fn incompatible(kind: RelationKind, matched: Option<bool>) -> bool {
@@ -124,7 +154,10 @@ pub(crate) fn owned_targets<'a>(
     };
     targets(inventory, &relation.guid, enabled_only)
         .into_iter()
-        .filter(|(index, plugin)| !conflicts_with_self(*index, plugin))
+        .filter(|(index, plugin)| {
+            matches_location(relation, plugin) != Some(false)
+                && !conflicts_with_self(*index, plugin)
+        })
         .collect()
 }
 
@@ -195,7 +228,22 @@ pub(super) fn evaluate_relation(
     target_ids.dedup();
     let states = enabled
         .iter()
-        .map(|(_, plugin)| matches(relation, plugin))
+        .map(|(index, plugin)| {
+            let matched = matches(relation, plugin);
+            let awaits_path = relation.kind == RelationKind::Conflicts
+                && plugin.member_key.is_none()
+                && inventory.nodes[*index]
+                    .current
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.verification_pending);
+            // Keep the candidate eligible for download and rerun the solver
+            // against the final member paths before preparing mutations.
+            if awaits_path && matched.is_none() {
+                Some(false)
+            } else {
+                matched
+            }
+        })
         .collect::<Vec<_>>();
     let duplicate_provider = enabled.len() > 1;
     let state = if relation.kind == RelationKind::Requires && relation.optional {
@@ -296,6 +344,7 @@ pub(crate) fn evaluate(inventory: &Inventory) -> Vec<NodeEvaluation> {
                 .current
                 .as_ref()
                 .is_none_or(|candidate| candidate.relations_known),
+            file_conflicts: Vec::new(),
         })
         .collect()
 }

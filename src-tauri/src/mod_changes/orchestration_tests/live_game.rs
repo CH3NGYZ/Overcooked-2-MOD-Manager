@@ -315,6 +315,7 @@ async fn real_local_zip_updates_older_map_without_binding_a_mirror() {
         .unwrap();
         source.release_relations.push(ReleaseRelationOverride {
             version: ">=1.4".into(),
+            file_conflicts: Vec::new(),
             relations: vec![requires("oc2.diylevel.fastinit", ">=1.7.0")],
         });
         config.map_repositories.push(source);

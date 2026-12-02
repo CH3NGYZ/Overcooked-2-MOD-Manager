@@ -324,7 +324,7 @@ for (const domain of ['release', 'metadata', 'versions']) {
     f.editor.document.setI18nValue('nameI18n', 'en', 'Draft map')
     f.editor.document.draft.requires = [{ guid: 'draft.base', range: '*' }]
     f.editor.document.draft.releaseRelations = [{
-      version: '==2', requires: [{ guid: 'draft.version', range: '*' }], compatible: [], conflicts: [],
+      version: '==2', ...relations.emptyRelationTables(), requires: [{ guid: 'draft.version', range: '*' }],
     }]
     f.editor.assetRows.value = [...f.editor.assetRows.value].reverse()
     const action = domain === 'release' ? f.editor.saveReleaseStep() : f.editor.saveDocument(domain)

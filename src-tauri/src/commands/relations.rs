@@ -91,6 +91,7 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
                     group_i18n: map.group_i18n.clone(),
                     group: map.group.clone(),
                     relations: map.relations.clone(),
+                    file_conflicts: map.file_conflicts.clone(),
                     release_relations: map.release_relations.clone(),
                     installed_mapset_version,
                 },
@@ -114,6 +115,7 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
             id.clone(),
             MapRelationSnapshot {
                 relations: Vec::new(),
+                file_conflicts: Vec::new(),
                 release_relations: Vec::new(),
                 ..entry.clone()
             },

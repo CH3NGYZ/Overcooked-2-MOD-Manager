@@ -39,15 +39,26 @@ pub(crate) fn evaluate(
     for subject in subjects.into_iter().take(512) {
         add_subject(&mut trusted, subject)?;
     }
+    let mut evaluations = super::evaluate(&trusted.inventory);
+    let mut matcher = super::map_file_conflicts::Matcher::new(&trusted.game_root);
+    for evaluation in &mut evaluations {
+        if let Some(files) = trusted.files.get(&evaluation.node_id) {
+            evaluation.file_conflicts = files
+                .file_conflicts
+                .iter()
+                .map(|rule| matcher.evaluate(rule))
+                .collect();
+        }
+    }
     Ok(EvaluationSnapshot {
         revision: trusted.revision,
         nodes: trusted.files.values().map(|f| f.summary.clone()).collect(),
-        evaluations: super::evaluate(&trusted.inventory),
+        evaluations,
     })
 }
 
 fn add_subject(trusted: &mut TrustedInventory, subject: EvaluationSubject) -> Result<(), String> {
-    let (id, label, name_i18n, source, candidate, map_id, kind) =
+    let (id, label, name_i18n, source, candidate, map_id, kind, file_conflicts) =
         if let Some(map_id) = subject.map_id {
             let Some(map) = trusted
                 .config
@@ -59,6 +70,12 @@ fn add_subject(trusted: &mut TrustedInventory, subject: EvaluationSubject) -> Re
             };
             let tag = subject.tag.clone();
             let mut relations = crate::mods::effective_map_relations(map, tag.as_deref());
+            let file_conflicts = crate::mods::select_release_relation_override(
+                &map.release_relations,
+                tag.as_deref(),
+            )
+            .map_or(&map.file_conflicts, |entry| &entry.file_conflicts)
+            .clone();
             super::inventory_maps::require_framework(&mut relations);
             (
                 format!(
@@ -82,6 +99,7 @@ fn add_subject(trusted: &mut TrustedInventory, subject: EvaluationSubject) -> Re
                 },
                 Some(map_id),
                 NodeKind::Map,
+                file_conflicts,
             )
         } else if let Some(repo_id) = subject.repository_id {
             let Some(repo) = trusted
@@ -110,6 +128,7 @@ fn add_subject(trusted: &mut TrustedInventory, subject: EvaluationSubject) -> Re
                 candidate,
                 None,
                 NodeKind::Mod,
+                Vec::new(),
             )
         } else {
             return Ok(());
@@ -155,6 +174,7 @@ fn add_subject(trusted: &mut TrustedInventory, subject: EvaluationSubject) -> Re
             manifests: vec![],
             map_path: None,
             map_metadata: None,
+            file_conflicts,
         },
     );
     Ok(())
@@ -651,6 +671,7 @@ fn attach_preview(
                 manifests: vec![],
                 map_path: None,
                 map_metadata: None,
+                file_conflicts: Vec::new(),
             },
         );
     }
@@ -926,6 +947,10 @@ fn resolve_inner(
         &session.plan.result.actions,
         solved.as_ref(),
     );
+    if let Some(final_inventory) = &solved {
+        session.plan.file_conflict_removals =
+            super::map_file_conflicts::collect(session, final_inventory)?;
+    }
     session.solved = solved;
     Ok(())
 }

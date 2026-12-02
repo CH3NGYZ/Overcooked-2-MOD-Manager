@@ -1,6 +1,7 @@
 use super::actions::ActionReasons;
 use super::evaluate::{
-    evaluate, incompatible, matches, owned_targets, same_guid, scoped_relations, targets,
+    conflict_location, evaluate, incompatible, matches, matches_location, owned_targets, same_guid,
+    scoped_relations, targets,
 };
 use super::inventory::TrustedInventory;
 use super::model::*;
@@ -89,11 +90,12 @@ pub(crate) use policy::DependencyPolicy;
 
 fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
     format!(
-        "{owner}|{}|{}|{}|{:?}",
+        "{owner}|{}|{}|{}|{:?}|{:?}",
         relation.kind.as_str(),
         relation.guid.to_lowercase(),
         relation.version,
-        relation.prerelease
+        relation.prerelease,
+        relation.location
     )
 }
 
@@ -259,7 +261,7 @@ impl Search<'_, '_> {
         // prerelease verdicts. Switching one sibling must not pull unrelated
         // baseline errors about every other member of its atomic package in.
         let providers = |inventory: &Inventory| {
-            let mut values = BTreeMap::<String, Vec<(Option<String>, Option<bool>)>>::new();
+            let mut values = BTreeMap::<String, Vec<_>>::new();
             for node in inventory.nodes.iter().filter(|node| node.enabled) {
                 for plugin in node
                     .current
@@ -270,7 +272,11 @@ impl Search<'_, '_> {
                     values
                         .entry(plugin.guid.trim().to_lowercase())
                         .or_default()
-                        .push((plugin.version.clone(), plugin.prerelease));
+                        .push((
+                            plugin.version.clone(),
+                            plugin.prerelease,
+                            plugin.member_key.clone(),
+                        ));
                 }
             }
             for versions in values.values_mut() {
@@ -522,7 +528,7 @@ impl Search<'_, '_> {
         &self,
         state: &SearchState,
         index: usize,
-        guid: Option<&str>,
+        matched: Option<(&RepositoryRelation, &ProvidedPlugin)>,
         reason: &Arc<ChangeReason>,
         protected: &BTreeSet<usize>,
         source: DisableSource,
@@ -539,11 +545,16 @@ impl Search<'_, '_> {
             self.trace.branch(node, "skip_protected_switch", None);
             return None;
         }
-        let guid = if self.whole_mod_package(node) {
-            None
-        } else {
-            guid
-        };
+        let matched = matched.filter(|(relation, _)| {
+            relation.location.is_some()
+                || (relation.kind == RelationKind::Conflicts
+                    && node
+                        .current
+                        .iter()
+                        .flat_map(|candidate| &candidate.provides)
+                        .any(|member| matches_location(relation, member) == Some(false)))
+                || !self.whole_mod_package(node)
+        });
         let mut next = state.clone();
         let disable_guids = match source {
             DisableSource::Immediate => &mut next.disabled_guids,
@@ -553,13 +564,19 @@ impl Search<'_, '_> {
         let candidate = target.current.as_mut()?;
         let mut switched = false;
         for plugin in &mut candidate.provides {
-            if plugin.enabled && guid.is_none_or(|guid| same_guid(&plugin.guid, guid)) {
+            if plugin.enabled
+                && matched.is_none_or(|(relation, provider)| {
+                    same_guid(&plugin.guid, &provider.guid)
+                        && (relation.kind != RelationKind::Conflicts
+                            || plugin.member_key == provider.member_key)
+                })
+            {
                 disable_guids.insert(plugin.guid.trim().to_lowercase());
                 plugin.enabled = false;
                 switched = true;
             }
         }
-        if guid.is_none() || candidate.provides.iter().all(|plugin| !plugin.enabled) {
+        if matched.is_none() || candidate.provides.iter().all(|plugin| !plugin.enabled) {
             switched |= target.enabled;
             target.enabled = false;
         }
@@ -608,6 +625,28 @@ impl Search<'_, '_> {
         Some(next)
     }
 
+    fn may_install_outside_conflict_location(
+        &self,
+        candidate: &Candidate,
+        relation: &RepositoryRelation,
+    ) -> bool {
+        let target = candidate.source_id.as_deref().and_then(|source_id| {
+            self.trusted?
+                .config
+                .repositories
+                .iter()
+                .find(|repo| repo.id == source_id)
+        });
+        let target = target
+            .and_then(|repo| crate::models::normalize_conflict_location(&repo.install_target));
+        // Repository DLLs and extracted ZIP members stay under install_target.
+        // When it already lies within the conflict, downloading the candidate
+        // cannot move a provision of the same GUID out of that directory.
+        target
+            .zip(conflict_location(relation))
+            .is_none_or(|(target, location)| !super::mutations::within(&target, &location))
+    }
+
     fn repair(
         &mut self,
         state: &SearchState,
@@ -633,7 +672,7 @@ impl Search<'_, '_> {
                     if let Some(next) = self.disable(
                         state,
                         index,
-                        Some(&relation.guid),
+                        Some((relation, plugin)),
                         &reasons::provider_change(&state.inventory, index, issue),
                         protected,
                         DisableSource::Immediate,
@@ -813,7 +852,15 @@ impl Search<'_, '_> {
                     && !candidate.provides.iter().any(|plugin| {
                         same_guid(&plugin.guid, &relation.guid)
                             && match relation.kind {
-                                RelationKind::Conflicts => matches(relation, plugin) == Some(false),
+                                RelationKind::Conflicts => {
+                                    matches(relation, plugin) == Some(false)
+                                        || (candidate.verification_pending
+                                            && plugin.member_key.is_none()
+                                            && matches_location(relation, plugin).is_none()
+                                            && self.may_install_outside_conflict_location(
+                                                &candidate, relation,
+                                            ))
+                                }
                                 _ => matches(relation, plugin) == Some(true),
                             }
                     })

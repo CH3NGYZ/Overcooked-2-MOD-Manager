@@ -34,6 +34,7 @@ fn scenario() -> Fixture {
     );
     framework.release_relations = vec![ReleaseRelationOverride {
         version: ">=0.10.0,<=0.11.1".into(),
+        file_conflicts: Vec::new(),
         relations: vec![
             requires(MULTIPART_GUID, ">=0.2.3"),
             requires(SORTING_GUID, ">=1.14.2"),
@@ -45,10 +46,12 @@ fn scenario() -> Fixture {
     web.release_relations = vec![
         ReleaseRelationOverride {
             version: ">=3.10.2,<4.0.0".into(),
+            file_conflicts: Vec::new(),
             relations: vec![requires(DIYLEVEL_GUID, ">=0.10.0,<0.11.0")],
         },
         ReleaseRelationOverride {
             version: ">=4.0.0,<5.0.0".into(),
+            file_conflicts: Vec::new(),
             relations: vec![requires(DIYLEVEL_GUID, ">=0.11.0,<0.12.0")],
         },
     ];
@@ -63,6 +66,7 @@ fn scenario() -> Fixture {
     fast.local_original_filename = "FastInit.dll".into();
     fast.release_relations = vec![ReleaseRelationOverride {
         version: ">=1.9.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![
             requires(DIYLEVEL_GUID, ">=0.10.0"),
             conflicts(BLOCKER_GUID, ""),
@@ -573,6 +577,7 @@ fn an_unselected_verified_fastinit_upgrade_cannot_retire_copies_after_resolve() 
     update_repository(&f, DIYLEVEL, |repo| {
         repo.release_relations.push(ReleaseRelationOverride {
             version: "==0.11.0".into(),
+            file_conflicts: Vec::new(),
             relations: vec![
                 requires(MULTIPART_GUID, ">=0.2.2"),
                 requires(GUID, ">=1.6.4"),

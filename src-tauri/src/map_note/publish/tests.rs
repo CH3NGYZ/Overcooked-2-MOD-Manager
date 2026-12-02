@@ -143,7 +143,14 @@ fn rendered_metadata_round_trips_through_the_parser() {
         release_relations: Vec::new(),
         conflicts: [(
             "oc2.oc2diylevelruntimewloader".to_string(),
-            ">=4.0.0".to_string(),
+            crate::map_note::RelationSpec::Detailed {
+                version: ">=4.0.0".to_string(),
+                min_version: String::new(),
+                max_version: String::new(),
+                prerelease: None,
+                location: Some("BepInEx/plugins/Legacy".into()),
+                optional: false,
+            },
         )]
         .into_iter()
         .collect(),
@@ -192,6 +199,10 @@ fn rendered_metadata_round_trips_through_the_parser() {
     assert_eq!(relations[0].version, ">=0.10.0");
     assert_eq!(relations[1].guid, "oc2.oc2diylevelruntimewloader");
     assert_eq!(relations[1].version, ">=4.0.0");
+    assert_eq!(
+        relations[1].location.as_deref(),
+        Some("BepInEx/plugins/Legacy")
+    );
     // 块外正文原样保留
     assert_eq!(parsed.body, "## 更新\n\n修了贴图。");
     // 再折回上传页形态，字段不丢
@@ -202,8 +213,12 @@ fn rendered_metadata_round_trips_through_the_parser() {
     assert_eq!(
         back.conflicts
             .get("oc2.oc2diylevelruntimewloader")
-            .map(String::as_str),
-        Some(">=4.0.0")
+            .map(crate::map_note::RelationSpec::display_range),
+        Some(">=4.0.0".into())
+    );
+    assert_eq!(
+        back.conflicts["oc2.oc2diylevelruntimewloader"].location(),
+        Some("BepInEx/plugins/Legacy")
     );
 }
 

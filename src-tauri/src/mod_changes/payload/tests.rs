@@ -56,6 +56,7 @@ fn trusted(game: &Path, provides: Vec<ProvidedPlugin>) -> TrustedInventory {
                 manifests: vec![],
                 map_path: None,
                 map_metadata: None,
+                file_conflicts: Vec::new(),
             },
         )]),
         revision: "fixture".into(),

@@ -22,6 +22,7 @@ pub(crate) use diagnostics::time_phase;
 pub(crate) use direct_tree::is_map_tree_path;
 pub(crate) use durable::{copy_verified, rename as durable_rename};
 pub(crate) use engine::RecordProgress;
+pub(super) use paths::is_link;
 pub(crate) use paths::{has_single_link, key as path_key};
 pub(crate) use paths::{validate_absolute as validate_path, validate_relative};
 #[cfg(test)]

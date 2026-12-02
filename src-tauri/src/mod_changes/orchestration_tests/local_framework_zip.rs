@@ -444,6 +444,7 @@ async fn manual_mod_uses_common_requirements_and_preserves_its_provenance_on_res
     let mut second = repository("OtherSource", MANUAL_GUID, &["1.0.0"], vec![]);
     second.release_relations = vec![ReleaseRelationOverride {
         version: ">=2.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![shared.clone(), requires("example.second-only", "")],
     }];
     let dependency = repository("Dependency", DEPENDENCY_GUID, &["1.0.0"], vec![]);

@@ -144,6 +144,15 @@ pub struct NodeEvaluation {
     pub runtime: Vec<RelationEvaluation>,
     pub readiness: Vec<RelationEvaluation>,
     pub metadata_known: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_conflicts: Vec<FileConflictEvaluation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileConflictEvaluation {
+    pub rule: crate::models::MapFileConflict,
+    pub state: EvaluationState,
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

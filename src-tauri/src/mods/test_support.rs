@@ -114,6 +114,7 @@ pub(super) fn requires(guid: &str, version: &str) -> crate::models::RepositoryRe
         guid: guid.into(),
         version: version.into(),
         prerelease: None,
+        location: None,
         optional: false,
     }
 }
@@ -125,6 +126,7 @@ pub(super) fn override_entry(
     crate::models::ReleaseRelationOverride {
         version: version.into(),
         relations,
+        file_conflicts: Vec::new(),
     }
 }
 

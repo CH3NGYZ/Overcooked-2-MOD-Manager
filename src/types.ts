@@ -106,6 +106,7 @@ export interface RepositoryRelation {
    * 版本区间无法把 `1.9.8` 和 `1.9.8.1` 分成两类，只能靠这个标志。
    */
   prerelease?: boolean
+  location?: string
   /** 仅对 `requires` 有意义：缺失时不提示、不显示按钮。 */
   optional?: boolean
 }
@@ -126,7 +127,22 @@ export interface ReleaseRelationOverride {
    */
   version: string
   relations: RepositoryRelation[]
+  file_conflicts?: MapFileConflict[]
 }
+
+export interface MapFileConflict {
+  filename: string
+  filepath: string
+  hash?: string
+}
+
+export type PublishConflictSpec = string | {
+  version?: string
+  min_version?: string
+  max_version?: string
+  location?: string
+  prerelease?: boolean
+} | Omit<MapFileConflict, 'filename'>
 
 export interface ModRepository {
   id: string
@@ -325,6 +341,7 @@ export interface LevelSetZipProgress {
 }
 
 export interface LevelSetInfo {
+  file_conflicts?: MapFileConflict[]
   /** 目录名（唯一键，也是开关时移动的目录名）。 */
   dir_name: string
   /**
@@ -801,6 +818,7 @@ export interface LevelName {
  * 不是 `plugin_guid`。共用的是卡片外观与下载流水线。
  */
 export interface MapInfo {
+  file_conflicts?: MapFileConflict[]
   /** True only for maps generated from a release-tags source's API snapshot. */
   release_derived?: boolean
   shared_release_notes: boolean
@@ -1061,7 +1079,7 @@ export interface MapPublishMetadata {
   release_relations?: ReleaseRelationOverride[]
   requires: Record<string, string>
   compatible: Record<string, string>
-  conflicts: Record<string, string>
+  conflicts: Record<string, PublishConflictSpec>
 }
 
 export interface PublishRelease {

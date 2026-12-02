@@ -79,6 +79,7 @@ fn requires(guid: &str, version: &str) -> RepositoryRelation {
         guid: guid.into(),
         version: version.into(),
         prerelease: None,
+        location: None,
         optional: false,
     }
 }
@@ -279,6 +280,7 @@ fn actual_chain_downgrades_framework_and_reverse_web_atomically() {
     );
     web.release_relations = vec![ReleaseRelationOverride {
         version: "<4.0.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![requires(fw, ">=0.10.0")],
     }];
     let f = fixture(vec![

@@ -42,7 +42,46 @@ struct Holder {
 /// 关系值规范化到 `version` 文本：两种写法落到同一段话上。
 fn normalized(toml_value: &str) -> Option<String> {
     let holder: Holder = toml::from_str(&format!("value = {toml_value}")).ok()?;
-    holder.value.spec().map(|(version, _, _)| version)
+    holder.value.spec().map(|(version, _, _, _)| version)
+}
+
+#[test]
+fn conflict_location_is_normalized_and_invalid_scopes_are_skipped() {
+    let block = parse_release_note(&body(
+        r#"level_set_name = "A"
+requires = { loader = { location = "BepInEx/plugins" } }
+conflicts = { legacy = { location = 'BepInEx\plugins\Legacy' }, bad = { location = "../other" } }
+
+[[release_relations]]
+version = ">=2.0"
+conflicts = { legacy = { location = "BepInEx/plugins/V2" } }
+relations = [
+  { kind = "conflicts", guid = "custom", location = 'BepInEx\plugins\Custom' },
+  { kind = "conflicts", guid = "absolute", location = "C:/other" },
+  { kind = "compatible", guid = "loader", location = "BepInEx/plugins" },
+]
+"#,
+        "",
+    ))
+    .unwrap()
+    .unwrap();
+    let relations = block.metadata.relations();
+    assert_eq!(relations.len(), 1);
+    assert_eq!(relations[0].guid, "legacy");
+    assert_eq!(
+        relations[0].location.as_deref(),
+        Some("BepInEx/plugins/Legacy")
+    );
+
+    let overrides = block.metadata.release_relation_overrides();
+    assert_eq!(overrides.len(), 1);
+    let relations = &overrides[0].relations;
+    assert_eq!(relations.len(), 2);
+    assert_eq!(relations[0].location.as_deref(), Some("BepInEx/plugins/V2"));
+    assert_eq!(
+        relations[1].location.as_deref(),
+        Some("BepInEx/plugins/Custom")
+    );
 }
 
 #[test]
@@ -129,4 +168,33 @@ requires = { "dev.gua.overcooked.diylevel" = ">=9.9.9" }
     assert_eq!(overrides[1].relations[0].version, ">=0.13.0");
     // 覆盖表里的 optional 只对依赖有意义
     assert!(overrides[1].relations[0].optional);
+}
+
+#[test]
+fn invalid_conflict_specs_do_not_become_unrestricted_guid_conflicts() {
+    let block = parse_release_note(&body(
+        r#"level_set_name = "A"
+conflicts = { "invalid-path" = { filepath = 123 }, "missing-path" = { hash = "abc" }, "mixed.dll" = { filepath = "BepInEx/plugins/mixed.dll", location = "BepInEx/plugins" }, "valid-guid" = { location = "BepInEx/plugins/Legacy" }, "valid-bundle" = { filepath = "BepInEx/plugins/valid-bundle" } }
+
+[[release_relations]]
+version = ">=2.0"
+conflicts = { "invalid-location" = { location = 123 }, "invalid-hash.dll" = { filepath = "BepInEx/plugins/invalid-hash.dll", hash = 123 }, "version-guid" = ">=1.0", "version-bundle" = { filepath = "BepInEx/plugins/version-bundle" } }
+"#,
+        "",
+    ))
+    .unwrap()
+    .unwrap();
+    let relations = block.metadata.relations();
+    assert_eq!(relations.len(), 1, "{relations:?}");
+    assert_eq!(relations[0].guid, "valid-guid");
+    let files = block.metadata.file_conflicts();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0].filename, "valid-bundle");
+
+    let overrides = block.metadata.release_relation_overrides();
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].relations.len(), 1);
+    assert_eq!(overrides[0].relations[0].guid, "version-guid");
+    assert_eq!(overrides[0].file_conflicts.len(), 1);
+    assert_eq!(overrides[0].file_conflicts[0].filename, "version-bundle");
 }

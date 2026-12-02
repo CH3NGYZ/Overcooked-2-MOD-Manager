@@ -15,6 +15,7 @@ fn relation(kind: RelationKind, guid: &str, version: &str) -> OwnedRelation {
             guid: guid.into(),
             version: version.into(),
             prerelease: None,
+            location: None,
             optional: false,
         },
     }
@@ -27,7 +28,7 @@ fn candidate(guid: &str, version: &str, relations: Vec<OwnedRelation>) -> Candid
         tag: Some(format!("v{version}")),
         version: Some(version.into()),
         provides: vec![ProvidedPlugin {
-            member_key: Some(format!("{guid}.dll")),
+            member_key: Some(format!("BepInEx/plugins/{guid}.dll")),
             guid: guid.into(),
             version: Some(version.into()),
             prerelease: None,

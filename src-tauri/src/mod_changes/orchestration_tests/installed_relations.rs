@@ -11,6 +11,7 @@ fn package(secondary_enabled: bool) -> Fixture {
     );
     primary.release_relations = vec![ReleaseRelationOverride {
         version: ">=1.0.0,<3.0.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![requires("fixture-d", ">=1.0.0")],
     }];
     primary.asset_rules[0].value = "a.zip".into();
@@ -25,6 +26,7 @@ fn package(secondary_enabled: bool) -> Fixture {
     );
     secondary.release_relations = vec![ReleaseRelationOverride {
         version: "<2.0.0".into(),
+        file_conflicts: Vec::new(),
         relations: vec![requires("fixture-c", ">=1.0.0")],
     }];
     let f = fixture(vec![

@@ -33,7 +33,12 @@ fn duplicate_cleanup_checks_active_required_guid_and_version_for_mods_and_maps()
                 ],
             };
             assert_eq!(
-                dependent_after_member_removal(&mut inventory, "old-guid.dll", "old-guid").unwrap(),
+                dependent_after_member_removal(
+                    &mut inventory,
+                    "BepInEx/plugins/old-guid.dll",
+                    "old-guid"
+                )
+                .unwrap(),
                 should_block.then(|| "owner".into())
             );
         }
@@ -153,7 +158,7 @@ fn exact_owner_member_self_conflict_is_ignored_but_sibling_guid_and_requires_are
         "1.0",
         vec![relation(RelationKind::Conflicts, "same", "*")],
     );
-    owner.relations[0].owner_member_key = Some("same.dll".into());
+    owner.relations[0].owner_member_key = Some("BepInEx/plugins/same.dll".into());
     let mut inventory = Inventory {
         nodes: vec![node("owner", Some(owner), vec![])],
     };
@@ -167,7 +172,7 @@ fn exact_owner_member_self_conflict_is_ignored_but_sibling_guid_and_requires_are
         .unwrap()
         .provides
         .push(ProvidedPlugin {
-            member_key: Some("duplicate.dll".into()),
+            member_key: Some("BepInEx/plugins/duplicate.dll".into()),
             guid: "same".into(),
             version: Some("1.0".into()),
             prerelease: None,
@@ -214,5 +219,44 @@ fn sole_guid_owner_self_conflict_is_ignored_without_hiding_a_second_provider() {
     assert_eq!(
         evaluate(&inventory)[0].runtime[0].state,
         EvaluationState::Conflict
+    );
+}
+
+#[test]
+fn conflict_location_filters_the_directory_before_testing_the_version() {
+    let mut declaration = relation(RelationKind::Conflicts, "dep", ">=2");
+    declaration.relation.location = Some(r"BepInEx\plugins\Legacy".into());
+    let root = candidate("root", "1.0", vec![declaration]);
+    let mut outside = candidate("dep", "3.0", vec![]);
+    outside.provides[0].member_key = Some("BepInEx/plugins/LegacyExtra/dep.dll".into());
+    let mut inside = candidate("dep", "2.0", vec![]);
+    inside.provides[0].member_key = Some("BepInEx/plugins/Legacy/nested/dep.dll".into());
+    let mut inventory = Inventory {
+        nodes: vec![
+            node("root", Some(root), vec![]),
+            node("outside", Some(outside), vec![]),
+            node("inside", Some(inside), vec![]),
+        ],
+    };
+    let evaluation = &evaluate(&inventory)[0].runtime[0];
+    assert_eq!(evaluation.state, EvaluationState::Conflict);
+    assert_eq!(evaluation.targets, ["inside"]);
+    inventory.nodes[2].current.as_mut().unwrap().provides[0].version = Some("1.0".into());
+    assert_eq!(
+        evaluate(&inventory)[0].runtime[0].state,
+        EvaluationState::Satisfied
+    );
+    inventory.nodes[0].current.as_mut().unwrap().relations[0]
+        .relation
+        .location = None;
+    assert_eq!(
+        evaluate(&inventory)[0].runtime[0].state,
+        EvaluationState::Conflict
+    );
+    inventory.nodes[1].current.as_mut().unwrap().provides[0].member_key =
+        Some("BepInEx/core/dep.dll".into());
+    assert_eq!(
+        evaluate(&inventory)[0].runtime[0].state,
+        EvaluationState::Satisfied
     );
 }

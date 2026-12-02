@@ -85,6 +85,7 @@ fn setup() -> DisableFixture {
                     group_i18n: BTreeMap::new(),
                     group: String::new(),
                     relations: vec![requires("fixture-dependent", ">=1.0.0")],
+                    file_conflicts: Vec::new(),
                     release_relations: vec![],
                     installed_mapset_version: "1.0.0".into(),
                 },

@@ -91,6 +91,7 @@ pub(in crate::mod_changes) fn solve_toggle(
                 guid: guid.into(),
                 version: String::new(),
                 prerelease: None,
+                location: None,
                 optional: false,
             },
         };

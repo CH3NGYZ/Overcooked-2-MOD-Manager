@@ -58,11 +58,12 @@ test('Map-note parser, compatibility rules and writer cases remain covered by th
   assert.ok(publish.indexOf('block.push_str("asset_versions = [\\n")') < publish.indexOf('for entry in &metadata.release_relations'))
   assert.match(publish, /let Some\(\(start, end\)\) = block_span\(remote\) else/)
   const tests = sourceFiles(base, ['.rs']).filter(path => path.endsWith('tests.rs')).map(path => readText(path)).join('\n')
-  assert.equal([...tests.matchAll(/#\[test\]/g)].length, 24, 'all migrated Rust regression tests remain present')
+  assert.equal([...tests.matchAll(/#\[test\]/g)].length, 26, 'all migrated Rust regression tests and the conflict cases remain present')
   for (const name of [
     'the_legacy_latest_version_field_still_parses',
     'an_empty_table_tail_means_unknown_instead_of_borrowing_older_versions',
     'a_bad_relation_is_skipped_instead_of_dropping_the_map',
+    'conflict_location_is_normalized_and_invalid_scopes_are_skipped',
     'release_relations_override_the_relations_for_that_version',
     'replacing_the_body_keeps_the_existing_block',
     'the_asset_template_becomes_an_anchored_regex',

@@ -10,7 +10,7 @@ import type { DependencyRepairTarget, EvaluationSubject, RelationEvaluation } fr
 import { parseVersionSpec, versionMatches } from './versionSpec.ts'
 import type { TagTone } from './theme'
 import type {
-  InstalledMod, MapInfo, ReleaseInfo, ReleaseRelationOverride, ModRepository,
+  InstalledMod, MapFileConflict, MapInfo, ReleaseInfo, ReleaseRelationOverride, ModRepository,
   RepositoryRelation,
 } from './types'
 
@@ -35,6 +35,8 @@ export interface RelationStatus {
    */
   release?: ReleaseInfo
   repair?: DependencyRepairTarget
+  file?: MapFileConflict
+  matchedPaths?: string[]
 }
 
 /** GUID 比较忽略大小写与首尾空白。 */
@@ -76,8 +78,15 @@ export function pickReleaseRelations(
   overrides: readonly ReleaseRelationOverride[] | undefined,
   releaseVersion: string | null | undefined,
 ): RepositoryRelation[] {
+  return [...(pickReleaseRelationOverride(overrides, releaseVersion)?.relations ?? base)]
+}
+
+export function pickReleaseRelationOverride(
+  overrides: readonly ReleaseRelationOverride[] | undefined,
+  releaseVersion: string | null | undefined,
+): ReleaseRelationOverride | undefined {
   const current = releaseVersion?.trim() ?? ''
-  if (!current || !overrides?.length) return [...base]
+  if (!current || !overrides?.length) return undefined
 
   let best: ReleaseRelationOverride | undefined
   let bestBound = ''
@@ -96,7 +105,7 @@ export function pickReleaseRelations(
       bestBound = bound
     }
   }
-  return best ? [...(best.relations ?? [])] : [...base]
+  return best
 }
 
 /**
@@ -180,12 +189,24 @@ export function relationStatusesForSubject(
   subject: EvaluationSubject | undefined,
   mods: readonly InstalledMod[],
   declarations?: () => readonly RepositoryRelation[],
+  fileDeclarations?: () => readonly MapFileConflict[],
 ): RelationStatus[] {
   const assessment = subject && relationsForSubject(subject, mods)
-  return assessment
-    ? assessment.rows.filter(({ relation }) => !relation.optional)
-      .map(entry => assessment.assessed ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation))
-    : (declarations?.() ?? []).filter(relation => !relation.optional).map(unassessedRelation)
+  // File conflicts share the conflict action and table, with a separate display identity.
+  const fileRow = (file: MapFileConflict, state: RelationState, matchedPaths?: string[]): RelationStatus => ({
+    relation: { guid: '', kind: 'conflicts' }, file, state, matchedPaths, installedVersion: null,
+    repair: state === 'conflict' && assessment ? repairTarget(assessment.ownerId) : undefined,
+  })
+  if (!assessment) return [
+    ...(declarations?.() ?? []).filter(relation => !relation.optional).map(unassessedRelation),
+    ...(fileDeclarations?.() ?? []).map(file => fileRow(file, 'unassessed')),
+  ]
+  return [
+    ...assessment.rows.filter(({ relation }) => !relation.optional)
+      .map(entry => assessment.assessed ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation)),
+    ...assessment.fileConflicts.map(({ rule, state, paths }) =>
+      fileRow(rule, state === 'satisfied' ? 'ok' : state, paths)),
+  ]
 }
 
 /** A subject's rows come from the backend, including empty overrides. */

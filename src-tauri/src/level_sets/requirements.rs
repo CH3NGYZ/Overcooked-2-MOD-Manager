@@ -39,6 +39,7 @@ pub fn runtime_relation(min_version: &str) -> Option<crate::models::RepositoryRe
             format!(">={}", min_version.trim())
         },
         prerelease: None,
+        location: None,
         optional: false,
     })
 }

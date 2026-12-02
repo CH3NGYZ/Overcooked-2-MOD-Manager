@@ -17,6 +17,14 @@ pub(crate) fn select_release_relations<'a>(
     overrides: &'a [ReleaseRelationOverride],
     release_version: Option<&str>,
 ) -> Option<&'a [RepositoryRelation]> {
+    select_release_relation_override(overrides, release_version)
+        .map(|entry| entry.relations.as_slice())
+}
+
+pub(crate) fn select_release_relation_override<'a>(
+    overrides: &'a [ReleaseRelationOverride],
+    release_version: Option<&str>,
+) -> Option<&'a ReleaseRelationOverride> {
     let current = release_version
         .map(str::trim)
         .filter(|value| !value.is_empty())?;
@@ -54,7 +62,7 @@ pub(crate) fn select_release_relations<'a>(
             best = Some((entry, lower));
         }
     }
-    best.map(|(entry, _)| entry.relations.as_slice())
+    best.map(|(entry, _)| entry)
 }
 
 /// 仓库对指定 Release 版本**生效**的关系表（`release_relations` 命中即整体替换）。

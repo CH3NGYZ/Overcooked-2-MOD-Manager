@@ -58,6 +58,7 @@ fn execute_inner(
     // also enable or replace MODs, so the original intent alone is insufficient.
     let actions = &session.plan.result.actions;
     let map_toggle_only = session.wire_request.map_import.is_none()
+        && session.plan.file_conflict_removals.is_empty()
         && !actions.is_empty()
         && session.solved.as_ref().is_some_and(|inventory| {
             actions.iter().all(|action| {
@@ -185,6 +186,7 @@ fn commit_inner(
     inventory::validate_solution(state, session, solved, &session.unbound_toggle_roots())?;
     *step = "verify_map_claims";
     let roots = mutations::transaction_roots(state, session)?;
+    super::map_file_conflicts::verify_current(&roots, session)?;
     if let Some(batch) = &session.map_payload {
         batch.verify_claims(&roots, session)?;
     }
@@ -273,7 +275,13 @@ fn commit_inner(
             });
         let mut progress = Recorder::new(
             &session.plan.plan_id,
-            action_items.chain(retired_items),
+            action_items.chain(retired_items).chain(
+                session
+                    .plan
+                    .file_conflict_removals
+                    .iter()
+                    .map(|removal| removal.item_key()),
+            ),
             records,
             report,
         );
@@ -286,7 +294,18 @@ fn commit_inner(
                 &roots,
                 mutations,
                 Some(op),
-                session.release_target_claims.guarded_original_files(),
+                session
+                    .release_target_claims
+                    .guarded_original_files()
+                    .into_iter()
+                    .chain(
+                        session
+                            .plan
+                            .file_conflict_removals
+                            .iter()
+                            .map(|removal| removal.original_file()),
+                    )
+                    .collect(),
             )
             .inspect_err(|_| guard::notify(state, false))?
         };
@@ -305,6 +324,7 @@ fn commit_inner(
             let claims_started = Instant::now();
             let _phase = time_phase(op, "chain_verify_live_claims");
             verify_recovery(session, &changes, Some(&transaction_id))?;
+            super::map_file_conflicts::verify_current(&roots, session)?;
             if (session
                 .map_payload
                 .as_ref()
@@ -329,6 +349,7 @@ fn commit_inner(
                     .release_target_claims
                     .verify(state, session, solved)?;
             }
+            super::map_file_conflicts::verify_matches(session, solved)?;
             log::info!(
                 "整链写入前复核 op={op} txn={transaction_id} claims_ms={}",
                 claims_started.elapsed().as_millis(),
@@ -397,6 +418,8 @@ fn commit_inner(
                 return Err(error);
             }
         }
+    } else {
+        super::map_file_conflicts::verify_matches(session, solved)?;
     }
     // A durable Committed journal is final. A later cache/UI failure must not report
     // installation failure or cause users to replay a successfully committed batch.

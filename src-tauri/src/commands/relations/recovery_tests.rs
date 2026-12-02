@@ -29,6 +29,7 @@ fn dependency_snapshot_sync_keeps_manifests_when_an_applying_journal_cannot_reco
         guid: "fixture-dependency".into(),
         version: ">=2.0.0".into(),
         prerelease: None,
+        location: None,
         optional: false,
     }];
     let mut config = crate::config::default_config();
@@ -126,6 +127,7 @@ fn dependency_snapshot_sync_keeps_explicit_map_origin_without_an_asset_version()
         group_i18n: BTreeMap::new(),
         group: String::new(),
         relations: vec![],
+        file_conflicts: Vec::new(),
         release_relations: vec![],
         installed_mapset_version: String::new(),
     };

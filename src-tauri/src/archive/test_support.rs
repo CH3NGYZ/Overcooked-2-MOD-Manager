@@ -35,6 +35,7 @@ pub(super) fn requires(guid: &str, min: &str) -> crate::models::RepositoryRelati
             format!(">={}", min.trim())
         },
         prerelease: None,
+        location: None,
         optional: false,
     }
 }

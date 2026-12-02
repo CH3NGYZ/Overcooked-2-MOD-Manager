@@ -1,5 +1,9 @@
 use crate::{
-    models::RepositoryRelation, releases::compare_release_versions, version_range::VersionRange,
+    models::{
+        DEFAULT_CONFLICT_LOCATION, RelationKind, RepositoryRelation, normalize_conflict_location,
+    },
+    releases::compare_release_versions,
+    version_range::VersionRange,
 };
 use std::cmp::Ordering;
 
@@ -37,6 +41,7 @@ pub(crate) fn common_source_relations<'a>(
 struct ComparableRelation<'a> {
     relation: &'a RepositoryRelation,
     range: Option<VersionRange>,
+    location: Option<String>,
 }
 
 impl ComparableRelation<'_> {
@@ -51,6 +56,7 @@ impl ComparableRelation<'_> {
             && left.guid.trim().eq_ignore_ascii_case(right.guid.trim())
             && left.prerelease == right.prerelease
             && left.optional == right.optional
+            && self.location == other.location
             && (left.version.trim() == right.version.trim()
                 || match (&self.range, &other.range) {
                     (Some(left), Some(right)) => clauses_in(left, right) && clauses_in(right, left),
@@ -65,6 +71,15 @@ fn unique_relations(relations: &[RepositoryRelation]) -> Vec<ComparableRelation<
         let entry = ComparableRelation {
             relation,
             range: VersionRange::parse(&relation.version).ok(),
+            location: (relation.kind == RelationKind::Conflicts).then(|| {
+                let location = relation
+                    .location
+                    .as_deref()
+                    .unwrap_or(DEFAULT_CONFLICT_LOCATION);
+                let path =
+                    normalize_conflict_location(location).unwrap_or_else(|| location.to_owned());
+                crate::mod_changes::inventory::key(&path)
+            }),
         };
         if !entry.contained_in(&entries) {
             entries.push(entry);

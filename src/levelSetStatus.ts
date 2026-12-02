@@ -3,7 +3,7 @@ import { aggregateLevelSetVersion, isSameLevelSet, mapsForLevelSet, mapVersionRe
   type MapRefreshHint, type MapVersionRef } from './mapVersion.ts'
 export { aggregateLevelSetVersion, isSameLevelSet, mapsForLevelSet, mapUpdateState, type MapVersionRef, type MapVersionOrder } from './mapVersion.ts'
 import {
-  conflictRepairStatus, dependencyTagFor, relationsForMapRelease, relationStatusesForSubject, unmetRelations,
+  conflictRepairStatus, dependencyTagFor, pickReleaseRelationOverride, relationsForMapRelease, relationStatusesForSubject, unmetRelations,
   type RelationStatus,
 } from './modRelations.ts'
 import { RESOLVE_CONFLICT_ACTION } from './statusActions.ts'
@@ -245,13 +245,13 @@ export function levelSetRelations(
 
 /** 卡头与详情均按同一个已安装目录读取评估。 */
 export function levelSetRelationStatuses(
-  set: Parameters<typeof levelSetRelations>[0] & { dir_name?: string },
+  set: Parameters<typeof levelSetRelations>[0] & Pick<LevelSetInfo, 'file_conflicts'> & { dir_name?: string },
   maps: readonly MapInfo[],
   mods: readonly InstalledMod[],
   _repositories: readonly ModRepository[] = [],
 ): RelationStatus[] {
   return relationStatusesForSubject(set.dir_name ? { map_dir_name: set.dir_name } : undefined,
-    mods, () => levelSetRelations(set, maps))
+    mods, () => levelSetRelations(set, maps), () => set.file_conflicts ?? [])
 }
 
 /**
@@ -266,7 +266,10 @@ export function mapRelationStatuses(
 ): RelationStatus[] {
   if (!map) return []
   const tag = version === undefined ? map.latest_tag || map.latest_release?.tag_name : version
-  return relationStatusesForSubject(tag ? { map_id: map.id, tag } : undefined, mods, () => mapRelations(map, version))
+  return relationStatusesForSubject(tag ? { map_id: map.id, tag } : undefined, mods, () => mapRelations(map, version), () => {
+    const override = pickReleaseRelationOverride(map.release_relations, version === undefined ? mapReleaseVersion(map) : version)
+    return (override ? override.file_conflicts : map.file_conflicts) ?? []
+  })
 }
 
 /**
@@ -280,7 +283,7 @@ export function frameworkStates(
   mods: readonly InstalledMod[],
   repositories: readonly ModRepository[] = [],
 ): FrameworkState[] {
-  return mapRelationStatuses(map, mods, repositories).map((status) => ({
+  return mapRelationStatuses(map, mods, repositories).filter(status => !status.file).map((status) => ({
     guid: status.relation.guid,
     version: status.relation.version?.trim() ?? '',
     installedVersion: status.installedVersion,

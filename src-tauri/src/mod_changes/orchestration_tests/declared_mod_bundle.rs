@@ -124,6 +124,32 @@ fn conflict_stops_the_whole_bundle_and_a_member_switch_cannot_bypass_it() {
 }
 
 #[test]
+fn conflict_location_disables_only_the_matching_member_of_a_trusted_package() {
+    let mut conflict = requires(HELPER, "");
+    conflict.kind = RelationKind::Conflicts;
+    conflict.location = Some("BepInEx/plugins/Web".into());
+    let f = setup(true, true, vec![conflict]);
+    assert!(inventory::build(&f.state).unwrap().atomic_mod_package(NODE));
+    let plan = planning::create(&f.state, request("Peer", None, true)).unwrap();
+    assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+    let actions: Vec<_> = plan
+        .result
+        .actions
+        .iter()
+        .filter(|action| action.node_id == NODE)
+        .collect();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].kind, ActionKind::Disable);
+    assert_eq!(actions[0].member_key, Some(inventory::key(HELPER_DLL)));
+    let mut session = prepared(&f, &plan);
+    assert!(f.game.join(HELPER_DLL).is_file());
+    super::super::execution::commit(&f.state, &mut session, |_| {}).unwrap();
+    assert!(f.game.join(CORE_DLL).is_file());
+    assert!(f.game.join(mods::disabled_dll_file(HELPER_DLL)).is_file());
+    assert!(!f.game.join(HELPER_DLL).exists());
+}
+
+#[test]
 fn same_guid_copies_and_dual_file_states_never_gain_switch_authority() {
     for duplicate in [
         "BepInEx/plugins/Other/debugLog.dll".into(),

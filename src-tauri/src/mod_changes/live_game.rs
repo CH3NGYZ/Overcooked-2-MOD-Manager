@@ -8,13 +8,15 @@ use std::path::Path;
 
 /// Avoid preparing downloads for MOD actions the trusted solver already knows about.
 pub(super) fn check_plan(state: &AppState, session: &PlanSession) -> Result<(), String> {
-    if session.plan.result.actions.iter().any(|action| {
-        session
-            .trusted
-            .files
-            .get(&action.node_id)
-            .is_some_and(|files| files.summary.kind == NodeKind::Mod)
-    }) {
+    if !session.plan.file_conflict_removals.is_empty()
+        || session.plan.result.actions.iter().any(|action| {
+            session
+                .trusted
+                .files
+                .get(&action.node_id)
+                .is_some_and(|files| files.summary.kind == NodeKind::Mod)
+        })
+    {
         guard::ensure_game_stopped(state, &session.trusted.game_root)?;
     }
     Ok(())

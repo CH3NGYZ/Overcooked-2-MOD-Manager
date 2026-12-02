@@ -1,7 +1,10 @@
 //! Directory callers share the same file journal and manifest transaction.
 use super::{
-    errors::io_error, manifests::all_active_manifests, manifests::read_active_manifest,
-    paths::checked_path, paths::file_key, paths::is_link, records::RelatedManifest,
+    errors::io_error,
+    manifests::all_active_manifests,
+    manifests::read_active_manifest,
+    paths::{checked_path, file_key, is_link, record_directory},
+    records::{RecordState, RecycleRecord, RelatedManifest, StagedFile, load_record, save_record},
     staging::stage_with_related_manifests,
 };
 use crate::{
@@ -54,11 +57,6 @@ pub(crate) fn stage_directory_snapshot(
     map_resources: &[MapResource],
     plugins: &[RegisteredLevelSetPlugin],
 ) -> Result<(String, PathBuf), String> {
-    use super::{
-        paths::record_directory,
-        records::{RecordState, RecycleRecord, StagedFile, load_record, save_record},
-    };
-
     let id = uuid::Uuid::new_v4().to_string();
     let record_dir = record_directory(private, &id)?;
     let payload = record_dir.join("files");
@@ -79,11 +77,33 @@ pub(crate) fn stage_directory_snapshot(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    if files.is_empty() {
-        return Err(super::errors::NO_FILES.into());
-    }
+    append_snapshot_files(&payload, game, Some(relative), &mut files, extra)?;
+    finish_snapshot(id, record_dir, game, name, files, map_resources, plugins)
+}
+
+pub(crate) fn stage_file_snapshot(
+    private: &Path,
+    game: &Path,
+    name: String,
+    extra: &[TransactionFile],
+) -> Result<(String, PathBuf), String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let record_dir = record_directory(private, &id)?;
+    fs::create_dir(&record_dir).map_err(io_error)?;
+    let mut files = Vec::new();
+    append_snapshot_files(&record_dir.join("files"), game, None, &mut files, extra)?;
+    finish_snapshot(id, record_dir, game, name, files, &[], &[])
+}
+
+fn append_snapshot_files(
+    payload: &Path,
+    game: &Path,
+    tree: Option<&str>,
+    files: &mut Vec<StagedFile>,
+    extra: &[TransactionFile],
+) -> Result<(), String> {
     let mut staged_paths: HashSet<_> = files.iter().map(|file| file_key(&file.relative)).collect();
-    let map_prefix = format!("{}/", file_key(relative));
+    let map_prefix = tree.map(|relative| format!("{}/", file_key(relative)));
     for file in extra {
         let relative = file
             .path
@@ -93,9 +113,13 @@ pub(crate) fn stage_directory_snapshot(
             .ok_or(super::errors::UNSAFE_PATH)?
             .replace('\\', "/");
         let source = checked_path(game, &relative)?;
-        let target = checked_path(&payload, &relative)?;
+        let target = checked_path(payload, &relative)?;
         let key = file_key(&relative);
-        if key.starts_with(&map_prefix) || !staged_paths.insert(key) {
+        if map_prefix
+            .as_ref()
+            .is_some_and(|prefix| key.starts_with(prefix))
+            || !staged_paths.insert(key)
+        {
             return Err(super::errors::INVALID_RECORD.into());
         }
         let Fingerprint::File { size, sha256, .. } = &file.fingerprint else {
@@ -115,6 +139,21 @@ pub(crate) fn stage_directory_snapshot(
             size: *size,
             sha256: sha256.clone(),
         });
+    }
+    Ok(())
+}
+
+fn finish_snapshot(
+    id: String,
+    record_dir: PathBuf,
+    game: &Path,
+    name: String,
+    files: Vec<StagedFile>,
+    map_resources: &[MapResource],
+    plugins: &[RegisteredLevelSetPlugin],
+) -> Result<(String, PathBuf), String> {
+    if files.is_empty() {
+        return Err(super::errors::NO_FILES.into());
     }
     save_record(
         &record_dir,

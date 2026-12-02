@@ -132,7 +132,11 @@ test('declared loose plugins follow the real core for grouping, status and switc
   assert.equal(mixed.canRemovePackage, false)
   assert.equal(project([{ ...helper, bundled_with_dll: undefined, package_id: 'manifest' }, recordedCore]).canRemovePackage, true)
   const recordedCompanion = { ...helper, bundled_with_dll: undefined, release_companion: true, package_id: 'manifest' }
-  assert.deepEqual(project([recordedCompanion, recordedCore]).coreMods, [recordedCore])
+  const recorded = project([recordedCompanion, recordedCore])
+  assert.deepEqual(recorded.coreMods, [recordedCore])
+  assert.equal(recorded.label, 'Main')
+  assert.deepEqual(recorded.statuses.map(({ key }) => key), ['latest', 'load_warning'])
+  assert.equal(recorded.canRemovePackage, true)
   assert.equal(project([helper]).grouped, false)
 })
 

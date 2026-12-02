@@ -159,7 +159,8 @@ export function buildLocalModGroups(options: LocalModGroupOptions): ModGroupNode
   const toPackage = (key: string, members: InstalledMod[]): ModPackageNode => {
     const ordered = [...members].sort(
       (left, right) => Number(anchors.has(right.dll_file)) - Number(anchors.has(left.dll_file))
-        || Number(!!left.is_dependency) - Number(!!right.is_dependency),
+        || Number(!!left.is_dependency) - Number(!!right.is_dependency)
+        || Number(!!left.release_companion) - Number(!!right.release_companion),
     )
     const enabledCount = ordered.filter((mod) => mod.enabled).length
     const statuses = packageStatuses(ordered)

@@ -1,5 +1,7 @@
 use super::{binding_repository, plugin_blob, scan_mods_with_manifests};
-use crate::models::{InstalledMod, ModRepositoryConfig, RepositoryIdentityMatch};
+use crate::models::{
+    InstalledMod, InstalledModStatusLabel, ModRepositoryConfig, RepositoryIdentityMatch,
+};
 use crate::mods::{binding::rebind_installed_mods, test_support::config};
 use std::path::Path;
 
@@ -192,4 +194,55 @@ fn scan_and_rebind_keep_independent_identity_and_manifest_ownership() {
     assert_owned(&owned);
     rebind_installed_mods(&config, &mut owned);
     assert_owned(&owned);
+}
+
+#[test]
+fn manual_manifest_companion_follows_its_core_without_acquiring_a_release_binding() {
+    let root = tempfile::tempdir().unwrap();
+    write_plugin(root.path(), CORE_DLL, CORE, "1.4.2");
+    write_plugin(root.path(), DISABLED_HELPER_DLL, HELPER, "99.0.0");
+    let manifests = root.path().join("manifests");
+    let mut manifest = crate::archive::new_manifest(
+        "manual-package",
+        "",
+        crate::archive::single_language("Local package"),
+        Default::default(),
+        vec![CORE_DLL.into(), HELPER_DLL.into()],
+        vec![],
+    );
+    manifest.manual_install = Some(true);
+    crate::archive::write_manifest(&manifests, &manifest).unwrap();
+    let declaration = source("core", CORE, &[HELPER]);
+    let mut config = config(vec![declaration.clone()]);
+    let assert_companion = |items: &[InstalledMod]| {
+        let core = plugin(items, CORE);
+        let helper = plugin(items, HELPER);
+        assert!(!core.release_companion && helper.release_companion);
+        assert!(core.manual_install && helper.manual_install);
+        assert_eq!(helper.package_id.as_deref(), Some("manual-package"));
+        assert_eq!(helper.package_id, core.package_id);
+        assert!(helper.bundled_with_dll.is_none());
+        assert!(helper.repository_id.is_none() && helper.repository_binding.is_none());
+        assert!(core.repository_binding.is_none());
+        assert_eq!(helper.version.as_deref(), Some("99.0.0"));
+        assert_eq!(helper.status, "installed");
+        assert!(!helper.update_available);
+        assert_eq!(helper.labels, [InstalledModStatusLabel::Disabled]);
+    };
+    let mut installed = scan_mods_with_manifests(root.path(), &config, Some(&manifests));
+    assert_companion(&installed);
+
+    config.repositories[0].bundled_plugin_guids.clear();
+    rebind_installed_mods(&config, &mut installed);
+    assert!(!plugin(&installed, HELPER).release_companion);
+    config.repositories[0] = declaration;
+    rebind_installed_mods(&config, &mut installed);
+    assert_companion(&installed);
+
+    config.repositories.push(source("helper", HELPER, &[]));
+    rebind_installed_mods(&config, &mut installed);
+    let independent = plugin(&installed, HELPER);
+    assert!(!independent.release_companion);
+    assert_eq!(independent.repository_id.as_deref(), Some("helper"));
+    assert_eq!(independent.package_id.as_deref(), Some("manual-package"));
 }

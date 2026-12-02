@@ -452,8 +452,7 @@ pub(super) fn match_repository<'a>(
     (repository, ids)
 }
 
-/// Associate loose DLLs for display and package switches, without changing
-/// their repository binding, installed versions, or manifest ownership.
+/// Resolve declared companions without changing repository binding or ownership.
 pub(super) fn bind_declared_package_members(
     config: &crate::models::AppConfig,
     mods: &mut [InstalledMod],
@@ -479,7 +478,7 @@ pub(super) fn bind_declared_package_members(
         .iter()
         .filter_map(|repo| guid_key(&repo.plugin_guid))
         .collect::<HashSet<_>>();
-    let mut claims = HashMap::<String, Option<String>>::new();
+    let mut claims = HashMap::new();
     let diylevel = (counts.get(super::plugin_target::DIYLEVEL_GUID) == Some(&1))
         .then(|| {
             let core = mods.iter().find(|item| is_diylevel_core(item))?;
@@ -507,7 +506,12 @@ pub(super) fn bind_declared_package_members(
         if !crate::config::mod_repository_is_available(config, repo, &config.region) {
             continue;
         }
-        let anchor = (counts.get(&guid) == Some(&1)).then(|| core.dll_file.clone());
+        let anchor = (counts.get(&guid) == Some(&1)).then(|| {
+            let manual_package = core.package_id.as_ref().filter(|id| {
+                core.manual_install && core.repository_binding.is_none() && !id.trim().is_empty()
+            });
+            (core.dll_file.clone(), manual_package.cloned())
+        });
         for guid in repo
             .bundled_plugin_guids
             .iter()
@@ -521,13 +525,13 @@ pub(super) fn bind_declared_package_members(
         }
     }
     for item in mods.iter_mut().filter(|item| {
-        item.package_id.is_none()
-            && item.repository_binding.is_none()
+        item.repository_binding.is_none()
             && item.repository_id.is_none()
             && item.repository_ids.is_empty()
     }) {
         let Some(guid) = local_guid(item) else {
-            if let Some(core) = &diylevel
+            if item.package_id.is_none()
+                && let Some(core) = &diylevel
                 && legacy_diylevel_stub(core, &item.dll_file)
                 && !config.repositories.iter().any(|repo| {
                     repository_matches_identity(
@@ -542,8 +546,19 @@ pub(super) fn bind_declared_package_members(
             }
             continue;
         };
-        if counts.get(&guid) == Some(&1) && !primary_guids.contains(&guid) {
-            item.bundled_with_dll = claims.get(&guid).cloned().flatten();
+        if counts.get(&guid) != Some(&1) || primary_guids.contains(&guid) {
+            continue;
+        }
+        let Some((core_dll, manual_package)) = claims.get(&guid).and_then(Option::as_ref) else {
+            continue;
+        };
+        if item.package_id.is_none() {
+            item.bundled_with_dll = Some(core_dll.clone());
+        } else if item.manual_install && item.package_id == *manual_package {
+            item.release_companion = true;
+            let (update, status) = super::status::mod_update_state(None, item);
+            item.update_available = update;
+            item.status = status.into();
         }
     }
 }

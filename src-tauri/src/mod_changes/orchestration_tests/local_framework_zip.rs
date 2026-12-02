@@ -2,6 +2,9 @@ use super::*;
 use crate::archive::release_download::tests::{Server, reuse_tests::served};
 use std::io::{Cursor, Write};
 
+#[path = "local_framework_zip/source_status.rs"]
+mod source_status;
+
 const FRAMEWORK_GUID: &str = mods::plugin_target::DIYLEVEL_GUID;
 const SPLITTER_GUID: &str = "dev.gua.overcooked.diylevel.ingredientsplittermod";
 

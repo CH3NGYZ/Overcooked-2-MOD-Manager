@@ -7,7 +7,7 @@
          IgnorableNamespaces="uap uap10 desktop7 rescap">
   <Identity Name="Azhe.OC2MODManager" Publisher="CN=C77367B0-C972-43BA-B25B-08278F0B8B33" Version="1.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Mod Manager for Overcooked! 2</DisplayName>
+    <DisplayName>模组管理器 for 胡闹厨房2</DisplayName>
     <PublisherDisplayName>Azhe是阿哲</PublisherDisplayName>
     <Description>一站式MOD管理，全免费，超便捷</Description>
     <Logo>Assets\StoreLogo.png</Logo>
@@ -24,7 +24,7 @@
   </Dependencies>
   <Applications>
     <Application Id="OCTwoMODMANAGER" Executable="VFS\Local AppData\OC2ModManager\OC2ModManager.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements BackgroundColor="transparent" DisplayName="Mod Manager for Overcooked! 2" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" Description="OC2ModManager">
+      <uap:VisualElements BackgroundColor="transparent" DisplayName="模组管理器 for 胡闹厨房2" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" Description="OC2ModManager">
         <uap:DefaultTile Square71x71Logo="Assets\Square71x71Logo.png" />
       </uap:VisualElements>
       <Extensions>

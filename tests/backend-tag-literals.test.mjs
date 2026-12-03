@@ -81,6 +81,7 @@ const NON_TAG = new Set([
   'shared.assets',
   // 地图源测试里的示例值
   'oc2.pre', 'oc2.legacy', 'oc2.grouped', 'oc2.oc2diylevelruntimewloader',
+  'oc2.oc2diylevel.debuglog', 'package.z01', 'another.z01', 'tar.gz',
   // 社区源的域名
   'oc2gh.ch3ng.top',
   'git.yylx.win',

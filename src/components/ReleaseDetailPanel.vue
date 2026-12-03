@@ -1,67 +1,7 @@
-<script lang="ts">
-/**
- * 共享「发布详情面板」的对外类型。
- *
- * 面板**不认识** `ModRepository` / `MapInfo` 任何一方：MOD 安装页和地图下载页的
- * 数据结构、状态机、安装命令都不一样，唯一相同的是「同一个 Release 长什么样」。
- * 所以这里的类型只描述面板真正会读到的字段，调用方传入自己的对象即可
- * （结构满足就能过类型检查）。
- */
-
-/** 面板能渲染的最小资产结构（MOD 的 `ReleaseAsset` 与地图资产都满足）。 */
-export interface ReleaseDetailAsset {
-  name: string
-  size?: number | null
-  download_count?: number | null
-}
-
-/** 头部第二行的链接：仓库主页 / Release / Raw。 */
-export interface ReleaseDetailLink {
-  label: string
-  url: string
-}
-
-/** 版本下拉选项。 */
-export interface ReleaseDetailVersion {
-  label: string
-  value: string
-}
-</script>
-
 <script setup lang="ts">
 /**
- * 发布详情面板 —— MOD 安装页与地图下载页共用的**版式骨架**。
- *
- * ## 为什么要有这层
- *
- *「同一个 Release」在两个页面曾经各画一遍：MOD 侧是 `ModRepositoryDetail.vue` 的
- * 分段 tabs（说明 / 下载安装）+ 版本下拉 + 提交日志 + 资产行 + 安装按钮；
- * 地图侧 `MapDetail.vue` 是扁平 section 拼贴，资产行只有名字和大小。
- * 同一个仓库点进去，两边长得完全不一样 —— 这个组件就是那条共享的骨架：
- * 头部、tabs、版本选择、依赖表、提交日志、资产区、主按钮。
- *
- * ## 边界：只做版式，不做数据
- *
- * 面板不请求任何数据、不算任何业务状态。README 拉取、Release 缓存、资产规则
- * 匹配、安装/刷新命令都在调用方；面板只接收「已经算好的展示值」，并发出
- * `install` / `refresh` / `update:version` / `update:asset` / `open-link`。
- *
- * ## 模块差异怎么表达
- *
- * - **说明区**：`note` 是纯 Markdown 源。`readme-*` 一组是仓库 README，
- *   **只有 MOD 详情拉**（`get_repository_readme`）；地图详情不传这些 prop，
- *   于是整块不渲染 —— 仓库 README 是仓库级的，一个仓库多张地图时会串味，
- *   地图的说明只来自这张图自己的 `note_i18n`，长文跟着版本走（提交日志）。
- * - **依赖表**：`dependencies` 由调用方按当前版本算好，`dependenciesTab`
- *   决定放在说明还是下载安装页。为空时整块不渲染。
- * - **版本绑定**：`binding-value` 留空则整个第二列不渲染（地图没有插件绑定）。
- * - **资产区**：两个页面都是同一个下拉选择（`assets` + `assetValue`）——
- *   地图的资产规则在后端与前端各有一份镜像判定（`repositoryAssets.ts`），
- *   所以「下拉里列的」= 「实际会下载的」。
- * - **主按钮**：`primary-action="refresh"` 用于没有缓存 Release 的地图
- *   （直接安装会命中后端 `releaseMissing`）。
- *
- * 任何可选数据缺失都只是「那块不渲染」，不会有空白占位或塌版。
+ * MOD 与地图共享发布详情的布局；调用方负责选中版本的依赖、资产和安装动作。
+ * 说明只展示条目内容；仓库级 README 只由 MOD 传入。
  */
 import { computed, h, nextTick, ref, shallowRef, watch, type HTMLAttributes } from 'vue'
 import type { DependencyInstallTarget } from '../composables/useDependencyInstallGuide'
@@ -73,25 +13,23 @@ import { packageReleaseBody } from '../packageReleaseNotes'
 import { formatFileSize, formatLocalDateTime } from '../repositoryAssets'
 import DependencyTable, { type DependencyRow } from './DependencyTable.vue'
 import MarkdownBody from './MarkdownBody.vue'
-import ProviderIcon from './ProviderIcon.vue'
-import type { Provider } from '../types'
-import { providerLabel, repositoryHomepage } from '../providers'
 import { useReleasePanelFit } from '../composables/useReleasePanelFit'
+
+interface ReleaseDetailAsset {
+  name: string
+  size?: number | null
+  download_count?: number | null
+}
+
+interface ReleaseDetailVersion {
+  label: string
+  value: string
+}
 
 const props = withDefaults(
   defineProps<{
-    /* ===== 头部 ===== */
-    /** 显示名（仓库名 / 地图名，调用方已按当前语言取好）。 */
     title: string
-    tabsOnlyHeader?: boolean
-    provider: Provider
-    /** 仓库 owner（地图是地图源 owner）。 */
-    owner: string
-    repository: string
-    /** 图标尺寸：MOD 安装页 38，地图下载页 34。 */
-    iconSize?: number
-    /** 渠道名之后的链接（顺序即展示顺序）。 */
-    metaLinks?: ReleaseDetailLink[]
+    initialTab?: 'info' | 'install'
 
     /* ===== 说明 tab ===== */
     /** 备注（Markdown 源）。空串时显示 `noteEmptyText`。 */
@@ -104,14 +42,6 @@ const props = withDefaults(
     readmeExists?: boolean
     readmeLoading?: boolean
     readmeError?: string
-    /** 依赖声明（调用方算好并翻译）；由 dependenciesTab 决定位置，为空不渲染。 */
-    dependencies?: DependencyRow[]
-    /** 依赖目标名用等宽字体（地图声明的是 GUID；MOD 是仓库名，保持正文字体）。 */
-    dependenciesMonoName?: boolean
-    /** 依赖表所在页；地图放说明页，MOD 仓库详情放下载安装页。 */
-    dependenciesTab?: 'info' | 'install'
-    /** 打开面板时的默认页。 */
-    initialTab?: 'info' | 'install'
 
     /* ===== 下载安装 tab：版本 ===== */
     /** 版本下拉选项；为空时退化成纯文本（`versionFallback`）。 */
@@ -120,10 +50,10 @@ const props = withDefaults(
     version?: string | null
     /** 没有下拉选项时显示的版本文本。 */
     versionFallback?: string
-    /** 「版本绑定」文案；值见 `bindingValue`。 */
-    bindingLabel?: string
     /** 「版本绑定」的值；留空则整列不渲染。 */
     bindingValue?: string
+    /** 当前版本的依赖声明，为空不渲染表格。 */
+    dependencies?: DependencyRow[]
 
     /* ===== 提交日志 ===== */
     /** 日志头部显示的 tag / 名称。 */
@@ -163,22 +93,16 @@ const props = withDefaults(
     actionHint?: string
   }>(),
   {
-    iconSize: 38,
-    tabsOnlyHeader: false,
-    metaLinks: () => [],
     note: '',
     readmeContent: '',
     readmeExists: false,
     readmeLoading: false,
     readmeError: '',
     dependencies: () => [],
-    dependenciesMonoName: false,
-    dependenciesTab: 'info',
     initialTab: 'info',
     versions: () => [],
     version: null,
     versionFallback: '',
-    bindingLabel: '',
     bindingValue: '',
     releaseTag: '',
     publishedAt: null,
@@ -208,8 +132,6 @@ const emit = defineEmits<{
   'update:version': [value: string]
   /** 资产下拉变化。 */
   'update:asset': [value: string]
-  /** 头部链接被点击（由调用方决定怎么打开）。 */
-  'open-link': [url: string]
   /** 主按钮：安装当前选中版本（无 tag 时由调用方回退到最新）。 */
   install: [tag?: string, asset?: string]
   /** 主按钮：刷新（没有缓存 Release 时）。 */
@@ -243,10 +165,6 @@ watch([() => props.installGuide, () => props.guideReady, () => props.actionDisab
 }, { immediate: true, flush: 'post' })
 watch(() => props.initialTab, value => { activeTab.value = value })
 
-const sourceUrl = computed(() =>
-  repositoryHomepage(props.provider, props.owner, props.repository),
-)
-
 /* ===== 说明 tab ===== */
 /** README 区域是否出现：加载中、请求失败、有内容时都显示。 */
 const readmeSectionVisible = computed(() => {
@@ -260,7 +178,6 @@ const emptyNoteText = computed(() => props.noteEmptyText || t('tools.thisReposit
 
 /* ===== 下载安装 tab ===== */
 const versionText = computed(() => props.versionFallback || props.version || '—')
-const bindingText = computed(() => props.bindingLabel || t('tools.versionBinding'))
 /** 资产区用本地时间的时分秒；UTC 的 `published_at` 直接截日期会跨时区错位。 */
 const publishedDateTime = computed(() => formatLocalDateTime(props.publishedAt))
 const logText = computed(() => {
@@ -268,7 +185,6 @@ const logText = computed(() => {
   return body.trim() ? body : ''
 })
 const emptyLogText = computed(() => props.logEmptyText || t('modsLocal.thisReleaseHasNoNotes'))
-const showInstallDependencies = computed(() => props.dependenciesTab === 'install' && props.dependencies.length > 0)
 
 /** 版本下拉与资产下拉的 Naive 选项（外部传入的是纯数据，`SelectMixedOption` 要求 `type`，这里统一转换）。 */
 const versionOptions = computed<SelectOption[]>(() =>
@@ -389,7 +305,7 @@ const {
     () => props.fileLabel,
     () => props.releaseTag,
     () => props.disabledLabel,
-    () => props.dependenciesTab === 'install' ? props.dependencies : undefined,
+    () => props.dependencies,
   ],
 })
 const setLogBoxElement = (element: unknown) => { logBoxElement.value = element as HTMLElement | null }
@@ -399,46 +315,6 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
   <div ref="panelElement" class="detail" data-tutorial="detail-panel"
     :class="{ 'detail--fill': isFitted }"
     :style="panelStyle">
-    <header v-if="!tabsOnlyHeader" class="detail-head">
-      <div class="head-main">
-        <ProviderIcon :provider="provider" :owner="owner" :size="iconSize" />
-        <div class="head-text">
-          <b>{{ title }}</b>
-          <!-- 渠道 · 用户/仓库 · Release/Raw：后两段可点 -->
-          <small class="head-meta">
-            <span class="meta-channel">{{ providerLabel(provider) }}</span>
-            <span class="meta-sep">·</span>
-            <button type="button" class="meta-link" :title="sourceUrl" @click="emit('open-link', sourceUrl)">
-              {{ owner }}/{{ repository }}
-            </button>
-            <template v-for="link in metaLinks" :key="link.label + link.url">
-              <span class="meta-sep">·</span>
-              <button type="button" class="meta-link" :title="link.url" @click="emit('open-link', link.url)">
-                {{ link.label }}
-              </button>
-            </template>
-          </small>
-        </div>
-      </div>
-      <!--
-        右侧一组：状态标签 + 关闭按钮。
-
-        抽屉自己不再渲染 `n-drawer-header`（没有 title 时那一整行只有一个 X，
-        白占约 50px 高度），关闭入口挪到这里 —— 与标题同一行，内容整体上移。
-        抽屉仍可用 Esc 与点击遮罩关闭（`closeOnEsc`/`maskClosable` 都是默认开启）。
-      -->
-      <div class="head-side">
-        <!-- 状态标签（地图用它显示 最新版 / 有更新 / 依赖缺失）；MOD 不传则为空 -->
-        <slot name="status" />
-        <n-button class="detail-close" quaternary circle size="small"
-          :title="t('nav.close')" :aria-label="t('nav.close')" @click="emit('close')">
-          <template #icon>
-            <CloseOutline />
-          </template>
-        </n-button>
-      </div>
-    </header>
-
     <!-- 分段切换：条目说明 / 版本、依赖、日志、下载 -->
     <!--
       不用 `animated`：它会给 pane 内容做高度收缩/展开动画，切到说明页时
@@ -446,22 +322,15 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
       `useReleasePanelFit` 锁定，这里只需要新内容淡入。
     -->
     <n-tabs v-model:value="activeTab" type="segment" class="detail-tabs">
-      <template v-if="tabsOnlyHeader" #suffix>
-        <n-button class="detail-close detail-close--tab" quaternary circle size="small"
+      <template #suffix>
+        <n-button class="detail-close" quaternary circle size="small"
           :title="t('nav.close')" :aria-label="t('nav.close')" @click="emit('close')">
           <template #icon><CloseOutline /></template>
         </n-button>
       </template>
       <n-tab-pane name="info" class="info-pane" :tab-props="tabButtonProps('info')">
         <template #tab>{{ t('tools.details') }}</template>
-        <h3 v-if="tabsOnlyHeader" class="info-title">{{ title }}</h3>
-        <!-- 依赖行只渲染在所配置的说明页或下载安装页。 -->
-        <template v-if="dependencies.length && dependenciesTab === 'info'">
-          <DependencyTable :rows="dependencies" :mono-name="dependenciesMonoName"
-            @jump="(row) => emit('dependency-jump', row)" />
-          <n-divider />
-        </template>
-
+        <h3 class="info-title">{{ title }}</h3>
         <MarkdownBody v-if="note" class="note" :source="note" />
         <section v-else-if="noteEmptyVisible" class="note muted">{{ emptyNoteText }}</section>
 
@@ -490,7 +359,7 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
 
       <!-- 面板 2：下载安装（版本选择 / 依赖 / 更新日志 / 资产与安装） -->
       <n-tab-pane name="install" class="install-pane" :tab-props="tabButtonProps('install')">
-        <template #tab>{{ tabsOnlyHeader ? t('modsOnline.downloadAndInstall') : t('tools.download') }}</template>
+        <template #tab>{{ t('modsOnline.downloadAndInstall') }}</template>
         <!-- 指标 + 安装合并区：版本下拉 / 版本绑定 / 资产信息 / 安装 -->
         <div class="summary">
           <div class="summary-row">
@@ -502,15 +371,14 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
               <b v-else class="mono">{{ versionText }}</b>
             </div>
             <div v-if="bindingValue" class="metric metric-id">
-              <span class="muted">{{ bindingText }}</span>
+              <span class="muted">{{ t('tools.versionBinding') }}</span>
               <b class="mono">{{ bindingValue }}</b>
             </div>
           </div>
 
-          <template v-if="showInstallDependencies">
+          <template v-if="dependencies.length">
             <n-divider :theme-overrides="{ color: 'var(--oc2-row-line)' }" />
-            <DependencyTable :rows="dependencies" :mono-name="dependenciesMonoName"
-              @jump="(row) => emit('dependency-jump', row)" />
+            <DependencyTable :rows="dependencies" @jump="(row) => emit('dependency-jump', row)" />
           </template>
 
           <div class="release-log">
@@ -651,48 +519,9 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
 .detail--fill .log-box { flex: 1 1 auto; min-height: 0; }
 /* 日志与按钮之间的空白：短日志时把安装行顶到面板底边 */
 .detail--fill .install-row { margin-top: auto; }
-.detail-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-}
-/* 右侧一组：状态标签 + 关闭按钮（抽屉自己不再渲染 header） */
-.head-side { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-.detail-close { margin: -3px -4px 0 0; color: var(--oc2-text-3); }
-.detail-close--tab { margin: 0; }
+.detail-close { color: var(--oc2-text-3); }
 .detail-close:hover { color: var(--oc2-accent); }
-.head-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.head-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.head-text b { font-size: 16px; color: var(--oc2-text-1); }
 .info-title { margin: 0; font-size: 16px; line-height: 1.4; color: var(--oc2-text-1); overflow-wrap: anywhere; }
-/* 渠道 · 用户/仓库 · Release/Raw */
-.head-meta {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--oc2-text-3);
-  min-width: 0;
-}
-.meta-channel { flex: 0 0 auto; }
-.meta-sep { flex: 0 0 auto; color: var(--oc2-text-4); }
-.meta-link {
-  border: 0;
-  padding: 0;
-  background: none;
-  color: var(--oc2-text-2);
-  font: inherit;
-  cursor: pointer;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color .16s ease;
-}
-.meta-link:hover { color: var(--oc2-accent); text-decoration: underline; }
-.meta-link:focus-visible { outline: 1px solid var(--oc2-accent); outline-offset: 2px; border-radius: 3px; }
 
 /* 指标 + 安装合并区 */
 .summary {

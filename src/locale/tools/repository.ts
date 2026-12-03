@@ -14,8 +14,6 @@ export const toolsUiRepository: DomainMessages = {
   'volumeState.failed': { 'zh-CN': '失败', 'zh-TW': '失敗', en: 'Failed', ko: '실패', ja: '失敗', de: "Fehlgeschlagen", fr: "Échec", it: "Non e' successo", 'es-ES': "Fallado", ru: "неудачник", pl: "Nie powiodło się", 'pt-BR': "Falhou" },
   // 说明
   details: { 'zh-CN': '说明', 'zh-TW': '說明', en: 'Details', ko: '설명', ja: '説明', de: "Einzelheiten", fr: "Détails", it: "Dettagli", 'es-ES': "Detalles", ru: "Подробности", pl: "Szczegóły", 'pt-BR': "Detalhes" },
-  // 下载安装
-  download: { 'zh-CN': '下载安装', 'zh-TW': '下載安裝', en: 'Download', ko: '다운로드 및 설치', ja: 'ダウンロードとインストール', de: "Downloaden", fr: "Télécharger", it: "Scarica", 'es-ES': "Descargar", ru: "скачать", pl: "Pobieranie", 'pt-BR': "Baixar" },
   // 先刷新源文档，再并行刷新各仓库
   reloadSourceDocumentsThenRefreshRepositoriesInParallel: { 'zh-CN': '先刷新源文档，再并行刷新各仓库', 'zh-TW': '先重新整理來源文件，再並行整理各倉庫', en: 'Reload source documents, then refresh repositories in parallel', ko: '소스 문서를 먼저 새로 고친 뒤 저장소를 병렬로 새로 고침', ja: 'ソース文書を更新してから各リポジトリを並列更新', de: "Quelldokumente neu laden, dann Repositories parallel aktualisieren", fr: "Recharger les documents sources, puis rafraîchir les dépôts en parallèle", it: "Caricare documenti sorgente, quindi aggiornare i repository in parallelo", 'es-ES': "Recargar los documentos fuente, luego refrescar los repositorios en paralelo", ru: "Перезагрузка исходных документов, затем обновление репозиториев параллельно", pl: "Odśwież dokumenty źródłowe, a następnie odświeżaj repozytoria równolegle", 'pt-BR': "Recarregar os documentos de origem e, em seguida, actualizar os repositórios em paralelo" },
   // 仓库源刷新失败，请稍后重试

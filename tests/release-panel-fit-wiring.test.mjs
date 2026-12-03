@@ -31,26 +31,19 @@ test('release panel delegates DOM sizing and lifecycle to one composable', () =>
 
 test('both online pages use the shared release panel through their domain adapters', () => {
   assert.match(repositoryDetail, /<ReleaseDetailPanel v-if="repo"/)
-  assert.match(repositoryDetail, /dependencies-tab="install"/)
-  assert.match(repositoryDetail, /<ReleaseDetailPanel[^>]*\btabs-only-header\b/)
   assert.match(repositoryDetail, /:initial-tab="initialTab"/)
-  assert.match(panel, /<header v-if="!tabsOnlyHeader" class="detail-head">/)
-  assert.match(panel, /<template v-if="tabsOnlyHeader" #suffix>[\s\S]*?class="detail-close detail-close--tab"/)
-  assert.match(panel, /<n-tab-pane name="info"[\s\S]*?<h3 v-if="tabsOnlyHeader" class="info-title">\{\{ title \}\}/)
-  assert.match(panel, /<div class="summary-row">[\s\S]*?v-if="showInstallDependencies">\s*<n-divider\b[^>]*\/>\s*<DependencyTable[\s\S]*?<\/template>\s*<div class="release-log">/)
-  assert.match(panel, /\.release-log \{[^}]*border-top: 1px solid var\(--oc2-row-line\);/)
-  assert.match(panel, /t\('dialogs\.packageReleaseNotes'\)/)
-  assert.match(panel, /t\('modsOnline\.preRelease'\)/)
-  assert.match(panel, /tabsOnlyHeader \? t\('modsOnline\.downloadAndInstall'\) : t\('tools\.download'\)/)
-  assert.match(panel, /packageReleaseBody\(props\.releaseNotes, locale\.value\)/)
+  assert.match(repositoryDetail, /:dependencies="dependencyRows"/)
   assert.match(modsOnline, /import ModRepositoryDetail from '\.\.\/components\/ModRepositoryDetail\.vue'/)
   assert.match(modsOnline, /openDetail\(repo\.id, 'install', replacement\?\.updateTag\)/)
   assert.match(modsOnline, /@open="openDetail\(repo\.id\)"/)
   assert.match(modsOnline, /:initial-tab="detailRequest\?\.tab" :initial-tag="detailRequest\?\.tag"/)
+  assert.match(modsOnline, /<n-drawer :show="!!detailRepo" width="min\(720px, 100%\)"/)
+  assert.match(mapsOnline, /<n-drawer :show="!!detailMap" width="min\(720px, 100%\)"/)
   assert.match(mapsOnline, /<ReleaseDetailPanel :key="detailMap\.id"/)
-  assert.match(mapsOnline, /detailAssets/)
+  assert.match(mapsOnline, /:initial-tab="detailRequest\?\.tab"/)
+  assert.match(mapsOnline, /:assets="detailAssets"/)
   assert.match(mapsOnline, /useMapReleaseDetail\(/)
-  assert.match(mapsOnline, /detailDependencies/)
+  assert.match(mapsOnline, /:dependencies="detailDependencies"/)
   assert.doesNotMatch(mapsOnline, /useModRepositoryReadme/)
 
   assert.match(mapReleaseDetail, /mapDependencyRows\(/)
@@ -58,6 +51,31 @@ test('both online pages use the shared release panel through their domain adapte
   assert.match(mapReleaseDetail, /watch\(\s*\[activeMapId, latestTag\]/s)
   assert.match(mapReleaseDetail, /selectedAssetName\.value = null/)
   assert.doesNotMatch(mapsOnline, /mapDependencyRows\(|matchedReleaseAssets\(|isPrereleaseVersion\(/)
+})
+
+test('shared release panel has one header and puts dependencies between version selection and notes', () => {
+  const infoPane = panel.match(/<n-tab-pane name="info"[\s\S]*?<\/n-tab-pane>/)?.[0] ?? ''
+  const installPane = panel.match(/<n-tab-pane name="install"[\s\S]*?<\/n-tab-pane>/)?.[0] ?? ''
+  assert.match(panel, /<template #suffix>\s*<n-button class="detail-close"[\s\S]*?:aria-label="t\('nav\.close'\)"/)
+  assert.doesNotMatch(panel, /tabsOnlyHeader|dependenciesTab|detail-head|name="status"/)
+  assert.match(infoPane, /<h3 class="info-title">\{\{ title \}\}/)
+  assert.doesNotMatch(infoPane, /DependencyTable/)
+  assert.match(installPane, /t\('modsOnline\.downloadAndInstall'\)/)
+  assert.match(installPane, /<div class="summary-row">[\s\S]*?v-if="dependencies\.length">\s*<n-divider\b[^>]*\/>\s*<DependencyTable[\s\S]*?<\/template>\s*<div class="release-log">[\s\S]*?<div class="install-row">/)
+  assert.match(panel, /\.release-log \{[^}]*border-top: 1px solid var\(--oc2-row-line\);/)
+  assert.match(installPane, /t\('dialogs\.packageReleaseNotes'\)/)
+  assert.match(installPane, /t\('modsOnline\.preRelease'\)/)
+  assert.match(panel, /packageReleaseBody\(props\.releaseNotes, locale\.value\)/)
+})
+
+test('map card actions open details before installation and still refresh when needed', () => {
+  const runAction = mapsOnline.match(/function runAction\(map: MapInfo\) \{[\s\S]*?\n\}/)?.[0] ?? ''
+  assert.match(mapsOnline, /@open="openDetail\(map\.id\)"/)
+  assert.match(mapsOnline, /@action="runAction\(map\)"/)
+  assert.match(runAction, /=== 'refresh'\) \{\s*void refresh\(map\)\s*return\s*\}\s*openDetail\(map\.id, 'install'\)/)
+  assert.doesNotMatch(runAction, /\binstall\(|\binstallRelease\(/)
+  assert.match(mapsOnline, /@install="installFromDetail" @refresh="refreshDetail" @close="closeDetail"/)
+  assert.match(mapsOnline, /if \(map\) void install\(map, tag, asset\)/)
 })
 
 test('release panel pure geometry remains the single owner of height and scroll rules', () => {

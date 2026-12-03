@@ -4,9 +4,7 @@ import { mapDependencyRows } from '../dependencyRows'
 import { pickI18n, t } from '../i18n'
 import { isPrereleaseVersion, formatVersion } from '../modStatus'
 import { matchedReleaseAssets } from '../repositoryAssets'
-import type { InstalledMod, MapInfo, ReleaseInfo, ModRepository, Provider } from '../types'
-
-import { repositoryHomepage } from '../providers'
+import type { InstalledMod, MapInfo, ReleaseInfo, ModRepository } from '../types'
 
 interface UseMapReleaseDetailOptions {
   maps: MaybeRefOrGetter<readonly MapInfo[]>
@@ -60,28 +58,10 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
       ? isPrereleaseVersion(release.value.tag_name || release.value.version, release.value.apiPrerelease, release.value.prerelease)
       : false,
   )
-  const links = computed(() => {
-    const current = map.value
-    if (!current) return []
-    const source = repositoryHomepage(current.provider, current.username, current.repository)
-    return [
-      { label: t('levelSet.sourcePage'), url: source },
-      { label: t('levelSet.releasePage'), url: `${source}/releases/latest` },
-    ]
-  })
   const note = computed(() =>
     map.value ? pickI18n(map.value.note_i18n, map.value.note ?? '') : '',
   )
   const name = computed(() => (map.value ? options.mapName(map.value) : ''))
-  const provider = computed<Provider>(() => map.value?.provider ?? 'github')
-  const owner = computed(() => map.value?.username ?? '')
-  const repository = computed(() => map.value?.repository ?? '')
-  const bindingName = computed(() => map.value?.level_set_name ?? '')
-  const author = computed(() => map.value?.author ?? '')
-  const bindingValue = computed(() => {
-    if (!bindingName.value) return ''
-    return author.value ? `${bindingName.value} · ${author.value}` : bindingName.value
-  })
   const primaryAction = computed<'install' | 'refresh'>(() =>
     releases.value.length ? 'install' : 'refresh',
   )
@@ -107,13 +87,8 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     detailSelectedAsset: selectedAssetName,
     detailReleaseTag: releaseTag,
     detailPrerelease: prerelease,
-    detailLinks: links,
     detailNote: note,
     detailName: name,
-    detailProvider: provider,
-    detailOwner: owner,
-    detailRepository: repository,
-    detailBindingValue: bindingValue,
     detailPrimaryAction: primaryAction,
   }
 }

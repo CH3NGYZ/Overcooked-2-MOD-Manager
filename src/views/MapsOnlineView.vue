@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   NButton,
   NCollapse,
@@ -7,14 +7,13 @@ import {
   NDrawer,
   NDrawerContent,
   NFloatButton,
-  NTag,
 } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import { LinkOutline, RefreshOutline } from '@vicons/ionicons5'
 import { t, pickI18n } from '../i18n'
 import { api } from '../services/tauri'
 import { backendMessageOf } from '../locale/backend'
-import { tagColorForAny, type TagTone } from '../theme'
+import type { TagTone } from '../theme'
 import { useNotify } from '../useNotify'
 import PageLoading from '../components/PageLoading.vue'
 import HeaderIconAction from '../components/HeaderIconAction.vue'
@@ -159,8 +158,16 @@ const {
 const showZipOverlay = computed(
   () => importing.value && !!zipProgress.value && !installSourceOpen.value,
 )
-/** 详情抽屉里当前打开的地图 id（抽屉挂在页面级，卡片只负责打开）。 */
-const detailId = ref<string | null>(null)
+const detailRequest = shallowRef<{ id: string; tab: 'info' | 'install' }>()
+const detailId = computed(() => detailRequest.value?.id ?? null)
+
+function openDetail(id: string, tab: 'info' | 'install' = 'info') {
+  detailRequest.value = { id, tab }
+}
+
+function closeDetail() {
+  detailRequest.value = undefined
+}
 
 /**
  * 游戏是否已探测。
@@ -248,7 +255,7 @@ const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } =
 /**
  * 预取 owner 头像 —— 与 MOD 安装页同一条链路、同一份实现。
  *
- * 卡片与详情抽屉的图标（`ProviderIcon`）只读 `avatars.ts` 的内存缓存，缓存
+ * 卡片的图标（`ProviderIcon`）只读 `avatars.ts` 的内存缓存，缓存
  * 由这里批量填充：`prefetchAvatars` 按 `provider:owner` 去重，后端再按 owner
  * 单飞 + 磁盘缓存（12 小时），所以同一 owner 只真正下载一次。地图的
  * `provider` / `username` 与仓库同形，不需要为地图另写一份预取。
@@ -351,13 +358,8 @@ const {
   detailSelectedAsset,
   detailReleaseTag,
   detailPrerelease,
-  detailLinks,
   detailNote,
   detailName,
-  detailProvider,
-  detailOwner,
-  detailRepository,
-  detailBindingValue,
   detailPrimaryAction,
 } = useMapReleaseDetail({
   maps,
@@ -366,11 +368,6 @@ const {
   repositories,
   mapName,
 })
-const detailStatus = computed(() =>
-  detailMap.value
-    ? statusOf(detailMap.value)
-    : { key: 'not_refreshed' as MapCardState, text: '', tone: 'muted' as TagTone },
-)
 
 /** 版本号展示：与 MOD 卡片同一套两段式规则。 */
 function versionOf(map: MapInfo) {
@@ -382,12 +379,6 @@ function downloadCount(map: MapInfo): number | null {
   const total =
     map.latest_release?.assets?.reduce((sum, asset) => sum + (asset.download_count ?? 0), 0) ?? 0
   return total || null
-}
-
-/** 详情面板头部链接：交给后端用系统浏览器打开（与 MOD 详情同一入口）。 */
-async function openLink(url: string) {
-  if (!url) return
-  await api.openReleasePage(url).catch(() => undefined)
 }
 
 /**
@@ -423,7 +414,9 @@ function jumpToDependency(map: MapInfo) {
 
 /** 依赖表里可跳的行：同样落到那张仓库卡片上。 */
 function openDependencyJump(row: DependencyRow) {
-  if (row.jump) linkToModRepository(row.jump.id, row.jump.targetVersion)
+  if (!row.jump) return
+  closeDetail()
+  linkToModRepository(row.jump.id, row.jump.targetVersion)
 }
 
 const dependencyNavigation = useDependencyNavigation(openDependencyJump)
@@ -502,13 +495,13 @@ function refreshDetail() {
   if (map) void refresh(map)
 }
 
-/** 主按钮点击：刷新就走刷新，其余动作都落到安装入口。 */
+/** 主按钮点击：刷新保持原动作，其余先打开下载安装详情。 */
 function runAction(map: MapInfo) {
   if (mapCardAction(map, sets.value, maps.value) === 'refresh') {
     void refresh(map)
     return
   }
-  void install(map)
+  openDetail(map.id, 'install')
 }
 
 /** 分类里是否有卡片正在刷新/安装（决定分类刷新按钮的转圈与禁用）。 */
@@ -608,7 +601,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     :error="map.last_error"
                     :active="detailId === map.id"
                     :focus-flash="highlightId === map.id"
-                    @open="detailId = map.id"
+                    @open="openDetail(map.id)"
                     @status-click="openInLevelSets(map)"
                     @dependency-click="jumpToDependency(map)"
                     @action="runAction(map)" />
@@ -620,27 +613,15 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     </SourceDirectory>
   </PageLoading>
 
-  <!--
-    详情抽屉：与 MOD 安装页是**同一个面板**（`ReleaseDetailPanel.vue` 只做版式）。
-    地图只往 `#status` 插槽里补一个「已装状态」标签；依赖框架走面板的依赖表
-    （说明 tab 的备注上方），绑定身份走「版本绑定」列 —— 剩下的 README、版本、
-    资产下拉与安装按钮全部由面板统一渲染，两页不再各写一套。
-    面板不认识 `MapInfo`，所有业务值都在本页算好再传。
-  -->
-  <n-drawer :show="!!detailMap" :width="720" placement="right"
-    @update:show="(value: boolean) => { if (!value) detailId = null }">
+  <n-drawer :show="!!detailMap" width="min(720px, 100%)" placement="right"
+    @update:show="(value: boolean) => { if (!value) closeDetail() }">
     <n-drawer-content v-if="detailMap" :native-scrollbar="false" body-content-class="drawer-detail-body">
-      <!--
-        `:key` 必须有：面板自己持有「说明 / 下载安装」tab 状态，换地图要重置。
-        版本选择的状态留在页面（`detailSelectedTag`），面板只发 `update:version`。
-      -->
-      <ReleaseDetailPanel :key="detailMap.id" :title="detailName" :provider="detailProvider"
-        :owner="detailOwner" :repository="detailRepository" :icon-size="34"
-        :meta-links="detailLinks" :note="detailNote"
+      <ReleaseDetailPanel :key="detailMap.id" :title="detailName" :initial-tab="detailRequest?.tab"
+        :note="detailNote"
         :note-empty-text="t('levelSet.mapNoNote')"
         :dependencies="detailDependencies"
         :versions="detailVersions" :version="detailSelectedTag"
-        :binding-label="t('levelSet.bindingIdentity')" :binding-value="detailBindingValue"
+        :binding-value="`${detailMap.username}/${detailMap.repository}`"
         :release-tag="detailReleaseTag" :published-at="detailRelease?.published_at ?? null"
         :prerelease="detailPrerelease" :release-notes="detailRelease?.body ?? ''"
         :assets="detailAssets" :asset-value="detailAsset?.name ?? null"
@@ -648,16 +629,8 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         :installing="isInstalling(detailMap)" :refreshing="isRefreshing(detailMap)"
         @update:version="(value: string) => { detailSelectedTag = value }"
         @update:asset="(value: string) => { detailSelectedAsset = value }"
-        @open-link="(url: string) => { void openLink(url) }"
         @dependency-jump="openDependencyJump"
-        @install="installFromDetail" @refresh="refreshDetail" @close="detailId = null">
-        <!-- 头部状态：与卡片上是同一份结论（`statusOf`） -->
-        <template #status>
-          <n-tag size="small" :color="tagColorForAny(detailStatus.tone)">
-            {{ detailStatus.text }}
-          </n-tag>
-        </template>
-      </ReleaseDetailPanel>
+        @install="installFromDetail" @refresh="refreshDetail" @close="closeDetail" />
     </n-drawer-content>
   </n-drawer>
 

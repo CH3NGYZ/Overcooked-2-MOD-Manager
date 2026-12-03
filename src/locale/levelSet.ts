@@ -119,12 +119,6 @@ export const levelSet: DomainMessages = {
   statusHint: { 'zh-CN': '状态说明', 'zh-TW': '狀態說明', en: 'Status', ko: '상태 설명', ja: '状態の説明', de: "Statusstatus", fr: "État", it: "Stato", 'es-ES': "Situación", ru: "статус", pl: "Stan", 'pt-BR': "Estado" },
   // 详情里「线上绑定 / 状态」这一小节的标题，与上面四行元数据分开
   bindStatusSection: { 'zh-CN': '线上绑定与状态', 'zh-TW': '線上綁定與狀態', en: 'Online binding & status', ko: '온라인 바인딩 및 상태', ja: 'オンライン紐付けと状態', de: "Online-Bindung & Status", fr: "Reliure et statut en ligne", it: "Attivazione e stato online", 'es-ES': "Estado de unión en línea", ru: "Онлайн-привязка и статус", pl: "Wiązanie online & status", 'pt-BR': "& Estado de ligação em linha" },
-  // ===== 地图详情抽屉 =====
-  summary: { 'zh-CN': '简介', 'zh-TW': '簡介', en: 'Summary', ko: '소개', ja: '概要', de: "Zusammenfassung", fr: "Résumé", it: "Sintesi", 'es-ES': "Resumen", ru: "Резюме", pl: "Podsumowanie", 'pt-BR': "Resumo" },
-  bindingIdentity: { 'zh-CN': '绑定身份', 'zh-TW': '綁定身分', en: 'Binding', ko: '연결 정보', ja: '紐付け', de: "Bindend", fr: "Reliure", it: "Bilance", 'es-ES': "Bajeo", ru: "Обязательный", pl: "Powiązanie", 'pt-BR': "Vinculação" },
-  sourcePage: { 'zh-CN': '来源页', 'zh-TW': '來源頁', en: 'Source', ko: '소스 페이지', ja: 'ソース', de: "Quelle", fr: "Sources", it: "Fonte", 'es-ES': "Fuente", ru: "Источник", pl: "Źródło", 'pt-BR': "Origem" },
-  releasePage: { 'zh-CN': 'Release 页面', 'zh-TW': 'Release 頁面', en: 'Releases', ko: 'Release 페이지', ja: 'Release ページ', de: "Freisetzungen", fr: "Sorties", it: "Uscite", 'es-ES': "Comunicados", ru: "выпуски", pl: "Zwolnienia", 'pt-BR': "Lançamentos" },
-  assets: { 'zh-CN': '资产', 'zh-TW': '資產', en: 'Assets', ko: '자산', ja: 'アセット', de: "Vermögenswerte", fr: "Actifs", it: "Beni", 'es-ES': "Activos", ru: "Активы", pl: "Aktywa", 'pt-BR': "Activo" },
   // ===== 错误 tag（translateBackendMessage）=====
   deleteFailed: { 'zh-CN': '删除地图失败：{reason}', 'zh-TW': '刪除地圖失敗：{reason}', en: 'Failed to delete the map: {reason}', ko: '지도 삭제 실패: {reason}', ja: 'マップの削除に失敗しました: {reason}', de: "Die Karte wurde nicht gelöscht: {reason}", fr: "Impossible de supprimer la carte : {reason}", it: "Non è possibile eliminare la mappa: {reason}", 'es-ES': "Failed to delete the mapa: {reason}", ru: "Не удалось удалить карту: {reason}", pl: "Nie udało się usunąć mapy: {reason}", 'pt-BR': "Falha ao apagar o mapa: {reason}" },
   /*

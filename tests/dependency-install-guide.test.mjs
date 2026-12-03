@@ -457,7 +457,7 @@ test('map detail switches between exact Release assessments and does not use the
 test('panel waits for drawer readiness, opens the install tab and focuses the primary action without installation', async t => {
   const installs = [], focuses = []
   const { props, state } = mountedComponent(t, ReleaseDetailPanel, {
-    title: 'Runtime', provider: 'github', owner: 'sample', repository: 'runtime',
+    title: 'Runtime',
     version: 'v3.10.2', assets: [{ name: 'runtime.zip' }], installGuide: target(), guideReady: false,
   }, { onInstall: (...args) => installs.push(args) })
   state.panelElement = { querySelector: selector => selector === '.install-primary'
@@ -479,7 +479,7 @@ test('panel guards missing assets, blocked game, in-flight action and unavailabl
   for (const extra of [ { assets: [] }, { gameBlocked: true }, { installing: true }, { actionDisabled: true } ]) {
     const installs = []
     const { state } = mountedComponent(t, ReleaseDetailPanel, {
-      title: 'Runtime', provider: 'github', owner: 'sample', repository: 'runtime',
+      title: 'Runtime',
       version: 'v3.10.2', assets: [{ name: 'runtime.zip' }], ...extra,
     }, { onInstall: (...args) => installs.push(args) })
     state.runPrimaryAction()
@@ -489,7 +489,7 @@ test('panel guards missing assets, blocked game, in-flight action and unavailabl
 
 test('cancelling a prepared panel clears its highlight and ordinary details keep the information tab', async t => {
   const { props, state } = mountedComponent(t, ReleaseDetailPanel, {
-    title: 'Runtime', provider: 'github', owner: 'sample', repository: 'runtime',
+    title: 'Runtime',
     version: 'v3.10.2', assets: [{ name: 'runtime.zip' }], installGuide: target(), guideReady: true,
   })
   await settle()
@@ -499,7 +499,7 @@ test('cancelling a prepared panel clears its highlight and ordinary details keep
   await settle()
   assert.equal(state.guideHighlighted, false)
   const plain = mountedComponent(t, ReleaseDetailPanel, {
-    title: 'Runtime', provider: 'github', owner: 'sample', repository: 'runtime', guideReady: true,
+    title: 'Runtime', guideReady: true,
   })
   await settle()
   assert.equal(plain.state.activeTab, 'info')
@@ -510,8 +510,7 @@ test('details panel accepts an initial install tab without starting work and upd
   t.after(() => { globalThis.__dependencyGuideLocale.value = 'zh-CN' })
   const multilingual = '# zh-CN\nCode fallback\n# 简体中文\n简体说明\n# en\nEnglish notes'
   const { props, state } = mountedComponent(t, ReleaseDetailPanel, {
-    title: 'Runtime', tabsOnlyHeader: true, provider: 'github', owner: 'sample', repository: 'runtime',
-    initialTab: 'install', dependenciesTab: 'install', dependencies: [{ key: 'loader', name: 'Loader' }],
+    title: 'Runtime', initialTab: 'install', dependencies: [{ key: 'loader', name: 'Loader' }],
     releaseNotes: multilingual,
     versions: [{ label: 'v4.0.0', value: 'v4.0.0' }], version: 'v4.0.0', assets: [{ name: 'runtime.zip' }],
   })

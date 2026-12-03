@@ -190,9 +190,7 @@ const selectedReleaseIsPrerelease = computed(() => {
 
 <template>
   <ReleaseDetailPanel v-if="repo" :key="repo.id"
-    :title="name" tabs-only-header
-    :provider="repo.provider" :owner="repo.username" :repository="repo.repository"
-    :initial-tab="initialTab" dependencies-tab="install" :note="note"
+    :title="name" :initial-tab="initialTab" :note="note"
     :readme-content="readme?.content ?? ''" :readme-exists="!!readme?.exists"
     :readme-loading="loading" :readme-error="error"
     :dependencies="dependencyRows"

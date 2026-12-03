@@ -319,7 +319,7 @@ where
             }
         },
     ))
-    .buffer_unordered(if split { 2 } else { 1 })
+    .buffer_unordered(if split { 3 } else { 1 })
     .try_collect::<Vec<_>>()
     .await?;
     let mut files = files;

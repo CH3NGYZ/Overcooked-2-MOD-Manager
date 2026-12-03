@@ -234,7 +234,7 @@ impl Drop for Server {
 }
 
 #[tokio::test]
-async fn real_http_downloads_two_volumes_and_cleans_all_parts_after_reassembly() {
+async fn real_http_downloads_three_volumes_and_cleans_all_parts_after_reassembly() {
     let (parts, payload) = split_fixture();
     let dir = TempDir::new();
     let server = Server::new(parts.clone(), false);
@@ -302,7 +302,7 @@ async fn real_http_downloads_two_volumes_and_cleans_all_parts_after_reassembly()
         ["Fixture.z01", "Fixture.z02", "Fixture.zip"]
     );
     assert_eq!(server.calls.load(Ordering::Relaxed), 3);
-    assert_eq!(server.peak.load(Ordering::Relaxed), 2);
+    assert_eq!(server.peak.load(Ordering::Relaxed), 3);
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path.path()).unwrap()).unwrap();
     let mut actual = Vec::new();
@@ -493,10 +493,13 @@ async fn bad_volume_digest_retries_and_cleans_successful_companions() {
 
 #[tokio::test]
 async fn dropping_download_cleans_completed_and_inflight_volumes() {
-    let (parts, _) = split_fixture();
+    let (mut parts, _) = split_fixture();
+    // Leave one volume queued until a download slot opens.
+    parts.push(vec![1]);
+    let volume_count = parts.len();
     let dir = TempDir::new();
     let server = Server::new(parts, false);
-    let assets = (0..3)
+    let assets = (0..volume_count)
         .map(|i| ReleaseAsset {
             download_url: format!("{}/{i}", server.url),
             ..asset(&format!("part{i}"))

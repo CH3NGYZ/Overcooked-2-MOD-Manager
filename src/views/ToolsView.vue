@@ -106,7 +106,7 @@ async function clearChefs() {
 }
 
 const { managerDataDescription, managerDataBusy, clearingConfig, migratingData, selectingDataDirectory,
-  confirmClearAllConfig, confirmMigrateManagerData } = useManagerDataOperations()
+  openManagerDataDirectory, confirmClearAllConfig, confirmMigrateManagerData } = useManagerDataOperations()
 </script>
 
 <template>
@@ -171,6 +171,9 @@ const { managerDataDescription, managerDataBusy, clearingConfig, migratingData, 
     <SettingsRow :icon="ServerOutline" :title="t('tools.managerDataPath')"
       :description="managerDataDescription" :description-title="managerDataDescription" data-tutorial="tools-data-migration" data-manager-data-path>
       <template #right>
+        <n-button size="small" :disabled="managerDataBusy" @click="openManagerDataDirectory">
+          {{ t('tools.openManagerDataDirectory') }}
+        </n-button>
         <n-button size="small" :disabled="managerDataBusy" :loading="selectingDataDirectory || migratingData"
           aria-haspopup="dialog" @click="confirmMigrateManagerData">{{ t('tools.migrateData') }}
         </n-button>
@@ -235,6 +238,19 @@ const { managerDataDescription, managerDataBusy, clearingConfig, migratingData, 
 }
 .sponsor-text b {
   font-size: 14px;
+}
+[data-manager-data-path] {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+[data-manager-data-path] :deep(.txt) {
+  flex-basis: 8rem;
+}
+[data-manager-data-path] :deep(.right) {
+  margin-left: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .clear-config-entry :deep(.txt b) { color: var(--oc2-danger, #d03050); }
 </style>

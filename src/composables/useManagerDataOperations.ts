@@ -50,6 +50,15 @@ export function useManagerDataOperations() {
 
   onMounted(() => { void loadManagerDataDirectory().catch(() => {}) })
 
+  async function openManagerDataDirectory() {
+    if (disposed || managerDataBusy.value) return
+    try {
+      await api.openManagerDataDirectory()
+    } catch (reason) {
+      if (!disposed) message.error(backendMessageOf(reason))
+    }
+  }
+
   function showConfirmation(action: DataAction, directory: string, parentDirectory?: string) {
     const migrating = action === 'migrate'
     // This is presentation only; the backend derives and validates the target.
@@ -143,5 +152,5 @@ export function useManagerDataOperations() {
   }
 
   return { managerDataDescription, clearingConfig, migratingData, selectingDataDirectory, managerDataBusy,
-    confirmClearAllConfig, confirmMigrateManagerData }
+    openManagerDataDirectory, confirmClearAllConfig, confirmMigrateManagerData }
 }

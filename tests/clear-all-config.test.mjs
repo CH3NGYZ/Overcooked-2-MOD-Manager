@@ -11,6 +11,7 @@ import { LOCALE_CODES } from '../src/locale/types.ts'
 const boundary = globalThis.__clearAllConfigBoundary = {
   calls: [], dialogs: [], notices: [],
   directory: async () => 'D:\\Redirected Documents\\OC2ModManager',
+  openDirectory: async () => {},
   clear: async () => {},
   choose: async () => null,
   migrate: async () => {},
@@ -47,7 +48,8 @@ registerHooks({
         const b=globalThis.__clearAllConfigBoundary
         export const api={getManagerDataDirectory:async(...args)=>{
           b.calls.push(['directory',...args]);return b.directory()
-        },clearAllConfig:async(...args)=>{b.calls.push(['clear',...args]);return b.clear()},
+        },openManagerDataDirectory:async(...args)=>{b.calls.push(['open',...args]);return b.openDirectory()},
+        clearAllConfig:async(...args)=>{b.calls.push(['clear',...args]);return b.clear()},
         chooseManagerDataParentDirectory:async(...args)=>{b.calls.push(['choose',...args]);return b.choose()},
         migrateManagerData:async(...args)=>{b.calls.push(['migrate',...args]);return b.migrate(...args)}}`,
       '/src/avatars.ts': 'export const clearAvatarCache=()=>{}',
@@ -74,6 +76,7 @@ const confirmationError = confirmation => confirmation.content().children.find(n
 function mounted(t, overrides = {}, lifecycle = {}) {
   boundary.calls.length = boundary.dialogs.length = boundary.notices.length = 0
   boundary.directory = async () => 'D:\\Redirected Documents\\OC2ModManager'
+  boundary.openDirectory = async () => {}
   boundary.clear = async () => {}
   boundary.choose = async () => null
   boundary.migrate = async () => {}
@@ -85,7 +88,7 @@ function mounted(t, overrides = {}, lifecycle = {}) {
   return app._instance.subTree.component.setupState
 }
 
-test('configuration keeps clear action and adds a non-clickable path row with a migration button', () => {
+test('configuration keeps clear action and places open and migrate buttons on the non-clickable path row', () => {
   const source = readFileSync(new URL('../src/views/ToolsView.vue', import.meta.url), 'utf8')
   assert.deepEqual(parse(source).errors, [], 'the real SFC template must remain valid')
   const group = source.match(/<SettingsGroup :title="t\('tools\.configuration'\)"[\s\S]*?<\/SettingsGroup>/)?.[0]
@@ -95,7 +98,8 @@ test('configuration keeps clear action and adds a non-clickable path row with a 
   assert.ok(pathRow)
   assert.doesNotMatch(pathRow.split('<template')[0], /\bclickable\b|@click|role="button"/)
   assert.match(pathRow, /:description="managerDataDescription" :description-title="managerDataDescription"/)
-  assert.match(pathRow, /<n-button[^>]+:disabled="managerDataBusy"[\s\S]*?@click="confirmMigrateManagerData"/)
+  assert.match(pathRow, /<n-button[^>]+:disabled="managerDataBusy"[^>]+@click="openManagerDataDirectory">\s*{{ t\('tools\.openManagerDataDirectory'\) }}/)
+  assert.match(pathRow, /<n-button[^>]+:disabled="managerDataBusy"[^>]+@click="confirmMigrateManagerData"/)
   assert.match(group, /role="button" tabindex="0" aria-haspopup="dialog"/)
   assert.match(group, /@keydown\.enter\.prevent="confirmClearAllConfig"/)
   assert.match(group, /@keydown\.space\.prevent="confirmClearAllConfig"/)
@@ -103,6 +107,7 @@ test('configuration keeps clear action and adds a non-clickable path row with a 
   assert.ok(source.indexOf(group) < source.indexOf('data-tutorial="tools-advanced"'))
   const service = readFileSync(new URL('../src/services/tauri.ts', import.meta.url), 'utf8')
   assert.match(service, /getManagerDataDirectory: \(\) => invoke<string>\('get_manager_data_directory'\)/)
+  assert.match(service, /openManagerDataDirectory: \(\) => invoke<void>\('open_manager_data_directory'\)/)
   assert.match(service, /clearAllConfig: \(\) => invoke<void>\('clear_all_config', \{ locale: locale.value \}\)/)
   assert.match(service, /migrateManagerData: \(parentDirectory: string\) => invoke<void>\('migrate_manager_data', \{ parentDirectory, locale: locale.value \}\)/)
   assert.match(service, /chooseManagerDataParentDirectory: \(\) => open\(\{ multiple: false, directory: true \}\)/)
@@ -192,6 +197,25 @@ test('mount displays the actual data root without opening dialogs or writing con
   assert.deepEqual(boundary.notices, [])
 })
 
+test('opening the data root delegates to the backend without sending a path or changing data', async t => {
+  const state = mounted(t, { directory: async () => 'E:\\Moved Data\\OC2ModManager' })
+  await state.openManagerDataDirectory()
+  assert.equal(state.managerDataDescription, 'E:\\Moved Data\\OC2ModManager')
+  assert.deepEqual(boundary.calls, [['directory'], ['open']])
+  assert.deepEqual(boundary.dialogs, [])
+  assert.deepEqual(boundary.notices, [])
+})
+
+test('opening an unavailable data root reports the error and can be retried', async t => {
+  const state = mounted(t, { openDirectory: async () => { throw 'config.directoryUnavailable' } })
+  await state.openManagerDataDirectory()
+  assert.deepEqual(boundary.notices, ['translated:config.directoryUnavailable'])
+  boundary.openDirectory = async () => {}
+  await state.openManagerDataDirectory()
+  assert.deepEqual(boundary.calls, [['directory'], ['open'], ['open']])
+  assert.deepEqual(boundary.dialogs, [])
+})
+
 test('cancelling native directory selection does not open confirmation or mutate data', async t => {
   const state = mounted(t)
   await state.confirmMigrateManagerData()
@@ -206,6 +230,7 @@ test('directory selection, confirmation and execution share a gate with clear co
   const opening = state.confirmMigrateManagerData()
   await state.confirmMigrateManagerData()
   await state.confirmClearAllConfig()
+  await state.openManagerDataDirectory()
   assert.equal(state.selectingDataDirectory, true)
   assert.deepEqual(boundary.calls, [['directory'], ['choose']])
   selection.resolve('E:\\Manager Data\\')

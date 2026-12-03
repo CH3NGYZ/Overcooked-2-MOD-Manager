@@ -7,6 +7,15 @@ pub fn get_manager_data_directory() -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn open_manager_data_directory() -> Result<(), String> {
+    let root = crate::user_paths::root()?;
+    if !root.is_dir() {
+        return Err("config.directoryUnavailable".into());
+    }
+    crate::shell_open::open_path(&root)
+}
+
+#[tauri::command]
 pub async fn clear_all_config(
     state: State<'_, AppState>,
     locale: Option<String>,

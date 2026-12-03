@@ -446,6 +446,7 @@ pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
                 manifest
                     .files
                     .iter()
+                    .filter(|file| mods::file_state::is_mod_file(Path::new(file)))
                     .all(|file| manifest_claims.get(&mods::manifest_dll_key(file)) == Some(&1))
             })
             && items.iter().all(|item| {

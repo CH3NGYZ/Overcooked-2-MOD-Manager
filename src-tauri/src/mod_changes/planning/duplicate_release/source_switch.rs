@@ -227,7 +227,7 @@ fn project(
         files: summary,
         retired: vec![],
         replaced_ids: BTreeSet::from([node.id.clone(), target_id]),
-        exact_downgrade: false,
+        guid_zip: false,
     };
     attach(trusted, repository_id, candidates, proof, Some(retired));
     Ok(true)

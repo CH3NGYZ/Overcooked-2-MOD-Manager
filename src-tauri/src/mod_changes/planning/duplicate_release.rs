@@ -86,25 +86,17 @@ pub(super) fn attach_root(
     let describe =
         || crate::mod_changes::evidence::duplicate_replacement(trusted, repo_id, AMBIGUOUS);
     let (tag, prerelease) = release_identity(repo, &candidate).ok_or_else(describe)?;
-    let proof = eligible_release(repo, &candidate, &default_assets)
-        .ok_or_else(|| AMBIGUOUS.to_string())
-        .and_then(|_| prove(trusted, repo, tag, prerelease, data_root, false))
-        .or_else(|error| {
-            if error == AMBIGUOUS
-                && source_switch::zip_candidate(repo, &candidate, root.asset_name.as_deref())
-            {
-                prove(trusted, repo, tag, prerelease, data_root, true)
-            } else {
-                Err(error)
-            }
-        })
-        .map_err(|error| {
-            if error == AMBIGUOUS {
-                describe()
-            } else {
-                error
-            }
-        })?;
+    let is_zip = source_switch::zip_candidate(repo, &candidate, root.asset_name.as_deref());
+    let proof = prove_selection(trusted, repo, tag, prerelease, data_root, is_zip, || {
+        is_latest(&candidate, prerelease, &default_assets)
+    })
+    .map_err(|error| {
+        if error == AMBIGUOUS {
+            describe()
+        } else {
+            error
+        }
+    })?;
     attach(trusted, repo_id, vec![candidate], proof, None);
     Ok(true)
 }
@@ -154,11 +146,13 @@ pub(super) fn attach_dependencies(
         let mut blocked = Vec::new();
         let mut upgrade = None;
         for candidate in candidates::for_repository(repo, None, false, &trusted.config) {
-            let Some((tag, prerelease)) = eligible_release(repo, &candidate, &default_assets)
-            else {
+            let Some((tag, prerelease)) = release_identity(repo, &candidate) else {
                 continue;
             };
-            match prove(trusted, repo, tag, prerelease, data_root, false) {
+            let is_zip = source_switch::zip_candidate(repo, &candidate, None);
+            match prove_selection(trusted, repo, tag, prerelease, data_root, is_zip, || {
+                is_latest(&candidate, prerelease, &default_assets)
+            }) {
                 Ok(proof) => {
                     upgrade = Some((candidate, proof));
                     break;
@@ -230,7 +224,28 @@ struct Consolidation {
     files: NodeFiles,
     retired: Vec<RetiredModCopy>,
     replaced_ids: BTreeSet<String>,
-    exact_downgrade: bool,
+    guid_zip: bool,
+}
+
+fn prove_selection(
+    trusted: &TrustedInventory,
+    repo: &ModRepositoryConfig,
+    tag: &str,
+    prerelease: bool,
+    data_root: &Path,
+    is_zip: bool,
+    latest: impl FnOnce() -> bool,
+) -> Result<Consolidation, String> {
+    if is_zip {
+        match prove(trusted, repo, tag, prerelease, data_root, true) {
+            Err(error) if error == AMBIGUOUS => (),
+            result => return result,
+        }
+    }
+    if !latest() {
+        return Err(AMBIGUOUS.into());
+    }
+    prove(trusted, repo, tag, prerelease, data_root, false)
 }
 
 fn prove(
@@ -239,7 +254,7 @@ fn prove(
     tag: &str,
     prerelease: bool,
     data_root: &Path,
-    exact_downgrade: bool,
+    guid_zip: bool,
 ) -> Result<Consolidation, String> {
     let groups = installed_groups(trusted)
         .filter_map(|(id, files)| (id == repo.id).then_some(files))
@@ -257,7 +272,7 @@ fn prove(
             .find(|n| &n.id == id)
             .ok_or(AMBIGUOUS)?;
         let item = representative(trusted, repo, files).ok_or(AMBIGUOUS)?;
-        if !is_affiliated(trusted, repo, item, files, tag, prerelease, exact_downgrade) {
+        if !is_affiliated(trusted, repo, item, files, tag, prerelease, guid_zip) {
             return Err(AMBIGUOUS.into());
         }
         let identity = mods::PluginIdentity::from_installed(item, &trusted.config);
@@ -268,17 +283,10 @@ fn prove(
             identity,
         });
     }
-    if exact_downgrade
-        && (copies.len() < 2
-            || !copies.iter().any(|copy| {
-                copy.item.version.as_deref().is_some_and(|version| {
-                    releases::compare_release_versions(tag, version) == Some(Ordering::Less)
-                })
-            }))
-    {
+    if guid_zip && copies.len() < 2 {
         return Err(AMBIGUOUS.into());
     }
-    let primary = select_primary(&copies, repo).ok_or(AMBIGUOUS)?;
+    let primary = select_primary(&copies, repo, guid_zip).ok_or(AMBIGUOUS)?;
     let roots = TransactionRoots {
         game_root: trusted.game_root.clone(),
         data_root: data_root.to_path_buf(),
@@ -312,11 +320,11 @@ fn prove(
         // All physical copies are predecessors of the new GUID. Even the
         // representative is an explicit retirement and cannot survive the
         // replacement payload as a second provider.
-        retired.push(retirement(&roots, primary, primary_key, false)?);
+        retired.push(retirement_proof(&roots, primary, primary_key, false)?);
     }
     let mut replaced_ids = BTreeSet::from([primary.node.id.clone()]);
     for copy in copies.iter().filter(|copy| copy.node.id != primary.node.id) {
-        if !mods::same_release_plugin_identity(&primary.identity, &copy.identity) {
+        if !guid_zip && !mods::same_release_plugin_identity(&primary.identity, &copy.identity) {
             return Err(AMBIGUOUS.into());
         }
         let old = copy.node.current.as_ref().ok_or(AMBIGUOUS)?;
@@ -324,8 +332,11 @@ fn prove(
         if !occupied.insert(member_key.clone()) {
             return Err(AMBIGUOUS.into());
         }
-        retired.push(retirement(&roots, copy, member_key, exact_downgrade)?);
-        let provided = &old.provides[0]; // `retirement` verifies the standalone shape.
+        if old.provides.len() != 1 || copy.files.summary.members.len() != 1 {
+            return Err(AMBIGUOUS.into());
+        }
+        retired.push(retirement_proof(&roots, copy, member_key, guid_zip)?);
+        let provided = &old.provides[0];
         files.summary.dll_files.push(copy.item.dll_file.clone());
         files
             .summary
@@ -361,7 +372,7 @@ fn prove(
         files,
         retired,
         replaced_ids,
-        exact_downgrade,
+        guid_zip,
     })
 }
 
@@ -377,7 +388,7 @@ fn attach(
         mut files,
         retired,
         replaced_ids,
-        exact_downgrade,
+        guid_zip,
     } = proof;
     let id = format!("mod:{repo_id}");
     combined.id.clone_from(&id);
@@ -412,7 +423,7 @@ fn attach(
             candidate_ids,
             copies: retired,
             source_switch,
-            exact_downgrade,
+            guid_zip,
         },
     );
 }
@@ -462,13 +473,11 @@ fn representative<'a>(
     }
 }
 
-fn eligible_release<'a>(
-    repo: &ModRepositoryConfig,
-    candidate: &'a Candidate,
-    default_assets: &[Candidate],
-) -> Option<(&'a str, bool)> {
-    let (tag, prerelease) = release_identity(repo, candidate)?;
-    let has_newer = default_assets
+fn is_latest(candidate: &Candidate, prerelease: bool, default_assets: &[Candidate]) -> bool {
+    let Some(tag) = candidate.tag.as_deref() else {
+        return false;
+    };
+    !default_assets
         .iter()
         .filter(|other| {
             other.installable
@@ -478,8 +487,7 @@ fn eligible_release<'a>(
         .any(|other| {
             other != tag
                 && releases::compare_release_versions(tag, &other) != Some(Ordering::Greater)
-        });
-    (!has_newer).then_some((tag, prerelease))
+        })
 }
 
 fn release_identity<'a>(
@@ -507,27 +515,22 @@ fn is_affiliated(
     files: &NodeFiles,
     tag: &str,
     prerelease: bool,
-    exact_downgrade: bool,
+    guid_zip: bool,
 ) -> bool {
-    let Some(version) = item.version.as_deref() else {
-        return false;
-    };
-    let compare = |order: Option<Ordering>| {
-        if exact_downgrade {
-            order.is_some()
-        } else {
-            order == Some(Ordering::Greater)
-        }
-    };
+    let newer =
+        |version: &str| releases::compare_release_versions(tag, version) == Some(Ordering::Greater);
     if item.is_dependency
         || item.bundled_with_dll.is_some()
         || item.guid.as_deref().is_none_or(|guid| {
-            guid.trim().is_empty() || (exact_downgrade && !same_guid(guid, &repo.plugin_guid))
+            guid.trim().is_empty() || (guid_zip && !same_guid(guid, &repo.plugin_guid))
         })
         || item.repository_id.as_deref() != Some(repo.id.as_str())
-        || item.prerelease != prerelease
-        || !compare(mods::compare_mod_versions(tag, version))
-        || !compare(releases::compare_release_versions(tag, version))
+        || (!guid_zip
+            && (item.prerelease != prerelease
+                || item.version.as_deref().is_none_or(|version| {
+                    mods::compare_mod_versions(tag, version) != Some(Ordering::Greater)
+                        || !newer(version)
+                })))
         || files.manifests.len() != usize::from(item.package_id.is_some())
     {
         return false;
@@ -535,9 +538,7 @@ fn is_affiliated(
     let binding_matches = |binding: &ModRepositoryBinding| {
         binding.is_valid()
             && binding.matches_identity(repo)
-            && (!exact_downgrade || binding.channel == repo.channel)
-            && binding.channel.allows_prerelease(prerelease)
-            && compare(releases::compare_release_versions(tag, &binding.tag))
+            && (guid_zip || (binding.channel.allows_prerelease(prerelease) && newer(&binding.tag)))
     };
     for manifest in &files.manifests {
         if item.package_id.as_deref() != Some(manifest.repository_id.as_str())
@@ -545,11 +546,9 @@ fn is_affiliated(
                 .repository_binding
                 .as_ref()
                 .is_some_and(|b| !binding_matches(b))
-            || (!manifest.release_tag.trim().is_empty()
-                && !compare(releases::compare_release_versions(
-                    tag,
-                    &manifest.release_tag,
-                )))
+            || (!guid_zip
+                && !manifest.release_tag.trim().is_empty()
+                && !newer(&manifest.release_tag))
         {
             return false;
         }
@@ -574,7 +573,11 @@ fn is_affiliated(
         })
 }
 
-fn select_primary<'a>(copies: &'a [Copy<'a>], repo: &ModRepositoryConfig) -> Option<&'a Copy<'a>> {
+fn select_primary<'a>(
+    copies: &'a [Copy<'a>],
+    repo: &ModRepositoryConfig,
+    guid_zip: bool,
+) -> Option<&'a Copy<'a>> {
     let mut contenders = copies
         .iter()
         .filter(|copy| copy.has_guid(&repo.plugin_guid))
@@ -593,15 +596,17 @@ fn select_primary<'a>(copies: &'a [Copy<'a>], repo: &ModRepositoryConfig) -> Opt
         |copy: &Copy<'a>| copy.item.product_name.as_deref(),
         |copy: &Copy<'a>| copy.item.original_filename.as_deref(),
     ];
-    for field in fields {
-        let mut names = copies
-            .iter()
-            .filter_map(field)
-            .filter(|value| !value.trim().is_empty());
-        if let Some(first) = names.next()
-            && names.any(|other| !first.trim().eq_ignore_ascii_case(other.trim()))
-        {
-            return None;
+    if !guid_zip {
+        for field in fields {
+            let mut names = copies
+                .iter()
+                .filter_map(field)
+                .filter(|value| !value.trim().is_empty());
+            if let Some(first) = names.next()
+                && names.any(|other| !first.trim().eq_ignore_ascii_case(other.trim()))
+            {
+                return None;
+            }
         }
     }
     // A tie among locals cannot affect the final provider. Preserve the unique
@@ -618,58 +623,11 @@ fn select_primary<'a>(copies: &'a [Copy<'a>], repo: &ModRepositoryConfig) -> Opt
     })
 }
 
-fn retirement(
-    roots: &TransactionRoots,
-    copy: &Copy<'_>,
-    member_key: String,
-    recycle: bool,
-) -> Result<RetiredModCopy, String> {
-    let mut proof = retirement_proof(roots, copy, member_key, false)?;
-    proof.recycle = recycle;
-    if recycle {
-        let mut freeze = |target: TransactionPath, expected: &Fingerprint| -> Result<(), String> {
-            let absolute = target.resolve(roots)?;
-            let identity = crate::file_metadata::FileIdentity::capture(&absolute)
-                .ok()
-                .flatten()
-                .ok_or(AMBIGUOUS)?;
-            if Fingerprint::capture(&absolute)? != *expected
-                || crate::file_metadata::FileIdentity::capture(&absolute)
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    != Some(&identity)
-            {
-                return Err("modChanges.targetChanged".into());
-            }
-            proof.identities.push((target, identity));
-            Ok(())
-        };
-        freeze(
-            TransactionPath {
-                root: RootKind::Game,
-                relative: proof.dll_file.clone(),
-            },
-            &proof.fingerprint,
-        )?;
-        if let (Some(id), Some(expected)) = (&proof.manifest_id, &proof.manifest_fingerprint) {
-            freeze(
-                TransactionPath {
-                    root: RootKind::Data,
-                    relative: format!("manifests/{id}.toml"),
-                },
-                expected,
-            )?;
-        }
-    }
-    Ok(proof)
-}
-
 fn retirement_proof(
     roots: &TransactionRoots,
     copy: &Copy<'_>,
     member_key: String,
-    regional: bool,
+    allow_package: bool,
 ) -> Result<RetiredModCopy, String> {
     let canonical = &copy.item.dll_file;
     let disabled = mods::disabled_dll_file(canonical);
@@ -687,14 +645,14 @@ fn retirement_proof(
             .iter()
             .any(|member| &member.dll_file == canonical && member.key == member_key)
         || !copy.files.summary.dll_files.contains(canonical)
-        || (!regional
+        || (!allow_package
             && (current.provides.len() != 1
                 || copy.files.summary.dll_files.len() != 1
                 || copy.files.summary.members.len() != 1))
         || !canonical.starts_with(&format!("{}/", mods::file_state::PLUGINS_DIR))
         || !canonical.to_ascii_lowercase().ends_with(".dll")
         || copy.files.manifests.iter().any(|manifest| {
-            (!regional && manifest.files.len() != 1)
+            (!allow_package && manifest.files.len() != 1)
                 || !manifest.files.iter().any(|file| {
                     let path = file.replace('\\', "/");
                     path == *canonical || path == disabled
@@ -748,7 +706,7 @@ fn retirement_proof(
     Ok(RetiredModCopy {
         member_key,
         label: copy.item.name.clone(),
-        version: copy.item.version.clone().ok_or(AMBIGUOUS)?,
+        version: copy.item.version.clone().unwrap_or_default(),
         dll_file: present,
         recycle: false,
         resource_files: vec![],

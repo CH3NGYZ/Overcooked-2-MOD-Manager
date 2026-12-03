@@ -25,6 +25,10 @@ impl Builder<'_> {
             .trusted
             .duplicate_releases
             .copies_for(owner, &payload.candidate.id);
+        let guid_zip = session
+            .trusted
+            .duplicate_releases
+            .guid_zip(owner, &payload.candidate.id);
         let mut copies = Vec::new();
         let registered = std::cell::OnceCell::new();
         let resources = std::cell::OnceCell::new();
@@ -71,7 +75,10 @@ impl Builder<'_> {
                 };
                 if !select_old(index, key)
                     || previous.guid.trim().is_empty()
-                    || known.is_some_and(|copies| copies.iter().any(|copy| copy.member_key == *key))
+                    || (!guid_zip
+                        && known.is_some_and(|copies| {
+                            copies.iter().any(|copy| copy.member_key == *key)
+                        }))
                 {
                     continue;
                 }
@@ -79,6 +86,7 @@ impl Builder<'_> {
                     continue;
                 };
                 if new.member_key.as_ref() == Some(key)
+                    && !guid_zip
                     && (!relocated_local || recovery.is_some() || files.manifests.is_empty())
                 {
                     continue;
@@ -145,6 +153,9 @@ impl Builder<'_> {
                 ));
             }
             if !may_recycle_record || copies.len() == start {
+                if local && guid_zip {
+                    return Err("modChanges.targetChanged".into());
+                }
                 continue;
             }
             for manifest in &files.manifests {
@@ -156,7 +167,10 @@ impl Builder<'_> {
                     .files
                     .iter()
                     .filter(|path| mods::file_state::is_mod_file(Path::new(path)));
-                let trim = !local
+                let trim = (!local
+                    || (guid_zip
+                        && files.summary.package_id.as_deref()
+                            != Some(manifest.repository_id.as_str())))
                     && recorded_dlls.clone().any(|path| {
                         !manifest_files.contains(&inventory::key(&mods::canonical_dll_name(path)))
                     });
@@ -207,6 +221,20 @@ impl Builder<'_> {
                     copy,
                 );
             }
+            if local
+                && guid_zip
+                && known.into_iter().flatten().any(|proof| {
+                    !copies[start..].iter().any(|(_, copy)| {
+                        copy.member_key == proof.member_key
+                            && copy.dll_file == proof.dll_file
+                            && copy.fingerprint == proof.fingerprint
+                            && copy.manifest_id == proof.manifest_id
+                            && copy.manifest_fingerprint == proof.manifest_fingerprint
+                    })
+                })
+            {
+                return Err("modChanges.targetChanged".into());
+            }
         }
         Ok(copies)
     }
@@ -232,6 +260,7 @@ impl Builder<'_> {
         {
             if !within(path, mods::file_state::PLUGINS_DIR)
                 || levels.is_some_and(|levels| within(path, levels))
+                || self.protected_maps.iter().any(|root| within(path, root))
                 || !handled.insert(path_key(Path::new(path)))
             {
                 return false;

@@ -36,18 +36,15 @@ pub(super) fn verify(
         .find(|node| node.id == node_id)
         .and_then(|node| node.current.as_ref())
         .ok_or(INVALID)?;
-    if trusted
-        .duplicate_releases
-        .exact_downgrade(node_id, &candidate.id)
+    let guid_zip = trusted.duplicate_releases.guid_zip(node_id, &candidate.id);
+    if guid_zip
+        && !candidate.tag.as_deref().is_some_and(|tag| {
+            crate::releases::compare_release_versions(version, tag) == Some(Ordering::Equal)
+        })
     {
-        if !verified_zip
-            || !candidate.tag.as_deref().is_some_and(|tag| {
-                crate::releases::compare_release_versions(version, tag) == Some(Ordering::Equal)
-            })
-        {
-            return Err(INVALID.into());
-        }
-    } else {
+        return Err(INVALID.into());
+    }
+    if !guid_zip || !verified_zip {
         let previous = old.version.as_deref().ok_or(INVALID)?;
         let is_newer_than =
             |previous| mods::compare_mod_versions(version, previous) == Some(Ordering::Greater);

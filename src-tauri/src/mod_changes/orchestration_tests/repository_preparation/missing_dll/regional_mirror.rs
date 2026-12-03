@@ -4,6 +4,8 @@ use super::*;
 mod declared_replacement;
 #[path = "regional_mirror/recovery_scope.rs"]
 mod recovery_scope;
+#[path = "regional_mirror/wloader.rs"]
+mod wloader;
 
 const GLOBAL_ID: &str = "608a4a22-c039-4a37-be2f-c6bea98d4ba3";
 const CN_ID: &str = "8c5a97dc-48f9-49c4-a1b1-20bc6fe164ee";

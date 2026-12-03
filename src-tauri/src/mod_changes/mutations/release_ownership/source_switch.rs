@@ -11,6 +11,7 @@ use crate::mod_changes::mutations::{
 };
 use crate::mod_changes::progress::SourceSwitch;
 use crate::models::{AppConfig, Channel, RelationKind};
+use std::cmp::Ordering;
 
 fn source_binding<'a>(
     config: &AppConfig,
@@ -40,6 +41,10 @@ pub(in crate::mod_changes) fn related_release_source(
     ) else {
         return false;
     };
+    if crate::config::regional_mirror_binding(config, next, binding) {
+        return manifest.prerelease == prerelease
+            && mods::compare_mod_versions(tag, &manifest.release_tag) == Some(Ordering::Equal);
+    }
     let Some(previous) = unique_mod_repository_by_id(config, &manifest.repository_id) else {
         return false;
     };
@@ -88,6 +93,7 @@ pub(super) struct SourceReplacement {
     pub(super) target: String,
     pub(super) manifest_stamp: RecordStamp,
     pub(super) installed: Option<(String, RecordStamp)>,
+    pub(super) preserved: BTreeMap<String, RecordStamp>,
     pub(super) successor: Option<InstalledSuccessor>,
     pub(super) framework: Option<FrameworkClaim>,
 }
@@ -213,6 +219,8 @@ impl Builder<'_> {
         let Some((record, previous_binding, explicit)) = records.next() else {
             return Ok(None);
         };
+        let regional = explicit
+            && crate::config::regional_mirror_binding(&trusted.config, core.repo, previous_binding);
         let old_id = &record.manifest.repository_id;
         let replacement = install_record_path(&core.repo.id);
         if records.next().is_some()
@@ -327,7 +335,58 @@ impl Builder<'_> {
             return Ok(None);
         }
         let endpoints = recorded_endpoints(&self.roots, owner, &canonical)?;
-        if endpoints.iter().any(|path| {
+        let mut preserved = BTreeMap::new();
+        if regional && installed.is_some() {
+            let incoming = payload
+                .files
+                .iter()
+                .map(|file| mods::canonical_dll_name(file))
+                .collect::<BTreeSet<_>>();
+            if incoming != previous {
+                return Ok(None);
+            }
+            let release_files = payload
+                .release_files
+                .as_ref()
+                .ok_or("modChanges.payloadChanged")?;
+            for endpoint in endpoints.iter().filter(|endpoint| !endpoint.missing) {
+                let logical = mods::canonical_dll_name(&endpoint.relative);
+                let fingerprint = Fingerprint::capture(&endpoint.path)?;
+                let identity = crate::file_metadata::FileIdentity::capture(&endpoint.path)
+                    .ok()
+                    .flatten()
+                    .ok_or("modChanges.targetChanged")?;
+                if !matches!((&fingerprint, release_files.get(&path_key(Path::new(&logical)))),
+                    (Fingerprint::File { size, sha256, .. }, Some(Fingerprint::File { size: expected_size, sha256: expected_hash, .. }))
+                        if size == expected_size && sha256 == expected_hash)
+                    || preserved
+                        .insert(
+                            logical,
+                            RecordStamp {
+                                fingerprint,
+                                identity,
+                            },
+                        )
+                        .is_some()
+                {
+                    return Ok(None);
+                }
+            }
+            if preserved.len() != previous.len() {
+                return Ok(None);
+            }
+            preserved = endpoints
+                .iter()
+                .filter(|endpoint| !endpoint.missing)
+                .map(|endpoint| {
+                    let logical = mods::canonical_dll_name(&endpoint.relative);
+                    (
+                        endpoint.relative.clone(),
+                        preserved.remove(&logical).expect("validated endpoint"),
+                    )
+                })
+                .collect();
+        } else if endpoints.iter().any(|path| {
             !path.missing
                 && installed
                     .as_ref()
@@ -380,9 +439,12 @@ impl Builder<'_> {
         for (node, files) in &self.session.trusted.files {
             for member in &files.summary.members {
                 if node == owner
-                    && installed
-                        .as_ref()
-                        .is_some_and(|(dll, _)| mods::canonical_dll_name(dll) == member.dll_file)
+                    && (preserved
+                        .keys()
+                        .any(|path| mods::canonical_dll_name(path) == member.dll_file)
+                        || installed.as_ref().is_some_and(|(dll, _)| {
+                            mods::canonical_dll_name(dll) == member.dll_file
+                        }))
                 {
                     continue;
                 }
@@ -411,6 +473,7 @@ impl Builder<'_> {
                         zip_digest,
                         &stamp,
                         &installed,
+                        &preserved,
                         &vacant_paths,
                     ),
                     Some(SourceSwitch {
@@ -437,6 +500,7 @@ impl Builder<'_> {
                     target,
                     manifest_stamp: stamp,
                     installed,
+                    preserved,
                     successor,
                     framework,
                 }),

@@ -31,8 +31,24 @@ impl MissingInstallRecord {
     pub(in crate::mod_changes::mutations) fn installed_source_file(
         &self,
     ) -> Option<(&str, &Fingerprint)> {
-        let (path, stamp) = self.source_switch.as_ref()?.installed.as_ref()?;
+        let switch = self.source_switch.as_ref()?;
+        if !switch.preserved.is_empty() {
+            return None;
+        }
+        let (path, stamp) = switch.installed.as_ref()?;
         Some((path, &stamp.fingerprint))
+    }
+
+    pub(in crate::mod_changes::mutations) fn preserved_source_path(
+        &self,
+        path: &str,
+    ) -> Option<&str> {
+        let preserved = &self.source_switch.as_ref()?.preserved;
+        let canonical = mods::canonical_dll_name(path);
+        let (physical, _) = preserved
+            .get_key_value(&canonical)
+            .or_else(|| preserved.get_key_value(&mods::disabled_dll_file(&canonical)))?;
+        Some(physical)
     }
 
     pub(in crate::mod_changes::mutations) fn installed_successor_file(

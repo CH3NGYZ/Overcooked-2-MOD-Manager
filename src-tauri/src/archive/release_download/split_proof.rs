@@ -39,8 +39,8 @@ impl SplitZipProof {
         })
     }
 
-    /// Return whether every volume was authenticated by the Release API, for
-    /// callers that need provenance in addition to a successfully verified ZIP.
+    /// Return whether every volume had a trusted SHA-256 digest, for callers
+    /// that need provenance in addition to a successfully verified ZIP.
     pub(crate) fn validate(
         &self,
         assets: &[ReleaseAsset],

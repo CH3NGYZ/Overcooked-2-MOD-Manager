@@ -69,7 +69,7 @@ pub(super) fn is_authorized<'a>(
     false
 }
 
-pub(super) fn authorize_child_sources(
+pub(crate) fn authorize_child_sources(
     config: &mut AppConfig,
     parent_id: &str,
     accepted_child_ids: &[String],
@@ -92,6 +92,13 @@ pub(super) fn authorize_child_sources(
                 .insert(source.id.clone(), ReplacementSource::new(source, revision));
         }
     }
+}
+
+pub(super) fn was_authorized(config: &AppConfig, source: &RepositorySource) -> bool {
+    config
+        .replacement_sources
+        .get(&source.id)
+        .is_some_and(|stamp| is_authorized(config, source, stamp.revision))
 }
 
 pub(crate) fn retain_current(config: &mut AppConfig, revision: Option<u64>) {

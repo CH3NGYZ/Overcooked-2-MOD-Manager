@@ -230,6 +230,7 @@ impl ReleaseTargetClaims {
                             switch
                                 .installed
                                 .iter()
+                                .filter(|_| switch.preserved.is_empty())
                                 .map(|(path, stamp)| (game(path), stamp.identity.clone())),
                         )
                     }),
@@ -368,6 +369,20 @@ impl ReleaseTargetClaims {
             }
             if let Some(relative) = record.unexpected_path(roots, written)? {
                 return Err(InstallBlock::VerificationChanged.report(owner, &relative));
+            }
+            if let Some(switch) = &record.source_switch {
+                for (relative, stamp) in &switch.preserved {
+                    let path = game(relative).resolve(roots)?;
+                    if Fingerprint::capture(&path)? != stamp.fingerprint
+                        || crate::file_metadata::FileIdentity::capture(&path)
+                            .ok()
+                            .flatten()
+                            .as_ref()
+                            != Some(&stamp.identity)
+                    {
+                        return Err(InstallBlock::VerificationChanged.report(owner, relative));
+                    }
+                }
             }
         }
         for (owner, record) in &self.orphan_records {

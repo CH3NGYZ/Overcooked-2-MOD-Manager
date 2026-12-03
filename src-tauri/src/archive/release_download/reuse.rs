@@ -1,4 +1,4 @@
-//! Try a complete, provider-verified Release asset set before planning download routes.
+//! Try a complete, digest-verified Release asset set before planning download routes.
 use super::cache::{ReleaseCacheKey, ReleaseDownloadCache};
 use super::{TemporaryFile, expected_size, is_zip, merge_volumes};
 use crate::archive::{integrity::validate_zip_with_cancel, is_download_cancelled};

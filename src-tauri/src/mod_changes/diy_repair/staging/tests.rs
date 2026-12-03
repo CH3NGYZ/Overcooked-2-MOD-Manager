@@ -7,9 +7,10 @@ use crate::{
     config::ConfigService,
     mod_changes::transaction::{FileChange, StagedFile, StagedTree, TreeChange},
     models::{
-        AssetRule, AssetRuleType, PlanOverride, PlanReference, PlanStep, ReleaseInfo,
-        RepositoryRelation, RouteOverride,
+        AssetRule, AssetRuleType, ModRepositoryBundle, PlanOverride, PlanReference, PlanStep,
+        ReleaseInfo, RepositoryRelation, RepositorySource, RouteOverride,
     },
+    repository_sources::{DEFAULT_INDEX_ID, SourceLocation, replacements::authorize_child_sources},
 };
 use std::io::{Cursor, Write};
 
@@ -266,6 +267,106 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
         .map(|entry| entry.unwrap().path())
         .collect::<Vec<_>>();
     assert_eq!(cache_entries, [shared_cache]);
+}
+
+#[tokio::test]
+async fn isolated_staging_uses_the_available_official_web_endpoint() {
+    const SOURCE: &str = "repositories-guojia99";
+    const DOCUMENT: &str = "mods/mods-guojia99.toml";
+    let repositories = SourceLocation::parse(DOCUMENT)
+        .unwrap()
+        .bundled_document()
+        .unwrap()
+        .repositories;
+    let artifacts = [
+        zip("web", "Web", WEB.guid, "4.1.0"),
+        zip("DIY", "DIY", DIYLEVEL.guid, "0.11.1"),
+    ];
+
+    for (region, expected_provider, web_tag) in [
+        ("global", Provider::Github, "v4.1.0"),
+        ("cn", Provider::Gitee, "4.1.0"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let state = AppState::with_config(ConfigService::for_test(temp.path().join("real-data")));
+        let mut config = crate::config::default_config();
+        state
+            .config
+            .save_with_selection(&mut config, Some(region), None)
+            .unwrap();
+        let server = Server::new(artifacts.to_vec(), false);
+        assert!(
+            state
+                .config
+                .import_bundle(
+                    &mut config,
+                    &ModRepositoryBundle {
+                        format: "oc2-mod-repository-bundle".into(),
+                        schema_version: 1,
+                        exported_at: String::new(),
+                        repositories: repositories.clone(),
+                        repository_sources: vec![],
+                    },
+                    "overwrite",
+                )
+                .valid
+        );
+        assert_eq!(config.repositories.len(), 2);
+        for web in &mut config.repositories {
+            web.source_id = Some(SOURCE.into());
+            let mut cached = release(&server, 0, "4.1.0", &artifacts[0]);
+            cached.assets[0].name = "OC2DIYLevelRuntimeWLoader_fixture.zip".into();
+            if web.provider == Provider::Gitee {
+                cached.tag_name = "4.1.0".into();
+            }
+            web.cached_releases = vec![cached];
+            set_loopback_route(web);
+        }
+        let mut framework = repository(&DIYLEVEL);
+        framework.cached_releases = vec![release(&server, 1, "0.11.1", &artifacts[1])];
+        config.repositories.push(framework);
+        config
+            .repository_sources
+            .retain(|source| source.id != SOURCE);
+        config.repository_sources.push(RepositorySource {
+            id: SOURCE.into(),
+            nickname: "WLoader".into(),
+            nickname_i18n: Default::default(),
+            note_i18n: Default::default(),
+            url: config.data_provider.document(DOCUMENT),
+            region: None,
+            builtin: true,
+            parent_id: Some(DEFAULT_INDEX_ID.into()),
+            network_plan: Default::default(),
+        });
+        if region == "cn" {
+            assert_eq!(
+                WEB.resolve(&config).unwrap_err(),
+                "source.repositoryMissing"
+            );
+        }
+        authorize_child_sources(
+            &mut config,
+            DEFAULT_INDEX_ID,
+            &[SOURCE.into()],
+            state.config.data_selection().1,
+        );
+        let workspace = tempfile::tempdir_in(temp.path()).unwrap();
+        let staged = install(&state, workspace.path(), config, |_| {}, || {})
+            .await
+            .unwrap();
+        let manifests = archive::read_manifests(&staged.manifests_dir);
+        let web = manifests
+            .iter()
+            .find(|manifest| manifest.release_tag == web_tag)
+            .unwrap();
+        assert_eq!(
+            web.repository_binding.as_ref().unwrap().provider,
+            expected_provider
+        );
+        assert_eq!(manifests.len(), 2);
+        assert_eq!(server.request_count(), 2);
+    }
 }
 
 #[test]

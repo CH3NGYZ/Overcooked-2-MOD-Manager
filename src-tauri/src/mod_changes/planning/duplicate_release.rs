@@ -582,27 +582,43 @@ fn retirement(
     copy: &Copy<'_>,
     member_key: String,
 ) -> Result<RetiredModCopy, String> {
+    retirement_proof(roots, copy, member_key, false)
+}
+
+fn retirement_proof(
+    roots: &TransactionRoots,
+    copy: &Copy<'_>,
+    member_key: String,
+    regional: bool,
+) -> Result<RetiredModCopy, String> {
     let canonical = &copy.item.dll_file;
     let disabled = mods::disabled_dll_file(canonical);
-    let ([dll], [member], Some(current)) = (
-        copy.files.summary.dll_files.as_slice(),
-        copy.files.summary.members.as_slice(),
-        copy.node.current.as_ref(),
-    ) else {
+    let Some(current) = copy.node.current.as_ref() else {
         return Err(AMBIGUOUS.into());
     };
-    if current.provides.len() != 1
-        || current.provides[0].member_key.as_deref() != Some(member_key.as_str())
-        || dll != canonical
-        || &member.dll_file != canonical
-        || member.key != member_key
+    if !current
+        .provides
+        .iter()
+        .any(|member| member.member_key.as_deref() == Some(member_key.as_str()))
+        || !copy
+            .files
+            .summary
+            .members
+            .iter()
+            .any(|member| &member.dll_file == canonical && member.key == member_key)
+        || !copy.files.summary.dll_files.contains(canonical)
+        || (!regional
+            && (current.provides.len() != 1
+                || copy.files.summary.dll_files.len() != 1
+                || copy.files.summary.members.len() != 1))
         || !canonical.starts_with(&format!("{}/", mods::file_state::PLUGINS_DIR))
         || !canonical.to_ascii_lowercase().ends_with(".dll")
         || copy.files.manifests.iter().any(|manifest| {
-            let [file] = manifest.files.as_slice() else {
-                return true;
-            };
-            file.replace('\\', "/") != *canonical && file.replace('\\', "/") != disabled
+            (!regional && manifest.files.len() != 1)
+                || !manifest.files.iter().any(|file| {
+                    let path = file.replace('\\', "/");
+                    path == *canonical || path == disabled
+                })
         })
     {
         return Err(AMBIGUOUS.into());

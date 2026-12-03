@@ -7,6 +7,7 @@ mod document;
 mod embedded;
 mod location;
 mod package;
+pub(crate) mod regional_mirrors;
 pub(crate) mod replacements;
 mod transport;
 mod verified;

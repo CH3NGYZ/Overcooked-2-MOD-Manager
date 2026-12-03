@@ -3,10 +3,10 @@ use crate::{
     app_state::AppState,
     archive::{self, release_download::DownloadedRelease},
     game,
-    models::{ModDownloadMode, ProxyMode, ReleaseAsset},
+    models::{ModDownloadMode, ModRepositoryConfig, ProxyMode, ReleaseAsset, ReleaseInfo},
     releases,
 };
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// 仓库安装的结果。
 ///
@@ -38,6 +38,121 @@ pub(crate) struct RepositoryAssetDownload {
     repository_name: String,
     display_name: String,
     release_body: String,
+}
+
+pub(crate) fn release_asset_set(
+    repo: &ModRepositoryConfig,
+    release: &ReleaseInfo,
+    asset: &ReleaseAsset,
+) -> Result<Vec<ReleaseAsset>, String> {
+    let mut assets = archive::release_download::asset_set(asset, &release.assets)?;
+    if let Some(digests) = crate::config::regional_mirror_digests(repo, &release.tag_name)? {
+        apply_declared_asset_digests(&mut assets, digests)?;
+    }
+    Ok(assets)
+}
+
+/// Apply repository-declared digests to the exact set of assets backing a package.
+/// Both the downloader and staging must use the same digests for split ZIP proof.
+fn apply_declared_asset_digests(
+    assets: &mut [ReleaseAsset],
+    digests: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    if assets.len() != digests.len() {
+        return Err("modChanges.targetChanged".into());
+    }
+    for asset in assets {
+        let digest = digests.get(&asset.name).ok_or("modChanges.targetChanged")?;
+        let expected = archive::normalize_sha256(digest).ok_or("download.checksumFailed")?;
+        if let Some(api_digest) = asset.digest.as_deref() {
+            let api_digest =
+                archive::normalize_sha256(api_digest).ok_or("download.checksumFailed")?;
+            archive::validate_download_digest(api_digest, expected)?;
+        }
+        asset.digest = Some(format!("sha256:{}", expected.to_ascii_lowercase()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIRST_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const LAST_SHA: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd";
+
+    fn test_assets() -> [ReleaseAsset; 2] {
+        ["package.z01", "package.zip"].map(|name| ReleaseAsset {
+            name: name.into(),
+            size: 0,
+            download_count: None,
+            download_url: format!("https://example.test/{name}"),
+            digest: None,
+        })
+    }
+
+    fn test_pins() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("package.z01".into(), FIRST_SHA.into()),
+            ("package.zip".into(), LAST_SHA.into()),
+        ])
+    }
+
+    #[test]
+    fn declared_sha256_is_applied_to_every_volume() {
+        let mut assets = test_assets();
+        assets[1].digest = Some(format!("SHA256:{}", LAST_SHA.to_ascii_uppercase()));
+        apply_declared_asset_digests(&mut assets, &test_pins()).unwrap();
+        assert_eq!(
+            assets.map(|asset| asset.digest.unwrap()),
+            [format!("sha256:{FIRST_SHA}"), format!("sha256:{LAST_SHA}")]
+        );
+    }
+
+    #[test]
+    fn pinned_set_rejects_missing_or_changed_volumes_and_conflicting_api_hashes() {
+        let mut assets = test_assets();
+        assert!(apply_declared_asset_digests(&mut assets[1..], &test_pins()).is_err());
+        assets[0].name = "another.z01".into();
+        assert!(apply_declared_asset_digests(&mut assets, &test_pins()).is_err());
+
+        let mut assets = test_assets();
+        assets[0].digest = Some(LAST_SHA.into());
+        assert!(apply_declared_asset_digests(&mut assets, &test_pins()).is_err());
+    }
+
+    #[test]
+    fn bundled_gitee_wloader_digests_are_scoped_to_exact_release_and_repository() {
+        let mut repo = crate::mods::test_support::binding_repository();
+        repo.provider = crate::models::Provider::Gitee;
+        repo.plugin_guid = crate::mods::plugin_target::RUNTIME_WLOADER_GUID.into();
+        repo.username = "Ch3ngyz".into();
+        repo.repository = "Overcooked-2-DIYLevel-Runtime-WLoader".into();
+        let mut release = crate::mods::test_support::high_cached_release();
+        release.tag_name = "4.2.0".into();
+        release.assets = ["z01", "z02", "zip", "tar.gz"]
+            .map(|extension| ReleaseAsset {
+                name: format!("OC2DIYLevelRuntimeWLoader_v4.2.0_20261203.{extension}"),
+                size: 0,
+                download_count: None,
+                download_url: format!("https://example.test/package.{extension}"),
+                digest: None,
+            })
+            .into();
+        let main = &release.assets[2];
+        let verified = release_asset_set(&repo, &release, main).unwrap();
+        assert_eq!(verified.len(), 3);
+        assert!(verified.iter().all(|asset| asset.digest.is_some()));
+
+        repo.username = "other".into();
+        let unpinned = release_asset_set(&repo, &release, main).unwrap();
+        assert!(unpinned.iter().all(|asset| asset.digest.is_none()));
+
+        repo.username = "Ch3ngyz".into();
+        release.tag_name = "4.2.1".into();
+        let unpinned = release_asset_set(&repo, &release, main).unwrap();
+        assert!(unpinned.iter().all(|asset| asset.digest.is_none()));
+    }
 }
 
 pub(crate) async fn run_repository_install(
@@ -188,7 +303,7 @@ pub(crate) async fn download_repository_asset(
                     asset.name
                 );
                 (
-                    archive::release_download::asset_set(asset, &release.assets)?,
+                    release_asset_set(repo, release, asset)?,
                     release.tag_name.as_str(),
                     release.body.as_str(),
                     releases::resolve_prerelease(

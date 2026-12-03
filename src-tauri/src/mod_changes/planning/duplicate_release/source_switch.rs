@@ -215,7 +215,10 @@ fn project(
         item,
         identity: mods::PluginIdentity::from_installed(item, &trusted.config),
     };
-    let retired = retirement(&roots, &copy, key.into())?;
+    let regional = manifest.repository_binding.as_ref().is_some_and(|binding| {
+        crate::config::regional_mirror_binding(&trusted.config, repo, binding)
+    });
+    let retired = retirement_proof(&roots, &copy, key.into(), regional)?;
     let mut summary = files.clone();
     let target = trusted.files.get(&target_id).ok_or(AMBIGUOUS)?;
     summary.summary.label.clone_from(&target.summary.label);

@@ -207,6 +207,7 @@ pub(crate) async fn import_repository_source_into_config(
     }
     let can_declare = from_package && current_source.url == source_url
         && replacements::is_authorized(&config, current_source, selection.1);
+    let regional_mirror_source = can_declare && super::regional_mirrors::is_wloader_document(current_source);
     if can_declare {
         replacements::suppress_configured_originals(&mut declarations, &config, &source_id);
     } else {
@@ -389,7 +390,15 @@ pub(crate) async fn import_repository_source_into_config(
         if !crate::community::is_repository(repo) && source_repository_keys.contains(&identity) {
             let key = crate::config::source_repository_key(&source_id, &identity);
             used_ids.remove(&repo.id);
-            if let Some(previous_id) = config.source_repository_ids.get(&key)
+            let previous_id = config.source_repository_ids.get(&key).or_else(|| {
+                if !regional_mirror_source {
+                    return None;
+                }
+                let historical = super::regional_mirrors::historical_primary_repo_key(repo)?;
+                let historical = crate::config::source_repository_key(&source_id, &historical);
+                config.source_repository_ids.get(&historical)
+            });
+            if let Some(previous_id) = previous_id
                 && !used_ids.contains(previous_id)
             {
                 repo.id = previous_id.clone();

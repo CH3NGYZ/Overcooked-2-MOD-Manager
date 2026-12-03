@@ -51,12 +51,17 @@ struct RepositoryIdentity {
 impl RepositoryIdentity {
     fn resolve<'a>(&self, config: &'a AppConfig) -> Result<&'a ModRepositoryConfig, String> {
         let mut matches = config.repositories.iter().filter(|repo| {
-            repo.provider == Provider::Github
+            let primary = repo.provider == Provider::Github
                 && repo.username.eq_ignore_ascii_case(self.owner)
-                && repo.repository.eq_ignore_ascii_case(self.repository)
-                && repo.plugin_guid.eq_ignore_ascii_case(self.guid)
+                && repo.repository.eq_ignore_ascii_case(self.repository);
+            repo.plugin_guid.eq_ignore_ascii_case(self.guid)
                 && repo.download_mode == ModDownloadMode::Release
-                && crate::config::mod_repository_is_available(config, repo, &config.region)
+                && if primary {
+                    crate::config::mod_repository_is_available(config, repo, &config.region)
+                } else {
+                    self.guid == RUNTIME_WLOADER_GUID
+                        && crate::config::official_regional_mirror_target(config, repo)
+                }
         });
         let first = matches.next().ok_or("source.repositoryMissing")?;
         if matches.next().is_some()

@@ -29,7 +29,7 @@ pub(crate) use install::{
 #[cfg(windows)]
 pub(crate) use integrity::sha256_reader;
 pub(crate) use integrity::{
-    validate_download_bytes, validate_download_digest, validate_download_file,
+    normalize_sha256, validate_download_bytes, validate_download_digest, validate_download_file,
     validate_download_size, validate_zip, validate_zip_with_cancel,
 };
 pub(crate) use manifests::{

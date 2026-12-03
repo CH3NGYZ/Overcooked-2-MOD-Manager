@@ -575,6 +575,12 @@ impl Builder<'_> {
             {
                 return Err(InstallBlock::MapProtected.report(&node.id, &destination));
             }
+            if let Some(path) =
+                reinstall.and_then(|record| record.preserved_source_path(&destination))
+            {
+                final_files.push(path.to_owned());
+                continue;
+            }
             let ownership_key = inventory::key(&mods::canonical_dll_name(&destination));
             let loose = self
                 .session

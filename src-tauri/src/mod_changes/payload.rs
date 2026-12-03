@@ -237,7 +237,7 @@ fn stage_asset(
             if asset.name != file_name {
                 return Err("modChanges.targetChanged".into());
             }
-            release_asset = Some((asset, &release.assets));
+            release_asset = Some((repo, release, asset));
         } else if !candidate.raw {
             return Err("modChanges.targetChanged".into());
         }
@@ -250,10 +250,10 @@ fn stage_asset(
     if !is_zip && !extension.eq_ignore_ascii_case("dll") {
         return Err("mods.unsupportedFileType".into());
     }
-    if let Some((asset, assets)) = release_asset {
-        let parts = archive::release_download::asset_set(asset, assets)?;
+    if let Some((repo, release, asset)) = release_asset {
+        let parts = mods::repository_download::release_asset_set(repo, release, asset)?;
         if parts.len() > 1 {
-            // The main .zip's API metadata describes the last volume only.
+            // The main .zip's metadata describes the last volume only.
             // Verify the reassembled bytes using the backend's fresh receipt.
             let proof = split_proof.ok_or("modChanges.targetChanged")?;
             asset_digest_verified = proof.validate(&parts, *size, sha256)?;
@@ -261,6 +261,7 @@ fn stage_asset(
             if split_proof.is_some() {
                 return Err("modChanges.targetChanged".into());
             }
+            let asset = &parts[0];
             archive::validate_download_size(*size, (asset.size > 0).then_some(asset.size))?;
             if let Some(digest) = asset.digest.as_deref() {
                 archive::validate_download_digest(sha256, digest)?;

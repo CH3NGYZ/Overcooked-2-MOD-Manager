@@ -128,6 +128,8 @@ mod tests {
         repo.plugin_guid = crate::mods::plugin_target::RUNTIME_WLOADER_GUID.into();
         repo.username = "Ch3ngyz".into();
         repo.repository = "Overcooked-2-DIYLevel-Runtime-WLoader".into();
+        repo.region = Some("cn".into());
+        repo.install_target = "BepInEx/plugins".into();
         let mut release = crate::mods::test_support::high_cached_release();
         release.tag_name = "4.2.0".into();
         release.assets = ["z01", "z02", "zip", "tar.gz"]

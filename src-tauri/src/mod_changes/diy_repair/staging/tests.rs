@@ -16,6 +16,77 @@ use std::io::{Cursor, Write};
 
 pub(super) mod replay;
 
+fn import_web_repositories(service: &ConfigService, config: &mut AppConfig) {
+    const SOURCE: &str = "repositories-guojia99";
+    const DOCUMENT: &str = "mods/mods-guojia99.toml";
+    let mut repositories = SourceLocation::parse(DOCUMENT)
+        .unwrap()
+        .bundled_document()
+        .unwrap()
+        .repositories;
+    for repo in &mut repositories {
+        repo.source_id = Some(SOURCE.into());
+    }
+    config.repository_sources.push(RepositorySource {
+        id: SOURCE.into(),
+        nickname: "WLoader".into(),
+        nickname_i18n: Default::default(),
+        note_i18n: Default::default(),
+        url: config.data_provider.document(DOCUMENT),
+        region: None,
+        builtin: true,
+        parent_id: Some(DEFAULT_INDEX_ID.into()),
+        network_plan: Default::default(),
+    });
+    assert!(
+        service
+            .import_bundle(
+                config,
+                &ModRepositoryBundle {
+                    format: "oc2-mod-repository-bundle".into(),
+                    schema_version: 1,
+                    exported_at: String::new(),
+                    repositories,
+                    repository_sources: vec![],
+                },
+                "overwrite",
+            )
+            .valid
+    );
+    authorize_child_sources(
+        config,
+        DEFAULT_INDEX_ID,
+        &[SOURCE.into()],
+        service.data_selection().1,
+    );
+    for web in &mut config.repositories {
+        if web.plugin_guid.eq_ignore_ascii_case(RUNTIME_WLOADER_GUID) {
+            set_loopback_route(web);
+        }
+    }
+}
+
+fn web_fixture(state: &AppState) -> (AppConfig, ModRepositoryConfig) {
+    let mut config = crate::config::default_config();
+    state
+        .config
+        .save_with_selection(&mut config, Some("global"), None)
+        .unwrap();
+    import_web_repositories(&state.config, &mut config);
+    let web = web_repository(&config).unwrap().clone();
+    (config, web)
+}
+
+fn with_web_fixture(mut config: AppConfig, web: ModRepositoryConfig) -> AppConfig {
+    let current = config
+        .repositories
+        .iter_mut()
+        .find(|repo| repo.id == web.id)
+        .unwrap();
+    *current = web;
+    config
+}
+
 fn requires(guid: &str, version: &str) -> RepositoryRelation {
     RepositoryRelation {
         kind: RelationKind::Requires,
@@ -112,7 +183,8 @@ fn preview_distinguishes_missing_release_cache_from_other_blockers() {
         guid: "com.example.repair-runtime",
     };
     let server = Server::new(vec![vec![1]], false);
-    let mut web = repository(&WEB);
+    let (config, uncached_web) = web_fixture(&state);
+    let mut web = uncached_web.clone();
     let mut framework = repository(&DIYLEVEL);
     let mut dependency = repository(&prerequisite);
     web.cached_releases = vec![release(&server, 0, "4.1.0", &[1])];
@@ -122,45 +194,51 @@ fn preview_distinguishes_missing_release_cache_from_other_blockers() {
     dependency.cached_releases_complete = false;
     dependency.releases_cached_at = None;
 
-    let check = |repositories, expected| {
+    let check = |web, repositories: Vec<_>, expected| {
         let workspace = tempfile::tempdir_in(temporary.path()).unwrap();
-        let mut config = crate::config::default_config();
-        config.repositories = repositories;
+        let mut config = with_web_fixture(config.clone(), web);
+        config.repositories.extend(repositories);
         let result = preview(&state, workspace.path(), config);
         assert_eq!(result.err().as_deref(), Some(expected));
     };
 
     check(
-        vec![repository(&WEB), framework.clone(), dependency.clone()],
+        uncached_web,
+        vec![framework.clone(), dependency.clone()],
         MISSING_RELEASE_CACHE,
     );
     check(
-        vec![web.clone(), repository(&DIYLEVEL), dependency.clone()],
+        web.clone(),
+        vec![repository(&DIYLEVEL), dependency.clone()],
         MISSING_RELEASE_CACHE,
     );
     check(
-        vec![web.clone(), framework.clone(), dependency.clone()],
+        web.clone(),
+        vec![framework.clone(), dependency.clone()],
         MISSING_RELEASE_CACHE,
     );
-    check(vec![web.clone(), framework.clone()], INVALID_PACKAGE);
+    check(web.clone(), vec![framework.clone()], INVALID_PACKAGE);
     check(
-        vec![web.clone(), dependency.clone()],
+        web.clone(),
+        vec![dependency.clone()],
         "source.repositoryMissing",
     );
     let mut gated_web = web.clone();
     gated_web.pinned_version = Some("v9.0.0".into());
     check(
-        vec![gated_web, framework.clone(), dependency.clone()],
+        gated_web,
+        vec![framework.clone(), dependency.clone()],
         "source.noInstallableRelease",
     );
     let mut incompatible_framework = framework.clone();
     incompatible_framework.cached_releases = vec![release(&server, 0, "0.12.0", &[1])];
     check(
-        vec![web.clone(), incompatible_framework, dependency.clone()],
+        web.clone(),
+        vec![incompatible_framework, dependency.clone()],
         INVALID_PACKAGE,
     );
     dependency.cached_releases = vec![release(&server, 0, "1.0.0", &[1])];
-    check(vec![web, framework, dependency], INVALID_PACKAGE);
+    check(web, vec![framework, dependency], INVALID_PACKAGE);
     assert_eq!(server.request_count(), 0);
 }
 
@@ -181,13 +259,14 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
         guid: "com.example.diy-repair-prerequisite",
     };
     let artifacts = [
-        zip("web", "Web", WEB.guid, "4.1.0"),
+        zip("web", "Web", RUNTIME_WLOADER_GUID, "4.1.0"),
         zip("DIYNew", "DIY", DIYLEVEL.guid, "0.12.0"),
         zip("DIY", "DIY", DIYLEVEL.guid, "0.11.1"),
         zip("prerequisite", "Prerequisite", prerequisite.guid, "2.0.0"),
     ];
     let server = Server::new(artifacts.to_vec(), false);
-    let mut web = repository(&WEB);
+    let state = AppState::with_config(ConfigService::for_test(root.join("current-data")));
+    let (config, mut web) = web_fixture(&state);
     web.cached_releases = vec![release(&server, 0, "4.1.0", &artifacts[0])];
     web.relations = vec![requires(DIYLEVEL.guid, ">=0.11.0,<0.12.0")];
     let mut framework = repository(&DIYLEVEL);
@@ -198,10 +277,9 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
     framework.relations = vec![requires(prerequisite.guid, ">=2.0.0")];
     let mut dependency = repository(&prerequisite);
     dependency.cached_releases = vec![release(&server, 3, "2.0.0", &artifacts[3])];
-    let mut config = crate::config::default_config();
+    let mut config = with_web_fixture(config, web);
     config.game.path = real_game.to_string_lossy().into_owned();
-    config.repositories = vec![web, framework, dependency];
-    let state = AppState::with_config(ConfigService::for_test(root.join("current-data")));
+    config.repositories.extend([framework, dependency]);
     state.config.save(&config).unwrap();
     let original_config = fs::read(state.config.config_path()).unwrap();
     let staged = install(&state, &workspace, config.clone(), |_| {}, || {})
@@ -271,15 +349,8 @@ async fn isolated_staging_downloads_compatible_chain_without_real_writes() {
 
 #[tokio::test]
 async fn isolated_staging_uses_the_available_official_web_endpoint() {
-    const SOURCE: &str = "repositories-guojia99";
-    const DOCUMENT: &str = "mods/mods-guojia99.toml";
-    let repositories = SourceLocation::parse(DOCUMENT)
-        .unwrap()
-        .bundled_document()
-        .unwrap()
-        .repositories;
     let artifacts = [
-        zip("web", "Web", WEB.guid, "4.1.0"),
+        zip("web", "Web", RUNTIME_WLOADER_GUID, "4.1.0"),
         zip("DIY", "DIY", DIYLEVEL.guid, "0.11.1"),
     ];
 
@@ -295,61 +366,24 @@ async fn isolated_staging_uses_the_available_official_web_endpoint() {
             .save_with_selection(&mut config, Some(region), None)
             .unwrap();
         let server = Server::new(artifacts.to_vec(), false);
-        assert!(
-            state
-                .config
-                .import_bundle(
-                    &mut config,
-                    &ModRepositoryBundle {
-                        format: "oc2-mod-repository-bundle".into(),
-                        schema_version: 1,
-                        exported_at: String::new(),
-                        repositories: repositories.clone(),
-                        repository_sources: vec![],
-                    },
-                    "overwrite",
-                )
-                .valid
-        );
+        import_web_repositories(&state.config, &mut config);
         assert_eq!(config.repositories.len(), 2);
         for web in &mut config.repositories {
-            web.source_id = Some(SOURCE.into());
             let mut cached = release(&server, 0, "4.1.0", &artifacts[0]);
             cached.assets[0].name = "OC2DIYLevelRuntimeWLoader_fixture.zip".into();
             if web.provider == Provider::Gitee {
                 cached.tag_name = "4.1.0".into();
             }
             web.cached_releases = vec![cached];
-            set_loopback_route(web);
         }
         let mut framework = repository(&DIYLEVEL);
         framework.cached_releases = vec![release(&server, 1, "0.11.1", &artifacts[1])];
         config.repositories.push(framework);
-        config
-            .repository_sources
-            .retain(|source| source.id != SOURCE);
-        config.repository_sources.push(RepositorySource {
-            id: SOURCE.into(),
-            nickname: "WLoader".into(),
-            nickname_i18n: Default::default(),
-            note_i18n: Default::default(),
-            url: config.data_provider.document(DOCUMENT),
-            region: None,
-            builtin: true,
-            parent_id: Some(DEFAULT_INDEX_ID.into()),
-            network_plan: Default::default(),
-        });
-        if region == "cn" {
-            assert_eq!(
-                WEB.resolve(&config).unwrap_err(),
-                "source.repositoryMissing"
-            );
-        }
-        authorize_child_sources(
-            &mut config,
-            DEFAULT_INDEX_ID,
-            &[SOURCE.into()],
-            state.config.data_selection().1,
+        let mut untrusted = config.clone();
+        untrusted.replacement_sources.clear();
+        assert_eq!(
+            web_repository(&untrusted).unwrap_err(),
+            "source.repositoryMissing"
         );
         let workspace = tempfile::tempdir_in(temp.path()).unwrap();
         let staged = install(&state, workspace.path(), config, |_| {}, || {})
@@ -395,10 +429,11 @@ async fn failed_staging_download_keeps_original_game_and_manifests_untouched() {
     fs::write(&installed, b"original framework").unwrap();
     fs::create_dir(&workspace).unwrap();
 
-    let web_zip = zip("web", "Web", WEB.guid, "4.1.0");
+    let web_zip = zip("web", "Web", RUNTIME_WLOADER_GUID, "4.1.0");
     let framework_zip = zip("DIY", "DIY", DIYLEVEL.guid, "0.11.1");
     let server = Server::new(vec![web_zip.clone(), framework_zip.clone()], false);
-    let mut web = repository(&WEB);
+    let state = AppState::with_config(ConfigService::for_test(data.clone()));
+    let (config, mut web) = web_fixture(&state);
     web.cached_releases = vec![release(&server, 0, "4.1.0", &web_zip)];
     web.relations = vec![requires(DIYLEVEL.guid, ">=0.11.0,<0.12.0")];
     let mut framework = repository(&DIYLEVEL);
@@ -406,10 +441,9 @@ async fn failed_staging_download_keeps_original_game_and_manifests_untouched() {
     mismatched.assets[0].digest = Some(format!("sha256:{}", "0".repeat(64)));
     framework.cached_releases = vec![mismatched];
 
-    let state = AppState::with_config(ConfigService::for_test(data.clone()));
-    let mut config = crate::config::default_config();
+    let mut config = with_web_fixture(config, web);
     config.game.path = game.to_string_lossy().into_owned();
-    config.repositories = vec![web, framework];
+    config.repositories.push(framework);
     state.config.save(&config).unwrap();
     archive::write_manifest(
         &state.config.manifests_dir(),

@@ -16,7 +16,7 @@ const ASSETS: [Asset; 5] = [
         path: "diylevel-exact-replay/assets/web/OC2DIYLevelRuntimeWLoader_v4.0.0_20261115.zip",
         name: "OC2DIYLevelRuntimeWLoader_v4.0.0_20261115.zip",
         source: "mods/mods-guojia99.toml",
-        repository: WEB.repository,
+        repository: "OC2DIYLevelRuntimeWLoader",
         version: "4.0.0",
         sha: "6024889e4c361cb89944e7dcf3cbe877758d0b11ef55e472912fb08f73d0c8b2",
     },
@@ -71,8 +71,13 @@ pub(crate) fn exact_assets_state(data: PathBuf, game: &Path) -> (AppState, Serve
     let server = Server::new(bytes.to_vec(), false);
     let state = AppState::with_config(ConfigService::for_test(data));
     let mut config = crate::config::default_config();
+    state
+        .config
+        .save_with_selection(&mut config, Some("global"), None)
+        .unwrap();
     config.game.path = game.to_string_lossy().into_owned();
-    let repositories = ASSETS.iter().map(|asset| {
+    import_web_repositories(&state.config, &mut config);
+    let repositories = ASSETS.iter().skip(1).map(|asset| {
         SourceLocation::parse(asset.source)
             .unwrap()
             .bundled_document()
@@ -98,7 +103,7 @@ pub(crate) fn exact_assets_state(data: PathBuf, game: &Path) -> (AppState, Serve
             )
             .valid
     );
-    assert_eq!(config.repositories.len(), ASSETS.len());
+    assert_eq!(config.repositories.len(), ASSETS.len() + 1);
     for (index, asset) in ASSETS.iter().enumerate() {
         let repo = config
             .repositories

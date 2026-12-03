@@ -99,10 +99,7 @@ pub struct RepositorySourceDocument {
     pub kind: Option<crate::models::RepositoryKind>,
     #[serde(default)]
     pub network_plan: crate::models::NetworkPlanSelection,
-    #[serde(
-        default,
-        deserialize_with = "super::regional_mirrors::deserialize_repositories"
-    )]
+    #[serde(default)]
     pub repositories: Vec<ModRepositoryExport>,
     #[serde(default)]
     pub repository_sources: Vec<RepositorySourceDeclaration>,

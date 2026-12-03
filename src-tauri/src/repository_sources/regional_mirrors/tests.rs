@@ -30,22 +30,20 @@ async fn refresh(state: &AppState, source_id: &str) {
 
 #[tokio::test]
 async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historical_github_id() {
-    #[derive(Deserialize)]
-    struct LegacyDocument {
-        repositories: Vec<ModRepositoryExport>,
-    }
-
-    let old = toml::from_str::<LegacyDocument>(TEXT)
-        .unwrap()
+    let document =
+        toml::from_str::<crate::repository_sources::RepositorySourceDocument>(TEXT).unwrap();
+    let endpoints = document
         .repositories
         .into_iter()
         .filter(|repo| repo.plugin_guid == GUID)
         .collect::<Vec<_>>();
-    let [old] = old.as_slice() else {
-        panic!("old parsers must see only the GitHub entry");
-    };
-    assert_eq!(old.region.as_deref(), Some(""));
-    assert_eq!(old.provider, Provider::Github);
+    assert_eq!(endpoints.len(), 2);
+    let mut old = endpoints
+        .into_iter()
+        .find(|repo| repo.provider == Provider::Github)
+        .unwrap();
+    assert_eq!(old.region.as_deref(), Some("global"));
+    old.region = None;
 
     let temp = tempfile::tempdir().unwrap();
     let state = AppState::with_config(ConfigService::for_test(temp.path().join("data")));
@@ -56,7 +54,7 @@ async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historic
         format: "oc2modmanager-repositories".into(),
         schema_version: 1,
         exported_at: String::new(),
-        repositories: vec![old.clone()],
+        repositories: vec![old],
         repository_sources: Vec::new(),
     };
     assert!(
@@ -124,34 +122,29 @@ async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historic
         &gitee,
         &incorrect_channel
     ));
-    let pins = regional_mirror_digests(&gitee, "4.2.0").unwrap().unwrap();
-    assert_eq!(pins.len(), 3);
+    let unrelated_binding = ModRepositoryBinding {
+        owner: "unrelated-owner".into(),
+        ..github_binding.clone()
+    };
+    assert!(!regional_mirror_binding(
+        &config,
+        &gitee,
+        &unrelated_binding
+    ));
+
+    let mut unrelated = github.clone();
+    unrelated.source_id = None;
+    unrelated.username = "unrelated-owner".into();
+    config.region = "global".into();
+    assert!(!official_regional_mirror_target(&config, &unrelated));
+    config.region = "cn".into();
+    for (tag, count) in [("3.10.2", 1), ("4.0.0", 3), ("4.2.0", 3)] {
+        let pins = regional_mirror_digests(&gitee, tag).unwrap().unwrap();
+        assert_eq!(pins.len(), count, "{tag}");
+    }
     assert!(regional_mirror_digests(&github, "4.2.0").unwrap().is_none());
 
     config.replacement_sources.clear();
     assert!(!official_regional_mirror_target(&config, &gitee));
     assert!(!regional_mirror_binding(&config, &gitee, &github_binding));
-}
-
-#[test]
-fn source_parser_rejects_mirrors_with_an_unrecognized_region_or_invalid_digest() {
-    let location = SourceLocation::parse(WLOADER_SOURCE).unwrap();
-    for incorrect in [
-        TEXT.replacen(
-            "mirror_primary_region = \"global\"",
-            "mirror_primary_region = \"unknown\"",
-            1,
-        ),
-        TEXT.replacen("region = \"cn\"", "region = \"global\"", 1),
-        TEXT.replacen(
-            "01bbb2afc6bf03c792a26b7739b7ea7da229d33e006ee3b37cdf2d4eba4c34de",
-            "incorrect",
-            1,
-        ),
-    ] {
-        assert!(
-            crate::repository_sources::parse_document(&incorrect, &location, &Default::default())
-                .is_err()
-        );
-    }
 }

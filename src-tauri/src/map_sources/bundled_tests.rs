@@ -42,6 +42,34 @@ fn declaration(id: &str) -> MapSourceDeclaration {
 }
 
 #[test]
+fn bundled_map_example_resolves_and_parses_its_child_document() {
+    let location = SourceLocation::parse("examples/maps-example.toml").unwrap();
+    let index = parse_document(
+        location.bundled_text().unwrap(),
+        &location,
+        &Default::default(),
+    )
+    .unwrap();
+    let source = index
+        .map_sources
+        .iter()
+        .find(|source| source.mode == MapSourceMode::Document)
+        .unwrap();
+    let child = SourceLocation::resolve(&source.url, Some(&location)).unwrap();
+    assert_eq!(child.address(), "examples/maps-document.toml");
+    let document =
+        parse_document(child.bundled_text().unwrap(), &child, &Default::default()).unwrap();
+    let [map] = document.maps.as_slice() else {
+        panic!("地图子源示例应有一张地图");
+    };
+    assert_eq!(map.tag.as_deref(), Some("example-breakfast"));
+    assert_eq!(map.repository, "OC2-Document-Maps");
+    assert_eq!(map.level_names.len(), 2);
+    assert_eq!(map.relations.len(), 2);
+    assert_eq!(map.file_conflicts.len(), 1);
+}
+
+#[test]
 fn builtin_map_index_declares_only_sources() {
     let doc = index_document();
     assert!(doc.maps.is_empty(), "索引只声明源，条目在各自源里");

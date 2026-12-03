@@ -36,11 +36,6 @@ const DIYLEVEL: RepositoryIdentity = RepositoryIdentity {
     repository: "Overcooked2-LevelEditor",
     guid: DIYLEVEL_GUID,
 };
-const WEB: RepositoryIdentity = RepositoryIdentity {
-    owner: "guojia99",
-    repository: "OC2DIYLevelRuntimeWLoader",
-    guid: RUNTIME_WLOADER_GUID,
-};
 
 struct RepositoryIdentity {
     owner: &'static str,
@@ -50,27 +45,37 @@ struct RepositoryIdentity {
 
 impl RepositoryIdentity {
     fn resolve<'a>(&self, config: &'a AppConfig) -> Result<&'a ModRepositoryConfig, String> {
-        let mut matches = config.repositories.iter().filter(|repo| {
-            let primary = repo.provider == Provider::Github
+        let matches = config.repositories.iter().filter(|repo| {
+            repo.provider == Provider::Github
                 && repo.username.eq_ignore_ascii_case(self.owner)
-                && repo.repository.eq_ignore_ascii_case(self.repository);
-            repo.plugin_guid.eq_ignore_ascii_case(self.guid)
+                && repo.repository.eq_ignore_ascii_case(self.repository)
+                && repo.plugin_guid.eq_ignore_ascii_case(self.guid)
                 && repo.download_mode == ModDownloadMode::Release
-                && if primary {
-                    crate::config::mod_repository_is_available(config, repo, &config.region)
-                } else {
-                    self.guid == RUNTIME_WLOADER_GUID
-                        && crate::config::official_regional_mirror_target(config, repo)
-                }
+                && crate::config::mod_repository_is_available(config, repo, &config.region)
         });
-        let first = matches.next().ok_or("source.repositoryMissing")?;
-        if matches.next().is_some()
-            || crate::config::unique_mod_repository_by_id(config, &first.id).is_none()
-        {
-            return Err(INVALID_PACKAGE.into());
-        }
-        Ok(first)
+        unique_repository(config, matches)
     }
+}
+
+fn web_repository(config: &AppConfig) -> Result<&ModRepositoryConfig, String> {
+    let matches = config.repositories.iter().filter(|repo| {
+        repo.plugin_guid.eq_ignore_ascii_case(RUNTIME_WLOADER_GUID)
+            && crate::config::official_regional_mirror_target(config, repo)
+    });
+    unique_repository(config, matches)
+}
+
+fn unique_repository<'a>(
+    config: &AppConfig,
+    mut matches: impl Iterator<Item = &'a ModRepositoryConfig>,
+) -> Result<&'a ModRepositoryConfig, String> {
+    let first = matches.next().ok_or("source.repositoryMissing")?;
+    if matches.next().is_some()
+        || crate::config::unique_mod_repository_by_id(config, &first.id).is_none()
+    {
+        return Err(INVALID_PACKAGE.into());
+    }
+    Ok(first)
 }
 
 pub(crate) struct StagedInstall {
@@ -162,12 +167,15 @@ fn isolated_plan(
     let framework = DIYLEVEL.resolve(&config)?;
     let framework_id = framework.id.clone();
     let framework_cache_empty = framework.cached_releases.is_empty();
-    let web_id = WEB.resolve(&config)?.id.clone();
+    let web_id = web_repository(&config)?.id.clone();
+    let region = &config.region;
     config.repositories.retain(|repo| {
         (!repo.plugin_guid.eq_ignore_ascii_case(DIYLEVEL.guid) || repo.id == framework_id)
-            && (!repo.plugin_guid.eq_ignore_ascii_case(WEB.guid) || repo.id == web_id)
+            && (!repo.plugin_guid.eq_ignore_ascii_case(RUNTIME_WLOADER_GUID)
+                || repo.id == web_id
+                || !crate::config::region_matches(repo.region.as_deref(), region))
     });
-    let web = WEB.resolve(&config)?;
+    let web = web_repository(&config)?;
     if web.cached_releases.is_empty() {
         return Err(MISSING_RELEASE_CACHE.into());
     }
@@ -519,8 +527,8 @@ fn verify_output(
     }
 
     let installed = mods::scan_mods_with_manifests(&roots.game_root, config, Some(manifests_dir));
-    verify_installed(&installed, config, &WEB)?;
-    let framework = verify_installed(&installed, config, &DIYLEVEL)?;
+    verify_installed(&installed, web_repository(config)?)?;
+    let framework = verify_installed(&installed, DIYLEVEL.resolve(config)?)?;
     let dll = TransactionPath {
         root: RootKind::Game,
         relative: framework.dll_file.clone(),
@@ -533,14 +541,12 @@ fn verify_output(
 
 fn verify_installed<'a>(
     installed: &'a [InstalledMod],
-    config: &AppConfig,
-    identity: &RepositoryIdentity,
+    repository: &ModRepositoryConfig,
 ) -> Result<&'a InstalledMod, String> {
-    let repository = identity.resolve(config)?;
     let mut matches = installed.iter().filter(|item| {
         item.guid
             .as_deref()
-            .is_some_and(|guid| guid.eq_ignore_ascii_case(identity.guid))
+            .is_some_and(|guid| guid.eq_ignore_ascii_case(&repository.plugin_guid))
     });
     let item = matches.next().ok_or(INVALID_PACKAGE)?;
     if matches.next().is_some()

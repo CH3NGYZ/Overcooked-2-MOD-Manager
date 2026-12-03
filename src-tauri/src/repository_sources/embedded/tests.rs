@@ -86,7 +86,7 @@ fn embedded_index_templates_are_returned_as_independent_copies() {
  * - `repositories-proxies.toml`：只有代理清单，没有 repositories；
  * - `proxies.toml`、`proxies/`、`network-plans.toml`：新网络配置闭包，
  *   由 `network_policy::tests` 使用真实解析器覆盖；
- * - `maps*.toml`：地图源（`[[maps]]` / `[[map_sources]]`），由
+ * - 内置目录与示例中的地图源（`[[maps]]` / `[[map_sources]]`），由
  *   `map_sources::bundled_tests` 覆盖。
  *
  * 按名跳过而不是放宽断言：这条测试的价值就在「每个声称是仓库源的
@@ -107,6 +107,8 @@ const NOT_REPOSITORY_DOCUMENTS: &[&str] = &[
     "maps.toml",
     "maps/maps-oc2-map-bundle.toml",
     "maps/maps-qingyuqingxue.toml",
+    "examples/maps-document.toml",
+    "examples/maps-example.toml",
 ];
 
 #[test]

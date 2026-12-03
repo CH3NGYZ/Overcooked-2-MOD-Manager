@@ -117,6 +117,7 @@ impl WLoaderFixture {
         service
             .save_with_selection(&mut config, Some(region), None)
             .unwrap();
+        config.repositories.push(wloader_repository(!china));
         config
             .repository_sources
             .retain(|source| source.id != SOURCE);

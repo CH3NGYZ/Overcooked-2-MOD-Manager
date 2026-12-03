@@ -83,7 +83,7 @@ fn local_zip_does_not_treat_a_destination_with_a_different_guid_as_a_duplicate()
     );
     write(
         &fixture.game.join(TARGET),
-        &mods::plugin_blob("example.unrelated", "Unrelated", "2.0.0"),
+        &mods::plugin_blob("com.example.unrelated", "Unrelated", "2.0.0"),
     );
     let before = Fingerprint::capture(&fixture.game).unwrap();
     let bytes = zip_bytes(TARGET, MANUAL_GUID);

@@ -72,7 +72,7 @@ fn repository<'a>(
         .find(|repo| repo.id == repository_id && !repo.plugin_guid.trim().is_empty())
 }
 
-fn zip_candidate(
+pub(super) fn zip_candidate(
     repo: &ModRepositoryConfig,
     candidate: &Candidate,
     asset_name: Option<&str>,
@@ -227,6 +227,7 @@ fn project(
         files: summary,
         retired: vec![],
         replaced_ids: BTreeSet::from([node.id.clone(), target_id]),
+        exact_downgrade: false,
     };
     attach(trusted, repository_id, candidates, proof, Some(retired));
     Ok(true)

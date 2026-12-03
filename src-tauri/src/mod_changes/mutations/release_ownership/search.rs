@@ -13,7 +13,12 @@ pub(in crate::mod_changes) struct LooseReleaseSearch<'a> {
 
 struct Provider {
     index: usize,
-    key: String,
+    kind: ProviderKind,
+}
+
+enum ProviderKind {
+    Loose(String),
+    Retire(BTreeSet<String>),
 }
 
 impl<'a> LooseReleaseSearch<'a> {
@@ -42,9 +47,6 @@ impl<'a> LooseReleaseSearch<'a> {
                     .map(|key| (key, index))
             })
             .collect::<BTreeMap<_, _>>();
-        if loose_nodes.is_empty() {
-            return Ok(());
-        }
         let payloads = session
             .verified_payloads
             .iter()
@@ -126,8 +128,59 @@ impl<'a> LooseReleaseSearch<'a> {
                     .entry(candidate.id.clone())
                     .or_default();
                 if !providers.iter().any(|provider| provider.index == index) {
-                    providers.push(Provider { index, key });
+                    providers.push(Provider {
+                        index,
+                        kind: ProviderKind::Loose(key),
+                    });
                 }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (id, payload) in session
+            .verified_payloads
+            .iter()
+            .map(|((id, _), payload)| (id, payload))
+            .chain(&session.payloads)
+        {
+            let Some((owner, old)) = nodes.iter().enumerate().find(|(_, node)| node.id == *id)
+            else {
+                continue;
+            };
+            if !seen.insert((owner, &payload.candidate.id))
+                || old.kind != NodeKind::Mod
+                || payload.candidate.verification_pending
+                || old
+                    .current
+                    .as_ref()
+                    .is_some_and(|current| current.id == payload.candidate.id)
+            {
+                continue;
+            }
+            let builder = match &builder {
+                Some(builder) => builder,
+                None => builder.insert(Builder::indexed(
+                    session,
+                    self.roots.clone(),
+                    installed_map_roots(session)?,
+                )?),
+            };
+            if let Ok(copies) =
+                builder.guid_retirements(old, payload, None, None, true, |_, _| true)
+            {
+                let providers = self
+                    .by_owner
+                    .entry(owner)
+                    .or_default()
+                    .entry(payload.candidate.id.clone())
+                    .or_default();
+                let mut retired = BTreeMap::<usize, BTreeSet<String>>::new();
+                for (index, copy) in copies {
+                    retired.entry(index).or_default().insert(copy.member_key);
+                }
+                providers.extend(retired.into_iter().map(|(index, keys)| Provider {
+                    index,
+                    kind: ProviderKind::Retire(keys),
+                }));
             }
         }
         if registry.get().is_some_and(Result::is_err) {
@@ -215,6 +268,7 @@ impl<'a> LooseReleaseSearch<'a> {
             .ok()
             .flatten()
             .map(|root| format!("{root}/levels"));
+        let mut retired = BTreeMap::<usize, BTreeSet<String>>::new();
         for (&owner, releases) in &self.by_owner {
             let node = &inventory.nodes[owner];
             let Some(providers) = node.current.as_ref().and_then(|c| releases.get(&c.id)) else {
@@ -222,13 +276,27 @@ impl<'a> LooseReleaseSearch<'a> {
             };
             for provider in providers {
                 let loose = &inventory.nodes[provider.index];
-                if loose == &original.nodes[provider.index]
-                    && keeps_provider(node, &provider.key, loose)
-                    && final_levels
+                if loose != &original.nodes[provider.index] {
+                    continue;
+                }
+                let outside_levels = |key: &str| {
+                    final_levels
                         .as_ref()
-                        .is_none_or(|levels| !within(&provider.key, levels))
-                {
-                    projected.insert(provider.index);
+                        .is_none_or(|levels| !within(key, levels))
+                };
+                match &provider.kind {
+                    ProviderKind::Loose(key)
+                        if outside_levels(key) && keeps_provider(node, key, loose) =>
+                    {
+                        projected.insert(provider.index);
+                    }
+                    ProviderKind::Retire(keys) if keys.iter().all(|key| outside_levels(key)) => {
+                        retired
+                            .entry(provider.index)
+                            .or_default()
+                            .extend(keys.iter().cloned());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -236,6 +304,31 @@ impl<'a> LooseReleaseSearch<'a> {
             let loose = &mut inventory.nodes[index];
             loose.current = None;
             loose.enabled = false;
+        }
+        for (index, keys) in retired {
+            let node = &mut inventory.nodes[index];
+            let Some(current) = &mut node.current else {
+                continue;
+            };
+            current.provides.retain(|member| {
+                member
+                    .member_key
+                    .as_ref()
+                    .is_none_or(|key| !keys.contains(key))
+            });
+            current.relations.retain(|relation| {
+                relation
+                    .owner_member_key
+                    .as_ref()
+                    .is_none_or(|key| !keys.contains(key))
+            });
+            if current.provides.is_empty() {
+                node.current = None;
+                node.enabled = false;
+            } else {
+                node.enabled &= current.provides.iter().any(|member| member.enabled);
+            }
+            projected.insert(index);
         }
     }
 }

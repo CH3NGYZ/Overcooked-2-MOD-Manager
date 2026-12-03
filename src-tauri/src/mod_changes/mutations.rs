@@ -29,6 +29,7 @@ pub(super) use release_ownership::LooseReleaseSearch;
 pub(super) use release_ownership::ReleaseTargetClaims;
 pub(super) use release_ownership::{prove_loose_dll, verify_missing_dll_variant};
 pub(super) use release_ownership::{regional_release_source, related_release_source};
+pub(super) use retirements::stage_recycle;
 pub(super) use roots::{final_framework_package, final_package};
 
 pub(super) struct Builder<'a> {
@@ -94,12 +95,17 @@ pub(super) fn assemble(
     transaction_roots: TransactionRoots,
 ) -> Result<Vec<OwnedMutation>, String> {
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
-    if session.plan.retired_mod_copies
-        != session
-            .trusted
-            .duplicate_releases
-            .selected(&session.trusted.inventory, solved)?
-    {
+    let mut retirements = session
+        .trusted
+        .duplicate_releases
+        .selected(&session.trusted.inventory, solved)?;
+    for (owner, copies) in &session.release_target_claims.retirements {
+        retirements
+            .entry(owner.clone())
+            .or_default()
+            .extend(copies.iter().cloned());
+    }
+    if session.plan.retired_mod_copies != retirements {
         // The generic replacement must never remove a copy absent from the confirmed list.
         return Err(MULTIPLE_INSTALLED_COPIES.into());
     }
@@ -370,6 +376,9 @@ impl Builder<'_> {
                 }
                 // Reusing a retired DLL's path must keep its frozen fingerprint,
                 // single-link check, and progress row on the replacement record.
+                if previous_file.require_single_link {
+                    target.relative.clone_from(&previous_file.target.relative);
+                }
                 *require_single_link |= previous_file.require_single_link;
                 items.append(&mut previous.items);
             }
@@ -429,8 +438,18 @@ impl Builder<'_> {
             .map(Vec::as_slice)
             .unwrap_or_default();
         for copy in copies {
-            self.retire_copy(&node.id, copy, migration)?;
+            let previous = copy.previous_owner.as_deref().unwrap_or(&node.id);
+            self.retire_copy(&node.id, previous, copy, migration)?;
+            if previous != node.id {
+                for path in std::iter::once(&copy.dll_file).chain(copy.resources.keys()) {
+                    self.ownership.insert(
+                        inventory::key(&mods::canonical_dll_name(path)),
+                        BTreeSet::from([node.id.clone()]),
+                    );
+                }
+            }
         }
+        self.trim_retired_manifests(&node.id, copies)?;
         let old_files = self.session.trusted.files.get(&node.id);
         let replaced_source_files = reinstall.and_then(|record| record.replaced_source_files());
         let previous_source_owner = reinstall
@@ -479,6 +498,26 @@ impl Builder<'_> {
                     // endpoint, including a possible disabled variant.
                     continue;
                 }
+                if copies.iter().any(|copy| {
+                    copy.member_key == member_key
+                        || copy
+                            .resources
+                            .keys()
+                            .any(|path| inventory::key(path) == member_key)
+                }) {
+                    continue;
+                }
+                if !canonical.to_ascii_lowercase().ends_with(".dll")
+                    && copies.iter().any(|copy| {
+                        copy.manifest_id.as_ref().is_some_and(|id| {
+                            old.manifests.iter().any(|record| {
+                                &record.repository_id == id && record.files.contains(&relative)
+                            })
+                        })
+                    })
+                {
+                    continue;
+                }
                 if self
                     .session
                     .trusted
@@ -507,9 +546,6 @@ impl Builder<'_> {
                     }
                     // Declaration-only files never enter the generic removals.
                     // Matching Release files go through the narrower write gate below.
-                    continue;
-                }
-                if copies.iter().any(|copy| copy.member_key == member_key) {
                     continue;
                 }
                 if migration.is_some_and(|migration| within(&relative, &migration.from))
@@ -576,6 +612,13 @@ impl Builder<'_> {
             } else {
                 source_relative.clone()
             };
+            if let Some(path) = copies
+                .iter()
+                .flat_map(|copy| std::iter::once(&copy.dll_file).chain(copy.resources.keys()))
+                .find(|path| inventory::key(path) == inventory::key(&destination))
+            {
+                destination.clone_from(path);
+            }
             if self
                 .protected_maps
                 .iter()

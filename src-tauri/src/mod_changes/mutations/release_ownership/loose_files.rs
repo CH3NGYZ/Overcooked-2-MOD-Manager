@@ -143,6 +143,17 @@ impl Builder<'_> {
             }
             let canonical = mods::canonical_dll_name(source);
             let key = inventory::key(&canonical);
+            if result.retirements.get(&node.id).is_some_and(|copies| {
+                copies.iter().any(|copy| {
+                    copy.member_key == key
+                        || copy
+                            .resources
+                            .keys()
+                            .any(|path| inventory::key(path) == key)
+                })
+            }) {
+                continue;
+            }
             let is_dll = canonical.to_ascii_lowercase().ends_with(".dll");
             if !is_dll && !scoped_release {
                 continue;

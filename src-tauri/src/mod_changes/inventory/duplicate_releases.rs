@@ -14,6 +14,7 @@ pub(in crate::mod_changes) struct DuplicateReleaseUpgrade {
     pub(in crate::mod_changes) candidate_ids: BTreeSet<String>,
     pub(in crate::mod_changes) copies: Vec<RetiredModCopy>,
     pub(in crate::mod_changes) source_switch: Option<RetiredModCopy>,
+    pub(in crate::mod_changes) exact_downgrade: bool,
 }
 
 impl DuplicateReleases {
@@ -21,6 +22,15 @@ impl DuplicateReleases {
         self.upgrades
             .get(node_id)
             .filter(|upgrade| upgrade.candidate_ids.contains(candidate_id))
+    }
+
+    pub(in crate::mod_changes) fn exact_downgrade(
+        &self,
+        node_id: &str,
+        candidate_id: &str,
+    ) -> bool {
+        self.upgrade_for(node_id, candidate_id)
+            .is_some_and(|upgrade| upgrade.exact_downgrade)
     }
 
     pub(in crate::mod_changes) fn copies_for(

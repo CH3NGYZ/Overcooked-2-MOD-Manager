@@ -49,8 +49,23 @@ pub(crate) struct RetiredModCopy {
     pub label: String,
     pub version: String,
     pub dll_file: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recycle: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resource_files: Vec<String>,
+    #[serde(skip)]
+    pub(super) previous_owner: Option<String>,
+    #[serde(skip)]
+    pub(super) resources: BTreeMap<String, super::transaction::Fingerprint>,
+    #[serde(skip)]
+    pub(super) identities: Vec<(
+        super::transaction::TransactionPath,
+        crate::file_metadata::FileIdentity,
+    )>,
     #[serde(skip)]
     pub(super) manifest_id: Option<String>,
+    #[serde(skip)]
+    pub(super) trim_manifest: bool,
     #[serde(skip)]
     pub(super) fingerprint: super::transaction::Fingerprint,
     #[serde(skip)]

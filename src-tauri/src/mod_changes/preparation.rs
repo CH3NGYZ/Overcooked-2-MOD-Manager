@@ -427,7 +427,8 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
     let changes = {
         let _phase = time_phase(&op, "chain_freeze_assemble_changes");
         let changes = mutations::assemble(session, roots.clone())?;
-        super::map_file_conflicts::stage(state, session, &roots, changes)?
+        let changes = super::map_file_conflicts::stage(state, session, &roots, changes)?;
+        mutations::stage_recycle(state, session, &roots, changes)?
     };
     let _verify_time = time_phase(&op, "chain_freeze_verify_changes");
     // FileChange already keeps the exact file source stamps. Freeze composed map

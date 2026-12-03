@@ -99,6 +99,7 @@ mod installed_successor;
 mod loose_files;
 mod manifest_replacement;
 mod missing_install;
+mod retirements;
 mod search;
 mod source_switch;
 pub(in crate::mod_changes) use claims::ReleaseTargetClaims;

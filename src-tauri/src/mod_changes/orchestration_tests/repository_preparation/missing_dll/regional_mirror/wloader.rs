@@ -1,5 +1,6 @@
 use super::*;
 use crate::{file_metadata::FileIdentity, mods::plugin_target::RUNTIME_WLOADER_GUID};
+use std::collections::BTreeSet;
 
 const SOURCE: &str = "repositories-guojia99";
 const VERSION: &str = "4.2.1";
@@ -8,6 +9,7 @@ const ZIP: &str = "OC2DIYLevelRuntimeWLoader_v4.2.1_fixture.zip";
 const GLOBAL_ZIP: &str = "Web._v4.2.1_fixture.zip";
 const CORE: &str = "OC2DIYLevelRuntimeWLoader/Loader.dll";
 const HELPER: &str = "OC2DIYLevelRuntimeWLoader/debugLog.dll";
+const RENAMED_HELPER: &str = "OC2DIYLevelRuntimeWLoader/renamed-debug.dll";
 const RESOURCE: &str = "OC2DIYLevelRuntimeWLoader/commonW1";
 const HELPER_GUID: &str = "oc2.oc2diylevel.debuglog";
 
@@ -65,6 +67,10 @@ struct WLoaderFixture {
 
 impl WLoaderFixture {
     fn new(china: bool) -> Self {
+        Self::with_helper(china, HELPER)
+    }
+
+    fn with_helper(china: bool, incoming_helper: &str) -> Self {
         let mut loader = PE.to_vec();
         loader.extend(mods::plugin_blob(
             RUNTIME_WLOADER_GUID,
@@ -74,10 +80,13 @@ impl WLoaderFixture {
         let mut helper = PE.to_vec();
         helper.extend(mods::plugin_blob(HELPER_GUID, "Debug Log", VERSION));
         let padding = vec![b'x'; 150_000];
+        let core_member = game_path(CORE);
+        let helper_member = game_path(incoming_helper);
+        let resource_member = game_path(RESOURCE);
         let entries = [
-            (CORE, loader.as_slice()),
-            (HELPER, helper.as_slice()),
-            (RESOURCE, padding.as_slice()),
+            (core_member.as_str(), loader.as_slice()),
+            (helper_member.as_str(), helper.as_slice()),
+            (resource_member.as_str(), padding.as_slice()),
         ];
         let (next_id, tag, asset, region, old_id, old_tag) = if china {
             (CN_ID, VERSION, ZIP, "cn", GLOBAL_ID, GLOBAL_TAG)
@@ -246,6 +255,96 @@ async fn wloader_mirrors_move_only_the_manifest_in_both_directions() {
         }
         test.assert_manifest();
     }
+}
+
+#[tokio::test]
+async fn wloader_mirror_recycles_a_manifest_owned_companion_when_it_moves_directories() {
+    assert_wloader_relocation("debugLog.dll", false).await;
+}
+
+#[tokio::test]
+async fn wloader_mirror_recycles_a_renamed_companion_and_its_proven_package() {
+    assert_wloader_relocation(RENAMED_HELPER, false).await;
+}
+
+#[tokio::test]
+async fn wloader_mirror_recycles_only_the_relocated_dll_when_a_resource_is_unproven() {
+    assert_wloader_relocation(RENAMED_HELPER, true).await;
+}
+
+async fn assert_wloader_relocation(incoming_helper: &str, unknown_resource: bool) {
+    let test = WLoaderFixture::with_helper(true, incoming_helper);
+    let destination = game_path(incoming_helper);
+    let mut old = test.old.clone();
+    let retired_resource = game_path("OC2DIYLevelRuntimeWLoader/commonW-retired");
+    let previous_resource = test.fixture.game.join(game_path(RESOURCE));
+    write(&previous_resource, b"previous bundle bytes");
+    write(
+        &test.fixture.game.join(&retired_resource),
+        b"retired bundle bytes",
+    );
+    old.files.push(retired_resource.clone());
+    if unknown_resource {
+        old.files
+            .push(game_path("OC2DIYLevelRuntimeWLoader/missing-resource"));
+    }
+    test.write_old(&old);
+    let user_resource = test
+        .fixture
+        .game
+        .join(game_path("OC2DIYLevelRuntimeWLoader/user.txt"));
+    write(&user_resource, b"user data");
+    let recycle = test.fixture.state.config.mod_recycle_bin_dir();
+    let ready = test.ready_switch().await;
+    assert!(crate::recycle_bin::list(&recycle).unwrap().is_empty());
+    let mut session = take(&test.fixture, &ready);
+    execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
+
+    assert!(!test.fixture.game.join(game_path(HELPER)).exists());
+    assert_eq!(
+        fs::read(test.fixture.game.join(&destination)).unwrap(),
+        test.files[1].1
+    );
+    assert_eq!(fs::read(&previous_resource).unwrap(), test.files[2].1);
+    assert_eq!(
+        test.fixture.game.join(&retired_resource).exists(),
+        unknown_resource
+    );
+    assert_eq!(fs::read(user_resource).unwrap(), b"user data");
+    let manifests_dir = test.fixture.state.config.manifests_dir();
+    let manifests = archive::read_manifests(&manifests_dir);
+    let [installed] = manifests.as_slice() else {
+        panic!("expected exactly one replacement manifest: {manifests:?}");
+    };
+    assert_eq!(installed.repository_binding.as_ref(), Some(&test.next));
+    assert!(installed.files.contains(&destination));
+    assert!(!installed.files.contains(&game_path(HELPER)));
+
+    let entries = crate::recycle_bin::list(&recycle).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("expected exactly one recycled companion: {entries:?}");
+    };
+    let mut expected = BTreeMap::from([(game_path(HELPER), test.files[1].1.clone())]);
+    if !unknown_resource {
+        expected.insert(game_path(CORE), test.files[0].1.clone());
+        expected.insert(game_path(RESOURCE), b"previous bundle bytes".to_vec());
+        expected.insert(retired_resource, b"retired bundle bytes".to_vec());
+    }
+    assert_eq!(
+        entry.files.iter().collect::<BTreeSet<_>>(),
+        expected.keys().collect()
+    );
+    assert_eq!(entry.package_id.as_deref(), Some(GLOBAL_ID));
+    assert_eq!(entry.release_tag.as_deref(), Some(GLOBAL_TAG));
+    let records =
+        crate::recycle_bin::verified_payload_records(&recycle, &test.fixture.game, |_| true)
+            .unwrap();
+    let recycled = records[0]
+        .files
+        .iter()
+        .map(|file| (file.relative.clone(), fs::read(&file.path).unwrap()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(recycled, expected);
 }
 
 #[tokio::test]

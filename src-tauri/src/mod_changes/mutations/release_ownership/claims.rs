@@ -32,11 +32,15 @@ pub(in crate::mod_changes) struct ReleaseTargetClaims {
     pub(super) loose: BTreeMap<(String, String), LooseFile>,
     missing_records: BTreeMap<String, MissingInstallRecord>,
     orphan_records: BTreeMap<String, ManifestReplacement>,
+    pub(in crate::mod_changes) retirements: BTreeMap<String, Vec<inventory::RetiredModCopy>>,
 }
 
 impl ReleaseTargetClaims {
     pub fn is_empty(&self) -> bool {
-        self.loose.is_empty() && self.missing_records.is_empty() && self.orphan_records.is_empty()
+        self.loose.is_empty()
+            && self.missing_records.is_empty()
+            && self.orphan_records.is_empty()
+            && self.retirements.is_empty()
     }
 
     pub fn switches_source(&self) -> bool {
@@ -272,6 +276,12 @@ impl ReleaseTargetClaims {
         self.loose
             .values()
             .any(|file| file.loose_node.as_deref() == Some(node))
+            || self.retirements.iter().any(|(owner, copies)| {
+                owner != node
+                    && copies
+                        .iter()
+                        .any(|copy| copy.previous_owner.as_deref() == Some(node))
+            })
     }
 
     pub fn verify(
@@ -452,8 +462,9 @@ impl ReleaseTargetClaims {
             } else {
                 None
             };
+            let mut copies = Vec::new();
             if let Some(recovery) = recovery {
-                let record = recovery.record;
+                let mut record = recovery.record;
                 if !reserved_records.insert(path_key(Path::new(&record.relative))) {
                     return Err(InstallBlock::InstallRecord
                         .report(&node.id, &record.relative)
@@ -467,6 +478,14 @@ impl ReleaseTargetClaims {
                     }
                     result.loose.insert((node.id.clone(), key), file);
                 }
+                for copy in builder.source_switch_retirements(node, payload, &mut record)? {
+                    for path in std::iter::once(&copy.dll_file).chain(copy.resources.keys()) {
+                        if !seen.insert(path_key(Path::new(path))) {
+                            return Err(InstallBlock::PathCollision.report(&node.id, path).into());
+                        }
+                    }
+                    copies.push(copy);
+                }
                 result.missing_records.insert(node.id.clone(), record);
             } else if node.kind == NodeKind::Mod
                 && let Some(record) = builder.orphan_manifest_replacement(&node.id, payload)?
@@ -478,6 +497,36 @@ impl ReleaseTargetClaims {
                 }
                 result.orphan_records.insert(node.id.clone(), record);
             }
+            for (_, copy) in builder.guid_retirements(
+                node,
+                payload,
+                levels.as_deref(),
+                result.missing_record(&node.id),
+                false,
+                |index, key| {
+                    let old = &session.trusted.inventory.nodes[index];
+                    old.id == node.id
+                        || solved.nodes[index].current.as_ref().is_none_or(|after| {
+                            old.current
+                                .as_ref()
+                                .is_some_and(|before| before.id == after.id)
+                                && !after
+                                    .provides
+                                    .iter()
+                                    .any(|member| member.member_key.as_deref() == Some(key))
+                        })
+                },
+            )? {
+                for path in std::iter::once(&copy.dll_file).chain(copy.resources.keys()) {
+                    if !seen.insert(path_key(Path::new(path))) {
+                        return Err(InstallBlock::PathCollision.report(&node.id, path).into());
+                    }
+                }
+                copies.push(copy);
+            }
+            if !copies.is_empty() {
+                result.retirements.insert(node.id.clone(), copies);
+            }
             builder.collect_loose_files(
                 solved,
                 node,
@@ -488,7 +537,7 @@ impl ReleaseTargetClaims {
             )?;
         }
         for (before, after) in session.trusted.inventory.nodes.iter().zip(&solved.nodes) {
-            if before.id.starts_with("dll:")
+            if before.kind == NodeKind::Mod
                 && before.current.is_some()
                 && after.current.is_none()
                 && !result.consumes(&before.id)
@@ -524,7 +573,7 @@ fn selected_release<'a>(
         .nodes
         .iter()
         .find(|old| old.id == node.id)?;
-    ((payload.downloaded
+    (((payload.downloaded || node.id.starts_with("preview:"))
         && previous
             .current
             .as_ref()

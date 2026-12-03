@@ -529,22 +529,32 @@ test('execution icons follow exact member writes, and a rolled-back write loses 
   assert.deepEqual(fixture.calls, [])
 })
 
-test('a release upgrade shows each old copy before approval and gives it independent execution status', async t => {
+test('package actions show each old copy and its exact file paths, with independent execution status', async t => {
   const root = mounted(t)
   const id = 'mod:fastinit'
-  const first = { member_key: 'old/a.dll', label: 'FastInit', version: '1.3', dll_file: 'Old/A.dll' }
-  const second = { member_key: 'old/b.dll', label: 'FastInit', version: '1.4', dll_file: 'Old/B.dll.disabled' }
+  const first = { member_key: 'old/a.dll', label: 'FastInit', version: '2.0', dll_file: 'BepInEx/plugins/Old/A.dll', recycle: true,
+    resource_files: [`BepInEx/plugins/Old/${'LongAssetDirectory'.repeat(12)}/common`, 'BepInEx/plugins/Old/settings.json'] }
+  const second = { member_key: 'old/b.dll', label: 'FastInit', version: '1.4', dll_file: 'BepInEx/plugins/Other/B.dll.disabled' }
   const activePlan = { ...plan, nodes: [{ ...plan.nodes[0], node_id: id, label: 'FastInit' }],
-    actions: [action(id, 'upgrade', { from_tag: 'v1.9.5', to_tag: 'v1.9.6' })],
+    actions: [action(id, 'downgrade', { from_tag: 'v2.0', to_tag: 'v1.9.6' })],
     retired_mod_copies: { [id]: [first, second] } }
-  fixture.state.value = { phase: 'confirming', plan: activePlan, error: null }
-  await nextTick()
-  const rows = bodyRows(root)
-  assert.deepEqual(rows.map(row => [text(cells(row)[0]), text(cells(row)[4]), row.props['data-change-parent']]), [
-    ['升级', 'v1.9.5 → v1.9.6', undefined], ['卸载', '1.3', id], ['卸载', '1.4', id],
-  ])
-  assert.equal(find(cells(rows[2])[3], node => node.props?.title === second.dll_file).length, 1)
-  assert.match(text(cells(rows[1])[5]), /同一 MOD 的旧副本/)
+  for (const kind of ['install', 'upgrade', 'downgrade', 'replace', 'enable', 'disable']) {
+    const packageAction = { ...activePlan.actions[0], kind }
+    fixture.state.value = { phase: 'confirming', plan: { ...activePlan, actions: [packageAction] }, error: null }
+    await nextTick()
+    const rows = bodyRows(root)
+    if (kind === 'enable' || kind === 'disable') {
+      assert.equal(rows.length, 1, kind)
+      continue
+    }
+    assert.deepEqual(rows.slice(1).map(row => [text(cells(row)[0]), text(cells(row)[4]), row.props['data-change-parent']]), [
+      ['移入回收站', '2.0', id], ['卸载', '1.4', id],
+    ], kind)
+    assert.deepEqual(rows.slice(1).map(row => find(cells(row)[3], node => node.tag === 'code').map(text)), [
+      [first.dll_file, ...first.resource_files], [second.dll_file],
+    ], kind)
+    assert.match(text(cells(rows[1])[5]), /同一 MOD 的现有副本/)
+  }
   assert.deepEqual(fixture.calls, [])
   fixture.execution.set(changeStatusKey(id), 'applying')
   fixture.execution.set(changeStatusKey(id, first.member_key), 'processed')
@@ -555,6 +565,20 @@ test('a release upgrade shows each old copy before approval and gives it indepen
   fixture.execution.set(changeStatusKey(id, first.member_key), 'rolled_back')
   await nextTick()
   assert.deepEqual(bodyRows(root).map(stage), ['failed', 'rolled_back', 'queued'])
+})
+
+test('package retirements remain visible once when the install action is grouped with bundled rows', async t => {
+  const root = mounted(t)
+  const bundled = { parent_node_id: 'web', node_id: 'level', member_key: 'loader', dll_file: 'New/Loader.dll', action_kind: 'replace', kind: 'install' }
+  const activePlan = { ...plan, prepared: true, actions: [action('web', 'install'), action('level', 'replace')],
+    bundled_dlls: { web: [bundled, { ...bundled, member_key: 'other', dll_file: 'New/Other.dll' }] },
+    retired_mod_copies: { level: [{ member_key: 'old/loader.dll', label: 'Loader', version: '2.0', dll_file: 'Old/Loader.dll', recycle: true }] } }
+  fixture.state.value = { phase: 'reconfirming', plan: activePlan, error: null }
+  await nextTick()
+  const rows = bodyRows(root)
+  assert.equal(rows.length, 4)
+  assert.equal(rows[3].props['data-change-retired'], 'old/loader.dll')
+  assert.match(text(cells(rows[3])[3]), /Old\/Loader\.dll/)
 })
 
 test('the rows for a bundled DLL stay with its map and show the map transaction status', async t => {

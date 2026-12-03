@@ -1,4 +1,4 @@
-use super::{ProvidedPlugin, TrustedInventory, mods};
+use super::{Candidate, ProvidedPlugin, TrustedInventory, mods};
 use crate::mod_changes::{evaluate::same_guid, inventory::RetiredModCopy};
 use std::cmp::Ordering;
 
@@ -20,6 +20,8 @@ pub(super) fn verify(
     copies: &[RetiredModCopy],
     guid: &str,
     actual: &[ProvidedPlugin],
+    candidate: &Candidate,
+    verified_zip: bool,
 ) -> Result<(), String> {
     let mut core = actual.iter().filter(|plugin| same_guid(&plugin.guid, guid));
     let first = core.next().ok_or(INVALID)?;
@@ -34,11 +36,24 @@ pub(super) fn verify(
         .find(|node| node.id == node_id)
         .and_then(|node| node.current.as_ref())
         .ok_or(INVALID)?;
-    let previous = old.version.as_deref().ok_or(INVALID)?;
-    let is_newer_than =
-        |previous| mods::compare_mod_versions(version, previous) == Some(Ordering::Greater);
-    if !is_newer_than(previous) || copies.iter().any(|copy| !is_newer_than(&copy.version)) {
-        return Err(INVALID.into());
+    if trusted
+        .duplicate_releases
+        .exact_downgrade(node_id, &candidate.id)
+    {
+        if !verified_zip
+            || !candidate.tag.as_deref().is_some_and(|tag| {
+                crate::releases::compare_release_versions(version, tag) == Some(Ordering::Equal)
+            })
+        {
+            return Err(INVALID.into());
+        }
+    } else {
+        let previous = old.version.as_deref().ok_or(INVALID)?;
+        let is_newer_than =
+            |previous| mods::compare_mod_versions(version, previous) == Some(Ordering::Greater);
+        if !is_newer_than(previous) || copies.iter().any(|copy| !is_newer_than(&copy.version)) {
+            return Err(INVALID.into());
+        }
     }
     for plugin in &old.provides {
         if contains(Some(copies), plugin)

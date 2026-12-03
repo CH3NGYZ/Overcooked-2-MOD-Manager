@@ -328,7 +328,11 @@ async fn stale_record_update_rolls_back_when_old_dll_returns_after_live_writes()
         let event = serde_json::to_value(progress).unwrap();
         let items = event["items"].as_array().unwrap();
         rolled_back |= items.iter().any(|item| item["stage"] == "rolled_back");
-        if !restored && items.iter().any(|item| item["stage"] == "processed") {
+        if !restored
+            && items
+                .iter()
+                .any(|item| item["stage"] == "processed" && item["member_key"].is_null())
+        {
             assert!(!current.exists());
             assert_eq!(fs::read(&destination).unwrap(), mod_dll());
             assert_ne!(fs::read(&manifest).unwrap(), previous_record);

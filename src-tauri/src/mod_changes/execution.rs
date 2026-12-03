@@ -301,6 +301,14 @@ fn commit_inner(
                     .chain(
                         session
                             .plan
+                            .retired_mod_copies
+                            .values()
+                            .flatten()
+                            .flat_map(|copy| copy.identities.iter().cloned()),
+                    )
+                    .chain(
+                        session
+                            .plan
                             .file_conflict_removals
                             .iter()
                             .map(|removal| removal.original_file()),

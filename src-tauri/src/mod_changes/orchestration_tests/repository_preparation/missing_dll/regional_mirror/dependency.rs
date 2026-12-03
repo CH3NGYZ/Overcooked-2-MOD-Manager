@@ -1,5 +1,6 @@
 use super::*;
 use crate::mod_changes::orchestration_tests::live_game_info;
+use std::collections::BTreeSet;
 
 const MAP: &str = "RegionalDependencyMap";
 const AUTHOR: &str = "Regional Fixture";
@@ -221,7 +222,7 @@ impl RegionalDependency {
         ready
     }
 
-    fn assert_switched(&self) {
+    fn assert_switched(&self, recycled_dll: Option<&str>) {
         let directory = self.fixture.state.config.manifests_dir();
         assert!(!directory.join(format!("{}.toml", self.old_id)).exists());
         let installed = archive::read_manifest(&directory, self.incoming_id).unwrap();
@@ -233,7 +234,6 @@ impl RegionalDependency {
         );
         for (path, contents) in [
             (RESOURCE, b"new resource".as_slice()),
-            (OLD_ONLY, b"old-only resource"),
             (UNRELATED, b"user data"),
         ] {
             assert_eq!(
@@ -241,16 +241,34 @@ impl RegionalDependency {
                 contents
             );
         }
+        let retired_resource = self.fixture.game.join(format!("{PLUGINS}/{OLD_ONLY}"));
+        let expected_recycled = if let Some(dll) = recycled_dll {
+            assert!(!retired_resource.exists());
+            BTreeSet::from([
+                dll.to_owned(),
+                format!("{PLUGINS}/{COMPANION}"),
+                format!("{PLUGINS}/{RESOURCE}"),
+                format!("{PLUGINS}/{OLD_ONLY}"),
+            ])
+        } else {
+            assert_eq!(fs::read(retired_resource).unwrap(), b"old-only resource");
+            BTreeSet::new()
+        };
         let bin = self.fixture.state.config.mod_recycle_bin_dir();
         let recycled = crate::recycle_bin::list(&bin).unwrap();
-        assert!(recycled.iter().all(|entry| {
-            entry.package_id.as_deref() != Some(self.old_id)
-                && entry.files.iter().all(|path| {
-                    !path
-                        .replace('\\', "/")
-                        .starts_with(&format!("{PLUGINS}/RegionalFixture/"))
+        let old_package_paths = recycled
+            .iter()
+            .flat_map(|entry| {
+                entry.files.iter().filter(|path| {
+                    entry.package_id.as_deref() == Some(self.old_id)
+                        || path
+                            .replace('\\', "/")
+                            .starts_with(&format!("{PLUGINS}/RegionalFixture/"))
                 })
-        }));
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(old_package_paths, expected_recycled);
     }
 }
 
@@ -277,7 +295,7 @@ async fn map_upgrade_switches_generic_dependency_to_current_region_after_confirm
             }
         }
         assert_eq!(test.server.request_count(), 1);
-        test.assert_switched();
+        test.assert_switched(None);
         assert_eq!(fs::read(test.map_path.join("scene")).unwrap(), b"new map");
     }
 }
@@ -315,7 +333,7 @@ async fn map_upgrade_recovers_regional_manifest_when_only_owned_resources_remain
     }));
     assert_eq!(test.snapshot(), before);
     execution::commit(state, &mut take(&test.fixture, &ready), |_| {}).unwrap();
-    test.assert_switched();
+    test.assert_switched(None);
     assert_eq!(
         Fingerprint::capture(&foreign_manifest).unwrap(),
         foreign_before
@@ -341,7 +359,7 @@ async fn map_upgrade_activates_the_new_release_when_the_old_primary_was_disabled
     let ready = test.ready_map_upgrade().await;
     assert_eq!(test.snapshot(), before);
     execution::commit(state, &mut take(&test.fixture, &ready), |_| {}).unwrap();
-    test.assert_switched();
+    test.assert_switched(None);
     assert!(game.join(&primary).is_file());
     assert!(!disabled.exists());
     assert_eq!(fs::read(test.map_path.join("scene")).unwrap(), b"new map");
@@ -451,7 +469,7 @@ async fn map_upgrade_retires_a_managed_old_dll_at_another_path() {
     execution::commit(state, &mut take(&test.fixture, &ready), |_| {}).unwrap();
     assert!(!game.join(&old).exists());
     assert!(!game.join(mods::disabled_dll_file(&old)).exists());
-    test.assert_switched();
+    test.assert_switched(Some(&old));
     assert_eq!(fs::read(test.map_path.join("scene")).unwrap(), b"new map");
     assert_eq!(test.server.request_count(), 1);
 }
@@ -525,7 +543,7 @@ async fn selected_newer_regional_release_switches_as_a_normal_mod_upgrade() {
     assert_eq!(action.to_tag.as_deref(), Some(TAG));
     assert_eq!(test.snapshot(), before);
     execution::commit(state, &mut take(&test.fixture, &ready), |_| {}).unwrap();
-    test.assert_switched();
+    test.assert_switched(None);
     assert_eq!(fs::read(test.map_path.join("scene")).unwrap(), b"old map");
     assert_eq!(test.server.request_count(), 1);
 }

@@ -57,6 +57,13 @@ impl TrustedInventory {
                     || (!old.guid.trim().is_empty() && same_guid(&new.guid, &old.guid))
             });
             let Some(new) = overlaps.next() else { continue };
+            if new.member_key.as_deref() != Some(path)
+                && !old.guid.trim().is_empty()
+                && same_guid(&new.guid, &old.guid)
+                && overlaps.clone().next().is_none()
+            {
+                continue;
+            }
             let legacy_diylevel = old.guid.trim().is_empty()
                 && repo.is_some_and(|repo| {
                     same_guid(&repo.plugin_guid, mods::plugin_target::DIYLEVEL_GUID)

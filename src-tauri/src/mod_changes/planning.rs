@@ -608,15 +608,59 @@ fn attach_preview(
         })
         .map(|node| node.id.clone())
         .collect();
-    if matches.len() > 1 {
-        let paths = conflicting_paths.into_iter().collect::<Vec<_>>().join("\n");
-        return Err(super::mutations::report_install_block(
-            "modChanges.localModMultipleTargets",
-            &id,
-            &[("paths", &paths)],
-        ));
+    let existing = if matches.len() > 1 {
+        let ambiguous = || {
+            let paths = conflicting_paths
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            super::mutations::report_install_block(
+                "modChanges.localModMultipleTargets",
+                &id,
+                &[("paths", &paths)],
+            )
+        };
+        if !payload.is_zip {
+            return Err(ambiguous());
+        }
+        let mut anchor = None;
+        for node in session
+            .trusted
+            .inventory
+            .nodes
+            .iter()
+            .filter(|node| matches.contains(&node.id))
+        {
+            let old = node.current.as_ref().ok_or_else(&ambiguous)?;
+            let mut shares_path = false;
+            for member in &old.provides {
+                let mut incoming = payload.candidate.provides.iter().filter(|new| {
+                    (!member.guid.trim().is_empty()
+                        && super::evaluate::same_guid(&member.guid, &new.guid))
+                        || (member.member_key.is_some() && member.member_key == new.member_key)
+                });
+                let new = incoming.next().ok_or_else(&ambiguous)?;
+                if member.member_key.is_none()
+                    || new.member_key.is_none()
+                    || member.guid.trim().is_empty()
+                    || !super::evaluate::same_guid(&member.guid, &new.guid)
+                    || incoming.next().is_some()
+                {
+                    return Err(ambiguous());
+                }
+                shares_path |= member.member_key == new.member_key;
+            }
+            if shares_path && anchor.replace(&node.id).is_some() {
+                return Err(ambiguous());
+            }
+        }
+        anchor
+    } else {
+        matches.first()
     }
-    if let Some(existing) = matches.first() {
+    .cloned();
+    if let Some(existing) = &existing {
         let node = session
             .trusted
             .inventory
@@ -630,6 +674,25 @@ fn attach_preview(
         if let Some(mut files) = session.trusted.files.remove(&old_id) {
             files.summary.node_id = id.clone();
             session.trusted.files.insert(id.clone(), files);
+        }
+        if let Some(members) = session
+            .trusted
+            .declared_bundle_switch_members
+            .remove(&old_id)
+        {
+            session
+                .trusted
+                .declared_bundle_switch_members
+                .insert(id.clone(), members);
+        }
+        if session.trusted.toggle_unbound_nodes.remove(&old_id) {
+            session.trusted.toggle_unbound_nodes.insert(id.clone());
+        }
+        if session.trusted.duplicate_release_safe_nodes.remove(&old_id) {
+            session
+                .trusted
+                .duplicate_release_safe_nodes
+                .insert(id.clone());
         }
     } else {
         let name_i18n = payload
@@ -682,7 +745,7 @@ fn attach_preview(
     }
     // Re-extract after identifying the old atomic package, so exact members keep
     // their original enable state instead of inheriting the archive defaults.
-    let payload = if !matches.is_empty() {
+    let payload = if existing.is_some() {
         super::payload::from_preview(
             state,
             &session.trusted,
@@ -841,6 +904,14 @@ fn resolve_inner(
         false,
     );
     session.plan.retired_mod_copies = retirements;
+    for (owner, copies) in &session.release_target_claims.retirements {
+        session
+            .plan
+            .retired_mod_copies
+            .entry(owner.clone())
+            .or_default()
+            .extend(copies.iter().cloned());
+    }
     session.plan.provider_choices = provider_choices;
     if let Some(inventory) = &solved {
         session.plan.install_notes = super::install_notes::for_plan(

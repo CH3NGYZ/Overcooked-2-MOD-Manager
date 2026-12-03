@@ -222,6 +222,7 @@ fn payload(fixture: &mut Fixture, id: &str, path: &str, enabled: bool) {
             stage_root: stage,
             release_files: None,
             release_zip_sha256: None,
+            is_zip: false,
             downloaded: false,
             files: vec![path.into()],
             manifest: Some(crate::archive::new_manifest(

@@ -85,6 +85,7 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
             stage_root: stage,
             release_files: None,
             release_zip_sha256: None,
+            is_zip: true,
             downloaded: false,
             files: vec![dll.clone(), sample, replaced_sample],
             manifest: Some(archive::new_manifest(

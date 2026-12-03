@@ -2,6 +2,8 @@ use super::*;
 use crate::archive::release_download::tests::{Server, reuse_tests::served};
 use std::io::{Cursor, Write};
 
+#[path = "local_framework_zip/relocations.rs"]
+mod relocations;
 #[path = "local_framework_zip/source_status.rs"]
 mod source_status;
 

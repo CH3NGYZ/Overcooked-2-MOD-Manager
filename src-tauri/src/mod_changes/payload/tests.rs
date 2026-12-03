@@ -151,7 +151,7 @@ fn new_member_keeps_asset_state_and_duplicate_variants_are_rejected() {
 }
 
 #[test]
-fn ambiguous_old_guid_does_not_guess_enabled_state() {
+fn ambiguous_old_guid_uses_the_archive_enabled_state() {
     let temp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(temp.path()).unwrap();
     let trusted = trusted(
@@ -172,7 +172,7 @@ fn ambiguous_old_guid_does_not_guess_enabled_state() {
             None,
             None
         )
-        .is_err()
+        .is_ok_and(|(members, _)| members[0].enabled)
     );
 }
 

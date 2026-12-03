@@ -1,5 +1,5 @@
 use super::*;
-use crate::models::ReplacedModRepository;
+use crate::models::{PlanOverride, PlanReference, PlanStep, ReplacedModRepository, RouteOverride};
 
 fn removed_gitee_fixture() -> RegionalFixture {
     let mut test = setup_mirrors();
@@ -15,6 +15,15 @@ fn removed_gitee_fixture() -> RegionalFixture {
     next.channel = Channel::Stable;
     next.source_id = Some(crate::repository_sources::DEFAULT_INDEX_ID.into());
     next.replaces_revision = Some(test.fixture.state.config.data_selection().1);
+    next.network_plan.mainland = Some(PlanReference::Override(PlanOverride {
+        release: Some(RouteOverride {
+            route: Some(vec![PlanStep::Direct]),
+            max_parallelism: Some(1),
+            race: Some(false),
+            download_threads: Some(1),
+        }),
+        ..Default::default()
+    }));
     let previous = test.old.repository_binding.as_mut().unwrap();
     previous.provider = Provider::Gitee;
     previous.owner = "OldPublisher".into();

@@ -1002,6 +1002,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
             stage_root: payload_root,
             release_files: None,
             release_zip_sha256: None,
+            is_zip: true,
             downloaded: false,
             files: vec![new_dll.into()],
             manifest: Some(archive::new_manifest(

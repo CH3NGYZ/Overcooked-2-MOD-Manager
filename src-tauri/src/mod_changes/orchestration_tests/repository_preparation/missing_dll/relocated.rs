@@ -223,7 +223,7 @@ fn duplicate_runtime_distinguishes_a_retired_github_binding_and_a_catalog_candid
 }
 
 #[tokio::test]
-async fn duplicate_runtime_after_package_verification_shows_the_exact_projected_path() {
+async fn verified_package_retires_the_relocated_runtime_only_after_confirmation() {
     const EXTRA_GUID: &str = "com.example.extra-provider";
     const EXTRA: &str = "MiXeD Extra/Runtime.dll";
     const TARGET_EXTRA: &str = "BepInEx/plugins/FixtureMod/v2.0.0/MiXeD Extra/Runtime.dll";
@@ -242,21 +242,34 @@ async fn duplicate_runtime_after_package_verification_shows_the_exact_projected_
     write(&test.fixture.game.join(local), &old);
     let before = Fingerprint::capture(&test.fixture.game).unwrap();
     let outcome = test.prepare().await;
-    assert_eq!(outcome.progress.stage, PreparationStage::Failed);
-    let evidence = runtime_evidence(outcome.error.as_deref().unwrap());
-    assert_eq!(evidence["guid"], EXTRA_GUID);
-    let rows = evidence["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    let installed = rows
-        .iter()
-        .find(|row| row["origin"] == "installed")
-        .unwrap();
-    assert_eq!(installed["path"], local);
-    assert!(installed["repository"].is_null());
-    let planned = rows.iter().find(|row| row["origin"] == "planned").unwrap();
-    assert_eq!(planned["projected_path"], TARGET_EXTRA);
-    assert!(planned["path"].is_null());
+    let ready = prepared_plan(outcome, TAG);
+    assert!(
+        ready
+            .retired_mod_copies
+            .values()
+            .flatten()
+            .any(|copy| { copy.dll_file == local && copy.recycle })
+    );
     assert_eq!(Fingerprint::capture(&test.fixture.game).unwrap(), before);
+    let state = &test.fixture.state;
+    execution::commit(state, &mut take(&test.fixture, &ready), |_| {}).unwrap();
+    assert!(!test.fixture.game.join(local).exists());
+    assert_eq!(
+        fs::read(test.fixture.game.join(TARGET_EXTRA)).unwrap(),
+        extra
+    );
+    let records = crate::recycle_bin::verified_payload_records(
+        &state.config.mod_recycle_bin_dir(),
+        &test.fixture.game,
+        |_| true,
+    )
+    .unwrap();
+    let recycled = records
+        .iter()
+        .flat_map(|record| &record.files)
+        .find(|file| file.relative == local)
+        .unwrap();
+    assert_eq!(fs::read(&recycled.path).unwrap(), old);
 }
 
 fn runtime_evidence(error: &str) -> serde_json::Value {

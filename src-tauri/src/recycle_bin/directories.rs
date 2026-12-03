@@ -1,13 +1,14 @@
 //! Directory callers share the same file journal and manifest transaction.
 use super::{
     errors::io_error,
-    manifests::all_active_manifests,
-    manifests::read_active_manifest,
-    paths::{checked_path, file_key, is_link, record_directory},
+    file_io::write_atomic,
+    manifests::{all_active_manifests, original_manifest, read_active_manifest},
+    paths::{checked_path, file_key, is_link, normalize_relative, record_directory},
     records::{RecordState, RecycleRecord, RelatedManifest, StagedFile, load_record, save_record},
     staging::stage_with_related_manifests,
 };
 use crate::{
+    archive::InstallManifest,
     level_sets::{RegisteredLevelSetPlugin, map_resources::MapResource},
     mod_changes::transaction::{
         Fingerprint, StagedFile as TransactionFile, copy_verified, stage_tree,
@@ -78,7 +79,14 @@ pub(crate) fn stage_directory_snapshot(
         })
         .collect::<Result<Vec<_>, String>>()?;
     append_snapshot_files(&payload, game, Some(relative), &mut files, extra)?;
-    finish_snapshot(id, record_dir, game, name, files, map_resources, plugins)
+    finish_snapshot(
+        id,
+        record_dir,
+        game,
+        name,
+        files,
+        Snapshot::Map(map_resources, plugins),
+    )
 }
 
 pub(crate) fn stage_file_snapshot(
@@ -86,13 +94,21 @@ pub(crate) fn stage_file_snapshot(
     game: &Path,
     name: String,
     extra: &[TransactionFile],
+    manifest: Option<&InstallManifest>,
 ) -> Result<(String, PathBuf), String> {
     let id = uuid::Uuid::new_v4().to_string();
     let record_dir = record_directory(private, &id)?;
     fs::create_dir(&record_dir).map_err(io_error)?;
     let mut files = Vec::new();
     append_snapshot_files(&record_dir.join("files"), game, None, &mut files, extra)?;
-    finish_snapshot(id, record_dir, game, name, files, &[], &[])
+    let manifest = manifest.filter(|manifest| {
+        super::paths::valid_package_id(&manifest.repository_id)
+            && manifest
+                .files
+                .iter()
+                .all(|path| normalize_relative(path).is_ok())
+    });
+    finish_snapshot(id, record_dir, game, name, files, Snapshot::Files(manifest))
 }
 
 fn append_snapshot_files(
@@ -143,41 +159,70 @@ fn append_snapshot_files(
     Ok(())
 }
 
+enum Snapshot<'a> {
+    Map(&'a [MapResource], &'a [RegisteredLevelSetPlugin]),
+    Files(Option<&'a InstallManifest>),
+}
+
 fn finish_snapshot(
     id: String,
     record_dir: PathBuf,
     game: &Path,
     name: String,
     files: Vec<StagedFile>,
-    map_resources: &[MapResource],
-    plugins: &[RegisteredLevelSetPlugin],
+    snapshot: Snapshot<'_>,
 ) -> Result<(String, PathBuf), String> {
     if files.is_empty() {
         return Err(super::errors::NO_FILES.into());
     }
-    save_record(
-        &record_dir,
-        &RecycleRecord {
-            id: id.clone(),
-            name,
-            name_i18n: Default::default(),
-            deleted_at: chrono::Utc::now().to_rfc3339(),
-            game_path: fs::canonicalize(game)
-                .map_err(io_error)?
-                .to_string_lossy()
-                .into_owned(),
-            package_id: None,
-            release_tag: None,
-            removed_manifest_files: Vec::new(),
-            related_manifests: Vec::new(),
-            map_resources: map_resources.to_vec(),
-            map_plugins: plugins.to_vec(),
-            files,
-            state: RecordState::Ready,
-            diychef_resources_imported: false,
-        },
-    )?;
-    load_record(&record_dir, &id)?;
+    let mut record = RecycleRecord {
+        id: id.clone(),
+        name,
+        name_i18n: Default::default(),
+        deleted_at: chrono::Utc::now().to_rfc3339(),
+        game_path: fs::canonicalize(game)
+            .map_err(io_error)?
+            .to_string_lossy()
+            .into_owned(),
+        package_id: None,
+        release_tag: None,
+        removed_manifest_files: Vec::new(),
+        related_manifests: Vec::new(),
+        map_resources: Vec::new(),
+        map_plugins: Vec::new(),
+        files,
+        state: RecordState::Ready,
+        diychef_resources_imported: false,
+    };
+    match snapshot {
+        Snapshot::Map(resources, plugins) => {
+            record.map_resources = resources.to_vec();
+            record.map_plugins = plugins.to_vec();
+        }
+        Snapshot::Files(Some(manifest)) => {
+            let keys: HashSet<_> = record
+                .files
+                .iter()
+                .map(|file| file_key(&file.relative))
+                .collect();
+            record.package_id = Some(manifest.repository_id.clone());
+            record.release_tag = Some(manifest.release_tag.clone());
+            record.name_i18n.clone_from(&manifest.package_name_i18n);
+            record.removed_manifest_files = manifest
+                .files
+                .iter()
+                .filter(|relative| keys.contains(&file_key(relative)))
+                .map(|relative| normalize_relative(relative))
+                .collect::<Result<_, _>>()?;
+            let manifest_path = checked_path(&record_dir, "manifest.toml")?;
+            let text = toml::to_string_pretty(manifest).map_err(io_error)?;
+            write_atomic(&manifest_path, text.as_bytes())?;
+        }
+        Snapshot::Files(None) => {}
+    }
+    save_record(&record_dir, &record)?;
+    let verified = load_record(&record_dir, &id)?;
+    original_manifest(&record_dir, &verified)?;
     Ok((id, record_dir))
 }
 

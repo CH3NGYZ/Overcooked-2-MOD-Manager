@@ -329,6 +329,8 @@ fn stage_asset(
                 copies,
                 primary.ok_or(retired_copies::INVALID)?,
                 &provides,
+                candidate,
+                is_zip && asset_digest_verified,
             )?;
         }
         if let Some(primary) = primary.map(str::trim).filter(|guid| !guid.is_empty()) {
@@ -491,6 +493,7 @@ fn stage_asset(
             release_files,
             release_zip_sha256: (downloaded && is_zip && release_asset.is_some())
                 .then(|| sha256.clone()),
+            is_zip,
             downloaded,
             files,
             manifest: Some(manifest),
@@ -597,11 +600,8 @@ fn read_members(
                 .copied()
                 .filter(|plugin| !guid.is_empty() && plugin.guid.eq_ignore_ascii_case(&guid));
             let first = by_guid.next();
-            if exact.is_none() && by_guid.next().is_some() {
-                return Err("modChanges.targetChanged".into());
-            }
             exact
-                .or(first)
+                .or_else(|| first.filter(|_| by_guid.next().is_none()))
                 .map(|plugin| plugin.enabled)
                 .unwrap_or_else(|| !files[index].to_ascii_lowercase().ends_with(".disabled"))
         };

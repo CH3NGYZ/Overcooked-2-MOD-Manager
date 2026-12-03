@@ -4,6 +4,8 @@ use std::io::Write;
 
 #[path = "declared_mod_bundle/legacy_library.rs"]
 mod legacy_library;
+#[path = "declared_mod_bundle/relocation.rs"]
+mod relocation;
 
 const CORE: &str = "oc2.oc2diylevelruntimewloader";
 const HELPER: &str = concat!("oc2", ".oc2diylevel.debuglog");
@@ -340,26 +342,35 @@ fn release_overwrites_only_a_verified_same_path_member_and_leaves_omitted_dll_al
 }
 
 #[test]
-fn release_refuses_a_relocated_member_or_a_different_guid_at_its_path() {
-    for (member, tag) in [
-        (
-            ("relocated.dll", HELPER),
-            "modChanges.installBundlePathChanged",
-        ),
-        (
-            ("debugLog.dll", "fixture.other-guid"),
-            "modChanges.installBundlePluginMismatch",
-        ),
-    ] {
-        let f = setup(true, true, vec![requires(HELPER, "")]);
-        let original = fs::read(f.game.join(HELPER_DLL)).unwrap();
-        let plan = planning::create(&f.state, request("Web", Some("v4.0.0"), true)).unwrap();
-        let session = take(&f, &plan);
-        let err = payload(&f, &session, Some(member)).err().unwrap();
-        assert_eq!(err, format!("{tag}?path={}", inventory::key(HELPER_DLL)));
-        assert_eq!(fs::read(f.game.join(HELPER_DLL)).unwrap(), original);
-        assert!(!f.state.config.manifests_dir().join("Web.toml").exists());
-    }
+fn release_refuses_a_different_guid_at_the_existing_member_path() {
+    let fixture = setup(true, true, vec![requires(HELPER, "")]);
+    let path = fixture.game.join(HELPER_DLL);
+    let original = fs::read(&path).unwrap();
+    let plan = planning::create(&fixture.state, request("Web", Some("v4.0.0"), true)).unwrap();
+    let session = take(&fixture, &plan);
+    let err = payload(
+        &fixture,
+        &session,
+        Some(("debugLog.dll", "fixture.other-guid")),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(
+        err,
+        format!(
+            "modChanges.installBundlePluginMismatch?path={}",
+            inventory::key(HELPER_DLL)
+        )
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert!(
+        !fixture
+            .state
+            .config
+            .manifests_dir()
+            .join("Web.toml")
+            .exists()
+    );
 }
 
 #[test]

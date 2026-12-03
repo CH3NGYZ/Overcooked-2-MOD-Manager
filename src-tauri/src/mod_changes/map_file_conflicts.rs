@@ -368,6 +368,7 @@ pub(super) fn stage(
             &roots.game_root,
             name,
             &files,
+            None,
         )?;
         result.push(OwnedMutation::new(
             Mutation::Tree(TreeChange {

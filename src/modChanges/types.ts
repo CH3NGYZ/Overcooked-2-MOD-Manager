@@ -94,7 +94,7 @@ export interface ChangeInstallNote {
   note: string
   note_i18n: Record<string, string>
 }
-export interface RetiredModCopy { member_key: string; label: string; version: string; dll_file: string }
+export interface RetiredModCopy { member_key: string; label: string; version: string; dll_file: string; recycle?: boolean; resource_files?: string[] }
 export interface ProviderEvidenceRow {
   node_id?: string
   candidate_id?: string

@@ -23,6 +23,176 @@ pub(super) struct RecordRecovery {
     pub(super) files: BTreeMap<String, LooseFile>,
 }
 
+impl Builder<'_> {
+    pub(super) fn source_switch_retirements(
+        &self,
+        node: &ChangeNode,
+        payload: &Payload,
+        recovery: &mut MissingInstallRecord,
+    ) -> Result<Vec<inventory::RetiredModCopy>, String> {
+        let (Some(switch), Some(id)) = (&mut recovery.source_switch, &recovery.retired_id) else {
+            return Ok(Vec::new());
+        };
+        if payload.release_files.is_none() || switch.replaced.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(installed) = self
+            .session
+            .trusted
+            .inventory
+            .nodes
+            .iter()
+            .find(|old| old.id == node.id)
+            .and_then(|old| old.current.as_ref())
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(record) = self
+            .records
+            .unique_record(id)
+            .filter(|record| record.owner == node.id)
+        else {
+            return Ok(Vec::new());
+        };
+        let owns = |key: &str| {
+            record
+                .manifest
+                .files
+                .iter()
+                .any(|file| mods::manifest_dll_key(file) == key)
+        };
+        let mut members = Vec::new();
+        for old in &installed.provides {
+            let Some(member_key) = old.member_key.as_deref() else {
+                continue;
+            };
+            let key = mods::manifest_dll_key(member_key);
+            if !owns(&key)
+                || old.guid.trim().is_empty()
+                || installed
+                    .provides
+                    .iter()
+                    .filter(|member| same_guid(&member.guid, &old.guid))
+                    .count()
+                    != 1
+            {
+                continue;
+            }
+            let mut incoming = payload
+                .candidate
+                .provides
+                .iter()
+                .filter(|new| same_guid(&new.guid, &old.guid));
+            let Some(new) = incoming.next() else { continue };
+            let Some(destination) = new.member_key.as_deref() else {
+                continue;
+            };
+            if incoming.next().is_some() {
+                continue;
+            }
+            let Some((relative, stamp)) = switch
+                .replaced
+                .iter()
+                .find(|(path, _)| mods::manifest_dll_key(path) == key)
+            else {
+                continue;
+            };
+            let moved = mods::manifest_dll_key(destination) != key;
+            if moved
+                && payload
+                    .files
+                    .iter()
+                    .any(|file| mods::manifest_dll_key(file) == key)
+            {
+                continue;
+            }
+            members.push((old, new, member_key, relative, stamp, moved));
+        }
+        let Some((_, _, _, moved_path, _, _)) = members.iter().find(|member| member.5) else {
+            return Ok(Vec::new());
+        };
+        let map_error = || InstallBlock::MapRecordsUnreadable.report(&node.id, moved_path);
+        let registry = self.registered_map_plugins().map_err(|_| map_error())?;
+        let resources = crate::level_sets::map_resources::MapResources::read(&self.roots)
+            .map_err(|_| map_error())?;
+        let label = &self.session.trusted.files[&node.id].summary.label;
+        let mut relocated = Vec::new();
+        let mut in_place = Vec::new();
+        for (old, new, member_key, relative, stamp, moved) in members {
+            let proof = self.prove_guid_retirement(
+                &node.id,
+                &record.owner,
+                relative,
+                Some(new),
+                &registry,
+                &resources,
+            );
+            let (physical, fingerprint, identity) = match proof {
+                Ok(proof) => proof,
+                Err(error) if moved => return Err(error),
+                Err(_) => continue,
+            };
+            if &physical != relative
+                || fingerprint != stamp.fingerprint
+                || identity != stamp.identity
+            {
+                if moved {
+                    return Err(InstallBlock::VerificationChanged.report(&node.id, relative));
+                }
+                continue;
+            }
+            let copies = if moved { &mut relocated } else { &mut in_place };
+            copies.push(inventory::RetiredModCopy {
+                member_key: member_key.into(),
+                label: label.clone(),
+                version: old.version.clone().unwrap_or_default(),
+                dll_file: physical.clone(),
+                recycle: true,
+                resource_files: Vec::new(),
+                previous_owner: None,
+                resources: BTreeMap::new(),
+                identities: vec![(game(&physical), identity)],
+                manifest_id: Some(id.clone()),
+                trim_manifest: false,
+                fingerprint,
+                manifest_fingerprint: Some(recovery.expected.clone()),
+            });
+        }
+        let whole_package = record
+            .manifest
+            .files
+            .iter()
+            .filter(|path| mods::file_state::is_mod_file(Path::new(path)))
+            .all(|path| {
+                let canonical = mods::canonical_dll_name(path);
+                let key = mods::manifest_dll_key(&canonical);
+                relocated
+                    .iter()
+                    .chain(&in_place)
+                    .any(|copy| mods::manifest_dll_key(&copy.dll_file) == key)
+                    || endpoints(&canonical).all(|path| recovery.vacant_paths.contains(&path))
+            });
+        if whole_package
+            && self.add_proven_retirement_resources(
+                &node.id,
+                record,
+                None,
+                (&registry, &resources),
+                &mut relocated[0],
+            )
+        {
+            relocated.extend(in_place);
+        }
+        for copy in &relocated {
+            switch.replaced.remove(&copy.dll_file);
+            for path in copy.resources.keys() {
+                switch.replaced.remove(path);
+            }
+        }
+        Ok(relocated)
+    }
+}
+
 impl MissingInstallRecord {
     pub(in crate::mod_changes::mutations) fn switches_source(&self) -> bool {
         self.source_switch.is_some()

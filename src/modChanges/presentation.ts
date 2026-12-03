@@ -68,6 +68,7 @@ interface ChangePlanDetailRow {
   bundled?: boolean
   bundledParentId?: string
   retired?: string
+  retiredPaths?: readonly string[]
   remainsDisabled?: boolean
   fileConflictWith?: string
   bundleReason?: 'enabled' | 'disabled' | 'included'
@@ -226,6 +227,19 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
   const rows: ChangePlanDetailRow[] = []
   const bundledByNode = new Map<string, { member: DeepReadonly<BundledDllDisplay>; action: DeepReadonly<ChangeAction> }[]>()
   const groupedActions = new Set<DeepReadonly<ChangeAction>>()
+  const shownRetirements = new Set<string>()
+  const appendRetired = (action: DeepReadonly<ChangeAction>) => {
+    const { node_id: nodeId } = action
+    const copies = plan.retired_mod_copies?.[nodeId]
+    if (!copies?.length || !isPackageAction(action) || shownRetirements.has(nodeId)) return
+    shownRetirements.add(nodeId)
+    for (const copy of copies) {
+      const statusKey = changeStatusKey(nodeId, copy.member_key)
+      rows.push({ key: `retire:${statusKey}`, nodeId, statusKey, kind: copy.recycle ? 'recycle_file' : 'retire', category: 'mod', retired: copy.member_key,
+        label: labels.get(nodeId) || copy.label.trim() || namedPlugin(copy.dll_file)?.name,
+        retiredPaths: [copy.dll_file, ...(copy.resource_files ?? [])], version: versionPair(undefined, copy.version) })
+    }
+  }
   for (const [parentId, bundled] of Object.entries(progress?.bundled_dlls ?? plan.bundled_dlls ?? {})) {
     for (const member of bundled) {
       const action = actions.find(action => action.node_id === member.node_id
@@ -240,7 +254,8 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
     }
   }
   const appendBundled = (parentId: string) => {
-    for (const { member: bundled, action: sourceAction } of bundledByNode.get(parentId) ?? []) {
+    const entries = bundledByNode.get(parentId) ?? []
+    for (const { member: bundled, action: sourceAction } of entries) {
       const child = actionRow(sourceAction, true)
       const file = namedPlugin(bundled.dll_file)
       rows.push({ ...child, key: JSON.stringify([parentId, child.key, bundled.member_key]), member: file,
@@ -252,9 +267,10 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
         mapName: bundled.map_name && mapBundleLabel(bundled.map_name, names.locale),
       })
     }
+    for (const { action } of entries) appendRetired(action)
   }
   for (const action of actions) {
-    const { node_id: nodeId, member_key: memberKey, kind } = action
+    const { node_id: nodeId, member_key: memberKey } = action
     if (groupedActions.has(action)) continue
     const parent = parentActions.get(nodeId)
     if (memberKey && parent) continue
@@ -263,15 +279,7 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
     if (action !== parent) continue
 
     appendBundled(nodeId)
-
-    if (kind === 'upgrade') {
-      for (const copy of plan.retired_mod_copies?.[nodeId] ?? []) {
-        const statusKey = changeStatusKey(nodeId, copy.member_key)
-        const file = namedPlugin(copy.dll_file)
-        rows.push({ key: `retire:${statusKey}`, nodeId, statusKey, kind: 'retire', category: 'mod', retired: copy.member_key,
-          label: labels.get(nodeId) || copy.label.trim() || file?.name, member: file, version: versionPair(undefined, copy.version) })
-      }
-    }
+    appendRetired(action)
 
     for (const memberAction of memberActions.get(nodeId) ?? []) {
       if (!groupedActions.has(memberAction)) rows.push(actionRow(memberAction, true))

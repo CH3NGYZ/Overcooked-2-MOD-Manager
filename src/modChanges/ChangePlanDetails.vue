@@ -114,9 +114,12 @@ function describeCondition(reason: Reason) {
               :label="row.terminalReason && t('modChanges.diagnostic.blocked', { reason: row.terminalReason })" />
           </td>
           <th scope="row" class="details-item" :style="row.diagnostic?.depth ? { '--diagnostic-indent': `${Math.min(row.diagnostic.depth, 4) * 9}px` } : undefined">
-            <span v-if="row.retired" class="details-member" :title="row.member?.path">{{ row.label || t('modChanges.unnamedItem') }}</span>
+            <span v-if="row.retired" class="details-member">{{ row.label || t('modChanges.unnamedItem') }}</span>
             <strong v-else-if="!row.bundled">{{ row.label || t('modChanges.unnamedItem') }}</strong>
             <span v-if="row.memberOnly || row.bundled" class="details-member" :title="row.member?.path">{{ row.member?.name || t('modChanges.unnamedPlugin') }}</span>
+            <ul v-if="row.retiredPaths" class="details-paths details-secondary">
+              <li v-for="path in row.retiredPaths" :key="path"><code>{{ path }}</code></li>
+            </ul>
           </th>
           <td class="details-version oc2-table-version">{{ row.version ? `${row.version.from ? `${row.version.from} → ` : ''}${row.version.to || '—'}` : row.diagnostic?.edge && !row.diagnostic.providers?.length ? '—' : '' }}</td>
           <td class="details-reason">
@@ -185,7 +188,8 @@ function describeCondition(reason: Reason) {
 .details-table [data-diagnostic-depth] .details-item { padding-inline-start: calc(12px + var(--diagnostic-indent)); }
 .details-secondary, .reason-condition { color: var(--oc2-text-2); }
 .details-secondary { display: block; font-size: 12px; }
-.reason-list { list-style: none; padding: 0; margin: 0; }
+.reason-list, .details-paths { list-style: none; padding: 0; margin: 0; }
+.details-paths { font-weight: 400; }
 .details-empty { margin: 0; }
 .reason-list li + li { margin-top: 4px; }
 </style>

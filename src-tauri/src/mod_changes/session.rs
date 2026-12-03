@@ -244,6 +244,7 @@ pub(crate) struct Payload {
     /// Exact files in a Release ZIP verified against its cached SHA-256.
     pub release_files: Option<Arc<HashMap<String, Fingerprint>>>,
     pub release_zip_sha256: Option<String>,
+    pub is_zip: bool,
     pub downloaded: bool,
     pub files: Vec<String>,
     pub manifest: Option<crate::archive::InstallManifest>,

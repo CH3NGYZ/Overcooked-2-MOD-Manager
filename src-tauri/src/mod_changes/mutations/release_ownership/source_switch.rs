@@ -13,6 +13,8 @@ use crate::mod_changes::progress::SourceSwitch;
 use crate::models::{AppConfig, Channel, RelationKind};
 use std::cmp::Ordering;
 
+mod regional_files;
+
 fn source_binding<'a>(
     config: &AppConfig,
     next: &ModRepositoryConfig,
@@ -26,6 +28,15 @@ fn source_binding<'a>(
         && binding.is_valid()
         && binding.tag == manifest.release_tag)
         .then_some(binding)
+}
+
+pub(in crate::mod_changes) fn regional_release_source<'a>(
+    config: &AppConfig,
+    next: &ModRepositoryConfig,
+    manifest: &'a archive::InstallManifest,
+) -> Option<&'a ModRepositoryBinding> {
+    source_binding(config, next, manifest)
+        .filter(|binding| crate::config::regional_mirror_binding(config, next, binding))
 }
 
 pub(in crate::mod_changes) fn related_release_source(
@@ -42,8 +53,7 @@ pub(in crate::mod_changes) fn related_release_source(
         return false;
     };
     if crate::config::regional_mirror_binding(config, next, binding) {
-        return manifest.prerelease == prerelease
-            && mods::compare_mod_versions(tag, &manifest.release_tag) == Some(Ordering::Equal);
+        return false;
     }
     let Some(previous) = unique_mod_repository_by_id(config, &manifest.repository_id) else {
         return false;
@@ -92,7 +102,8 @@ pub(super) struct SourceReplacement {
     pub(super) confirmation: Option<OverwriteConfirmation>,
     pub(super) target: String,
     pub(super) manifest_stamp: RecordStamp,
-    pub(super) installed: Option<(String, RecordStamp)>,
+    pub(super) has_installed: bool,
+    pub(super) replaced: BTreeMap<String, RecordStamp>,
     pub(super) preserved: BTreeMap<String, RecordStamp>,
     pub(super) successor: Option<InstalledSuccessor>,
     pub(super) framework: Option<FrameworkClaim>,
@@ -118,9 +129,9 @@ impl Builder<'_> {
             if root.enabled && root.node_id == owner && root.member_key.is_none()
                 && root.candidate_id.as_ref() == Some(&payload.candidate.id));
         let trusted = &self.session.trusted;
-        let verified_download =
-            payload.downloaded && !payload.candidate.raw && payload.release_files.is_some();
-        let vacant_owner = verified_download
+        let downloaded_zip = payload.downloaded && !payload.candidate.raw;
+        let verified_download = downloaded_zip && payload.release_files.is_some();
+        let vacant_owner = downloaded_zip
             && !trusted.inventory.nodes.iter().any(|node| {
                 node.current.as_ref().is_some_and(|candidate| {
                     node.id == owner
@@ -194,17 +205,40 @@ impl Builder<'_> {
             .bound_records()
             .filter_map(|(record, previous)| {
                 let manifest = &record.manifest;
+                let matches_installed = installed_primary.is_some_and(|item| {
+                    item.package_id.as_deref() == Some(manifest.repository_id.as_str())
+                        && item.repository_binding.as_ref() == Some(previous)
+                });
+                let regional = downloaded_zip
+                    && channel_allows
+                    && regional_release_source(&trusted.config, core.repo, manifest).is_some()
+                    && (matches_installed
+                        || (vacant_owner
+                            && self
+                                .records
+                                .exact_orphan(&manifest.repository_id, self.session)
+                                .is_some()
+                            && mods::repository_matches_mod(
+                                core.repo,
+                                Some(&core.repo.plugin_guid),
+                                None,
+                                None,
+                                manifest
+                                    .installed_dll_versions
+                                    .get(&mods::manifest_dll_key(&target))
+                                    .map(String::as_str),
+                            )));
                 let automatic = verified_download
                     && channel_allows
                     && source_binding(&trusted.config, core.repo, manifest).is_some()
-                    && (installed_primary.is_some_and(|item| {
-                        item.package_id.as_deref() == Some(manifest.repository_id.as_str())
-                            && item.repository_binding.as_ref() == Some(previous)
-                            && item.replacement_repository_id.as_deref()
-                                == Some(core.repo.id.as_str())
-                    }) || ((vacant_owner || successor.is_some())
-                        && declares_replacement(manifest, previous)));
-                let explicit = !automatic
+                    && ((matches_installed
+                        && installed_primary.is_some_and(|item| {
+                            item.replacement_repository_id.as_deref() == Some(core.repo.id.as_str())
+                        }))
+                        || ((vacant_owner || successor.is_some())
+                            && declares_replacement(manifest, previous)));
+                let explicit = !regional
+                    && !automatic
                     && successor.is_none()
                     && explicit_root
                     && related_release_source(
@@ -214,13 +248,12 @@ impl Builder<'_> {
                         &core.binding.tag,
                         prerelease,
                     );
-                (automatic || explicit).then_some((record, previous, explicit))
+                (regional || automatic || explicit)
+                    .then_some((record, previous, regional, explicit))
             });
-        let Some((record, previous_binding, explicit)) = records.next() else {
+        let Some((record, previous_binding, regional, explicit)) = records.next() else {
             return Ok(None);
         };
-        let regional = explicit
-            && crate::config::regional_mirror_binding(&trusted.config, core.repo, previous_binding);
         let old_id = &record.manifest.repository_id;
         let replacement = install_record_path(&core.repo.id);
         if records.next().is_some()
@@ -314,86 +347,30 @@ impl Builder<'_> {
             }
             None
         };
-        let canonical = previous
+        let incoming = payload
+            .files
             .iter()
-            .cloned()
-            .chain(
-                payload
-                    .files
-                    .iter()
-                    .map(|path| mods::canonical_dll_name(path)),
-            )
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
+            .map(|path| (mods::canonical_dll_name(path), path.as_str()))
+            .collect::<BTreeMap<_, _>>();
         if previous.len() != record.manifest.files.len()
+            || incoming.len() != payload.files.len()
             || record.manifest.files.iter().any(|file| file.contains('\\'))
-            || canonical
+            || previous
                 .iter()
+                .chain(incoming.keys())
                 .any(|file| !within(file, mods::file_state::PLUGINS_DIR))
         {
             return Ok(None);
         }
+        let canonical = previous
+            .iter()
+            .filter(|path| !regional || mods::file_state::is_mod_file(Path::new(path)))
+            .chain(incoming.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
         let endpoints = recorded_endpoints(&self.roots, owner, &canonical)?;
-        let mut preserved = BTreeMap::new();
-        if regional && installed.is_some() {
-            let incoming = payload
-                .files
-                .iter()
-                .map(|file| mods::canonical_dll_name(file))
-                .collect::<BTreeSet<_>>();
-            if incoming != previous {
-                return Ok(None);
-            }
-            let release_files = payload
-                .release_files
-                .as_ref()
-                .ok_or("modChanges.payloadChanged")?;
-            for endpoint in endpoints.iter().filter(|endpoint| !endpoint.missing) {
-                let logical = mods::canonical_dll_name(&endpoint.relative);
-                let fingerprint = Fingerprint::capture(&endpoint.path)?;
-                let identity = crate::file_metadata::FileIdentity::capture(&endpoint.path)
-                    .ok()
-                    .flatten()
-                    .ok_or("modChanges.targetChanged")?;
-                if !matches!((&fingerprint, release_files.get(&path_key(Path::new(&logical)))),
-                    (Fingerprint::File { size, sha256, .. }, Some(Fingerprint::File { size: expected_size, sha256: expected_hash, .. }))
-                        if size == expected_size && sha256 == expected_hash)
-                    || preserved
-                        .insert(
-                            logical,
-                            RecordStamp {
-                                fingerprint,
-                                identity,
-                            },
-                        )
-                        .is_some()
-                {
-                    return Ok(None);
-                }
-            }
-            if preserved.len() != previous.len() {
-                return Ok(None);
-            }
-            preserved = endpoints
-                .iter()
-                .filter(|endpoint| !endpoint.missing)
-                .map(|endpoint| {
-                    let logical = mods::canonical_dll_name(&endpoint.relative);
-                    (
-                        endpoint.relative.clone(),
-                        preserved.remove(&logical).expect("validated endpoint"),
-                    )
-                })
-                .collect();
-        } else if endpoints.iter().any(|path| {
-            !path.missing
-                && installed
-                    .as_ref()
-                    .is_none_or(|(dll, _)| *dll != path.relative)
-        }) {
-            return Ok(None);
-        }
         let claim = |path| overlapping_endpoint(&self.roots, &endpoints, path);
         let mut framework = None;
         for (path, other) in self.records.claimed_files() {
@@ -426,11 +403,19 @@ impl Builder<'_> {
         let registered = self
             .registered_map_plugins()
             .map_err(|_| InstallBlock::MapRecordsUnreadable.report(owner, &target))?;
+        let map_resources = crate::level_sets::map_resources::MapResources::read(&self.roots)
+            .map_err(|_| InstallBlock::MapRecordsUnreadable.report(owner, &target))?;
         for path in self
             .protected_maps
             .iter()
             .map(String::as_str)
             .chain(registered.iter().map(|entry| entry.dll.as_str()))
+            .chain(
+                map_resources
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.as_str()),
+            )
         {
             if let Some(endpoint) = claim(path)? {
                 return Err(InstallBlock::MapProtected.report(owner, &endpoint.relative));
@@ -439,9 +424,7 @@ impl Builder<'_> {
         for (node, files) in &self.session.trusted.files {
             for member in &files.summary.members {
                 if node == owner
-                    && (preserved
-                        .keys()
-                        .any(|path| mods::canonical_dll_name(path) == member.dll_file)
+                    && ((regional && previous.contains(&member.dll_file))
                         || installed.as_ref().is_some_and(|(dll, _)| {
                             mods::canonical_dll_name(dll) == member.dll_file
                         }))
@@ -453,6 +436,34 @@ impl Builder<'_> {
                 }
             }
         }
+        let files = if regional {
+            let same_release = explicit_root
+                && installed.is_some()
+                && record.manifest.prerelease == prerelease
+                && mods::compare_mod_versions(&core.binding.tag, &record.manifest.release_tag)
+                    == Some(Ordering::Equal);
+            regional_files::prove(
+                owner,
+                payload,
+                &endpoints,
+                &previous,
+                &incoming,
+                same_release,
+            )?
+        } else {
+            if endpoints.iter().any(|path| {
+                !path.missing
+                    && installed
+                        .as_ref()
+                        .is_none_or(|(dll, _)| *dll != path.relative)
+            }) {
+                return Ok(None);
+            }
+            regional_files::FileTakeover {
+                replaced: installed.iter().cloned().collect(),
+                preserved: BTreeMap::new(),
+            }
+        };
         let mut vacant_paths = endpoints
             .into_iter()
             .filter(|path| path.missing)
@@ -473,7 +484,7 @@ impl Builder<'_> {
                         zip_digest,
                         &stamp,
                         &installed,
-                        &preserved,
+                        &files.preserved,
                         &vacant_paths,
                     ),
                     Some(SourceSwitch {
@@ -499,8 +510,9 @@ impl Builder<'_> {
                     confirmation,
                     target,
                     manifest_stamp: stamp,
-                    installed,
-                    preserved,
+                    has_installed: installed.is_some(),
+                    replaced: files.replaced,
+                    preserved: files.preserved,
                     successor,
                     framework,
                 }),

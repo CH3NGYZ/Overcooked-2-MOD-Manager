@@ -27,8 +27,8 @@ use records::install_record_path;
 pub(crate) use records::{InstallRecord, InstallRecords};
 pub(super) use release_ownership::LooseReleaseSearch;
 pub(super) use release_ownership::ReleaseTargetClaims;
-pub(super) use release_ownership::related_release_source;
 pub(super) use release_ownership::{prove_loose_dll, verify_missing_dll_variant};
+pub(super) use release_ownership::{regional_release_source, related_release_source};
 pub(super) use roots::{final_framework_package, final_package};
 
 pub(super) struct Builder<'a> {
@@ -432,15 +432,23 @@ impl Builder<'_> {
             self.retire_copy(&node.id, copy, migration)?;
         }
         let old_files = self.session.trusted.files.get(&node.id);
-        let installed_switch = reinstall.and_then(|record| record.installed_source_file());
+        let replaced_source_files = reinstall.and_then(|record| record.replaced_source_files());
+        let previous_source_owner = reinstall
+            .filter(|record| record.switches_source())
+            .and_then(|record| record.retired_id.as_deref())
+            .and_then(|id| self.records.unique_record(id))
+            .map(|record| record.owner.clone());
         let successor_file = reinstall.and_then(|record| record.installed_successor_file());
         let successor_manifest = reinstall.and_then(|record| record.successor_manifest());
-        if let Some((path, expected)) = installed_switch {
+        for (path, stamp) in replaced_source_files.into_iter().flatten() {
             if migration.is_some_and(|migration| within(path, &migration.from)) {
                 return Err(InstallBlock::MapProtected.report(&node.id, path));
             }
-            self.ensure_owner(path, &node.id)?;
-            self.remove_retired_file(&node.id, None, game(path), expected)?;
+            let owner = previous_source_owner
+                .as_deref()
+                .ok_or_else(|| InstallBlock::Unverified.report(&node.id, path))?;
+            self.ensure_owner(path, owner)?;
+            self.remove_retired_file(&node.id, None, game(path), &stamp.fingerprint)?;
         }
         if let Some(old) = old_files.filter(|_| {
             successor_file.is_some() || !reinstall.is_some_and(|record| record.switches_source())
@@ -611,10 +619,10 @@ impl Builder<'_> {
                 .release_files
                 .as_ref()
                 .and_then(|files| files.get(&path_key(Path::new(source_relative))));
-            let (target, expected, guarded) = if let Some((path, expected)) =
-                installed_switch.filter(|(path, _)| *path == destination)
+            let (target, expected, guarded) = if let Some(stamp) =
+                replaced_source_files.and_then(|files| files.get(&destination))
             {
-                (game(path), expected.clone(), true)
+                (game(&destination), stamp.fingerprint.clone(), true)
             } else if restoring_missing {
                 (game(&destination), Fingerprint::Missing, false)
             } else if let Some(loose) = loose {

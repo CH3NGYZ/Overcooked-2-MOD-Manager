@@ -2,14 +2,13 @@ use super::*;
 use crate::mod_changes::guard;
 
 #[tokio::test]
-async fn source_switch_requires_recovery_confirmation_for_a_missing_old_companion() {
+async fn source_switch_requires_recovery_confirmation_for_an_install_target() {
     let test = setup_mirrors();
-    test.change_old_manifest();
     let state = &test.fixture.state;
     let transaction_root = state.config.mod_change_transactions_dir();
     let data_root = transaction_root.parent().unwrap();
-    let staged = data_root.join("interrupted-companion.txt");
-    write(&staged, b"retained companion");
+    let staged = data_root.join("interrupted-release.bin");
+    write(&staged, b"interrupted release");
     let transaction = prepare(
         &transaction_root,
         &TransactionRoots {
@@ -19,7 +18,7 @@ async fn source_switch_requires_recovery_confirmation_for_a_missing_old_companio
         vec![Mutation::File(FileChange {
             target: TransactionPath {
                 root: RootKind::Game,
-                relative: OLD_RESOURCE.into(),
+                relative: DESTINATION.into(),
             },
             source: Some(StagedFile::capture(staged).unwrap()),
             expected: Fingerprint::Missing,
@@ -40,24 +39,13 @@ async fn source_switch_requires_recovery_confirmation_for_a_missing_old_companio
 
     let before = test.fingerprints();
     let retained = Fingerprint::capture(&directory).unwrap();
-    let offer = test
-        .prepare(None)
-        .await
-        .unwrap()
-        .manifest_overwrite
-        .unwrap();
-    assert!(offer.source_switch.is_some());
-    let intent = ManifestOverwriteIntent {
-        repository_id: offer.repository_id,
-        fingerprint: offer.fingerprint,
-    };
-    let plan = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
+    let plan = test.ready_mirror().await;
     let [conflict] = plan.recovery_conflicts.as_slice() else {
-        panic!("expected one recovery conflict for the absent old companion");
+        panic!("expected one recovery conflict for the install target");
     };
     let evidence = serde_json::to_value(conflict).unwrap();
     assert_eq!(evidence["transaction_id"], id);
-    let expected = crate::display_path::display_path(&test.fixture.game.join(OLD_RESOURCE));
+    let expected = crate::display_path::display_path(&test.fixture.game.join(DESTINATION));
     assert_eq!(evidence["paths"], serde_json::json!([expected]));
 
     let mut session = take(&test.fixture, &plan);
@@ -71,6 +59,5 @@ async fn source_switch_requires_recovery_confirmation_for_a_missing_old_companio
     let approval = plan.recovery_approval.as_deref().unwrap();
     execution::commit_with_recovery(state, &mut session, Some(approval), |_| {}).unwrap();
     test.assert_new_install();
-    assert!(!test.fixture.game.join(OLD_RESOURCE).exists());
     assert_eq!(Fingerprint::capture(&directory).unwrap(), retained);
 }

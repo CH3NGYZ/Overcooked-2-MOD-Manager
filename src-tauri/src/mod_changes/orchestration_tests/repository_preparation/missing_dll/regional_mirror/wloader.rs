@@ -177,42 +177,23 @@ impl WLoaderFixture {
         )
     }
 
-    async fn prepare(
-        &self,
-        manifest_overwrite: Option<ManifestOverwriteIntent>,
-    ) -> PreparationOutcome {
+    async fn prepare(&self) -> PreparationOutcome {
         let mut selection = request(self.next_id, Some(&self.next.tag), true);
         selection.roots[0].asset_name = Some(self.asset.into());
-        selection.manifest_overwrite = manifest_overwrite;
         let plan = planning::create(&self.fixture.state, selection).unwrap();
         preparation::prepare(self.fixture.state.clone(), plan.plan_id, |_| {}).await
     }
 
-    async fn confirm_switch(&self, installed: Option<&str>) -> ChangePlan {
+    async fn ready_switch(&self) -> ChangePlan {
         let before = self.snapshot();
-        let blocked = self.prepare(None).await;
-        assert_eq!(blocked.progress.stage, PreparationStage::Failed);
-        let evidence = serde_json::to_value(&blocked).unwrap();
-        let offer = blocked
-            .manifest_overwrite
-            .unwrap_or_else(|| panic!("{evidence}"));
-        let switch = offer.source_switch.unwrap();
-        assert_eq!(
-            Some(&switch.previous_source),
-            self.old.repository_binding.as_ref()
+        let outcome = self.prepare().await;
+        assert!(
+            outcome.manifest_overwrite.is_none(),
+            "{:?}",
+            outcome.manifest_overwrite
         );
-        assert_eq!(switch.next_source, self.next);
-        assert_eq!(switch.installed_path.as_deref(), installed);
         assert_eq!(self.server.request_count(), self.part_count);
-        assert_eq!(self.snapshot(), before);
-
-        let accepted = self
-            .prepare(Some(ManifestOverwriteIntent {
-                repository_id: offer.repository_id,
-                fingerprint: offer.fingerprint,
-            }))
-            .await;
-        let ready = prepared_plan(accepted, &self.next.tag);
+        let ready = prepared_plan(outcome, &self.next.tag);
         assert!(ready.untracked_overwrites.is_empty());
         assert_eq!(self.snapshot(), before);
         ready
@@ -234,6 +215,11 @@ impl WLoaderFixture {
                 .collect::<std::collections::BTreeSet<_>>(),
             self.old.files.iter().cloned().collect()
         );
+        assert!(
+            crate::recycle_bin::list(&self.fixture.state.config.mod_recycle_bin_dir())
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 
@@ -248,7 +234,7 @@ async fn wloader_mirrors_move_only_the_manifest_in_both_directions() {
                 .unwrap()
         });
 
-        let ready = test.confirm_switch(Some(&game_path(CORE))).await;
+        let ready = test.ready_switch().await;
         let mut session = take(&test.fixture, &ready);
         execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
 
@@ -269,7 +255,7 @@ async fn wloader_split_mirror_can_recover_an_install_with_only_the_old_manifest_
         fs::remove_file(test.fixture.game.join(path)).unwrap();
     }
 
-    let ready = test.confirm_switch(None).await;
+    let ready = test.ready_switch().await;
     let mut session = take(&test.fixture, &ready);
     execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
 
@@ -289,7 +275,7 @@ async fn wloader_split_mirror_preserves_a_disabled_core_dll() {
     let before = test.snapshot();
     let identity = FileIdentity::capture(&physical).unwrap().unwrap();
 
-    let ready = test.confirm_switch(Some(&disabled)).await;
+    let ready = test.ready_switch().await;
     let mut session = take(&test.fixture, &ready);
     execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
 
@@ -300,31 +286,37 @@ async fn wloader_split_mirror_preserves_a_disabled_core_dll() {
 }
 
 #[tokio::test]
-async fn wloader_split_mirror_does_not_offer_a_switch_without_every_claim_and_file() {
-    for obstacle in ["missing claim", "missing file", "modified file"] {
+async fn wloader_split_mirror_can_restore_or_replace_an_owned_resource() {
+    for modified in [false, true] {
         let test = WLoaderFixture::new(true);
-        let resource = game_path(RESOURCE);
-        match obstacle {
-            "missing claim" => {
-                let mut old = test.old.clone();
-                old.files.retain(|path| path != &resource);
-                test.write_old(&old);
-            }
-            "missing file" => fs::remove_file(test.fixture.game.join(&resource)).unwrap(),
-            "modified file" => write(&test.fixture.game.join(&resource), b"edited locally"),
-            _ => unreachable!(),
+        let resource = test.fixture.game.join(game_path(RESOURCE));
+        if modified {
+            write(&resource, b"edited locally");
+        } else {
+            fs::remove_file(resource).unwrap();
         }
-        let before = test.snapshot();
-
-        let outcome = test.prepare(None).await;
-        assert_eq!(
-            outcome.progress.stage,
-            PreparationStage::Failed,
-            "{obstacle}"
-        );
-        assert!(outcome.plan.is_none(), "{obstacle}");
-        assert!(outcome.manifest_overwrite.is_none(), "{obstacle}");
-        assert_eq!(test.server.request_count(), 3, "{obstacle}");
-        assert_eq!(test.snapshot(), before, "{obstacle}");
+        let ready = test.ready_switch().await;
+        let mut session = take(&test.fixture, &ready);
+        execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
+        for (path, contents) in &test.files {
+            assert_eq!(&fs::read(test.fixture.game.join(path)).unwrap(), contents);
+        }
+        test.assert_manifest();
     }
+}
+
+#[tokio::test]
+async fn wloader_split_mirror_cannot_adopt_an_unclaimed_incoming_path() {
+    let test = WLoaderFixture::new(true);
+    let mut old = test.old.clone();
+    old.files.retain(|path| path != &game_path(RESOURCE));
+    test.write_old(&old);
+    let before = test.snapshot();
+
+    let outcome = test.prepare().await;
+    assert_eq!(outcome.progress.stage, PreparationStage::Failed);
+    assert!(outcome.plan.is_none());
+    assert!(outcome.manifest_overwrite.is_none());
+    assert_eq!(test.server.request_count(), test.part_count);
+    assert_eq!(test.snapshot(), before);
 }

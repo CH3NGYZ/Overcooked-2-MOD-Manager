@@ -51,7 +51,7 @@ impl ReleaseTargetClaims {
             .filter_map(|record| record.source_switch.as_ref())
             .filter(|switch| switch.confirmation.is_none())
             .map(|switch| {
-                if switch.installed.is_some() || switch.successor.is_some() {
+                if switch.has_installed || switch.successor.is_some() {
                     "modChanges.manifestOverwrite.replaceInstalled"
                 } else {
                     "modChanges.manifestOverwrite.installMissing"
@@ -228,9 +228,8 @@ impl ReleaseTargetClaims {
                         ))
                         .chain(
                             switch
-                                .installed
+                                .replaced
                                 .iter()
-                                .filter(|_| switch.preserved.is_empty())
                                 .map(|(path, stamp)| (game(path), stamp.identity.clone())),
                         )
                     }),

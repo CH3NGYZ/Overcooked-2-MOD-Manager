@@ -4,7 +4,7 @@ use super::loose_files::LooseFile;
 use super::source_switch::SourceReplacement;
 use super::*;
 use crate::config::repository_id_is_configured;
-use crate::mod_changes::mutations::records::{InstallRecord, install_record_path};
+use crate::mod_changes::mutations::records::{InstallRecord, RecordStamp, install_record_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::mod_changes::mutations) struct MissingInstallRecord {
@@ -28,15 +28,10 @@ impl MissingInstallRecord {
         self.source_switch.is_some()
     }
 
-    pub(in crate::mod_changes::mutations) fn installed_source_file(
+    pub(in crate::mod_changes::mutations) fn replaced_source_files(
         &self,
-    ) -> Option<(&str, &Fingerprint)> {
-        let switch = self.source_switch.as_ref()?;
-        if !switch.preserved.is_empty() {
-            return None;
-        }
-        let (path, stamp) = switch.installed.as_ref()?;
-        Some((path, &stamp.fingerprint))
+    ) -> Option<&BTreeMap<String, RecordStamp>> {
+        Some(&self.source_switch.as_ref()?.replaced)
     }
 
     pub(in crate::mod_changes::mutations) fn preserved_source_path(

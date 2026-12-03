@@ -1,5 +1,8 @@
 use super::*;
-use crate::mod_changes::{model::ChangeRequest, mutations::related_release_source};
+use crate::mod_changes::{
+    model::ChangeRequest,
+    mutations::{regional_release_source, related_release_source},
+};
 
 pub(super) fn attach_root(
     trusted: &mut TrustedInventory,
@@ -19,18 +22,11 @@ pub(super) fn attach_root(
     else {
         return Ok(false);
     };
-    let automatic_dll = zip_candidate(repo, &candidate, asset_name)
-        .then(|| {
-            replacement_dlls(trusted)
-                .find(|(id, _)| *id == repository_id)
-                .map(|(_, dll)| dll.to_owned())
-        })
-        .flatten();
     project(
         trusted,
         repository_id,
         vec![candidate],
-        automatic_dll.as_deref(),
+        asset_name,
         None,
         data_root,
     )
@@ -41,37 +37,28 @@ pub(in crate::mod_changes::planning) fn attach_dependencies(
     request: &ChangeRequest,
     data_root: &Path,
 ) {
-    let replacements = replacement_dlls(trusted)
-        .map(|(id, dll)| (id.to_owned(), dll.to_owned()))
+    let replacements = trusted
+        .config
+        .repositories
+        .iter()
+        .filter(|repo| {
+            crate::config::official_regional_mirror_target(&trusted.config, repo)
+                || trusted
+                    .installed_mods
+                    .iter()
+                    .any(|item| item.replacement_repository_id.as_deref() == Some(repo.id.as_str()))
+        })
+        .map(|repo| repo.id.clone())
         .collect::<Vec<_>>();
-    for (id, dll) in replacements {
+    for id in replacements {
         let Some(repo) = repository(trusted, &id) else {
             continue;
         };
-        let candidates = candidates::for_repository(repo, None, false, &trusted.config)
-            .into_iter()
-            .filter(|candidate| zip_candidate(repo, candidate, None))
-            .collect();
-        if let Err(error) = project(
-            trusted,
-            &id,
-            candidates,
-            Some(&dll),
-            Some(request),
-            data_root,
-        ) {
+        let candidates = candidates::for_repository(repo, None, false, &trusted.config);
+        if let Err(error) = project(trusted, &id, candidates, None, Some(request), data_root) {
             log::debug!("整链无法确认换源候选：仓库={id}，原因={error}");
         }
     }
-}
-
-fn replacement_dlls(trusted: &TrustedInventory) -> impl Iterator<Item = (&str, &str)> {
-    trusted.installed_mods.iter().filter_map(|item| {
-        Some((
-            item.replacement_repository_id.as_deref()?,
-            item.dll_file.as_str(),
-        ))
-    })
 }
 
 fn repository<'a>(
@@ -115,7 +102,7 @@ fn project(
     trusted: &mut TrustedInventory,
     repository_id: &str,
     mut candidates: Vec<Candidate>,
-    automatic_dll: Option<&str>,
+    asset_name: Option<&str>,
     dependency_request: Option<&ChangeRequest>,
     data_root: &Path,
 ) -> Result<bool, String> {
@@ -187,7 +174,15 @@ fn project(
     }) else {
         return Ok(false);
     };
-    let automatic = automatic_dll == Some(item.dll_file.as_str());
+    let regional = regional_release_source(&trusted.config, repo, manifest).is_some()
+        && mods::repository_matches_mod(
+            repo,
+            item.guid.as_deref(),
+            item.product_name.as_deref(),
+            item.original_filename.as_deref(),
+            item.version.as_deref(),
+        );
+    let automatic = regional || item.replacement_repository_id.as_deref() == Some(repository_id);
     candidates.retain(|candidate| {
         let (Some(tag), Some(prerelease)) = (
             candidate.tag.as_deref(),
@@ -198,7 +193,9 @@ fn project(
         ) else {
             return false;
         };
-        (automatic && repo.channel.allows_prerelease(prerelease))
+        (automatic
+            && repo.channel.allows_prerelease(prerelease)
+            && zip_candidate(repo, candidate, asset_name))
             || (dependency_request.is_none()
                 && related_release_source(&trusted.config, repo, manifest, tag, prerelease))
     });
@@ -215,9 +212,6 @@ fn project(
         item,
         identity: mods::PluginIdentity::from_installed(item, &trusted.config),
     };
-    let regional = manifest.repository_binding.as_ref().is_some_and(|binding| {
-        crate::config::regional_mirror_binding(&trusted.config, repo, binding)
-    });
     let retired = retirement_proof(&roots, &copy, key.into(), regional)?;
     let mut summary = files.clone();
     let target = trusted.files.get(&target_id).ok_or(AMBIGUOUS)?;

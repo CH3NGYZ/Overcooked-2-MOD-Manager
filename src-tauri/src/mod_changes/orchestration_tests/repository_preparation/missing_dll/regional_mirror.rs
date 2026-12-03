@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "regional_mirror/declared_replacement.rs"]
 mod declared_replacement;
+#[path = "regional_mirror/dependency.rs"]
+mod dependency;
 #[path = "regional_mirror/recovery_scope.rs"]
 mod recovery_scope;
 #[path = "regional_mirror/wloader.rs"]
@@ -65,13 +67,17 @@ fn setup_switch(
     }
     let binding = ModRepositoryBinding::from_release(&cn, TAG).unwrap();
     let fixture = versioned_fixture(cn);
-    let mut config = fixture.state.config.load().unwrap();
+    let service = &fixture.state.config;
+    let mut config = service.load().unwrap();
+    let url = config
+        .data_provider
+        .document("mods/mods-regional-fixture.toml");
     config.repository_sources.push(RepositorySource {
         id: SOURCE_ID.into(),
         nickname: "Arcade fixture".into(),
         nickname_i18n: BTreeMap::new(),
         note_i18n: BTreeMap::new(),
-        url: "https://example.invalid/arcade.toml".into(),
+        url,
         region: None,
         builtin: true,
         parent_id: Some(crate::repository_sources::DEFAULT_INDEX_ID.into()),
@@ -87,11 +93,16 @@ fn setup_switch(
     );
     old.repository_binding = ModRepositoryBinding::from_release(&global, TAG);
     config.repositories.push(global);
-    fixture
-        .state
-        .config
+    service
         .save_with_selection(&mut config, Some("cn"), None)
         .unwrap();
+    crate::repository_sources::replacements::authorize_child_sources(
+        &mut config,
+        crate::repository_sources::DEFAULT_INDEX_ID,
+        &[SOURCE_ID.into()],
+        service.data_selection().1,
+    );
+    service.save(&config).unwrap();
     assert_eq!(config.region, "cn");
     let configured: Vec<_> = config
         .repositories
@@ -211,6 +222,20 @@ impl RegionalFixture {
         self.checked_offer(outcome)
     }
 
+    async fn ready_mirror(&self) -> ChangePlan {
+        let before = self.fingerprints();
+        let outcome = self.prepare(None).await.unwrap();
+        assert!(
+            outcome.manifest_overwrite.is_none(),
+            "{:?}",
+            outcome.manifest_overwrite
+        );
+        let ready = prepared_plan(outcome, TAG);
+        assert!(ready.untracked_overwrites.is_empty());
+        assert_eq!(self.fingerprints(), before);
+        ready
+    }
+
     fn checked_offer(&self, outcome: PreparationOutcome) -> ManifestOverwriteIntent {
         assert_eq!(outcome.progress.stage, PreparationStage::Failed);
         assert!(outcome.plan.is_none());
@@ -264,6 +289,10 @@ impl RegionalFixture {
             assert!(!self.fixture.game.join(DESTINATION).exists());
         }
         assert!(!self.disabled_dll().exists());
+        self.assert_new_manifest();
+    }
+
+    fn assert_new_manifest(&self) {
         assert!(!self.manifest(GLOBAL_ID).exists());
         assert!(self.manifest(CN_ID).is_file());
         let manifests = archive::read_manifests(&self.fixture.state.config.manifests_dir());
@@ -273,28 +302,23 @@ impl RegionalFixture {
         assert_eq!(installed.repository_id, CN_ID);
         assert_eq!(installed.release_tag, TAG);
         assert_eq!(installed.repository_binding.as_ref(), Some(&self.binding));
-        assert_eq!(installed.files, [self.target]);
+        assert_eq!(
+            installed
+                .files
+                .iter()
+                .map(|path| mods::canonical_dll_name(path))
+                .collect::<Vec<_>>(),
+            [self.target]
+        );
     }
 }
 
 #[tokio::test]
-async fn regional_mirror_reinstall_requires_explicit_overwrite_and_final_confirmation() {
+async fn regional_mirror_reinstall_with_only_the_old_manifest_uses_final_confirmation() {
     let test = setup_mirrors();
     let before = test.fingerprints();
-    let blocked = test.prepare(None).await.unwrap();
-    assert_eq!(
-        blocked.error,
-        Some(install_claim_error(
-            DESTINATION,
-            &format!("manifests/{GLOBAL_ID}.toml"),
-        )),
-    );
+    let canceled = test.ready_mirror().await;
     assert_eq!(test.server.request_count(), 1);
-    assert_eq!(test.fingerprints(), before);
-    let intent = test.checked_offer(blocked);
-
-    let canceled = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
-    assert_eq!(test.fingerprints(), before);
     execution::cancel(&test.fixture.state, &canceled.plan_id).unwrap();
     assert_eq!(
         execution::cancel(&test.fixture.state, &canceled.plan_id),
@@ -302,14 +326,12 @@ async fn regional_mirror_reinstall_requires_explicit_overwrite_and_final_confirm
     );
     assert_eq!(test.fingerprints(), before);
 
-    let fresh_intent = test.offer().await;
-    let ready = prepared_plan(test.prepare(Some(fresh_intent)).await.unwrap(), TAG);
-    assert!(ready.untracked_overwrites.is_empty());
-    assert_eq!(test.fingerprints(), before);
+    let ready = test.ready_mirror().await;
     let mut session = take(&test.fixture, &ready);
     execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
 
     test.assert_new_install();
+    assert_eq!(test.server.request_count(), 2);
 }
 
 #[tokio::test]
@@ -318,10 +340,7 @@ async fn regional_mirror_can_switch_an_installed_release_without_manually_removi
     let old_dll = test.install_previous_release();
     let before = test.fingerprints();
 
-    let current_offer = test.offer().await;
-    let ready = prepared_plan(test.prepare(Some(current_offer)).await.unwrap(), TAG);
-    assert!(ready.untracked_overwrites.is_empty());
-    assert_eq!(test.fingerprints(), before);
+    let ready = test.ready_mirror().await;
     execution::cancel(&test.fixture.state, &ready.plan_id).unwrap();
     assert_eq!(test.fingerprints(), before);
     assert_eq!(
@@ -329,9 +348,7 @@ async fn regional_mirror_can_switch_an_installed_release_without_manually_removi
         old_dll
     );
 
-    let intent = test.offer().await;
-    let ready = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
-    assert_eq!(test.fingerprints(), before);
+    let ready = test.ready_mirror().await;
     let mut session = take(&test.fixture, &ready);
     execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
     test.assert_new_install();
@@ -354,17 +371,23 @@ async fn regional_mirror_can_switch_from_preview_to_older_stable_in_the_same_reg
 }
 
 #[tokio::test]
-async fn regional_mirror_can_install_over_a_disabled_same_version_dll() {
+async fn regional_mirror_preserves_a_disabled_same_version_dll() {
     let test = setup_mirrors();
-    write(&test.disabled_dll(), &mod_dll());
+    let disabled = test.disabled_dll();
+    write(&disabled, &mod_dll());
     let before = test.fingerprints();
+    let identity = crate::file_metadata::FileIdentity::capture(&disabled).unwrap();
 
-    let intent = test.offer().await;
-    let ready = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
-    assert_eq!(test.fingerprints(), before);
+    let ready = test.ready_mirror().await;
     let mut session = take(&test.fixture, &ready);
     execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
-    test.assert_new_install();
+    assert_eq!(test.fingerprints().0, before.0);
+    assert_eq!(
+        crate::file_metadata::FileIdentity::capture(&disabled).unwrap(),
+        identity
+    );
+    assert!(!test.fixture.game.join(DESTINATION).exists());
+    test.assert_new_manifest();
 }
 
 #[tokio::test]
@@ -431,37 +454,6 @@ async fn regional_mirror_rechecks_old_dll_and_manifest_while_switching_directori
 }
 
 #[tokio::test]
-async fn regional_mirror_offer_is_bound_to_the_unchanged_manifest_and_vacancy() {
-    for replacement in [
-        "changed content",
-        "same bytes in another file",
-        "restored enabled DLL",
-    ] {
-        let test = setup_mirrors();
-        let intent = test.offer().await;
-        match replacement {
-            "changed content" => test.change_old_manifest(),
-            "same bytes in another file" => test.replace_old_manifest_with_same_bytes(),
-            "restored enabled DLL" => write(&test.fixture.game.join(DESTINATION), &mod_dll()),
-            _ => unreachable!(),
-        }
-        let before = test.fingerprints();
-
-        let result = test.prepare(Some(intent)).await;
-        if let Ok(outcome) = result {
-            assert_eq!(
-                outcome.progress.stage,
-                PreparationStage::Failed,
-                "{replacement}"
-            );
-            assert!(outcome.plan.is_none(), "{replacement}");
-            assert!(outcome.error.is_some(), "{replacement}");
-        }
-        assert_eq!(test.fingerprints(), before, "{replacement}");
-    }
-}
-
-#[tokio::test]
 async fn regional_mirror_does_not_offer_overwrite_for_unproven_or_competing_claims() {
     for obstacle in [
         "unrecognized enabled file",
@@ -521,17 +513,18 @@ async fn regional_mirror_confirmation_rechecks_the_old_manifest_and_vacant_paths
     for changed in [
         "enabled DLL",
         "disabled DLL",
+        "restored enabled DLL",
         "third-party claim",
         "changed TOML",
         "replacement TOML",
     ] {
         let test = setup_mirrors();
-        let intent = test.offer().await;
-        let ready = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
+        let ready = test.ready_mirror().await;
         let mut session = take(&test.fixture, &ready);
         match changed {
             "enabled DLL" => write(&test.fixture.game.join(DESTINATION), b"external file"),
             "disabled DLL" => write(&test.disabled_dll(), b"external disabled file"),
+            "restored enabled DLL" => write(&test.fixture.game.join(DESTINATION), &mod_dll()),
             "third-party claim" => test.add_other_claim(),
             "changed TOML" => test.change_old_manifest(),
             "replacement TOML" => test.replace_old_manifest_with_same_bytes(),
@@ -550,8 +543,7 @@ async fn regional_mirror_confirmation_rechecks_the_old_manifest_and_vacant_paths
 #[tokio::test]
 async fn regional_mirror_rolls_back_if_a_disabled_dll_reappears_after_live_writes() {
     let test = setup_mirrors();
-    let intent = test.offer().await;
-    let ready = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
+    let ready = test.ready_mirror().await;
     let mut session = take(&test.fixture, &ready);
     let old = test.manifest(GLOBAL_ID);
     let old_bytes = fs::read(&old).unwrap();

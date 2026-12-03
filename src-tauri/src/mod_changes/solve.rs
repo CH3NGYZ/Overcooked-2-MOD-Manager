@@ -509,13 +509,21 @@ impl Search<'_, '_> {
         {
             return Vec::new();
         }
+        let trusted = self.trusted;
         let proven_upgrade = self.replacement_only.contains(&index);
         ordered_candidates(self.trusted, node, false)
             .into_iter()
             .filter(|candidate| {
                 node.current.as_ref().is_none_or(|current| {
                     candidate.id != current.id
-                        && (proven_upgrade || preserves_package_identity(current, candidate))
+                        && (proven_upgrade
+                            || trusted.is_some_and(|trusted| {
+                                trusted
+                                    .duplicate_releases
+                                    .source_switch(&node.id, &candidate.id)
+                                    .is_some()
+                            })
+                            || preserves_package_identity(current, candidate))
                 })
             })
             .filter_map(|candidate| {
@@ -809,7 +817,14 @@ impl Search<'_, '_> {
                         .as_ref()
                         .is_some_and(|old| old.id != candidate.id);
                 if node.current.as_ref().is_some_and(|current| {
-                    !proven_upgrade && !preserves_package_identity(current, &candidate)
+                    !proven_upgrade
+                        && !self.trusted.is_some_and(|trusted| {
+                            trusted
+                                .duplicate_releases
+                                .source_switch(&node.id, &candidate.id)
+                                .is_some()
+                        })
+                        && !preserves_package_identity(current, &candidate)
                 }) {
                     if self.trace.observing()
                         && (provides(&candidate, &relation.guid)
@@ -1014,7 +1029,13 @@ fn solve_inner<'a>(
 ) -> Result<(SolveResult, Inventory), SolveError> {
     let trace = trace::SolveTrace::new(operation);
     let replacement_only = |id: &str| {
-        trusted.is_some_and(|trusted| trusted.duplicate_releases.upgrades.contains_key(id))
+        trusted.is_some_and(|trusted| {
+            trusted
+                .duplicate_releases
+                .upgrades
+                .get(id)
+                .is_some_and(|upgrade| upgrade.source_switch.is_none())
+        })
     };
     let mut state = SearchState {
         inventory: inventory.clone(),

@@ -310,6 +310,36 @@ fn max_release_count_limits_how_many_versions_are_exposed() {
 }
 
 #[test]
+fn tag_versions_default_to_one_hundred_and_include_more_than_ten() {
+    let map = tag_entry("tag = \"maps\"");
+    let releases = synthesize_releases(
+        &map,
+        "maps",
+        &[release(
+            "maps",
+            &[
+                "rw_v0.01.zip",
+                "rw_v0.02.zip",
+                "rw_v0.03.zip",
+                "rw_v0.04.zip",
+                "rw_v0.05.zip",
+                "rw_v0.06.zip",
+                "rw_v0.07.zip",
+                "rw_v0.08.zip",
+                "rw_v0.09.zip",
+                "rw_v0.10.zip",
+                "rw_v0.11.zip",
+                "rw_v0.12.zip",
+            ],
+        )],
+    )
+    .unwrap();
+
+    assert_eq!(map.max_release_count, 100);
+    assert_eq!(releases.len(), 12);
+}
+
+#[test]
 fn a_tag_that_is_not_in_the_repository_is_reported() {
     let map = tag_entry("tag = \"maps\"");
     let err = synthesize_releases(&map, "typo", &[release("maps", &["rw_v0.22.zip"])]).unwrap_err();

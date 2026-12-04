@@ -47,12 +47,12 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
         ]
     );
     let official =
-        "https://api.atomgit.com/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=50&page=2";
+        "https://api.atomgit.com/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2";
     assert_eq!(
         proxy_urls(proxies, official, false, None),
         [
-            "https://oc2gcapi.ch3ng.top/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=50&page=2",
-            "https://oc2gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=50&page=2"
+            "https://oc2gcapi.ch3ng.top/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2",
+            "https://oc2gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2"
         ]
     );
     let mut config = crate::config::default_config();

@@ -77,7 +77,7 @@ pub fn save_settings(
         config.game.switch_runtime(runtime);
     }
     if let Some(value) = patch.ui_zoom {
-        config.ui_zoom = value.clamp(1.0, 2.0);
+        config.ui_zoom = value.clamp(0.5, 2.0);
     }
     if let Some(value) = patch.hide_unidentified_mods {
         config.hide_unidentified_mods = value;

@@ -11,14 +11,14 @@ use std::path::Path;
 use uuid::Uuid;
 
 #[test]
-fn ui_zoom_defaults_to_125_and_preserves_stored_choices() {
-    assert_eq!(default_ui_zoom(), 1.25);
-    assert_eq!(default_config().ui_zoom, 1.25);
+fn ui_zoom_defaults_to_100_and_preserves_stored_choices() {
+    assert_eq!(default_ui_zoom(), 1.0);
+    assert_eq!(default_config().ui_zoom, 1.0);
     let mut value = serde_json::to_value(default_config()).unwrap();
     value.as_object_mut().unwrap().remove("ui_zoom");
     let missing: AppConfig = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(missing.ui_zoom, 1.25);
-    for zoom in [1.0, 1.25, 1.5, 1.75, 2.0] {
+    assert_eq!(missing.ui_zoom, 1.0);
+    for zoom in [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0] {
         value["ui_zoom"] = serde_json::json!(zoom);
         let stored: AppConfig = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(stored.ui_zoom, zoom);

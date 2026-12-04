@@ -63,7 +63,7 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(fetch, /release_route_cache_key\(repo, &official, &targets\)/)
   assert.match(fetch, /release_route_cache_key\(repo, &cache_url, &route\.targets\(&cache_url, token\)\?\)/)
   const pagination = read('pagination.rs')
-  assert.match(pagination, /RELEASE_PAGE_SIZE: u32 = 50/)
+  assert.match(pagination, /RELEASE_PAGE_SIZE: u32 = 100/)
   assert.match(pagination, /let \(items, received\) = fetch\(page\).await\?/)
   assert.match(pagination, /received < RELEASE_PAGE_SIZE as usize/)
   assert.doesNotMatch(fetch, /filter_channel\(/)

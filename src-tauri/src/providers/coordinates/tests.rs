@@ -34,7 +34,7 @@ fn repository_homepage_rejects_unsafe_path_segments() {
 fn release_api_urls_are_assembled_from_structured_repository_fields() {
     assert_eq!(
         repository_release_api_url(&Provider::Github, "sinai-dev", "UnityExplorer").unwrap(),
-        "https://api.github.com/repos/sinai-dev/UnityExplorer/releases?per_page=50&page=1&direction=desc&sort=created"
+        "https://api.github.com/repos/sinai-dev/UnityExplorer/releases?per_page=100&page=1&direction=desc&sort=created"
     );
     assert_eq!(
         repository_release_api_url(
@@ -43,22 +43,22 @@ fn release_api_urls_are_assembled_from_structured_repository_fields() {
             "Overcooked-2-ChefRotation-Releases"
         )
         .unwrap(),
-        "https://gitee.com/api/v5/repos/ch3ngyz/Overcooked-2-ChefRotation-Releases/releases?per_page=50&page=1&direction=desc&sort=created"
+        "https://gitee.com/api/v5/repos/ch3ngyz/Overcooked-2-ChefRotation-Releases/releases?per_page=100&page=1&direction=desc&sort=created"
     );
     assert!(
         repository_release_api_url(&Provider::Github, "user", "repo")
             .unwrap()
-            .contains("per_page=50")
+            .contains("per_page=100")
     );
 }
 
-/// 所有列表从 page=1 开始，统一每页 50 条。
+/// 所有列表从 page=1 开始，统一每页 100 条。
 #[test]
 fn paged_release_api_url_always_includes_the_page() {
     let first = repository_release_api_url_page(&Provider::Github, "owner", "repo", None).unwrap();
     assert_eq!(
         first,
-        "https://api.github.com/repos/owner/repo/releases?per_page=50&page=1&direction=desc&sort=created"
+        "https://api.github.com/repos/owner/repo/releases?per_page=100&page=1&direction=desc&sort=created"
     );
     // page = 1 与不传等价
     assert_eq!(
@@ -67,13 +67,13 @@ fn paged_release_api_url_always_includes_the_page() {
     );
     assert_eq!(
         repository_release_api_url_page(&Provider::Github, "owner", "repo", Some(2)).unwrap(),
-        "https://api.github.com/repos/owner/repo/releases?per_page=50&page=2&direction=desc&sort=created"
+        "https://api.github.com/repos/owner/repo/releases?per_page=100&page=2&direction=desc&sort=created"
     );
     // 页大小统一由共享常量控制
     assert!(
         repository_release_api_url_page(&Provider::Github, "owner", "repo", Some(3))
             .unwrap()
-            .contains("per_page=50")
+            .contains("per_page=100")
     );
 }
 

@@ -7,12 +7,12 @@ import DEFAULT from '../uiZoomDefault.json'
 /**
  * 界面缩放（内容缩放，不改窗口尺寸）：
  * 写入 WebView 缩放 + 持久化到 config.toml 的 ui_zoom。
- * 档位固定为 100/125/150/175/200（25% 步进），默认 125%。
+ * 档位固定为 50–200%（25% 步进），默认 100%。
  */
-const MIN = 1.0
+const MIN = 0.5
 const MAX = 2.0
-/** 可选档位：下拉与取整都以它为准，避免 1.25 被四舍五入成 1.3。 */
-export const ZOOM_STEPS = [1, 1.25, 1.5, 1.75, 2] as const
+/** 可选档位：下拉与取整都以它为准，避免产生档位外的配置值。 */
+export const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const
 
 /** 把任意值吸附到最近的合法档位。 */
 function snap(value: number): number {
@@ -74,7 +74,7 @@ export function useUiZoom() {
 }
 
 // 启动后恢复缩放：优先用后端 config.toml 的 ui_zoom（跨设备/清缓存后仍一致），
-// 读不到时退回 localStorage，最后退回默认 125%。旧配置里的 1.3/1.8 会吸附到合法档位。
+// 读不到时退回 localStorage，最后退回默认 100%。非档位值吸附到最近档位。
 void (async () => {
   try {
     const config = await api.config()

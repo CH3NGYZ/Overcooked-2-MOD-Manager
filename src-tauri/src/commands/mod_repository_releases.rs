@@ -8,6 +8,7 @@ use tauri::State;
 
 /// 刷新单个仓库的 Release 列表。
 ///
+/// 普通 MOD 使用 API 的完整分页快照；`max_release_count` 不截断历史。
 /// 仅在线页右下角整批刷新传 `force = true` 跳过 5 分钟缓存；
 /// 卡片、分组、检查更新、启动和切页均传 `false`（或缺省）。
 #[tauri::command]
@@ -92,10 +93,9 @@ pub async fn refresh_mod_repository(
             releases::build_client(config.network.api_timeout()).map_err(|e| e.to_string())?;
         let token = state.config.mod_repository_api_token(&config, &repo);
         log::debug!(
-            "请求仓库 Release API：仓库={}，平台={:?}，最大 Release 数={}",
+            "请求仓库完整 Release 历史：仓库={}，平台={:?}",
             repo.name,
-            repo.provider,
-            repo.max_release_count
+            repo.provider
         );
         let fetched = releases::cached_releases(
             &state.release_cache,

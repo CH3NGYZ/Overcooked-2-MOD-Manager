@@ -60,6 +60,7 @@ test('Model serde consumers share relation readers and defaults without changing
     relation_version: 'relations',
     default_true: 'config',
     default_max_release_count: 'repositories',
+    default_map_release_count: 'repositories',
     default_download_threads: 'repositories',
     default_proxy_manifest_version: 'network',
     default_map_provider: 'maps',
@@ -85,7 +86,7 @@ test('Model serde consumers share relation readers and defaults without changing
     assert.match(source, /use super::config::default_true;/)
   }
   assert.match(read('network.rs'), /use super::config::default_true;/)
-  assert.match(read('maps.rs'), /use super::repositories::\{[^}]*default_download_threads[^}]*default_max_release_count[^}]*\};/)
+  assert.match(read('maps.rs'), /use super::repositories::\{[^}]*default_download_threads[^}]*default_map_release_count[^}]*\};/)
   const config = read('config.rs')
   assert.match(config, /serde\(skip, default = "crate::github_proxies::bundled_defaults"\)/)
   assert.match(config, /serde\(default = "crate::config::default_ui_zoom"\)/)

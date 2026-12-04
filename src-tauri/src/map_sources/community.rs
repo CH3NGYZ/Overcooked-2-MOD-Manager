@@ -92,9 +92,6 @@ pub(super) fn community_map_declaration(
         username: username.to_string(),
         repository: name.to_string(),
         map: None,
-        // 页码上限走 `release-tags` 的默认值：社区仓库通常只有几个版本
-        page_size: None,
-        max_pages: None,
         nickname: format!("{username}/{name}"),
         nickname_i18n: BTreeMap::new(),
         region: None,

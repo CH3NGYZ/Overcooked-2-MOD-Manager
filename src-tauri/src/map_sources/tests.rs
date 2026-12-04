@@ -28,8 +28,6 @@ fn community_map_repositories_are_declared_as_release_tag_sources() {
     assert_eq!(declaration.nickname, "Owner/Maps");
     assert_eq!(declaration.builtin, Some(false));
     assert!(declaration.map.is_none());
-    assert_eq!(declaration.page_size, None);
-    assert_eq!(declaration.max_pages, None);
     // 源声明直接提供通用读取上下文，不依赖 MOD 配置默认值。
     let probe = declaration_request(&declaration);
     assert_eq!(probe.provider, Provider::Gitee);

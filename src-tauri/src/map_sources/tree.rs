@@ -375,7 +375,7 @@ async fn load_map_document(
             }
             /*
              * 单仓多 Release：一个 tag 一张图，元数据来自各自的 Release note。
-             * 一次读完整仓的 Release（按 page_size 翻页），把条目拼出来；
+             * 一次读完整仓的 Release（共享分页器按原始响应计数翻页），把条目拼出来；
              * 同一份地图源的全部条目共用 child_label，前端因此把它们归到
              * 同一个源下面。
              */

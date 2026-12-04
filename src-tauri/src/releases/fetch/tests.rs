@@ -364,7 +364,7 @@ fn gitee_community_source_tag_zip_is_removed_after_real_api_parsing() {
 #[tokio::test]
 async fn all_providers_paginate_using_raw_response_counts_and_explicit_page_one() {
     let first = serde_json::to_string(
-        &(0..50)
+        &(0..100)
             .map(|index| {
                 if index == 0 {
                     serde_json::json!({"assets": []})
@@ -416,19 +416,19 @@ async fn all_providers_paginate_using_raw_response_counts_and_explicit_page_one(
         .unwrap();
         assert_eq!(
             releases.len(),
-            50,
-            "{provider:?}: 49 valid entries on the first page plus one on the second"
+            100,
+            "{provider:?}: 99 valid entries on the first page plus one on the second"
         );
         assert_eq!(releases.last().unwrap().tag_name, "v2.0.0");
         let requests = server.requests();
         assert_eq!(requests.len(), 2, "{provider:?}");
         assert!(
-            requests[0].starts_with("GET /releases?per_page=50&page=1&"),
+            requests[0].starts_with("GET /releases?per_page=100&page=1&"),
             "{}",
             requests[0]
         );
         assert!(
-            requests[1].starts_with("GET /releases?per_page=50&page=2&"),
+            requests[1].starts_with("GET /releases?per_page=100&page=2&"),
             "{}",
             requests[1]
         );

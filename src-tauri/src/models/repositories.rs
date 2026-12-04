@@ -86,6 +86,10 @@ pub(super) fn default_max_release_count() -> u32 {
     10
 }
 
+pub(super) fn default_map_release_count() -> u32 {
+    100
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepositorySource {
     #[serde(default, skip_serializing_if = "NetworkPlanSelection::is_empty")]

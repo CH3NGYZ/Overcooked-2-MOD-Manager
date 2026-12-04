@@ -59,10 +59,11 @@ pub struct MapBundleCoordinates {
 ///
 /// - `document`：作者自己维护一份 `[[maps]]` TOML（历史形态，保留兼容）。
 /// - `repository`：**整个仓库就是一张地图**，每个 Release 是它的一个版本
-///   （`max_release_count` 决定显示几个版本）。
+///   （读取完整 Release 历史）。
 /// - `release-tags`：**一个 tag 一张地图**。作者把「该地图的元数据」写进
-///   Release note 里的 `<!-- oc2-map ... -->` 块，管理器读完整仓的 Release
-///   就地把条目生成出来 —— 作者不再需要维护、同步一份集中式索引。
+///   Release note 里的 `<!-- oc2-map ... -->` 块，管理器通过共享分页器按原始
+///   响应计数读完整仓 Release 列表，就地把条目生成出来 —— 作者不再需要维护、同步
+///   一份集中式索引。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MapSourceMode {
@@ -107,14 +108,6 @@ pub struct MapSourceDeclaration {
     /// 单仓库地图的条目本体（`mode = "repository"`）。
     #[serde(default)]
     pub map: Option<MapRepositoryConfig>,
-    /// 兼容读取旧配置；分页已统一为 50，不再接受源级覆盖。
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub page_size: Option<u32>,
-    /// 兼容读取旧配置；完整读取到末页，不再用旧页数截断。
-    #[allow(dead_code)]
-    #[serde(default)]
-    pub max_pages: Option<u32>,
     /// 单语言镜像；源文档只写 `nickname_i18n` 时从 `zh-CN` 折进来。
     #[serde(default)]
     pub nickname: String,

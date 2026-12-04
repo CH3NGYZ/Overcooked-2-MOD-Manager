@@ -181,7 +181,7 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
 
     let mut repo = crate::releases::test_support::api_test_repository();
     repo.provider = Provider::Github;
-    let official = "https://api.github.com/repos/a/b/releases?per_page=50&page=2";
+    let official = "https://api.github.com/repos/a/b/releases?per_page=100&page=2";
     let mut policy = NetworkPolicy::shared().unwrap().clone();
     let plan = policy.plans.get_mut("github-public").unwrap();
     plan.api.route = vec![
@@ -198,7 +198,7 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
                 repository_api_targets(&repo, "global", official, token).unwrap(),
                 [
                     (
-                        "https://alternate.example/repos/a/b/releases?per_page=50&page=2".into(),
+                        "https://alternate.example/repos/a/b/releases?per_page=100&page=2".into(),
                         None,
                     ),
                     (official.into(), token),
@@ -217,7 +217,7 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
         "mainland = 'qingyuqingxue-map-proxy-only'\ninternational = 'github-public'",
     )
     .unwrap();
-    let official = "https://api.github.com/repos/user/repo/releases?per_page=50&page=2";
+    let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
     for region in ["cn", "global", "cn"] {
         let targets =
             repository_api_targets(&repo, region, official, Some("never-forward-this")).unwrap();
@@ -240,7 +240,7 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
         "mainland = 'qingyuqingxue-map-proxy-only'\ninternational = 'qingyuqingxue-map-proxy-only'",
     )
     .unwrap();
-    let official = "https://api.github.com/repos/user/repo/releases?per_page=50&page=2";
+    let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
     let targets =
         repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap();
     assert_eq!(
@@ -250,11 +250,11 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
             .collect::<Vec<_>>(),
         [
             (
-                "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=50&page=2",
+                "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
                 None,
             ),
             (
-                "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=50&page=2",
+                "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
                 None,
             ),
         ]

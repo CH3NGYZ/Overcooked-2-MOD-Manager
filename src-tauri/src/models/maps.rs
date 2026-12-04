@@ -3,7 +3,7 @@ use super::config::default_true;
 use super::relations::{ReleaseRelationOverride, RepositoryRelation, deserialize_relations};
 use super::releases::ReleaseInfo;
 use super::repositories::{
-    AssetRule, Channel, Provider, default_download_threads, default_max_release_count,
+    AssetRule, Channel, Provider, default_download_threads, default_map_release_count,
 };
 use crate::map_level_names::LevelName;
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ pub struct MapRepositoryConfig {
     /// 里追加版本文件，条目靠 tag 区分，不必给每张图各开一个仓库。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
-    #[serde(default = "default_max_release_count")]
+    #[serde(default = "default_map_release_count")]
     pub max_release_count: u32,
     /// 强制最新**地图包版本**，空 = 按数字段比较取最大。
     ///

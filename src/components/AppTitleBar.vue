@@ -10,7 +10,7 @@ import {
 import { ACCENTS, accentKey, cycleAccent, cycleThemeMode, isDark, resolvedMode, setAccent, themeMode } from '../theme'
 import { useNotify } from '../useNotify'
 import { currentLocaleLabel, locale, localeOptions, setLocale, t, type Locale } from '../i18n'
-import { useUiZoom } from '../composables/useUiZoom'
+import { useUiZoom, ZOOM_STEPS } from '../composables/useUiZoom'
 import { useDashboard } from '../composables/useDashboardStore'
 import { api } from '../services/tauri'
 import { isTauri, safeTauri, safeTauriSync } from '../runtime'
@@ -182,10 +182,9 @@ async function toggleGame() {
   }
 }
 
-// 缩放：下拉选择（与语言下拉同款），25% 步进，100%–200%，默认 150%
-const ZOOM_STEPS = [100, 125, 150, 175, 200] as const
-const zoomOptions = ZOOM_STEPS.map((step) => ({ label: `${step}%`, key: step }))
-const zoomKey = computed(() => ZOOM_STEPS.find((step) => step === zoomPercent.value) ?? 150)
+// 缩放：档位与吸附规则共用 useUiZoom 的唯一列表。
+const zoomOptions = ZOOM_STEPS.map((step) => ({ label: `${Math.round(step * 100)}%`, key: Math.round(step * 100) }))
+const zoomKey = computed(() => zoomPercent.value)
 function onZoomSelect(key: number) {
   void setZoom(key / 100)
 }

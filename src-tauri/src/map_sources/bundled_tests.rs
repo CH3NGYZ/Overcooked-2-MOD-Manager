@@ -97,8 +97,6 @@ fn builtin_community_source_declares_release_tags_mode() {
     assert_eq!(source.provider, Some(crate::models::Provider::Gitcode));
     assert_eq!(source.username, "CH3NGY2");
     assert_eq!(source.repository, "OC2-Map-Bundle");
-    assert_eq!(source.page_size, None, "分页由共享 Release 入口统一控制");
-    assert_eq!(source.max_pages, None, "持续分页直到 API 返回不足 50 条");
     assert!(source.map.is_none(), "release-tags 不需要内联条目");
 }
 

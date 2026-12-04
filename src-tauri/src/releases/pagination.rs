@@ -1,6 +1,6 @@
 use std::future::Future;
 
-pub(crate) const RELEASE_PAGE_SIZE: u32 = 50;
+pub(crate) const RELEASE_PAGE_SIZE: u32 = 100;
 
 /// The raw response count controls pagination, before invalid releases or source
 /// assets are filtered. Errors never turn an incomplete snapshot into success.
@@ -30,7 +30,14 @@ mod tests {
         let mut pages = Vec::new();
         let result = collect_release_pages(|page| {
             pages.push(page);
-            std::future::ready(Ok::<_, ()>((vec![page], if page < 3 { 50 } else { 9 })))
+            std::future::ready(Ok::<_, ()>((
+                vec![page],
+                if page < 3 {
+                    RELEASE_PAGE_SIZE as usize
+                } else {
+                    9
+                },
+            )))
         })
         .await
         .unwrap();
@@ -45,7 +52,11 @@ mod tests {
             pages.push(page);
             std::future::ready(Ok::<_, ()>((
                 Vec::<()>::new(),
-                if page < 3 { 50 } else { 0 },
+                if page < 3 {
+                    RELEASE_PAGE_SIZE as usize
+                } else {
+                    0
+                },
             )))
         })
         .await
@@ -57,7 +68,7 @@ mod tests {
     async fn later_failure_does_not_publish_a_partial_snapshot() {
         let result = collect_release_pages(|page| {
             std::future::ready(if page == 1 {
-                Ok((vec![1], 50))
+                Ok((vec![1], RELEASE_PAGE_SIZE as usize))
             } else {
                 Err("page failed")
             })

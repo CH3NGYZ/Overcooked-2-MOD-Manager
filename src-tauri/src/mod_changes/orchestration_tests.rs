@@ -119,6 +119,7 @@ fn repository(
             draft: false,
             assets: vec![ReleaseAsset {
                 name: format!("{name}.dll"),
+                created_at: None,
                 size: 0,
                 download_count: None,
                 download_url: format!("https://example.invalid/{name}/{version}.dll"),

@@ -68,6 +68,7 @@ fn cached_tag_source_archives_cannot_be_installed_even_when_explicitly_selected(
 fn asset_rules_match_exact_names() {
     let asset = ReleaseAsset {
         name: "HostUtilities.zip".into(),
+        created_at: None,
         size: 1,
         download_count: None,
         download_url: "https://github.com/a/b/releases/download/v1/HostUtilities.zip".into(),

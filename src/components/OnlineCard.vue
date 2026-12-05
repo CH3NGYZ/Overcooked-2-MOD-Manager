@@ -159,14 +159,14 @@ function runAction() {
         <span class="muted">{{ versionLabel || t('dialogs.latestVersion') }}</span>
         <span class="version-line">
           <!--
-            两段式：主干用普通色，测试标记用 prerelease 等级色。
-            数字序号渲染成灰底徽标（与分组标题的计数同一套外观），
-            文字标记（如「测」）直接拼在后面。
+            主干用普通色；版本后缀用徽标，无法从版本号判断时再显示文字提示。
           -->
           <b class="mono version-base">{{ version.base }}</b>
-          <n-tag v-if="version.markerIsNumeric" size="tiny" :bordered="false" class="version-marker"
+          <n-tag v-if="version.markerIsBadge" size="tiny" :bordered="false" class="version-marker"
             :color="tagColorFor('moderate')">{{ version.marker }}</n-tag>
-          <b v-else-if="version.marker" class="mono version-marker-text"
+          <n-tag v-if="version.showPrereleaseBadge" size="tiny" :bordered="false" class="version-marker"
+            :color="tagColorFor('moderate')">{{ t('modsOnline.preRelease') }}</n-tag>
+          <b v-if="!version.markerIsBadge && version.marker" class="mono version-marker-text"
             :style="{ color: tagColorFor('moderate').textColor }">{{ version.marker }}</b>
           <!-- 刷新状态：转圈即表示该行正在拉取 Release -->
           <RefreshOutline v-if="refreshing" class="spin-icon" width="12" height="12" />
@@ -335,7 +335,7 @@ function runAction() {
   min-width: 0;
   max-width: 100%;
 }
-/* 主干刻意不做成 prerelease 色：先读「哪个版本」，再读「第几个测试版」。 */
+/* 主干刻意不做成 prerelease 色：先读版本号，再读标签后缀。 */
 .version-base {
   color: var(--oc2-text-1);
 }

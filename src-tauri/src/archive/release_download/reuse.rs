@@ -180,6 +180,7 @@ mod tests {
     fn asset(name: &str) -> ReleaseAsset {
         ReleaseAsset {
             name: name.into(),
+            created_at: None,
             size: 0,
             digest: None,
             download_count: None,

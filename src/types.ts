@@ -48,7 +48,7 @@ export interface AssetRule { type: AssetRuleType; value: string }
 export interface ModRepositoryBinding { provider: Provider; owner: string; repository: string; tag: string; channel: Channel }
 export interface CommunityDiscovery { repository_ids: string[]; total_count: number; incomplete_results: boolean; truncated: boolean }
 export interface RepositoryReadme { content: string; exists: boolean; url: string }
-export interface ReleaseAsset { name: string; size: number; download_count?: number | null; download_url: string; digest?: string }
+export interface ReleaseAsset { name: string; size: number; download_count?: number | null; download_url: string; digest?: string; created_at?: string | null }
 export interface ReleaseInfo {
   release_id?: number
   tag_name: string

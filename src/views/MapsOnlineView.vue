@@ -7,6 +7,7 @@ import {
   NDrawer,
   NDrawerContent,
   NFloatButton,
+  NSelect,
 } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import { LinkOutline, RefreshOutline } from '@vicons/ionicons5'
@@ -54,6 +55,7 @@ import type { MapInfo, ModRepository } from '../types'
 import { demoActive, withDemoConfig, withDemoGame, withDemoLevelSets, withDemoMaps, withDemoMapSourceNodes, withDemoMods } from '../tutorial/demo'
 import { useMapReleaseDetail } from '../composables/useMapReleaseDetail'
 import { cachedInstallRelease } from '../repositoryAssets'
+import { sortMapTreeEntries, type MapSortMode } from '../mapSorting'
 
 /**
  * 地图安装页。
@@ -201,6 +203,11 @@ const repositories = computed<ModRepository[]>(() =>
  */
 const search = ref('')
 const query = computed(() => search.value.trim())
+const mapSortMode = ref<MapSortMode>('name')
+const mapSortOptions = computed(() => [
+  { label: t('levelSet.sortByName'), value: 'name' },
+  { label: t('levelSet.sortByUploadTime'), value: 'upload-time' },
+])
 const filteredMaps = computed(() => query.value
   ? maps.value.filter(map => matchesOnlineMap(map, query.value, mapName(map)))
   : maps.value)
@@ -221,7 +228,7 @@ const emptyDescription = computed(() =>
 /* ===== 源 → 分类 → 地图 =====
  *
  * 层级结构与 MOD 安装页完全对齐（同一个 `useSourceGroupTree`）：分桶键用
- * 原文不用翻译名、顺序按源/条目的声明顺序不排序、搜索时强制全展开。
+ * 原文不用翻译名，源顺序保留声明顺序；分类与地图按页头选择的方式排序。
  *
  * 本页特有的两件事由这里投影进去：
  *
@@ -231,14 +238,14 @@ const emptyDescription = computed(() =>
  * - 没有「社区源」这一层特例，所有源都正常显示分类标题。
  */
 const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() =>
-  filteredMaps.value
+  sortMapTreeEntries(filteredMaps.value
     .map((map) => ({
       sourceId: map.source_id ?? '',
       sourceLabel: pickI18n(map.source_name_i18n, map.source_name ?? ''),
       group: map.group ?? '',
       groupLabel: pickI18n(map.group_i18n, map.group ?? '') || t('common.other'),
       item: map,
-    })),
+    })), mapSortMode.value, mapName),
 )
 
 const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } = useSourceGroupTree(
@@ -369,9 +376,9 @@ const {
   mapName,
 })
 
-/** 版本号展示：与 MOD 卡片同一套两段式规则。 */
+/** 地图版本按 Release 标签原样展示；更新顺序由地图仓库历史提供。 */
 function versionOf(map: MapInfo) {
-  return mapCardVersion(map, t('modsOnline.t'))
+  return mapCardVersion(map)
 }
 
 /** 下载量：与 MOD 卡片同一算法（最新 Release 全部资产之和）。 */
@@ -549,6 +556,8 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   -->
   <Teleport to="#page-header-actions" defer>
     <span class="header-count muted">{{ visibleCount }} {{ t('levelSet.mapCount') }}</span>
+    <NSelect v-model:value="mapSortMode" size="small" :options="mapSortOptions"
+      :input-props="{ 'aria-label': t('levelSet.sortBy') }" style="width: 116px" />
     <HeaderSearch v-model:value="search" />
     <HeaderIconAction type="primary" :label="t('levelSet.installMap')" :loading="importing" :disabled="importing"
       @click="installSourceOpen = true">

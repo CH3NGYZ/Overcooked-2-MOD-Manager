@@ -99,10 +99,10 @@ test('formatVersion 只去尾部全 0 段，有数字的段一律保留', () => 
   assert.equal(formatVersion(''), '')
 })
 
-test('预发布判定：显式后缀优先，纯数字版本保留平台转正式语义', () => {
+test('版本后缀不设白名单，纯数字版本保留平台转正式语义', () => {
   // 作者勾了 prerelease → 是
   assert.equal(isPrereleaseVersion('0.4.0', true), true)
-  // beta/rc 后缀表达发布线，平台未勾选预发布也不能抹掉。
+  // 任意版本后缀表达发布标签，平台未勾选预发布也不能抹掉。
   assert.equal(isPrereleaseVersion('0.4.0-beta', false, true), true)
   assert.equal(isPrereleaseVersion('0.4.0.5-beta', false), true)
   assert.equal(isPrereleaseVersion('v2.0.0-beta.3', false), true)
@@ -113,8 +113,8 @@ test('预发布判定：显式后缀优先，纯数字版本保留平台转正�
   // 无显式后缀时，平台取消标记仍可清除历史/四段推断。
   assert.equal(isPrereleaseVersion('0.4.0.5', false, true), false)
   assert.equal(isPrereleaseVersion('0.4.0+build.5', false, true), false)
-  assert.equal(isPrereleaseVersion('3.4.1-fix', false, true), false)
-  assert.equal(isPrereleaseVersion('2.0-1', false), false)
+  assert.equal(isPrereleaseVersion('3.4.1-fix', false, true), true)
+  assert.equal(isPrereleaseVersion('2.0-1', false), true)
   assert.equal(isPrereleaseVersion('2.0+beta.3', false), false)
   assert.equal(isPrereleaseVersion('0.4.0', undefined, true), true)
   assert.equal(isPrereleaseVersion('0.4.0-beta', null, false), true)
@@ -286,13 +286,17 @@ test('同号 beta 低于正式版，下一个次版本的 beta 才是更新', ()
  *
  * 卡片上的 `v1.9.9-beta.2` 占位太宽，用户实际只需要「哪个版本 + 第几个测试」。
  */
-test('versionDisplay 把 -beta.N 拆成 主干 + 数字序号', () => {
-
-  for (const tag of ['v1.9.9-beta.2', '1.9.9-beta.2', '1.9.9.2']) {
+test('versionDisplay 保留任意后缀作为完整徽标标签', () => {
+  for (const [tag, expectedMarker] of [
+    ['v1.9.9-beta.2', 'beta.2'],
+    ['1.9.9-beta.2', 'beta.2'],
+    ['1.9.9-fix.5', 'fix.5'],
+    ['1.9.9.2', '2'],
+  ]) {
     const d = versionDisplay(tag, true, '测')
     assert.equal(d.base, '1.9.9', tag)
-    assert.equal(d.marker, '2', tag)
-    assert.equal(d.markerIsNumeric, true, tag)
+    assert.equal(d.marker, expectedMarker, tag)
+    assert.equal(d.markerIsBadge, true, tag)
   }
 })
 
@@ -302,6 +306,7 @@ test('versionDisplay 对正式版不给标记', () => {
     const d = versionDisplay(tag, false, '测')
     assert.equal(d.base, '1.9.9', tag)
     assert.equal(d.marker, null, tag)
+    assert.equal(d.markerIsBadge, false, tag)
   }
 })
 
@@ -310,13 +315,13 @@ test('versionDisplay 无数字序号时用文字标记提示测试版', () => {
   // 只有文字标识
   const beta = versionDisplay('1.9.9-beta', true, '测')
   assert.equal(beta.base, '1.9.9')
-  assert.equal(beta.markerIsNumeric, false)
-  assert.ok(beta.marker)
+  assert.equal(beta.marker, 'beta')
+  assert.equal(beta.markerIsBadge, true)
   // 后端标记 prerelease 但 tag 是纯正式版号 → 同样要提示
   const flagged = versionDisplay('v1.9.9', true, '测')
   assert.equal(flagged.base, '1.9.9')
   assert.equal(flagged.marker, '测')
-  assert.equal(flagged.markerIsNumeric, false)
+  assert.equal(flagged.markerIsBadge, false)
 })
 
 test('versionDisplay 主干去掉 v 前缀与第 4 段', () => {
@@ -331,19 +336,37 @@ test('纯数字版本转正式清除历史测试序号', () => {
   }
 })
 
-test('GitHub 未勾预发布的 beta.3 仍展示完整版本语义和测试序号', () => {
+test('GitHub 未勾预发布的 beta.3 仍展示完整徽标标签', () => {
   for (const tag of ['v2.0.0-beta.3', '2.0-beta.3']) {
     assert.equal(formatVersion(tag).replace(/^v/, ''), '2.0-beta.3')
     assert.deepEqual(versionDisplay(tag, false, '测'), {
-      base: '2.0', marker: '3', markerIsNumeric: true,
+      base: '2.0', marker: 'beta.3', markerIsBadge: true,
     })
   }
   assert.equal(compareVersions('2.0-beta.3', 'v2.0.0-beta.3'), 0)
   assert.equal(compareVersions('2.0-beta.3', '2.0'), -1)
 })
 
-test('地图作者声明的正式 fix 版本不被误标成测试版', () => {
+test('地图作者的 fix 后缀作为完整徽标显示', () => {
   assert.deepEqual(versionDisplay('3.4.1-fix', false, '测'), {
-    base: '3.4.1', marker: null, markerIsNumeric: false,
+    base: '3.4.1', marker: 'fix', markerIsBadge: true,
+  })
+  assert.deepEqual(versionDisplay('0.1-fix.5', false, '测'), {
+    base: '0.1', marker: 'fix.5', markerIsBadge: true,
+  })
+  assert.deepEqual(versionDisplay('0.1-fix1', false, '测'), {
+    base: '0.1', marker: 'fix1', markerIsBadge: true,
+  })
+  assert.deepEqual(versionDisplay('0.1-beta.1', false, '测'), {
+    base: '0.1', marker: 'beta.1', markerIsBadge: true,
+  })
+})
+
+test('预发布 beta 同时显示状态徽标和原样后缀徽标', () => {
+  assert.deepEqual(versionDisplay('0.1-beta.1', true, '测', true), {
+    base: '0.1', marker: 'beta.1', markerIsBadge: true, showPrereleaseBadge: true,
+  })
+  assert.deepEqual(versionDisplay('0.1-fix.1', true, '测', false), {
+    base: '0.1', marker: 'fix.1', markerIsBadge: true,
   })
 })

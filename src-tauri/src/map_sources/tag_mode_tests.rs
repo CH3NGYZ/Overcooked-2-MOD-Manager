@@ -55,6 +55,7 @@ fn release(tag: &str, assets: &[&str]) -> ReleaseInfo {
             .iter()
             .map(|name| ReleaseAsset {
                 name: name.to_string(),
+                created_at: None,
                 size: 1024,
                 download_count: None,
                 download_url: format!("https://github.com/u/r/releases/download/{tag}/{name}"),

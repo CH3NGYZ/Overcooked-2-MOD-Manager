@@ -453,27 +453,28 @@ function releaseIsPrerelease(release: { prerelease: boolean; apiPrerelease?: boo
 }
 
 /**
- * 卡片版本号：始终显示 Release tag 的原始写法。
+ * 卡片版本号：保留 Release tag 的后缀，并单独标出预发布状态。
  *
  * 后端 `version` 是 semver 归一后的值（`1.8.7.23` 会变成 `1.8.7`），
  * 直接显示会让用户以为管理器读错了版本，所以优先用 `tag_name`。
  */
 /**
- * 版本号的两段式展示：主干（普通色）+ 测试标记（prerelease 等级色）。
+ * 版本号展示：主干 + 原样后缀徽标；Release 同时标为预发布时再显示状态徽标。
  *
  * `v1.9.9-beta.2` 在卡片上占很宽，而且用户真正需要的只有两点：
- * 主干版本是多少、这是第几个测试版。所以拆成 `1.9.9` + 灰底 `2`。
+ * 主干版本是多少、标签后缀是什么，所以拆分显示而不丢弃后缀。
  *
  * 解析不出数字序号时（如 `1.9.9-beta`，或作者只勾了 prerelease 标记），
  * 用「测」这个文字标记提醒这是测试版 —— 数字表达不了就说清楚。
  */
 function versionParts(repo: ModRepository) {
   const release = latest(repo)
-  if (!release) return { base: '—', marker: null as string | null, markerIsNumeric: false }
+  if (!release) return { base: '—', marker: null as string | null, markerIsBadge: false }
   return versionDisplay(
     release.tag_name || release.version,
     releaseIsPrerelease(release),
     t('modsOnline.t'),
+    release.prerelease,
   )
 }
 

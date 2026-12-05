@@ -228,6 +228,7 @@ fn repository_payload(primary_guid: &str, members: &[(&str, &str)]) -> Result<Pa
         draft: false,
         assets: vec![ReleaseAsset {
             name: "fixture.zip".into(),
+            created_at: None,
             size: 0,
             download_count: None,
             download_url: "https://example.invalid/fixture.zip".into(),
@@ -325,6 +326,7 @@ async fn split_repository_payload_binds_verified_volumes_to_the_exact_staged_zip
         .enumerate()
         .map(|(i, bytes)| ReleaseAsset {
             name: names[i].into(),
+            created_at: None,
             size: bytes.len() as u64,
             download_count: None,
             download_url: format!("{}/{i}", server.url),

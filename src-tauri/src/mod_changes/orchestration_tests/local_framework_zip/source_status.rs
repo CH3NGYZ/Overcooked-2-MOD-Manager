@@ -116,6 +116,7 @@ async fn real_local_framework_zip_companions_do_not_override_core_version_status
         release.prerelease = package.prerelease;
         release.assets = vec![ReleaseAsset {
             name: package.asset.into(),
+            created_at: None,
             size: package.size,
             download_count: None,
             download_url: format!(

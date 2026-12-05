@@ -252,7 +252,13 @@ async fn release_api_fallback_gets_a_fresh_timeout_and_keeps_token_on_official_r
     assert_eq!(releases[0].tag_name, "v1.4.0");
     let requests = official.requests();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].contains("authorization: Bearer local-test-credential"));
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer local-test-credential"),
+        "unexpected official request: {}",
+        requests[0]
+    );
     let requests = proxy.requests();
     assert_eq!(requests.len(), 1);
     assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));

@@ -151,6 +151,10 @@ pub fn parse_release_json(
                         .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok())),
                     download_url,
                     digest,
+                    created_at: asset
+                        .get("created_at")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 })
             })
             .collect();

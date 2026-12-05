@@ -31,6 +31,7 @@ fn release(tag: &str, prerelease: bool, body: String) -> ReleaseInfo {
         draft: false,
         assets: vec![ReleaseAsset {
             name: "rw_v2.0.0.zip".into(),
+            created_at: None,
             size: 1024,
             download_count: None,
             download_url: format!(

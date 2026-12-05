@@ -203,6 +203,7 @@ async fn real_chanmao_zip_publishes_searchable_level_names() {
         draft: false,
         assets: vec![ReleaseAsset {
             name: file_name.clone(),
+            created_at: None,
             size: inspected.file_size,
             download_count: None,
             download_url: format!("https://example.invalid/fixture/maps/{file_name}"),

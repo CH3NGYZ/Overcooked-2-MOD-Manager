@@ -38,6 +38,8 @@ pub struct ReleaseAsset {
     pub download_count: Option<u64>,
     pub download_url: String,
     pub digest: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

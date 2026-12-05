@@ -11,6 +11,7 @@ pub(crate) mod reuse_tests;
 fn asset(name: &str) -> ReleaseAsset {
     ReleaseAsset {
         name: name.into(),
+        created_at: None,
         size: 0,
         download_count: None,
         download_url: name.into(),
@@ -247,6 +248,7 @@ async fn real_http_downloads_three_volumes_and_cleans_all_parts_after_reassembly
             } else {
                 format!("Fixture.z{:02}", i + 1)
             },
+            created_at: None,
             size: b.len() as u64,
             download_count: None,
             download_url: format!("{}/{i}", server.url),
@@ -328,6 +330,7 @@ async fn real_http_download_observer_retains_exact_bytes_and_scope_ends_with_the
             &client,
             vec![ReleaseAsset {
                 name: "fixture.dll".into(),
+                created_at: None,
                 size: bytes.len() as u64,
                 download_url: format!("{}/0", server.url),
                 digest: Some(format!("sha256:{:x}", Sha256::digest(&bytes))),
@@ -451,6 +454,7 @@ async fn bad_volume_digest_retries_and_cleans_successful_companions() {
         .enumerate()
         .map(|(i, bytes)| ReleaseAsset {
             name: format!("volume{i}"),
+            created_at: None,
             size: bytes.len() as u64,
             download_count: None,
             download_url: format!("{}/{i}", server.url),

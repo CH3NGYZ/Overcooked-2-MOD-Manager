@@ -49,6 +49,27 @@ fn explicit_api_false_promotes_numeric_beta_and_overrides_legacy_cache() {
 }
 
 #[test]
+fn release_asset_created_at_is_preserved() {
+    let releases = parse_release_json(
+        &serde_json::json!([{
+            "tag_name": "v1.0.0",
+            "assets": [{
+                "name": "map.zip",
+                "browser_download_url": "https://example.com/map.zip",
+                "created_at": "2026-12-04T12:40:12Z"
+            }]
+        }]),
+        &Provider::Github,
+    )
+    .unwrap();
+
+    assert_eq!(
+        releases[0].assets[0].created_at.as_deref(),
+        Some("2026-12-04T12:40:12Z")
+    );
+}
+
+#[test]
 fn explicit_beta_tag_keeps_its_version_and_channel_when_platform_flag_is_false() {
     for provider in [Provider::Github, Provider::Gitee, Provider::Gitcode] {
         for tag in ["v2.0.0-beta.3", "2.0-beta.3"] {

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { aggregateLevelSetVersion, assetVersionIndex, mapsForLevelSet, mapUpdateState, mapVersionRef } from '../src/mapVersion.ts'
 import { levelSetCardAction, levelSetCardTags, mapForLevelSet } from '../src/levelSetStatus.ts'
-import { mapCardAction, mapCardActionLabel, mapCardState } from '../src/mapCardStatus.ts'
+import { mapCardAction, mapCardActionLabel, mapCardState, mapCardVersion } from '../src/mapCardStatus.ts'
 import { i18n } from '../src/locale/index.ts'
 import { LOCALE_CODES } from '../src/locale/types.ts'
 
@@ -13,6 +13,14 @@ const online = (id, info = '2', overrides = {}) => ({ id, source_id: id, level_s
 const hint = (sourceOrder = [], overrides = {}) => ({ maps: new Set(), sources: new Set(), sourceOrder, ...overrides })
 const aggregate = (maps, local = installed(), refreshing) => aggregateLevelSetVersion(local, maps, refreshing)
 const fixedTable = rows(['3.4.1', '3.4.1'], ['3.4.1-fix', '3.4.1'])
+
+test('地图卡片版本原样展示，不拆分后缀徽标', () => {
+  const map = online('map', '', {
+    latest_release: { tag_name: 'v2.9-fix', version: '2.9-fix', assets: [] },
+  })
+
+  assert.deepEqual(mapCardVersion(map), { base: 'v2.9-fix', marker: null, markerIsBadge: false })
+})
 
 test('tag and publisher package numbers alone never imply a map update', () => {
   for (const local of ['1', '2', '999']) {

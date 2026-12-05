@@ -71,6 +71,7 @@ pub(crate) async fn download_framework(
     let download = |url: &str, digest: &str, size, last| {
         let asset = ReleaseAsset {
             name: url.rsplit('/').next().unwrap_or_default().into(),
+            created_at: None,
             size,
             download_count: None,
             download_url: url.into(),

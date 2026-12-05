@@ -14,6 +14,7 @@ fn zip(payload: &[u8]) -> Vec<u8> {
 pub(crate) fn served(server: &Server, index: usize, name: &str, bytes: &[u8]) -> ReleaseAsset {
     ReleaseAsset {
         name: name.into(),
+        created_at: None,
         size: bytes.len() as u64,
         digest: Some(format!("sha256:{:x}", Sha256::digest(bytes))),
         download_count: None,

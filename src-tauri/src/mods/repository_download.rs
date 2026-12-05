@@ -84,6 +84,7 @@ mod tests {
     fn test_assets() -> [ReleaseAsset; 2] {
         ["package.z01", "package.zip"].map(|name| ReleaseAsset {
             name: name.into(),
+            created_at: None,
             size: 0,
             download_count: None,
             download_url: format!("https://example.test/{name}"),
@@ -135,6 +136,7 @@ mod tests {
         release.assets = ["z01", "z02", "zip", "tar.gz"]
             .map(|extension| ReleaseAsset {
                 name: format!("OC2DIYLevelRuntimeWLoader_v4.2.0_20261203.{extension}"),
+                created_at: None,
                 size: 0,
                 download_count: None,
                 download_url: format!("https://example.test/package.{extension}"),
@@ -269,6 +271,7 @@ pub(crate) async fn download_repository_asset(
                 (
                     vec![ReleaseAsset {
                         name: download_name,
+                        created_at: None,
                         size: 0,
                         download_count: None,
                         download_url,

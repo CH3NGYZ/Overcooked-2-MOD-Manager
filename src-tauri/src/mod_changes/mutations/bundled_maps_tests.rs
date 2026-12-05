@@ -59,6 +59,7 @@ pub(super) fn stage_zip_payload(
         draft: false,
         assets: vec![ReleaseAsset {
             name: asset_name,
+            created_at: None,
             size,
             download_count: None,
             download_url: format!("https://example.invalid/{id}.zip"),

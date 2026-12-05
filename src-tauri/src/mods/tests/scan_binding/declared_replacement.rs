@@ -22,6 +22,7 @@ fn candidate(tag: &str, asset_name: &str) -> ReleaseInfo {
         version: None,
         assets: vec![ReleaseAsset {
             name: asset_name.into(),
+            created_at: None,
             size: 1,
             download_count: None,
             download_url: "https://example.invalid/fixture".into(),

@@ -158,12 +158,12 @@ function runAction() {
       <span class="stat stat-version">
         <span class="muted">{{ versionLabel || t('dialogs.latestVersion') }}</span>
         <span class="version-line">
-          <!-- 主干保持普通色；tag 后缀和 API prerelease 状态各自使用蓝色徽标。 -->
+          <!-- 版本后缀与预发布状态统一使用警告色。 -->
           <b class="mono version-base">{{ version.base }}</b>
           <n-tag v-if="version.marker" size="tiny" :bordered="false" class="version-marker"
-            type="info">{{ version.marker }}</n-tag>
+            type="warning">{{ version.marker }}</n-tag>
           <n-tag v-if="version.showPrereleaseBadge" size="tiny" :bordered="false" class="version-marker"
-            type="info">{{ t('modsOnline.preRelease') }}</n-tag>
+            type="warning">{{ t('modsOnline.preRelease') }}</n-tag>
           <!-- 刷新状态：转圈即表示该行正在拉取 Release -->
           <RefreshOutline v-if="refreshing" class="spin-icon" width="12" height="12" />
         </span>

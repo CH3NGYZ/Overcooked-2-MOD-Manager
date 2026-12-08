@@ -24,6 +24,14 @@ test('地图卡片版本按主干、后缀和平台预发布徽标展示', () =>
   assert.deepEqual(mapCardVersion(map), { base: '2.9', marker: 'fix.1', showPrereleaseBadge: true })
 })
 
+test('版本后缀和预发布状态徽标统一使用警告色', () => {
+  const card = readFileSync(new URL('../src/components/OnlineCard.vue', import.meta.url), 'utf8')
+  const releaseDetails = readFileSync(new URL('../src/components/ReleaseDetailPanel.vue', import.meta.url), 'utf8')
+  assert.match(card, /v-if="version\.marker"[\s\S]*?type="warning">\{\{ version\.marker \}\}/)
+  assert.match(card, /v-if="version\.showPrereleaseBadge"[\s\S]*?type="warning">\{\{ t\('modsOnline\.preRelease'\) \}\}/)
+  assert.match(releaseDetails, /v-if="prerelease" size="small" type="warning">\{\{ t\('modsOnline\.preRelease'\) \}\}/)
+})
+
 test('地图卡片完整显示四段版本号', () => {
   const map = online('map-four-part', '', {
     latest_release: { tag_name: 'v1.8.0.23', version: '1.8.0', prerelease: true, assets: [] },

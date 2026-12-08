@@ -132,7 +132,26 @@ pub(crate) fn installer_manifest_sources(
         }
         match installer_sources_for_url(policy, region, provider, &installer_manifest_url(provider))
         {
-            Ok(group) => sources.extend(group),
+            Ok(group) => sources.extend(group.into_iter().filter_map(|mut channel| {
+                let is_shared_fallback = channel.endpoint.starts_with("https://oc2gh.ch3ng.top/")
+                    || channel.endpoint.starts_with("https://oc2gh.5882778.xyz/");
+                let keep = match provider {
+                    Provider::Gitee | Provider::Gitcode => {
+                        channel.route == AssetDownloadRoute::Direct
+                    }
+                    Provider::Github => {
+                        channel.route == AssetDownloadRoute::Direct || is_shared_fallback
+                    }
+                };
+                if !keep {
+                    return None;
+                }
+                channel.execution = DownloadExecution {
+                    max_parallelism: 1,
+                    race: false,
+                };
+                Some(channel)
+            })),
             Err(error) => log::warn!(
                 "更新清单计划无法生成候选：平台={provider:?}，原因={}",
                 crate::locale_tag::diagnostic_tag(&error)

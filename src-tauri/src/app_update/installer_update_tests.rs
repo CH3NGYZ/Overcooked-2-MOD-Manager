@@ -93,13 +93,28 @@ fn direct_test_policy() -> NetworkPolicy {
 }
 
 #[test]
-fn region_order_uses_all_and_only_the_supplied_snapshot() {
+fn region_order_uses_only_direct_sources_and_shared_proxy_fallbacks() {
     let policy = NetworkPolicy::shared().unwrap();
     let mainland = installer_manifest_sources(policy, InstallerRegion::MainlandChina);
     let international = installer_manifest_sources(policy, InstallerRegion::International);
     assert_eq!(mainland[0].id, "gitee-direct");
     assert_eq!(mainland[1].id, "gitcode-direct");
     assert_eq!(mainland[2].id, "github-direct");
+    assert!(mainland[0].endpoint.starts_with("https://gitee.com/"));
+    assert!(mainland[1].endpoint.starts_with("https://gitcode.com/"));
+    assert!(mainland[2].endpoint.starts_with("https://github.com/"));
+    assert!(mainland[3].endpoint.starts_with("https://oc2gh.ch3ng.top/"));
+    assert!(
+        mainland[4]
+            .endpoint
+            .starts_with("https://oc2gh.5882778.xyz/")
+    );
+    assert!(mainland.iter().all(|channel| !channel.execution.race));
+    assert!(
+        mainland
+            .iter()
+            .all(|channel| channel.execution.max_parallelism == 1)
+    );
     assert_eq!(
         international
             .iter()
@@ -111,8 +126,23 @@ fn region_order_uses_all_and_only_the_supplied_snapshot() {
             "github-proxy:oc2gh-release-edgeone"
         ]
     );
-    assert!(international.iter().all(|channel| channel.execution.race));
-    assert!(mainland[2..].iter().all(|channel| channel.execution.race));
+    assert!(international[0].endpoint.starts_with("https://github.com/"));
+    assert!(
+        international[1]
+            .endpoint
+            .starts_with("https://oc2gh.ch3ng.top/")
+    );
+    assert!(
+        international[2]
+            .endpoint
+            .starts_with("https://oc2gh.5882778.xyz/")
+    );
+    assert!(international.iter().all(|channel| !channel.execution.race));
+    assert!(
+        international
+            .iter()
+            .all(|channel| channel.execution.max_parallelism == 1)
+    );
     assert_eq!(
         mainland.len(),
         mainland
@@ -130,11 +160,7 @@ fn region_order_uses_all_and_only_the_supplied_snapshot() {
     release.race = false;
     saved.proxies.get_mut("git-yylx").unwrap().template = "https://custom.example/{url}".into();
     let supplied = installer_manifest_sources(&saved, InstallerRegion::International);
-    assert_eq!(supplied.len(), 1);
-    assert_eq!(supplied[0].id, "github-proxy:git-yylx");
-    assert!(supplied[0].endpoint.starts_with("https://custom.example/"));
-    assert_eq!(supplied[0].route, AssetDownloadRoute::Proxy);
-    assert!(!supplied[0].execution.race);
+    assert!(supplied.is_empty());
 }
 
 #[test]

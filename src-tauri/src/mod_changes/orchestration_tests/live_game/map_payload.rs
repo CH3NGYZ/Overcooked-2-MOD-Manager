@@ -109,14 +109,17 @@ async fn map_upgrade_recycles_replaced_and_retired_exclusive_resources() {
     let shared = "BepInEx/plugins/OC2DIYLevel/commonFixture";
     let retired = "BepInEx/plugins/FixtureAssets/retired.dat";
     let added = "BepInEx/plugins/FixtureAssets/new.dat";
+    let plugin = mods::plugin_blob(EXTRA_GUID, EXTRA, "0.9.0");
     let old_files = [
         (shared, b"old bundle".as_slice()),
         (retired, b"retired asset".as_slice()),
+        (EXTERNAL_DLL, plugin.as_slice()),
     ];
     let old_request = import_version(&fixture, "0.9.0", &old_files);
     let old_plan = planning::create(&fixture.state, old_request).unwrap();
     let prepared = ready(prepare(&fixture, &old_plan).await);
     execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    assert_eq!(fs::read(fixture.game.join(EXTERNAL_DLL)).unwrap(), plugin);
 
     let new_files = [
         (shared, b"updated bundle".as_slice()),
@@ -130,6 +133,16 @@ async fn map_upgrade_recycles_replaced_and_retired_exclusive_resources() {
     assert_eq!(snapshot(&fixture), before);
     execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
     assert!(!fixture.game.join(retired).exists());
+    assert!(
+        !fixture.game.join(EXTERNAL_DLL).exists(),
+        "external DLL omitted by the new ZIP remained after the map upgrade"
+    );
+    assert!(
+        crate::level_sets::read_registered_plugins(&fixture.state.config.manifests_dir())
+            .iter()
+            .all(|entry| entry.dll != EXTERNAL_DLL),
+        "retired external DLL remained in the ownership registry"
+    );
     for (path, bytes) in new_files {
         assert_eq!(fs::read(fixture.game.join(path)).unwrap(), bytes);
     }
@@ -159,6 +172,80 @@ async fn map_upgrade_recycles_replaced_and_retired_exclusive_resources() {
         assert_eq!(fs::read(fixture.game.join(path)).unwrap(), bytes);
     }
     assert!(!fixture.game.join(added).exists());
+}
+
+#[tokio::test]
+async fn map_upgrade_recycles_modified_retired_external_dll_with_previous_map_batch() {
+    let fixture = setup(vec![], vec![]);
+    let plugin = mods::plugin_blob(EXTRA_GUID, EXTRA, "0.9.0");
+    let old_request = import_version(&fixture, "0.9.0", &[(EXTERNAL_DLL, plugin.as_slice())]);
+    let old_plan = planning::create(&fixture.state, old_request).unwrap();
+    let prepared = ready(prepare(&fixture, &old_plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+
+    let modified = mods::plugin_blob(EXTRA_GUID, EXTRA, "local-edit");
+    write(&fixture.game.join(EXTERNAL_DLL), &modified);
+    let request = import(&fixture, &[]);
+    let plan = planning::create(&fixture.state, request).unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+
+    assert!(
+        !fixture.game.join(EXTERNAL_DLL).exists(),
+        "retired map DLL must be removed with the previous map batch"
+    );
+    let recycle = fixture.state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&recycle).unwrap();
+    let [previous] = entries.as_slice() else {
+        panic!("expected one complete recycle snapshot for the upgrade");
+    };
+    assert_eq!(
+        fs::read(recycle.join(&previous.id).join("files").join(EXTERNAL_DLL)).unwrap(),
+        modified,
+        "recycle must preserve the exact installed DLL bytes"
+    );
+    assert!(
+        crate::level_sets::read_registered_plugins(&fixture.state.config.manifests_dir())
+            .iter()
+            .all(|entry| entry.dll != EXTERNAL_DLL),
+        "a locally modified file must be detached from the replaced map"
+    );
+}
+
+#[tokio::test]
+async fn map_uninstall_recycles_modified_registered_dll_with_map_directory() {
+    let fixture = setup(vec![], vec![]);
+    let original = mods::plugin_blob(EXTRA_GUID, EXTRA, "0.9.0");
+    let request = import_version(&fixture, "0.9.0", &[(EXTERNAL_DLL, original.as_slice())]);
+    let plan = planning::create(&fixture.state, request).unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+
+    let modified = mods::plugin_blob(EXTRA_GUID, EXTRA, "local-edit");
+    write(&fixture.game.join(EXTERNAL_DLL), &modified);
+    let framework = fixture.game.join(format!("BepInEx/plugins/{FRAMEWORK}"));
+    let roots = crate::level_sets::LevelSetRoots::new(fixture.game.clone(), Some(framework));
+    crate::level_sets::remove_level_set(
+        &fixture.state.config.mod_recycle_bin_dir(),
+        &fixture.state.config.manifests_dir(),
+        &roots,
+        MAP_NAME,
+        true,
+        true,
+    )
+    .unwrap();
+
+    assert!(!fixture.game.join(EXTERNAL_DLL).exists());
+    let recycle = fixture.state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&recycle).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("expected the map directory and DLL in one recycle entry");
+    };
+    assert_eq!(
+        fs::read(recycle.join(&entry.id).join("files").join(EXTERNAL_DLL)).unwrap(),
+        modified,
+        "uninstall must preserve the exact installed DLL bytes"
+    );
 }
 
 #[tokio::test]
@@ -238,6 +325,118 @@ async fn real_mykitchen_map_exclusive_resources_round_trip() {
     );
     fs::write(bundle, recompressed).unwrap();
     assert_map_exclusive_resources_recycle_round_trip(&fixture, &map.dir_name, &resources);
+}
+
+#[tokio::test]
+#[ignore = "requires OC2_MYKITCHEN_OLD_ZIP and OC2_MYKITCHEN_NEW_ZIP from the release cache"]
+async fn cached_mykitchen_update_retires_files_removed_from_new_zip() {
+    let fixture = setup(vec![], vec![]);
+    let old_zip = PathBuf::from(
+        std::env::var_os("OC2_MYKITCHEN_OLD_ZIP").expect("set OC2_MYKITCHEN_OLD_ZIP"),
+    );
+    let new_zip = PathBuf::from(
+        std::env::var_os("OC2_MYKITCHEN_NEW_ZIP").expect("set OC2_MYKITCHEN_NEW_ZIP"),
+    );
+    let old_sets = crate::level_sets::inspect_zip(&old_zip).unwrap();
+    let new_sets = crate::level_sets::inspect_zip(&new_zip).unwrap();
+    let [old_set] = old_sets.as_slice() else {
+        panic!("expected one level set in the old cached ZIP");
+    };
+    let [new_set] = new_sets.as_slice() else {
+        panic!("expected one level set in the new cached ZIP");
+    };
+    let files = [
+        "BepInEx/plugins/OC2DIYLevel/commonmk01",
+        "BepInEx/plugins/OC2DIYLevel/commonmk02",
+        "BepInEx/plugins/OC2DIYLevel/commonmk03",
+        "BepInEx/plugins/XiaojiLevelRuntimeLoader/CleanPlates.dll",
+        "BepInEx/plugins/XiaojiLevelRuntimeLoader/MusicSync.dll",
+        "BepInEx/plugins/XiaojiLevelRuntimeLoader/PlatePartialPlating.dll",
+    ];
+    let mut old_archive = zip::ZipArchive::new(fs::File::open(&old_zip).unwrap()).unwrap();
+    let expected = files
+        .iter()
+        .map(|path| {
+            let mut bytes = Vec::new();
+            old_archive
+                .by_name(path)
+                .unwrap()
+                .read_to_end(&mut bytes)
+                .unwrap();
+            ((*path).to_owned(), bytes)
+        })
+        .collect::<Vec<_>>();
+
+    let plan =
+        planning::create(&fixture.state, request_for_zip(&old_zip, &old_set.dir_name)).unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    for (path, bytes) in &expected {
+        assert_eq!(fs::read(fixture.game.join(path)).unwrap(), *bytes);
+    }
+
+    let plan =
+        planning::create(&fixture.state, request_for_zip(&new_zip, &new_set.dir_name)).unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    for (path, _) in &expected {
+        assert!(
+            !fixture.game.join(path).exists(),
+            "retired file remained: {path}"
+        );
+    }
+    assert!(
+        crate::level_sets::read_registered_plugins(&fixture.state.config.manifests_dir())
+            .iter()
+            .all(|entry| !files.contains(&entry.dll.as_str())),
+        "retired DLL registration remained after the update"
+    );
+
+    let recycle = fixture.state.config.mod_recycle_bin_dir();
+    let entries = crate::recycle_bin::list(&recycle).unwrap();
+    let [previous] = entries.as_slice() else {
+        panic!("expected one complete recycle snapshot for the real ZIP update");
+    };
+    let payload = recycle.join(&previous.id).join("files");
+    for (path, bytes) in &expected {
+        assert_eq!(fs::read(payload.join(path)).unwrap(), *bytes);
+    }
+
+    let roots = crate::level_sets::LevelSetRoots::new(
+        fixture.game.clone(),
+        Some(fixture.game.join(format!("BepInEx/plugins/{FRAMEWORK}"))),
+    );
+    crate::level_sets::remove_level_set(
+        &recycle,
+        &fixture.state.config.manifests_dir(),
+        &roots,
+        &new_set.dir_name,
+        true,
+        true,
+    )
+    .unwrap();
+    crate::recycle_bin::restore(
+        &recycle,
+        &fixture.state.config.manifests_dir(),
+        &fixture.game,
+        &previous.id,
+    )
+    .unwrap();
+    for (path, bytes) in expected {
+        assert_eq!(fs::read(fixture.game.join(path)).unwrap(), bytes);
+    }
+}
+
+fn request_for_zip(zip: &Path, selected: &str) -> PlanRequest {
+    PlanRequest {
+        map_import: Some(MapImport {
+            zip_path: zip.to_string_lossy().into_owned(),
+            download_id: None,
+            selected: vec![selected.to_owned()],
+            origin: None,
+        }),
+        ..Default::default()
+    }
 }
 
 fn replacing_disabled_member(f: &Fixture, incoming: &[u8]) -> (PathBuf, PlanRequest) {

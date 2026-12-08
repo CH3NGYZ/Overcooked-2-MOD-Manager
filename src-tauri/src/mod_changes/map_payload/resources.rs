@@ -8,6 +8,7 @@ use crate::mod_changes::{
     mutations::InstallRecords,
     transaction::path_key,
 };
+use std::fs::File;
 
 pub(super) fn exclusive_owner(
     source: &Path,
@@ -51,12 +52,14 @@ pub(super) fn exclusive_owner(
 pub(super) struct PreviousResources {
     pub files: Vec<StagedFile>,
     pub entries: Vec<MapResource>,
+    pub plugins: Vec<level_sets::RegisteredLevelSetPlugin>,
 }
 
 #[derive(Default)]
 pub(super) struct ResourceChanges {
     pub previous: BTreeMap<String, PreviousResources>,
     pub writes: Vec<OwnedMutation>,
+    pub retired_plugins: BTreeSet<String>,
 }
 
 pub(super) fn prepare(
@@ -88,9 +91,7 @@ pub(super) fn prepare(
         else {
             continue;
         };
-        if entry.check_available(records).is_err() {
-            continue;
-        }
+        entry.check_available(records)?;
         if let Some(source) = entry.current(roots)? {
             let snapshot = changes.previous.entry(map.node_id.clone()).or_default();
             snapshot.files.push(source.clone());
@@ -99,6 +100,16 @@ pub(super) fn prepare(
             dropped.insert(index);
         }
     }
+
+    prepare_plugins(
+        batch,
+        roots,
+        session,
+        records,
+        &replacements,
+        targets,
+        &mut changes,
+    )?;
 
     let exclusive = batch
         .exclusive_resource_owner
@@ -175,6 +186,141 @@ pub(super) fn prepare(
             .push(OwnedMutation::new(ledger.mutation(&session.staging)?, None));
     }
     Ok(changes)
+}
+
+fn prepare_plugins(
+    batch: &MapBatch,
+    roots: &TransactionRoots,
+    session: &PlanSession,
+    records: &InstallRecords,
+    replacements: &[&StagedMap],
+    targets: &mut BTreeSet<String>,
+    changes: &mut ResourceChanges,
+) -> Result<(), String> {
+    for plugin in &batch.previous_plugins {
+        let Some(map) = replacements.iter().find(|map| {
+            session
+                .trusted
+                .files
+                .get(&map.node_id)
+                .and_then(|files| files.map_metadata.as_ref())
+                .is_some_and(|metadata| plugin.owner.matches_install(metadata))
+        }) else {
+            continue;
+        };
+        let target_key = path_key(Path::new(&crate::mods::canonical_dll_name(&plugin.dll)));
+        let replacement = batch.external.iter().find(|external| {
+            session
+                .trusted
+                .files
+                .get(&external.node_id)
+                .and_then(|files| files.summary.bundle_parent_node_id.as_deref())
+                == Some(map.node_id.as_str())
+                && path_key(Path::new(&crate::mods::canonical_dll_name(
+                    &external.target,
+                ))) == target_key
+        });
+        let current = match installed_plugin(roots, &plugin.dll)? {
+            InstalledPlugin::Missing => None,
+            InstalledPlugin::UnsafeLink(path) => {
+                return Err(InstallBlock::AliasesOrLink.report(&map.node_id, &path));
+            }
+            InstalledPlugin::Present(path, file) => Some((path, file)),
+        };
+        let Some((path, file)) = current else {
+            if replacement.is_none() {
+                changes
+                    .retired_plugins
+                    .insert(crate::mods::manifest_dll_key(&plugin.dll));
+            }
+            continue;
+        };
+        let claimed_elsewhere = records
+            .claimed_files()
+            .any(|(claimed, _)| paths_overlap(claimed, &plugin.dll));
+        if claimed_elsewhere {
+            return Err(InstallBlock::PathOwned.report(&map.node_id, &path));
+        }
+
+        if replacement.is_some() {
+            let previous = changes.previous.entry(map.node_id.clone()).or_default();
+            previous.files.push(file);
+            previous.plugins.push(plugin.clone());
+        } else {
+            let target = game(&path);
+            reserve(targets, &target, &map.node_id)?;
+            changes.writes.push(OwnedMutation::new(
+                Mutation::File(FileChange {
+                    target,
+                    source: None,
+                    expected: file.fingerprint.clone(),
+                    require_single_link: true,
+                }),
+                Some(ItemKey::new(&map.node_id, None)),
+            ));
+            let previous = changes.previous.entry(map.node_id.clone()).or_default();
+            previous.files.push(file);
+            previous.plugins.push(plugin.clone());
+            changes
+                .retired_plugins
+                .insert(crate::mods::manifest_dll_key(&plugin.dll));
+        }
+    }
+    Ok(())
+}
+
+enum InstalledPlugin {
+    Missing,
+    UnsafeLink(String),
+    Present(String, StagedFile),
+}
+
+fn installed_plugin(roots: &TransactionRoots, dll: &str) -> Result<InstalledPlugin, String> {
+    let active = crate::mods::canonical_dll_name(dll);
+    let disabled = crate::mods::disabled_dll_file(&active);
+    let mut files = Vec::new();
+    for relative in [&active, &disabled] {
+        let target = game(relative);
+        let path = target.resolve(roots)?;
+        match Fingerprint::capture(&path)? {
+            Fingerprint::Missing => (),
+            Fingerprint::File { .. } => files.push((relative.clone(), path)),
+            Fingerprint::Directory { .. } => {
+                return Err(InstallBlock::Directory.report("map-import", relative));
+            }
+        }
+    }
+    if files.len() > 1 {
+        return Err(InstallBlock::report_both_states(
+            "map-import",
+            &active,
+            &disabled,
+        ));
+    }
+    let Some((relative, path)) = files.pop() else {
+        return Ok(InstalledPlugin::Missing);
+    };
+    let fingerprint = Fingerprint::capture(&path)?;
+    let file =
+        File::open(&path).map_err(|_| InstallBlock::Unreadable.report("map-import", &relative))?;
+    let staged = StagedFile { path, fingerprint };
+    if crate::mod_changes::transaction::has_single_link(&file) {
+        Ok(InstalledPlugin::Present(relative, staged))
+    } else {
+        Ok(InstalledPlugin::UnsafeLink(relative))
+    }
+}
+
+fn paths_overlap(left: &str, right: &str) -> bool {
+    let left = crate::mods::manifest_dll_key(left);
+    let right = crate::mods::manifest_dll_key(right);
+    left == right
+        || left
+            .strip_prefix(&right)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+        || right
+            .strip_prefix(&left)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn belongs_to(entry: &MapResource, map: &StagedMap, session: &PlanSession) -> bool {

@@ -472,6 +472,7 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
         .check_manifest_replacements(session, &roots, &changes)?;
     session.plan.recovery_conflicts = review.conflicts;
     session.plan.recovery_approval = review.approval;
+    session.plan.file_changes = super::file_changes::planned_file_changes(&roots, &changes)?;
     session.mutations = Some(changes);
     Ok(())
 }

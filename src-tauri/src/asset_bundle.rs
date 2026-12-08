@@ -137,7 +137,7 @@ pub fn parse_level_set(bytes: &[u8]) -> Result<LevelSetMetadata, ParseError> {
      * 容器格式本身简单（头部 + 块表 + 两段解压），自己解更可靠；
      * 真正复杂的是 SerializedFile 与类型树，那部分交给 crate。
      */
-    for (_, data) in read_bundle_entries(bytes)? {
+    for (_, data) in read_bundle_metadata_entries(bytes)? {
         if data.len() < 20 || !matches!(u32::from_be_bytes(data[8..12].try_into().unwrap()), 9..=30)
         {
             continue;
@@ -470,6 +470,14 @@ pub(crate) struct BundleLayout {
 }
 fn bundle_layout_with(
     length: usize,
+    read: impl FnMut(usize, usize) -> Result<Vec<u8>, ParseError>,
+) -> Result<BundleLayout, ParseError> {
+    bundle_layout_with_limit(length, 512 * 1024 * 1024, read)
+}
+
+fn bundle_layout_with_limit(
+    length: usize,
+    max_total: usize,
     mut read: impl FnMut(usize, usize) -> Result<Vec<u8>, ParseError>,
 ) -> Result<BundleLayout, ParseError> {
     let prefix = read(0, length.min(4096))?;
@@ -533,7 +541,7 @@ fn bundle_layout_with(
         let flags = ir.u16()?;
         total = total
             .checked_add(size)
-            .filter(|n| *n <= 512 * 1024 * 1024)
+            .filter(|n| *n <= max_total)
             .ok_or_else(|| ParseError::Corrupt("bundle too large".into()))?;
         blocks.push((size, compressed, flags));
     }
@@ -557,7 +565,7 @@ fn bundle_layout_with(
     if directory
         .iter()
         .try_fold(0usize, |total, (_, _, size)| total.checked_add(*size))
-        .is_none_or(|n| n > 512 * 1024 * 1024)
+        .is_none_or(|n| n > max_total)
     {
         return Err(ParseError::Corrupt("directory too large".into()));
     }
@@ -574,7 +582,7 @@ fn bundle_layout_with(
     })
 }
 fn bundle_layout(bytes: &[u8]) -> Result<BundleLayout, ParseError> {
-    bundle_layout_with(bytes.len(), |start, size| {
+    bundle_layout_with_limit(bytes.len(), 512 * 1024 * 1024, |start, size| {
         let end = start
             .checked_add(size)
             .ok_or_else(|| ParseError::Corrupt("range overflow".into()))?;
@@ -752,6 +760,91 @@ pub(crate) fn read_bundle_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>
             Ok((name, bytes.to_vec()))
         })
         .collect()
+}
+
+/// Read serialized CAB nodes without expanding their external resource streams.
+pub(crate) fn read_bundle_metadata_entries(
+    bytes: &[u8],
+) -> Result<Vec<(String, Vec<u8>)>, ParseError> {
+    let BundleLayout {
+        directory,
+        data_start,
+        total,
+        blocks,
+        ..
+    } = bundle_layout_with_limit(bytes.len(), 4 * 1024 * 1024 * 1024usize, |start, size| {
+        let end = start
+            .checked_add(size)
+            .ok_or_else(|| ParseError::Corrupt("range overflow".into()))?;
+        bytes
+            .get(start..end)
+            .map(|part| part.to_vec())
+            .ok_or_else(|| ParseError::Corrupt("bundle truncated".into()))
+    })?;
+    let mut entries = directory
+        .into_iter()
+        .filter(|(name, _, _)| !is_external_resource_node(name))
+        .map(|(name, offset, size)| {
+            if size > 128 * 1024 * 1024 || offset.checked_add(size).is_none_or(|end| end > total) {
+                return Err(ParseError::Corrupt("node range".into()));
+            }
+            Ok((name, offset, size, Vec::with_capacity(size)))
+        })
+        .collect::<Result<Vec<_>, ParseError>>()?;
+    let mut packed = data_start;
+    let mut unpacked = 0usize;
+    for (block_size, compressed_size, flags) in blocks {
+        let block_end = unpacked
+            .checked_add(block_size)
+            .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
+        if entries
+            .iter()
+            .any(|(_, start, size, _)| *start < block_end && *start + *size > unpacked)
+        {
+            let packed_end = packed
+                .checked_add(compressed_size)
+                .filter(|end| *end <= bytes.len())
+                .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
+            let block = decompress(
+                &bytes[packed..packed_end],
+                block_size,
+                Compression::from_flags(flags as u32)?,
+            )?;
+            if block.len() != block_size {
+                return Err(ParseError::Corrupt("block size".into()));
+            }
+            for (_, start, size, output) in &mut entries {
+                let end = *start + *size;
+                let overlap_start = (*start).max(unpacked);
+                let overlap_end = end.min(block_end);
+                if overlap_start < overlap_end {
+                    output.extend_from_slice(
+                        &block[overlap_start - unpacked..overlap_end - unpacked],
+                    );
+                }
+            }
+        }
+        packed = packed
+            .checked_add(compressed_size)
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
+        unpacked = block_end;
+    }
+    entries
+        .into_iter()
+        .map(|(name, _, size, data)| {
+            if data.len() != size {
+                return Err(ParseError::Corrupt("node truncated".into()));
+            }
+            Ok((name, data))
+        })
+        .collect()
+}
+
+fn is_external_resource_node(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("resS") || extension.eq_ignore_ascii_case("resource")
+    })
 }
 
 #[cfg(test)]

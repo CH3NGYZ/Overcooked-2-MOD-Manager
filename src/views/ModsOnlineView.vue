@@ -8,7 +8,7 @@ import { useDashboard } from '../composables/useDashboardStore'
 import { prefetchAvatars } from '../avatars'
 import { useNotify } from '../useNotify'
 import { useModRepositoryRefresh } from '../composables/useModRepositoryRefresh'
-import { isPrereleaseVersion, modsForRepository, versionDisplay } from '../modStatus'
+import { modsForRepository, parseVersion, versionDisplay } from '../modStatus'
 import { repositoryInstallAction, repositoryStatus, type InstallAction, type StatusTone } from '../statusTags'
 import { useFocusHighlight, useLocalModLink } from '../crossLink'
 import { dependencyTagFor, relationStatusesForSubject, type RelationStatus } from '../modRelations'
@@ -442,40 +442,22 @@ function latest(repo: ModRepository) {
   return repo.cached_releases[0]
 }
 
-/**
- * 该 Release 是否按预发布对待：元数据标记 **或** 版本号带 `-` 后缀。
- *
- * 版本号一律优先取 `tag_name`：后端的 `version` 字段是 semver 归一结果
- * （`1.8.7.23` → `1.8.7`），用它判断会丢掉第 4 位；`tag_name` 才是原始写法。
- */
-function releaseIsPrerelease(release: { prerelease: boolean; apiPrerelease?: boolean | null; version?: string | null; tag_name?: string }) {
-  return isPrereleaseVersion(release.tag_name || release.version, release.apiPrerelease, release.prerelease)
+function releaseHasPrereleaseBadge(release: { prerelease: boolean; apiPrerelease?: boolean | null; version?: string | null; tag_name?: string }) {
+  if (release.apiPrerelease != null) return release.apiPrerelease
+  const hasTagSuffix = !!parseVersion(release.tag_name || release.version)?.prereleaseLabel
+  return release.prerelease && !hasTagSuffix
 }
 
 /**
- * 卡片版本号：保留 Release tag 的后缀，并单独标出预发布状态。
- *
- * 后端 `version` 是 semver 归一后的值（`1.8.7.23` 会变成 `1.8.7`），
- * 直接显示会让用户以为管理器读错了版本，所以优先用 `tag_name`。
- */
-/**
- * 版本号展示：主干 + 原样后缀徽标；Release 同时标为预发布时再显示状态徽标。
- *
- * `v1.9.9-beta.2` 在卡片上占很宽，而且用户真正需要的只有两点：
- * 主干版本是多少、标签后缀是什么，所以拆分显示而不丢弃后缀。
- *
- * 解析不出数字序号时（如 `1.9.9-beta`，或作者只勾了 prerelease 标记），
- * 用「测」这个文字标记提醒这是测试版 —— 数字表达不了就说清楚。
+ * tag 的预发布后缀与 API 的 prerelease 勾选是两种信息，分别展示。
+ * `prerelease` 在旧缓存中可能已由版本后缀推导，因此仅在没有后缀时作为 API
+ * 标记的兼容兜底；有 `apiPrerelease` 时它是唯一权威。
  */
 function versionParts(repo: ModRepository) {
   const release = latest(repo)
-  if (!release) return { base: '—', marker: null as string | null, markerIsBadge: false }
-  return versionDisplay(
-    release.tag_name || release.version,
-    releaseIsPrerelease(release),
-    t('modsOnline.t'),
-    release.prerelease,
-  )
+  if (!release) return { base: '—', marker: null as string | null, showPrereleaseBadge: false }
+  const version = release.tag_name || release.version
+  return versionDisplay(version, release.prerelease, releaseHasPrereleaseBadge(release))
 }
 
 /** 下载量：优先最新 Release 首个匹配资产的 download_count。 */

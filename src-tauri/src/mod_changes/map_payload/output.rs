@@ -76,7 +76,7 @@ pub(in crate::mod_changes) fn mutations(
             expected,
             previous.map_or(&[], |snapshot| snapshot.files.as_slice()),
             previous.map_or(&[], |snapshot| snapshot.entries.as_slice()),
-            &[],
+            previous.map_or(&[], |snapshot| snapshot.plugins.as_slice()),
         )?;
         let target = TransactionPath {
             root: RootKind::Data,
@@ -102,6 +102,7 @@ pub(in crate::mod_changes) fn mutations(
         migration.as_ref().map(|m| m.from.as_str()).unwrap_or(""),
         migration.as_ref().map(|m| m.to.as_str()).unwrap_or(""),
         &map_paths,
+        &resources.retired_plugins,
     )?;
     for (map, replacement) in batch.maps.iter().zip(replacements) {
         let node = selected(solved, &map.node_id, &map.candidate_id)?;
@@ -242,6 +243,7 @@ pub(in crate::mod_changes) fn mutations(
                     game(old),
                     None,
                     Some(&external.node_id),
+                    true,
                 )?;
             }
         }
@@ -252,6 +254,7 @@ pub(in crate::mod_changes) fn mutations(
             game(&target),
             Some(source),
             Some(&external.node_id),
+            true,
         )?;
     }
     for name in [level_sets::LEVEL_SET_PLUGIN_REGISTRY, "map-relations.json"] {
@@ -275,6 +278,7 @@ pub(in crate::mod_changes) fn mutations(
                 },
                 Some(source),
                 None,
+                false,
             )?;
         }
     }
@@ -387,6 +391,7 @@ fn push_file(
     target: TransactionPath,
     source: Option<PathBuf>,
     owner: Option<&str>,
+    require_single_link: bool,
 ) -> Result<(), String> {
     reserve(targets, &target, owner.unwrap_or("map-import"))?;
     let expected = Fingerprint::capture(&target.resolve(roots)?)?;
@@ -398,7 +403,7 @@ fn push_file(
             target,
             source: source.map(StagedFile::capture).transpose()?,
             expected,
-            require_single_link: false,
+            require_single_link,
         }),
         owner.map(|node| ItemKey::new(node, None)),
     ));

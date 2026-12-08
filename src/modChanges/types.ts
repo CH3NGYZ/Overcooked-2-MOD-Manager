@@ -126,6 +126,12 @@ export interface BundledDllDisplay {
 }
 export interface ChangeLabel { label: string; name_i18n?: Record<string, string> }
 export interface ChangeRecoveryConflict { transaction_id: string; paths: string[] }
+export interface PlannedFileChange {
+  node_id: string
+  kind: 'added' | 'replaced' | 'removed' | 'moved'
+  path: string
+  from_path?: string
+}
 export interface ChangePlan {
   plan_id: string
   /** Opaque backend identity for comparing the same request after an inventory change. */
@@ -145,6 +151,7 @@ export interface ChangePlan {
   /** Existing files that require overwrite approval in the prepared plan. */
   untracked_overwrites?: { node_id: string; path: string; unverified_source?: boolean; backup_path?: string }[]
   file_conflict_removals?: { node_id: string; path: string }[]
+  file_changes?: PlannedFileChange[]
   recovery_conflicts?: ChangeRecoveryConflict[]
   recovery_approval?: string
   provider_choices?: ProviderEvidence[]

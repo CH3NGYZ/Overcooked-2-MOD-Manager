@@ -14,12 +14,23 @@ const hint = (sourceOrder = [], overrides = {}) => ({ maps: new Set(), sources: 
 const aggregate = (maps, local = installed(), refreshing) => aggregateLevelSetVersion(local, maps, refreshing)
 const fixedTable = rows(['3.4.1', '3.4.1'], ['3.4.1-fix', '3.4.1'])
 
-test('地图卡片版本原样展示，不拆分后缀徽标', () => {
+test('地图卡片版本按主干、后缀和平台预发布徽标展示', () => {
   const map = online('map', '', {
-    latest_release: { tag_name: 'v2.9-fix', version: '2.9-fix', assets: [] },
+    latest_release: { tag_name: 'v2.9-fix.1', version: '2.9-fix.1', prerelease: false, assets: [] },
   })
 
-  assert.deepEqual(mapCardVersion(map), { base: 'v2.9-fix', marker: null, markerIsBadge: false })
+  assert.deepEqual(mapCardVersion(map), { base: '2.9', marker: 'fix.1', showPrereleaseBadge: false })
+  map.latest_release.apiPrerelease = true
+  assert.deepEqual(mapCardVersion(map), { base: '2.9', marker: 'fix.1', showPrereleaseBadge: true })
+})
+
+test('地图卡片完整显示四段版本号', () => {
+  const map = online('map-four-part', '', {
+    latest_release: { tag_name: 'v1.8.0.23', version: '1.8.0', prerelease: true, assets: [] },
+  })
+  assert.deepEqual(mapCardVersion(map), {
+    base: '1.8.0.23', marker: null, showPrereleaseBadge: true,
+  })
 })
 
 test('tag and publisher package numbers alone never imply a map update', () => {

@@ -95,6 +95,9 @@ pub(crate) struct ChangePlan {
     pub untracked_overwrites: Vec<UntrackedOverwrite>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub file_conflict_removals: Vec<super::map_file_conflicts::FileConflictRemoval>,
+    /// Concrete game files changed by the frozen transaction, shown after preparation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub file_changes: Vec<super::file_changes::PlannedFileChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provider_choices: Vec<super::evidence::ProviderEvidence>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -501,6 +504,7 @@ pub(crate) fn presentation(
         retired_mod_copies: BTreeMap::new(),
         untracked_overwrites: Vec::new(),
         file_conflict_removals: Vec::new(),
+        file_changes: Vec::new(),
         provider_choices: Vec::new(),
         recovery_conflicts: Vec::new(),
         recovery_approval: None,

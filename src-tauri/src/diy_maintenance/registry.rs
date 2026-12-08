@@ -14,7 +14,7 @@ use crate::{
     mods::{self, file_state::PLUGINS_DIR},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -81,7 +81,7 @@ pub(super) fn mutation(
     let rewritten = if mappings.is_empty() {
         None
     } else {
-        remapped_registry(&path, "", "", &mappings)?
+        remapped_registry(&path, "", "", &mappings, &BTreeSet::new())?
     };
     if Fingerprint::capture(&path)? != expected {
         return Err(InstallBlock::VerificationChanged.report(OWNER, &relative));

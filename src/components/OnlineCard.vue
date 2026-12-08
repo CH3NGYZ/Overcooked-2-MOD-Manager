@@ -158,16 +158,12 @@ function runAction() {
       <span class="stat stat-version">
         <span class="muted">{{ versionLabel || t('dialogs.latestVersion') }}</span>
         <span class="version-line">
-          <!--
-            主干用普通色；版本后缀用徽标，无法从版本号判断时再显示文字提示。
-          -->
+          <!-- 主干保持普通色；tag 后缀和 API prerelease 状态各自使用蓝色徽标。 -->
           <b class="mono version-base">{{ version.base }}</b>
-          <n-tag v-if="version.markerIsBadge" size="tiny" :bordered="false" class="version-marker"
-            :color="tagColorFor('moderate')">{{ version.marker }}</n-tag>
+          <n-tag v-if="version.marker" size="tiny" :bordered="false" class="version-marker"
+            type="info">{{ version.marker }}</n-tag>
           <n-tag v-if="version.showPrereleaseBadge" size="tiny" :bordered="false" class="version-marker"
-            :color="tagColorFor('moderate')">{{ t('modsOnline.preRelease') }}</n-tag>
-          <b v-if="!version.markerIsBadge && version.marker" class="mono version-marker-text"
-            :style="{ color: tagColorFor('moderate').textColor }">{{ version.marker }}</b>
+            type="info">{{ t('modsOnline.preRelease') }}</n-tag>
           <!-- 刷新状态：转圈即表示该行正在拉取 Release -->
           <RefreshOutline v-if="refreshing" class="spin-icon" width="12" height="12" />
         </span>
@@ -342,10 +338,6 @@ function runAction() {
 .version-marker {
   --n-height: 18px;
   font-variant-numeric: tabular-nums;
-}
-.version-marker-text {
-  font-size: 11.5px;
-  font-weight: 600;
 }
 .spin-icon {
   flex: 0 0 auto;

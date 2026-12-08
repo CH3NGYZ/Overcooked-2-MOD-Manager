@@ -41,6 +41,7 @@ pub(crate) struct MapBatch {
     pub(super) member_roles: BTreeMap<String, BTreeMap<String, DllRole>>,
     pub(super) member_files: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) file_conflicts: BTreeMap<String, Vec<crate::models::MapFileConflict>>,
+    previous_plugins: Vec<level_sets::RegisteredLevelSetPlugin>,
     maps: Vec<StagedMap>,
     external: Vec<StagedExternal>,
     extra_files: Vec<String>,
@@ -290,6 +291,13 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         &mut files,
     )?;
     let transaction_roots = super::mutations::transaction_roots(state, session)?;
+    let registered = level_sets::checked_registered_plugins(&state.config.manifests_dir(), true)
+        .map_err(|_| {
+            InstallBlock::MapRecordsUnreadable.report(
+                "map-import",
+                &format!("manifests/{}", level_sets::LEVEL_SET_PLUGIN_REGISTRY),
+            )
+        })?;
     let mut batch = MapBatch {
         stage_root,
         manifests_root,
@@ -305,18 +313,12 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         member_roles: BTreeMap::new(),
         member_files: BTreeMap::new(),
         file_conflicts: BTreeMap::new(),
+        previous_plugins: registered.clone(),
         maps: vec![],
         external: vec![],
         extra_files: vec![],
         exclusive_resource_owner: None,
     };
-    let registered = level_sets::checked_registered_plugins(&state.config.manifests_dir(), true)
-        .map_err(|_| {
-            InstallBlock::MapRecordsUnreadable.report(
-                "map-import",
-                &format!("manifests/{}", level_sets::LEVEL_SET_PLUGIN_REGISTRY),
-            )
-        })?;
     let primary = primary.map(|(metadata, source)| (metadata, source.clone()));
     projection::merge(
         session,

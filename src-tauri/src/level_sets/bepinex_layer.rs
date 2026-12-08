@@ -298,11 +298,6 @@ pub(super) fn install_bepinex_layer_sets(
         }
     }
 
-    /*
-     * 先写登记表再解压：解压中途失败时 DLL 已经落盘却没有登记，它们会出现在
-     * MOD 列表里（用户能单独禁用一张地图的插件）。反过来先登记、失败再回滚
-     * 登记表，最坏只是表里多几条指向不存在文件的记录 —— 扫描会跳过它们。
-     */
     let previous = read_registered_plugins(manifests_dir);
     let mut added = Vec::new();
     for set in targets {
@@ -318,20 +313,9 @@ pub(super) fn install_bepinex_layer_sets(
         }
     }
     let added_count = added.len();
-    write_registered_plugins(
-        manifests_dir,
-        &merge_registered_plugins(previous.clone(), added),
-    )?;
-
-    if let Err(reason) = extract_bepinex_layer(zip_path, roots, &selected_dirs, &owned_plugins) {
-        if let Err(error) = write_registered_plugins(manifests_dir, &previous) {
-            log::warn!(
-                "随包插件登记表回滚失败，可能留下指向不存在文件的记录：原因={}",
-                error
-            );
-        }
-        return Err(reason);
-    }
+    extract_bepinex_layer(zip_path, roots, &selected_dirs, &owned_plugins, || {
+        write_registered_plugins(manifests_dir, &merge_registered_plugins(previous, added))
+    })?;
     log::info!(
         "BepInEx 表层包导入完成：文件={}，关卡集={}，登记插件={}",
         zip_path.display(),
@@ -351,6 +335,7 @@ fn extract_bepinex_layer(
     roots: &LevelSetRoots,
     selected_dirs: &HashSet<String>,
     owned_plugins: &HashMap<String, bool>,
+    publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let file = fs::File::open(zip_path).map_err(|error| error.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| {
@@ -367,7 +352,8 @@ fn extract_bepinex_layer(
         &mut created,
         &mut created_dirs,
         &mut overwritten,
-    );
+    )
+    .and_then(|()| publish());
     if let Err(reason) = result {
         for path in created.iter().rev() {
             let _ = fs::remove_file(path);

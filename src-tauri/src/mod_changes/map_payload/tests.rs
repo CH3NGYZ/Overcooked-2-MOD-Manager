@@ -54,6 +54,7 @@ fn loose_loader_input_never_escapes_the_graph() {
         member_roles: Default::default(),
         member_files: Default::default(),
         file_conflicts: Default::default(),
+        previous_plugins: vec![],
         extra_files: vec![],
         exclusive_resource_owner: None,
     };
@@ -293,6 +294,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         retired_mod_copies: Default::default(),
         untracked_overwrites: Vec::new(),
         file_conflict_removals: Vec::new(),
+        file_changes: Vec::new(),
         provider_choices: Vec::new(),
         recovery_conflicts: Vec::new(),
         recovery_approval: None,
@@ -330,6 +332,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         member_roles: Default::default(),
         member_files: Default::default(),
         file_conflicts: Default::default(),
+        previous_plugins: level_sets::read_registered_plugins(&manifests),
         extra_files: vec![],
         exclusive_resource_owner: None,
     };
@@ -596,6 +599,14 @@ fn sandbox_map_update_recycles_old_tree_and_preserves_external_switch_and_other_
     assert_eq!(
         fs::read(bin.join(&recycled.id).join("files").join(old_scene)).unwrap(),
         b"old"
+    );
+    assert_eq!(
+        fs::read(
+            bin.join(&recycled.id)
+                .join("files/BepInEx/plugins/External/Fix.dll.disabled")
+        )
+        .unwrap(),
+        crate::mods::plugin_blob("fixture-fix", "Fix", "1.0")
     );
     assert!(
         !fixture

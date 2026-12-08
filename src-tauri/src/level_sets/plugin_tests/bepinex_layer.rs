@@ -153,3 +153,57 @@ fn bepinex_layer_install_registers_plugins_and_uninstall_recycles_them() {
 
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn bepinex_layer_uninstall_recycles_a_modified_registered_plugin() {
+    let Some(info) = real_info_bytes() else {
+        return;
+    };
+    let (root, game, recycle) = workspace("bepinex-modified-plugin");
+    let manifests = root.join("manifests");
+    let zip = root.join("layer.zip");
+    write_test_zip(
+        &zip,
+        &[
+            (
+                "BepInEx/plugins/OC2DIYLevel/levels/RW_LevelSet/info",
+                info.as_slice(),
+            ),
+            ("BepInEx/plugins/Fix/Fix.dll", b"original plugin"),
+        ],
+    );
+    install_from_zip(&zip, &game, &manifests, &["RW_LevelSet".to_string()]).unwrap();
+
+    let plugin = game.join("BepInEx/plugins/Fix/Fix.dll");
+    std::fs::write(&plugin, b"locally modified plugin").unwrap();
+    remove_level_set(
+        &recycle,
+        &manifests,
+        &crate::level_sets::paths::test_roots(&game),
+        "RW_LevelSet",
+        true,
+        true,
+    )
+    .unwrap();
+
+    assert!(
+        !plugin.exists(),
+        "the DLL must be removed with the map batch"
+    );
+    assert!(read_registered_plugins(&manifests).is_empty());
+    let records = crate::recycle_bin::list(&recycle).unwrap();
+    let [record] = records.as_slice() else {
+        panic!("expected one recycle entry for the complete map batch");
+    };
+    assert_eq!(
+        std::fs::read(
+            recycle
+                .join(&record.id)
+                .join("files/BepInEx/plugins/Fix/Fix.dll")
+        )
+        .unwrap(),
+        b"locally modified plugin",
+        "the recycle entry must preserve the exact installed DLL bytes"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}

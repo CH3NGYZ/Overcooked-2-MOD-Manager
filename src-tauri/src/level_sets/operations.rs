@@ -234,21 +234,15 @@ pub fn remove_level_set(
                 record.repository_id.clone()
             })?;
             for entry in resources.entries.iter().filter(|entry| owns(&entry.owner)) {
-                if entry.check_available(&records).is_ok()
-                    && let Some(file) = entry.current(&txn_roots)?
-                {
+                entry.check_available(&records)?;
+                if let Some(file) = entry.current(&txn_roots)? {
                     external_files.push(file);
                     recycled_resources.push(entry.clone());
-                } else {
-                    log::info!("地图卸载保留无法确认独占的外置资源：路径={:?}", entry.path);
                 }
             }
             for plugin in plugins.iter().filter(|entry| owns(&entry.owner)) {
                 if records.portable_claims(&plugin.dll).next().is_some() {
-                    log::info!(
-                        "地图卸载保留被其他安装清单认领的 DLL：路径={:?}",
-                        plugin.dll
-                    );
+                    return Err(InstallBlock::PathOwned.report("map-uninstall", &plugin.dll));
                 } else if let Some(file) = installed_plugin(&txn_roots, &plugin.dll)? {
                     external_files.push(file);
                     recycled_plugins.push(plugin.clone());

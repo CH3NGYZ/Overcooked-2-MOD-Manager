@@ -19,6 +19,7 @@ const { plan, progress, execution, names, preparationComplete } = defineProps<{
 }>()
 
 const details = computed(() => changePlanDetails(plan, progress, names))
+const fileChanges = computed(() => plan.file_changes ?? [])
 const overflowing = useHorizontalOverflow(useTemplateRef('scroll'), useTemplateRef('table'))
 const listFormat = computed(() => new Intl.ListFormat(locale.value, { style: 'short', type: 'conjunction' }))
 type Row = ReturnType<typeof changePlanDetails>['rows'][number]
@@ -83,90 +84,114 @@ function describeCondition(reason: Reason) {
 </script>
 
 <template>
-  <div v-if="rows.length" ref="scroll" class="details-scroll oc2-table-scroll" :tabindex="overflowing ? 0 : undefined"
-    :role="overflowing ? 'region' : undefined" :aria-label="overflowing ? t('modChanges.detailsTable') : undefined">
-    <table ref="table" class="details-table oc2-detail-table" :aria-label="t('modChanges.detailsTable')">
-      <thead>
-        <tr>
-          <th scope="col" class="details-operation oc2-table-fit">{{ t('modChanges.column.operation') }}</th>
-          <th scope="col" class="details-category oc2-table-fit">{{ t('modChanges.column.category') }}</th>
-          <th scope="col" class="plan-row-status oc2-table-fit">{{ t('modChanges.column.status') }}</th>
-          <th scope="col">{{ t('modChanges.column.item') }}</th>
-          <th scope="col" class="oc2-table-fit">{{ t('modChanges.column.version') }}</th>
-          <th scope="col">{{ t('modChanges.column.reason') }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="row in rows" :key="row.key" :class="{ 'is-child': row.bundled || row.retired, 'diagnostic-start': row.diagnostic?.start }"
-          :data-diagnostic-path="row.diagnostic?.path" :data-diagnostic-depth="row.diagnostic?.depth"
-          :data-change-node="row.bundled || row.retired ? undefined : row.nodeId"
-          :data-change-parent="row.bundled || row.retired ? row.nodeId : undefined"
-          :data-change-bundled-parent="row.bundled ? row.bundledParentId : undefined"
-          :data-change-bundled-node="row.bundled ? row.nodeId : undefined" :data-change-retired="row.retired">
-          <td class="details-operation">
-            <NTag v-if="row.kind" size="small" :type="row.kind === 'retire' || row.kind === 'recycle_file' ? 'error' : row.kind === 'disable' ? 'warning' : 'info'">{{ t(`modChanges.action.${row.kind}`) }}</NTag>
-          </td>
-          <td class="details-category" :data-change-category="row.category">
-            <span v-if="row.category" class="details-category-label">{{ t(`modChanges.category.${row.category}`) }}</span>
-          </td>
-          <td class="plan-row-status">
-            <ChangeRowStatus v-if="row.stage" :stage="row.stage"
-              :label="row.terminalReason && t('modChanges.diagnostic.blocked', { reason: row.terminalReason })" />
-          </td>
-          <th scope="row" class="details-item" :style="row.diagnostic?.depth ? { '--diagnostic-indent': `${Math.min(row.diagnostic.depth, 4) * 9}px` } : undefined">
-            <span v-if="row.retired" class="details-member">{{ row.label || t('modChanges.unnamedItem') }}</span>
-            <strong v-else-if="!row.bundled">{{ row.label || t('modChanges.unnamedItem') }}</strong>
-            <span v-if="row.memberOnly || row.bundled" class="details-member" :title="row.member?.path">{{ row.member?.name || t('modChanges.unnamedPlugin') }}</span>
-            <ul v-if="row.retiredPaths" class="details-paths details-secondary">
-              <li v-for="path in row.retiredPaths" :key="path"><code>{{ path }}</code></li>
-            </ul>
-          </th>
-          <td class="details-version oc2-table-version">{{ row.version ? `${row.version.from ? `${row.version.from} → ` : ''}${row.version.to || '—'}` : row.diagnostic?.edge && !row.diagnostic.providers?.length ? '—' : '' }}</td>
-          <td class="details-reason">
-            <span v-if="row.fileConflictWith">{{ t('modChanges.cause.conflicts_with', { names: row.fileConflictWith }) }}</span>
-            <span v-if="row.mapName" class="map-name-tags">
-              <NTag size="small" :bordered="false">{{ row.mapName }}</NTag>
-            </span>
-            <template v-if="row.diagnostic">
-              <strong v-if="row.diagnostic.path" class="diagnostic-path">{{ t('modChanges.diagnostic.path', { number: row.diagnostic.path }) }}<template v-if="row.selected"> · {{ t('modChanges.detailsSelection') }}</template></strong>
-              <template v-if="row.diagnostic.edge">
-                {{ diagnosticRelation(row.diagnostic.edge) }}
-                <span v-if="diagnosticCondition(row.diagnostic.edge)" class="reason-condition"> · {{ diagnosticCondition(row.diagnostic.edge) }}</span>
+  <div class="change-details">
+    <details v-if="fileChanges.length" class="file-changes" data-file-changes>
+      <summary>{{ t('modChanges.fileChanges.title', { count: fileChanges.length }) }}</summary>
+      <ul>
+        <li v-for="(change, index) in fileChanges" :key="`${change.node_id}:${change.kind}:${change.path}:${index}`">
+          <NTag size="small" :type="change.kind === 'removed' ? 'error' : change.kind === 'replaced' ? 'warning' : 'info'">
+            {{ t(`modChanges.fileChanges.${change.kind}`) }}
+          </NTag>
+          <span class="file-change-owner">{{ names.nodes.get(change.node_id) || change.node_id }}</span>
+          <code>{{ change.from_path ? `${change.from_path} → ${change.path}` : change.path }}</code>
+        </li>
+      </ul>
+    </details>
+    <div v-if="rows.length" ref="scroll" class="details-scroll oc2-table-scroll" :tabindex="overflowing ? 0 : undefined"
+      :role="overflowing ? 'region' : undefined" :aria-label="overflowing ? t('modChanges.detailsTable') : undefined">
+      <table ref="table" class="details-table oc2-detail-table" :aria-label="t('modChanges.detailsTable')">
+        <thead>
+          <tr>
+            <th scope="col" class="details-operation oc2-table-fit">{{ t('modChanges.column.operation') }}</th>
+            <th scope="col" class="details-category oc2-table-fit">{{ t('modChanges.column.category') }}</th>
+            <th scope="col" class="plan-row-status oc2-table-fit">{{ t('modChanges.column.status') }}</th>
+            <th scope="col">{{ t('modChanges.column.item') }}</th>
+            <th scope="col" class="oc2-table-fit">{{ t('modChanges.column.version') }}</th>
+            <th scope="col">{{ t('modChanges.column.reason') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in rows" :key="row.key" :class="{ 'is-child': row.bundled || row.retired, 'diagnostic-start': row.diagnostic?.start }"
+            :data-diagnostic-path="row.diagnostic?.path" :data-diagnostic-depth="row.diagnostic?.depth"
+            :data-change-node="row.bundled || row.retired ? undefined : row.nodeId"
+            :data-change-parent="row.bundled || row.retired ? row.nodeId : undefined"
+            :data-change-bundled-parent="row.bundled ? row.bundledParentId : undefined"
+            :data-change-bundled-node="row.bundled ? row.nodeId : undefined" :data-change-retired="row.retired">
+            <td class="details-operation">
+              <NTag v-if="row.kind" size="small" :type="row.kind === 'retire' || row.kind === 'recycle_file' ? 'error' : row.kind === 'disable' ? 'warning' : 'info'">{{ t(`modChanges.action.${row.kind}`) }}</NTag>
+            </td>
+            <td class="details-category" :data-change-category="row.category">
+              <span v-if="row.category" class="details-category-label">{{ t(`modChanges.category.${row.category}`) }}</span>
+            </td>
+            <td class="plan-row-status">
+              <ChangeRowStatus v-if="row.stage" :stage="row.stage"
+                :label="row.terminalReason && t('modChanges.diagnostic.blocked', { reason: row.terminalReason })" />
+            </td>
+            <th scope="row" class="details-item" :style="row.diagnostic?.depth ? { '--diagnostic-indent': `${Math.min(row.diagnostic.depth, 4) * 9}px` } : undefined">
+              <span v-if="row.retired" class="details-member">{{ row.label || t('modChanges.unnamedItem') }}</span>
+              <strong v-else-if="!row.bundled">{{ row.label || t('modChanges.unnamedItem') }}</strong>
+              <span v-if="row.memberOnly || row.bundled" class="details-member" :title="row.member?.path">{{ row.member?.name || t('modChanges.unnamedPlugin') }}</span>
+              <ul v-if="row.retiredPaths" class="details-paths details-secondary">
+                <li v-for="path in row.retiredPaths" :key="path"><code>{{ path }}</code></li>
+              </ul>
+            </th>
+            <td class="details-version oc2-table-version">{{ row.version ? `${row.version.from ? `${row.version.from} → ` : ''}${row.version.to || '—'}` : row.diagnostic?.edge && !row.diagnostic.providers?.length ? '—' : '' }}</td>
+            <td class="details-reason">
+              <span v-if="row.fileConflictWith">{{ t('modChanges.cause.conflicts_with', { names: row.fileConflictWith }) }}</span>
+              <span v-if="row.mapName" class="map-name-tags">
+                <NTag size="small" :bordered="false">{{ row.mapName }}</NTag>
+              </span>
+              <template v-if="row.diagnostic">
+                <strong v-if="row.diagnostic.path" class="diagnostic-path">{{ t('modChanges.diagnostic.path', { number: row.diagnostic.path }) }}<template v-if="row.selected"> · {{ t('modChanges.detailsSelection') }}</template></strong>
+                <template v-if="row.diagnostic.edge">
+                  {{ diagnosticRelation(row.diagnostic.edge) }}
+                  <span v-if="diagnosticCondition(row.diagnostic.edge)" class="reason-condition"> · {{ diagnosticCondition(row.diagnostic.edge) }}</span>
+                </template>
+                <ul v-if="row.diagnostic.providers && row.diagnostic.providers.length > 1" class="reason-list details-secondary">
+                  <li v-for="(provider, index) in row.diagnostic.providers" :key="index">
+                    {{ provider.label }} · {{ provider.version || '—' }}<template v-if="!provider.enabled"> · {{ t('common.state.disabled') }}</template>
+                  </li>
+                </ul>
+                <span v-else-if="row.diagnostic.providers?.[0]?.enabled === false && row.diagnostic.terminal?.state !== 'disabled'" class="details-secondary">{{ t('common.state.disabled') }}</span>
+                <strong v-if="row.terminalReason" class="diagnostic-blocked">{{ row.terminalReason }}</strong>
               </template>
-              <ul v-if="row.diagnostic.providers && row.diagnostic.providers.length > 1" class="reason-list details-secondary">
-                <li v-for="(provider, index) in row.diagnostic.providers" :key="index">
-                  {{ provider.label }} · {{ provider.version || '—' }}<template v-if="!provider.enabled"> · {{ t('common.state.disabled') }}</template>
+              <ul v-else-if="row.reasons?.length" class="reason-list">
+                <li v-for="reason in row.reasons" :key="reason.key">
+                  {{ describeReason(reason) }}
+                  <span v-if="reason.requirement || reason.prerelease != null" class="reason-condition"> · {{ describeCondition(reason) }}</span>
                 </li>
               </ul>
-              <span v-else-if="row.diagnostic.providers?.[0]?.enabled === false && row.diagnostic.terminal?.state !== 'disabled'" class="details-secondary">{{ t('common.state.disabled') }}</span>
-              <strong v-if="row.terminalReason" class="diagnostic-blocked">{{ row.terminalReason }}</strong>
-            </template>
-            <ul v-else-if="row.reasons?.length" class="reason-list">
-              <li v-for="reason in row.reasons" :key="reason.key">
-                {{ describeReason(reason) }}
-                <span v-if="reason.requirement || reason.prerelease != null" class="reason-condition"> · {{ describeCondition(reason) }}</span>
-              </li>
-            </ul>
-            <span v-else-if="row.retired">{{ t('modChanges.retireReason') }}</span>
-            <span v-else-if="row.bundleReason">{{ t(`modChanges.bundle.${row.bundleReason}`) }}</span>
-            <span v-else-if="row.selected">{{ t('modChanges.detailsSelection') }}</span>
-            <template v-else>
-              <span v-if="row.reason">{{ changeReasonText(row.reason) }}</span>
-              <span v-if="row.causes?.length" class="details-secondary">{{ t('modChanges.causedBy', { names: listFormat.format(row.causes) }) }}</span>
-            </template>
-            <span v-if="row.remainsDisabled" class="details-secondary">{{ t('modChanges.remainsDisabled') }}</span>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+              <span v-else-if="row.retired">{{ t('modChanges.retireReason') }}</span>
+              <span v-else-if="row.bundleReason">{{ t(`modChanges.bundle.${row.bundleReason}`) }}</span>
+              <span v-else-if="row.selected">{{ t('modChanges.detailsSelection') }}</span>
+              <template v-else>
+                <span v-if="row.reason">{{ changeReasonText(row.reason) }}</span>
+                <span v-if="row.causes?.length" class="details-secondary">{{ t('modChanges.causedBy', { names: listFormat.format(row.causes) }) }}</span>
+              </template>
+              <span v-if="row.remainsDisabled" class="details-secondary">{{ t('modChanges.remainsDisabled') }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-else-if="plan.status === 'ready' && !fileChanges.length" class="details-empty">{{ t('modChanges.noChanges') }}</p>
   </div>
-  <p v-else-if="plan.status === 'ready'" class="details-empty">{{ t('modChanges.noChanges') }}</p>
 </template>
 
 <style scoped>
 .details-scroll {
   --oc2-table-surface: var(--oc2-row);
   --oc2-table-cell-padding: 7px 12px;
+}
+.file-changes { margin-bottom: 10px; border: 1px solid var(--oc2-row-line); border-radius: 6px; }
+.file-changes summary { cursor: pointer; padding: 7px 10px; color: var(--oc2-text-1); font-weight: 600; }
+.file-changes ul { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0 10px 10px; }
+.file-changes li { display: grid; grid-template-columns: auto minmax(80px, 0.6fr) minmax(0, 2fr); align-items: center; gap: 8px; }
+.file-change-owner { color: var(--oc2-text-2); overflow-wrap: anywhere; }
+.file-changes code { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .file-changes li { grid-template-columns: auto minmax(0, 1fr); }
+  .file-changes code { grid-column: 1 / -1; }
 }
 .details-table { color: var(--oc2-text-1); font-size: 13px; line-height: 1.4; }
 .details-table tbody th { font-weight: 600; }

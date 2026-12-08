@@ -282,6 +282,7 @@ pub(super) fn update_registry(
             .map(|migration| migration.to.as_str())
             .unwrap_or(""),
         &map_paths,
+        &BTreeSet::new(),
     )? {
         let staged = generated(builder.session, "map-plugin-registry", &bytes)?;
         builder.write(

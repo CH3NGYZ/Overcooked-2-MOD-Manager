@@ -1,6 +1,6 @@
 import { levelSetForMap, type LevelSetTone } from './levelSetStatus.ts'
 import { aggregateLevelSetVersion } from './mapVersion.ts'
-import type { VersionDisplay } from './modStatus.ts'
+import { parseVersion, versionDisplay, type VersionDisplay } from './modStatus.ts'
 import type { LevelSetInfo, MapInfo } from './types'
 
 /** Each source card describes its own actual install target. */
@@ -26,7 +26,9 @@ export interface MapCardStatus { key: MapCardState; text: string; tone: LevelSet
 export function mapCardVersion(map: MapInfo): VersionDisplay {
   const release = map.latest_release
   const value = release?.tag_name || release?.version
-  return { base: value || '—', marker: null, markerIsBadge: false }
+  const hasTagSuffix = !!parseVersion(value)?.prereleaseLabel
+  const showPrereleaseBadge = release?.apiPrerelease ?? (release?.prerelease && !hasTagSuffix) ?? false
+  return versionDisplay(value, release?.prerelease, showPrereleaseBadge)
 }
 export function mapCardStatus(map: MapInfo, sets: readonly LevelSetInfo[], maps: readonly MapInfo[] = [map]): MapCardStatus {
   const key = mapCardState(map, sets, maps)

@@ -174,10 +174,7 @@ pub(crate) fn checked_registered_plugins(
         match seen.entry(key) {
             Entry::Vacant(first) => {
                 first.insert(index);
-                entries.push(RegisteredLevelSetPlugin {
-                    dll,
-                    owner: entry.owner,
-                });
+                entries.push(RegisteredLevelSetPlugin { dll, ..entry });
             }
             Entry::Occupied(first) if strict => {
                 log::warn!(

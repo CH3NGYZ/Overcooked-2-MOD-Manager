@@ -564,6 +564,7 @@ pub(crate) fn remapped_registry(
     from: &str,
     to: &str,
     map_paths: &[(String, String)],
+    retired_plugins: &BTreeSet<String>,
 ) -> Result<Option<Vec<u8>>, String> {
     let registry_name = format!(
         "manifests/{}",
@@ -592,12 +593,17 @@ pub(crate) fn remapped_registry(
         .ok_or_else(unreadable)?;
     let mut targets = BTreeSet::new();
     let mut changed = false;
-    for entry in entries {
+    let mut retained = Vec::with_capacity(entries.len());
+    for mut entry in std::mem::take(entries) {
         let old = entry
             .get("dll")
             .and_then(|value| value.as_str())
             .and_then(crate::level_sets::normalize_registered_dll)
             .ok_or_else(unreadable)?;
+        if retired_plugins.contains(&crate::mods::manifest_dll_key(&old)) {
+            changed = true;
+            continue;
+        }
         let mapping = map_paths
             .iter()
             .filter(|(previous, _)| mutations::within(&old, previous))
@@ -615,7 +621,9 @@ pub(crate) fn remapped_registry(
             return Err(mutations::InstallBlock::PathCollision.report("map-registry", &next));
         }
         entry["dll"] = next.into();
+        retained.push(entry);
     }
+    *entries = retained;
     changed
         .then(|| serde_json::to_vec_pretty(&value).map_err(|error| error.to_string()))
         .transpose()

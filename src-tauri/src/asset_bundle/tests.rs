@@ -58,6 +58,22 @@ fn rejects_non_bundle_data() {
     ));
 }
 
+#[test]
+fn parses_large_info_without_expanding_external_resource_streams() {
+    let Some(path) = std::env::var_os("OC2_LARGE_INFO_FIXTURE") else {
+        return;
+    };
+    let bytes = std::fs::read(path).expect("read large info fixture");
+    let parsed = parse_level_set(&bytes).expect("parse metadata without external streams");
+    assert!(!parsed.name.is_empty());
+    assert!(!parsed.levels.is_empty());
+    assert!(matches!(
+        read_bundle_entries(&bytes),
+        Err(ParseError::Corrupt(reason)) if reason == "bundle too large"
+    ));
+    assert!(read_bundle_metadata_entries(&bytes).is_ok());
+}
+
 /// 真实目录的端到端耗时基准（`#[ignore]`，只在本地手动跑）。
 ///
 /// ```text

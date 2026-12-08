@@ -144,30 +144,22 @@ export function isPrereleaseVersion(
  *
  * 目的只有一个：让「同一版本的不同写法」看起来一致，避免用户误以为版本不同。
  *
- * 规则只有一条：**去掉尾部全为 0 的段，其余原样保留**。
- *   - `0.4`、`0.4.0`、`0.4.0.0` → `0.4`（尾部补 0 无意义）
- *   - `1.8.7.23` → `1.8.7.23`（第 4 段有实际数字，不能省略）
+ * 版本展示保留原有段数和值，不把四段版本改成三段。
+ *   - `0.4.0.0` → `0.4.0.0`
+ *   - `1.8.7.23` → `1.8.7.23`
  *   - `0.4.0.1-beta` → `0.4.0.1-beta`（预发布同样保留原样）
  *
  * 为什么不能截断到三段：显示要和 Release tag 逐字对上。用户看到 `1.8.7`
  * 而 tag 其实是 `1.8.7.23` 时，会以为管理器读错了版本，也无法对照 tag
  * 排查问题。比较时第 4 段按历史 beta 序号处理，显示仍与原始版本一致。
  *
- * 至少保留两段（`1.0` 不会被压成 `1`）。本地 MOD 包标题可省略数字版本的 v/V，
+ * 本地 MOD 包标题可省略数字版本的 v/V，
  * 其他位置保留发布标签的前缀；用于比较和定位附件的原始标签不在这里改动。
  */
 export function formatVersion(value: string | null | undefined, { stripVPrefix = false } = {}): string {
   if (!value) return ''
   const trimmed = stripVPrefix ? value.trim().replace(/^[vV](?=\d)/, '') : value.trim()
-  const match = trimmed.match(/^(.*?)(\d+(?:\.\d+){1,7})(?:-([0-9A-Za-z.-]+))?$/)
-  if (!match) return trimmed
-  const prefix = match[1]
-  const numbers = match[2].split('.').map(Number)
-  if (numbers.some((part) => !Number.isFinite(part))) return trimmed
-  // 去掉尾部全 0 段，但至少保留两段（0.4 保持 0.4，不压成 0）
-  while (numbers.length > 2 && numbers[numbers.length - 1] === 0) numbers.pop()
-  const core = numbers.join('.')
-  return match[3] ? `${prefix}${core}-${match[3]}` : `${prefix}${core}`
+  return trimmed
 }
 
 /** 数字段逐段比较，短版本缺少的尾段都按 0。 */
@@ -212,7 +204,7 @@ export function compareVersions(left: string | null | undefined, right: string |
 }
 
 /**
- * 版本号的两段式展示：主干 + 一个「测试标记」。
+ * 版本号的主干、标签后缀与平台预发布状态分开展示。
  *
  * 为什么要拆：`v1.9.9-beta.2` 这类完整写法在卡片上占很宽，可以把主干和标签
  * 分开展示，同时保留标签的完整文本。
@@ -220,72 +212,38 @@ export function compareVersions(left: string | null | undefined, right: string |
  * 规则：
  *   `1.9.9-beta.2` → base `1.9.9`, marker `beta.2`
  *   `1.9.9-fix.5`  → base `1.9.9`, marker `fix.5`
- *   `1.9.9.2`      → base `1.9.9`, marker `2`（旧式第 4 段序号）
+ *   `1.9.9.2`      → base `1.9.9.2`, marker null（完整显示四段版本）
  *   `1.9.9`        → base `1.9.9`, marker null（正式版）
  *
- * `marker` 是纯数字时前端渲染成灰底数字徽标；是文字时直接拼在版本号后，
- * 提醒用户这是测试版（因为解析不出序号，无法用数字表达）。
- *
- * 传入 `prerelease` 标记：为 true 但版本号本身解析不出序号时（例如作者只是
- * 勾了 prerelease 而 tag 是 `1.9.9`），marker 用调用方给的兜底文案。
+ * 有版本后缀时保留原文作为徽标；API 明确标记 prerelease 时另外显示状态徽标。
  */
 export interface VersionDisplay {
   /** 主干版本（已规范化：去尾部全 0 段，但至少两段）。 */
   base: string
-  /** 预发布标签或旧式序号；正式版为 null。 */
+  /** 版本号中的原始预发布标签或旧式序号；正式版为 null。 */
   marker: string | null
-  /** marker 是否来自版本后缀，应以徽标显示。 */
-  markerIsBadge: boolean
-  showPrereleaseBadge?: boolean
+  /** Release API 明确标记为 prerelease。 */
+  showPrereleaseBadge: boolean
 }
 
 export function versionDisplay(
   value: string | null | undefined,
-  prerelease?: boolean | null,
-  fallbackMarker = '',
+  _prerelease?: boolean | null,
   showPrereleaseBadge = false,
 ): VersionDisplay {
-  // 主干一律用 stripPrerelease 归一：去 v 前缀、去后缀、丢第 4 段序号
   const base = value ? stripPrerelease(value) : ''
-  if (!isPrereleaseVersion(value, prerelease)) return { base: base || '—', marker: null, markerIsBadge: false }
-  if (!value) return { base: base || '—', marker: prerelease ? fallbackMarker : null, markerIsBadge: false }
+  const display: VersionDisplay = { base: base || '—', marker: null, showPrereleaseBadge }
+  if (!value) return display
 
   const parsed = parseVersion(value)
-  const raw = value.trim().replace(/^[vV]/, '')
-
   if (parsed?.prereleaseLabel) {
-    return {
-      base: stripPrerelease(raw),
-      marker: parsed.prereleaseLabel,
-      markerIsBadge: true,
-      ...(showPrereleaseBadge ? { showPrereleaseBadge: true } : {}),
-    }
+    display.marker = parsed.prereleaseLabel
   }
-
-  if (parsed && parsed.prerelease.length) {
-    // 数字序号：取最后一个纯数字标识符（`beta.2` 的 2、四段的第 4 段）
-    const serial = [...parsed.prerelease].reverse().find((part) => /^\d+$/.test(part))
-    if (serial) {
-      return { base: stripPrerelease(raw), marker: serial, markerIsBadge: true }
-    }
-    // 没有可单独提取的后缀时保留解析出的标识文本。
-    return {
-      base: stripPrerelease(raw),
-      marker: parsed.prerelease[parsed.prerelease.length - 1] ?? fallbackMarker,
-      markerIsBadge: false,
-    }
-  }
-
-  // 版本号本身看不出预发布，但后端标记为 true：用兜底文案提示
-  return { base, marker: prerelease ? fallbackMarker : null, markerIsBadge: false }
+  return display
 }
 
-/** 去掉 `v` 前缀、`-`/`+` 之后的部分，并丢掉第 4 段及以后的 beta 序号。 */
+/** 去掉 tag 的 `v` 前缀和文字后缀，完整保留数字版本的所有段。 */
 function stripPrerelease(raw: string): string {
-  // 先去掉 tag 惯用的 v 前缀，否则主干会显示成 v1.9.9
-  const core = raw.trim().replace(/^[vV]/, '').split(/[-+]/)[0]
-  const numbers = core.split('.').filter((part) => part !== '')
-  // 第 4 段是 beta 序号，不属于主干
-  while (numbers.length > 3) numbers.pop()
-  return formatVersion(numbers.join('.')) || core
+  const value = raw.trim().replace(/^[vV]/, '')
+  return value.match(/^(\d+(?:\.\d+)*)(?:[-.+].*)?$/)?.[1] ?? value.split(/[-+]/)[0]
 }

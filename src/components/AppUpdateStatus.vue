@@ -3,7 +3,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { NButton } from 'naive-ui'
 import { RefreshOutline } from '@vicons/ionicons5'
 import { appUpdateState, canCheckAppUpdate, canExitForAppUpdate, presentAppUpdate, type UpdateExitAction } from '../appUpdateState'
-import { checkForAppUpdate, openAppUpdatePage, useAppUpdatePromptOpen } from '../composables/useAppUpdates'
+import { checkForAppUpdate, useAppUpdatePromptOpen } from '../composables/useAppUpdates'
 import { downloadAmount, downloadPercent, downloadRate } from '../downloadPresentation'
 import { t } from '../i18n'
 import { backendMessageOf } from '../locale/backend'
@@ -72,11 +72,6 @@ async function check() {
   catch (reason) { notify.error(backendMessageOf(reason)) }
 }
 
-async function openReleasePage() {
-  try { await openAppUpdatePage() }
-  catch (reason) { notify.error(backendMessageOf(reason)) }
-}
-
 async function openWebsite() {
   try { await api.openAppUpdateWebsite() }
   catch (reason) { notify.error(backendMessageOf(reason)) }
@@ -108,7 +103,9 @@ async function openWebsite() {
       {{ t('update.managerUpdate') }}
     </NButton>
     <div v-if="checkFailed && showCheck" class="update-actions">
-      <NButton size="small" quaternary @click="openReleasePage">{{ t('dialogs.openReleasePage') }}</NButton>
+      <NButton size="small" quaternary data-testid="app-update-failed-open-website" @click="openWebsite">
+        {{ t('update.goToWebsite') }}
+      </NButton>
     </div>
   </TitleBarStatusPopover>
 </template>

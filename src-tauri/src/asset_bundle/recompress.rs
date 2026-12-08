@@ -3,7 +3,16 @@ use super::*;
 use sha2::{Digest, Sha256};
 
 pub(crate) fn content_digest(bytes: &[u8]) -> Result<[u8; 32], ParseError> {
-    let layout = bundle_layout(bytes)?;
+    let layout =
+        bundle_layout_with_limit(bytes.len(), MAX_CONVERSION_UNPACKED_SIZE, |start, size| {
+            let end = start
+                .checked_add(size)
+                .ok_or_else(|| ParseError::Corrupt("range overflow".into()))?;
+            bytes
+                .get(start..end)
+                .map(|part| part.to_vec())
+                .ok_or_else(|| ParseError::Corrupt("bundle truncated".into()))
+        })?;
     let mut header = BundleReader { bytes, pos: 8 };
     let version = header.u32()?;
     header.cstr()?;
@@ -61,7 +70,16 @@ pub(crate) fn to_lz4hc3(
     if !should_continue() {
         return Ok(None);
     }
-    let layout = bundle_layout(bytes)?;
+    let layout =
+        bundle_layout_with_limit(bytes.len(), MAX_CONVERSION_UNPACKED_SIZE, |start, size| {
+            let end = start
+                .checked_add(size)
+                .ok_or_else(|| ParseError::Corrupt("range overflow".into()))?;
+            bytes
+                .get(start..end)
+                .map(|part| part.to_vec())
+                .ok_or_else(|| ParseError::Corrupt("bundle truncated".into()))
+        })?;
     if !layout.blocks.iter().any(|b| b.2 & 63 == 1) {
         return Ok(None);
     }
@@ -123,7 +141,11 @@ pub(crate) fn to_lz4hc3(
     if data_end != Some(expected_end) {
         return Err(ParseError::Corrupt("data extent".into()));
     }
-    let mut data = Vec::with_capacity(layout.total);
+    let mut encoded = Vec::new();
+    let mut records = Vec::new();
+    let mut decoded_hash = Sha256::new();
+    let mut decoded_total = 0usize;
+    let mut encoded_plain_total = 0usize;
     let mut offset = layout.data_start;
     for (size, compressed, kind) in &layout.blocks {
         let end = offset
@@ -142,36 +164,42 @@ pub(crate) fn to_lz4hc3(
         if block.len() != *size {
             return Err(ParseError::Corrupt("block size".into()));
         }
-        data.extend(block);
-        offset = end;
-        progress(data.len(), layout.total * 2);
-    }
-    let mut encoded = Vec::new();
-    let mut records = Vec::new();
-    let mut done = 0;
-    for block in data.chunks(128 * 1024) {
-        if !should_continue() {
-            return Ok(None);
+        decoded_hash.update(&block);
+        decoded_total = decoded_total
+            .checked_add(block.len())
+            .ok_or_else(|| ParseError::Corrupt("bundle too large".into()))?;
+        for chunk in block.chunks(128 * 1024) {
+            if !should_continue() {
+                return Ok(None);
+            }
+            // UnityFS stores raw LZ4HC level 3 blocks without a frame header.
+            let compressed = lz4::block::compress(
+                chunk,
+                Some(lz4::block::CompressionMode::HIGHCOMPRESSION(3)),
+                false,
+            )
+            .map_err(|err| ParseError::Corrupt(format!("LZ4HC3 compression: {err}")))?;
+            let (payload, kind) = if compressed.len() < chunk.len() {
+                (compressed.as_slice(), 3u16)
+            } else {
+                (chunk, 0u16)
+            };
+            records.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
+            records.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            records.extend_from_slice(&kind.to_be_bytes());
+            encoded.extend_from_slice(payload);
+            encoded_plain_total = encoded_plain_total
+                .checked_add(chunk.len())
+                .ok_or_else(|| ParseError::Corrupt("bundle too large".into()))?;
         }
-        // Raw LZ4HC level 3 blocks, without a length prefix or frame header:
-        // UnityFS already stores the decoded length in its block table.
-        let compressed = lz4::block::compress(
-            block,
-            Some(lz4::block::CompressionMode::HIGHCOMPRESSION(3)),
-            false,
-        )
-        .map_err(|err| ParseError::Corrupt(format!("LZ4HC3 compression: {err}")))?;
-        let (payload, kind) = if compressed.len() < block.len() {
-            (compressed.as_slice(), 3u16)
-        } else {
-            (block, 0u16)
-        };
-        records.extend_from_slice(&(block.len() as u32).to_be_bytes());
-        records.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        records.extend_from_slice(&kind.to_be_bytes());
-        encoded.extend_from_slice(payload);
-        done += block.len();
-        progress(layout.total + done, layout.total * 2);
+        offset = end;
+        progress(
+            decoded_total.saturating_add(encoded_plain_total),
+            layout.total.saturating_mul(2),
+        );
+    }
+    if decoded_total != layout.total {
+        return Err(ParseError::Corrupt("bundle size mismatch".into()));
     }
     let mut output_info = info[..16].to_vec();
     output_info.extend_from_slice(&((records.len() / 10) as u32).to_be_bytes());
@@ -190,8 +218,17 @@ pub(crate) fn to_lz4hc3(
     let size = output.len() as i64;
     output[size_offset..size_offset + 8].copy_from_slice(&size.to_be_bytes());
     // Compare every internal file, including streams, before permitting replacement.
-    let rewritten = bundle_layout(&output)?;
-    let expected_hash = Sha256::digest(&data);
+    let rewritten =
+        bundle_layout_with_limit(output.len(), MAX_CONVERSION_UNPACKED_SIZE, |start, size| {
+            let end = start
+                .checked_add(size)
+                .ok_or_else(|| ParseError::Corrupt("range overflow".into()))?;
+            output
+                .get(start..end)
+                .map(|part| part.to_vec())
+                .ok_or_else(|| ParseError::Corrupt("bundle truncated".into()))
+        })?;
+    let expected_hash = decoded_hash.finalize();
     let mut verified_hash = Sha256::new();
     let mut verified_length = 0usize;
     let mut position = rewritten.data_start;
@@ -208,12 +245,16 @@ pub(crate) fn to_lz4hc3(
         verified_hash.update(&block);
         position += packed;
     }
-    if verified_length != data.len()
+    if verified_length != decoded_total
         || verified_hash.finalize() != expected_hash
         || rewritten.directory_digest != layout.directory_digest
     {
         return Err(ParseError::Corrupt("recompression content mismatch".into()));
     }
+    progress(
+        layout.total.saturating_mul(2),
+        layout.total.saturating_mul(2),
+    );
     Ok(Some(output))
 }
 
@@ -385,6 +426,28 @@ pub(crate) mod tests {
         source.pop();
         assert!(to_lz4hc3(&source, &|_, _| {}, &|| true).is_err());
     }
+
+    #[test]
+    fn recompresses_large_info_without_changing_level_metadata() {
+        let Some(path) = std::env::var_os("OC2_LARGE_INFO_FIXTURE") else {
+            return;
+        };
+        let source = std::fs::read(path).expect("read large info fixture");
+        let before = parse_level_set(&source).expect("parse original metadata");
+        let output = to_lz4hc3(&source, &|_, _| {}, &|| true).expect("process large info");
+        if let Some(output) = output {
+            assert_eq!(parse_level_set(&output).unwrap(), before);
+            assert!(to_lz4hc3(&output, &|_, _| {}, &|| true).unwrap().is_none());
+        } else {
+            assert!(
+                !bundle_needs_conversion(std::path::Path::new(
+                    &std::env::var("OC2_LARGE_INFO_FIXTURE").unwrap()
+                ))
+                .unwrap()
+            );
+        }
+    }
+
     #[test]
     fn incompressible_block_stays_raw() {
         let mut state = 0x12345678u32;

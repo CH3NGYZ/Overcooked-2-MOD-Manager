@@ -28,6 +28,7 @@
 //!
 //! 按需关卡预览、对象引用与纹理由 level_sets::preview_reader 拥有；扫描不解码图片。
 use unityfs::{Reader, SerializedFile, UnityValue};
+const MAX_CONVERSION_UNPACKED_SIZE: usize = 1024 * 1024 * 1024;
 #[path = "asset_bundle/block_cache.rs"]
 mod block_cache;
 pub(crate) use block_cache::BundleBlockCache;
@@ -599,7 +600,7 @@ pub(crate) fn bundle_needs_conversion(path: &std::path::Path) -> Result<bool, Pa
     let mut file = std::fs::File::open(path)?;
     let length = usize::try_from(file.metadata()?.len())
         .map_err(|_| ParseError::Corrupt("file too large".into()))?;
-    let layout = bundle_layout_with(length, |start, size| {
+    let layout = bundle_layout_with_limit(length, MAX_CONVERSION_UNPACKED_SIZE, |start, size| {
         file.seek(SeekFrom::Start(start as u64))?;
         let mut bytes = vec![0; size];
         file.read_exact(&mut bytes)?;

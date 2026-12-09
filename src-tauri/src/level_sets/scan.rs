@@ -350,11 +350,8 @@ impl LevelSetTarget {
     }
 }
 
-/// 读集目录里的随包插件文件清单：DLL 与 `info` 同处一层，看到就绑，不猜名字。
-///
-/// 绑定关系不存额外的表 —— 插件导入后本来就被放进集目录根（见
-/// [`assign_plugins`]），扫描按文件名读回即可；停用/启用整目录搬家时它们
-/// 跟着走，导出地图包时整目录打包也不会漏。`.dll.disabled` 是手动禁用的
+/// 读集目录及其子目录里的插件。启停和导出都以整棵集目录为单位。
+/// `.dll.disabled` 是手动禁用的
 /// 副本，照样带出，由 `enabled` 标出来。
 ///
 /// BepInEx 表层包是例外：插件按作者规划留在 `BepInEx/plugins/**`，不在集目录
@@ -364,16 +361,18 @@ impl LevelSetTarget {
 /// 这里只列文件、不解析：元数据由 [`crate::metadata_read`] 统一按批次读，
 /// 与 MOD 预览同源（[`crate::mods::read_dll_details`]）。
 fn collect_level_set_plugin_files(directory: &Path) -> Vec<(PathBuf, String, bool)> {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut plugins: Vec<(PathBuf, String, bool)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+    let mut plugins = Vec::new();
+    for entry in walkdir::WalkDir::new(directory)
+        .min_depth(1)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
             continue;
         }
-        let Some(name) = path
+        let Some(name) = entry
+            .path()
             .file_name()
             .and_then(|name| name.to_str())
             .map(str::to_string)
@@ -387,9 +386,9 @@ fn collect_level_set_plugin_files(directory: &Path) -> Vec<(PathBuf, String, boo
         if !base.to_lowercase().ends_with(".dll") {
             continue;
         }
-        plugins.push((path, name, enabled));
+        plugins.push((entry.into_path(), name, enabled));
     }
-    plugins.sort_by(|left, right| left.1.cmp(&right.1));
+    plugins.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
     plugins
 }
 

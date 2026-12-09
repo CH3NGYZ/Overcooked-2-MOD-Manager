@@ -184,7 +184,7 @@ fn write_level_set(
          * `info_<集名>` 落盘成固定名 `info`：DLL 只认这个。`s_*` 原样保留 ——
          * 游戏按 `sceneName` 找场景，改名就找不到。
          */
-        let disk_name = if is_info_file(relative) {
+        let disk_name = if !relative.contains('/') && is_info_file(relative) {
             "info".to_string()
         } else {
             relative.clone()

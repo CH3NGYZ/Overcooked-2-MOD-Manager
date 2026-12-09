@@ -39,7 +39,7 @@ pub struct ImportedLevelSet {
     pub metadata: LevelSetMetadata,
     /// ZIP 内该关卡集的文件：条目名 → 去掉关卡集前缀后的相对路径。
     ///
-    /// 包含作者随包的修复插件（它们被归到集目录根，见 [`assign_plugins`]）。
+    /// 包含集目录内的原始子树，以及按旧布局归集到根目录的外置插件。
     pub files: Vec<(String, String)>,
     /// 随这个关卡集一起安装的插件（只用于界面提示，落盘走 `files`）。
     ///
@@ -340,7 +340,39 @@ pub fn inspect_zip_with_progress(
      * 插件归属先算一次再落盘：同一批里的集名还要做消歧，但归属看的是 ZIP 里
      * 的原始目录，与最终目录名无关。
      */
-    let plugin_owner = assign_plugins(&all_entries, &parsed_sets);
+    // The closest parsed info directory owns its whole subtree. Only files
+    // outside those subtrees need the legacy plugins-folder assignment.
+    let directories: std::collections::BTreeSet<_> =
+        parsed_sets.iter().map(|(dir, _, _)| dir.as_str()).collect();
+    let mut set_entries: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut external = Vec::new();
+    for (directory, entries) in by_directory {
+        let mut ancestor = directory.as_str();
+        loop {
+            if directories.contains(ancestor) {
+                set_entries
+                    .entry(ancestor.into())
+                    .or_default()
+                    .extend(entries);
+                break;
+            }
+            if ancestor.is_empty() {
+                external.extend(entries);
+                break;
+            }
+            ancestor = ancestor.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+    }
+    let mut plugin_owner = assign_plugins(&external, &parsed_sets);
+    for (directory, entries) in &set_entries {
+        plugin_owner.entry(directory.clone()).or_default().extend(
+            entries
+                .iter()
+                .filter(|path| path.to_ascii_lowercase().ends_with(".dll"))
+                .cloned(),
+        );
+    }
+    plugin_owner.retain(|_, entries| !entries.is_empty());
 
     /*
      * 随包插件的 PE 版本资源只能从真实文件读：整份 ZIP 共用一份 scratch 目录，
@@ -401,7 +433,7 @@ pub fn inspect_zip_with_progress(
         } else {
             format!("{directory}/")
         };
-        let mut files: Vec<(String, String)> = by_directory
+        let mut files: Vec<(String, String)> = set_entries
             .remove(&directory)
             .unwrap_or_default()
             .into_iter()
@@ -422,9 +454,7 @@ pub fn inspect_zip_with_progress(
         let prepared = prepared_plugins.remove(&directory).unwrap_or_default();
         let mut plugins = Vec::with_capacity(prepared.len());
         for plugin in prepared {
-            // 落盘相对路径只取文件名 → 插件进集目录根，随目录一起开关。
-            // 插件本来就躺在集目录里（第一级绑定）时 `files` 已经收过这一条，
-            // 再 push 会让安装事务重复写同一个文件、`file_count` 也跟着虚高。
+            // 集内插件保持原路径；只有从外置 plugins 目录归集的条目需要补入。
             if !files.iter().any(|(source, _)| source == &plugin.path) {
                 files.push((plugin.path.clone(), plugin.file_name.clone()));
             }

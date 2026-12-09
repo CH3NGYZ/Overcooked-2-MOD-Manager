@@ -427,6 +427,100 @@ async fn cached_mykitchen_update_retires_files_removed_from_new_zip() {
     }
 }
 
+#[test]
+fn nested_map_directories_keep_their_own_resources() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Mixed.zip");
+    let parent = live_game_info::bundle("Parent", AUTHOR, "1.0.0");
+    let child = live_game_info::bundle("Child", AUTHOR, "1.0.0");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, bytes) in [
+        ("wrapper/info_parent", parent.as_slice()),
+        ("wrapper/assets/parent.bundle", SCENE),
+        ("wrapper/nested/info_child", child.as_slice()),
+        ("wrapper/nested/resources/child.bundle", SCENE),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, bytes).unwrap();
+    }
+    zip.finish().unwrap();
+
+    let sets = crate::level_sets::inspect_zip(&path).unwrap();
+    assert_eq!(sets.len(), 2);
+    for (name, paths) in [
+        ("Parent", ["assets/parent.bundle", "info_parent"]),
+        ("Child", ["info_child", "resources/child.bundle"]),
+    ] {
+        let set = sets.iter().find(|set| set.metadata.name == name).unwrap();
+        let mut relative = set
+            .files
+            .iter()
+            .map(|(_, path)| path.as_str())
+            .collect::<Vec<_>>();
+        relative.sort_unstable();
+        assert_eq!(relative, paths);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the original Hogwaffles archive"]
+async fn real_hogwaffles_preserves_the_mixed_archive_tree() {
+    let zip =
+        PathBuf::from(std::env::var_os("OC2_HOGWAFFLES_ZIP").expect("set OC2_HOGWAFFLES_ZIP"));
+    let fixture = setup(vec![], vec![]);
+    let maps = crate::level_sets::inspect_zip(&zip).unwrap();
+    let [map] = maps.as_slice() else {
+        panic!("expected one map")
+    };
+    let dll = "SHZ_ModCollection/SHZTargetDrop/SHZTargetDrop.dll";
+    assert_eq!(map.dir_name, "Hogwaffles_v0.4");
+    assert!(
+        map.plugins
+            .iter()
+            .any(|plugin| plugin.file_name == "SHZTargetDrop.dll")
+    );
+
+    let plan = planning::create(&fixture.state, request_for_zip(&zip, &map.dir_name)).unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+
+    let installed = installed_map(&fixture).with_file_name(&map.dir_name);
+    let mut source = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+    assert_eq!(map.files.len(), source.len() - 3);
+    for (entry, relative) in &map.files {
+        let disk_name = if relative == "info_shz_custommaps" {
+            "info"
+        } else {
+            relative
+        };
+        let mut expected = Vec::new();
+        source
+            .by_name(entry)
+            .unwrap()
+            .read_to_end(&mut expected)
+            .unwrap();
+        assert_eq!(
+            fs::read(installed.join(disk_name)).unwrap(),
+            expected,
+            "{relative}"
+        );
+    }
+    assert!(installed.join(dll).is_file());
+    let roots = crate::level_sets::LevelSetRoots::new(
+        fixture.game.clone(),
+        installed.parent().unwrap().parent().map(Path::to_path_buf),
+    );
+    let scan = crate::level_sets::scan_level_sets(&roots);
+    assert!(scan.iter().any(|entry| {
+        entry.dir_name == map.dir_name
+            && entry
+                .plugins
+                .iter()
+                .any(|plugin| plugin.file_name == "SHZTargetDrop.dll")
+    }));
+}
+
 fn request_for_zip(zip: &Path, selected: &str) -> PlanRequest {
     PlanRequest {
         map_import: Some(MapImport {

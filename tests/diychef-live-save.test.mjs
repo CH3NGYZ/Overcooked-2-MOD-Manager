@@ -17,7 +17,7 @@ test('live-save confirmation only reports saved in all supported languages', asy
   for (const locale of LOCALE_CODES) assert.equal(diychefEditor.savedLive[locale], expected[locale], locale)
 })
 
-for (const version of ['2.4', '2.4.0', '2.4.7', '2.4.7.9']) {
+for (const version of ['2.4', '2.4.0', '2.4.7', '2.4.7.9', '2.5.0', '3.0.0']) {
   test(`backend live-save capability permits saving ${version} while the game runs`, async t => {
     const { editor } = await setup(t, { running: true, target: { ...liveTarget, version } })
     await editor.open()

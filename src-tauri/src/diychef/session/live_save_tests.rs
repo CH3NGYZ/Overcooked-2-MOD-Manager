@@ -13,11 +13,8 @@ fn live_save_target_roundtrips_config_and_rejects_replaced_dll_or_stale_revision
     let root = game_root(&state).unwrap();
     let mod_root = root.join("BepInEx/plugins/DIYChef");
     let dll = mod_root.join("DIYChef.dll");
-    fs::write(
-        &dll,
-        crate::mods::plugin_blob(target::GUID, "DIYChef", "2.4.0"),
-    )
-    .unwrap();
+    let original_dll = crate::mods::plugin_blob(target::GUID, "DIYChef", "2.5.0");
+    fs::write(&dll, &original_dll).unwrap();
     let installed = crate::mods::scan_mods_with_manifests(&root, &config, None);
     let generation = state.local_mod_snapshot.lock().unwrap().begin(Some(&root));
     state
@@ -44,7 +41,7 @@ fn live_save_target_roundtrips_config_and_rejects_replaced_dll_or_stale_revision
     // The live-save flag belongs to the scanned DLL, not the old open session.
     fs::write(
         &dll,
-        crate::mods::plugin_blob(target::GUID, "DIYChef", "2.5.0"),
+        crate::mods::plugin_blob(target::GUID, "DIYChef", "2.6.0"),
     )
     .unwrap();
     assert_eq!(
@@ -57,11 +54,7 @@ fn live_save_target_roundtrips_config_and_rejects_replaced_dll_or_stale_revision
     );
     assert_eq!(fs::read(mod_root.join("prefer.txt")).unwrap(), expected);
 
-    fs::write(
-        &dll,
-        crate::mods::plugin_blob(target::GUID, "DIYChef", "2.4.0"),
-    )
-    .unwrap();
+    fs::write(&dll, original_dll).unwrap();
     fs::write(mod_root.join("prefer.txt"), b"Chef_Black_cat HAT=None\r\n").unwrap();
     assert_eq!(
         save(&state, &opened.session_id, &draft).unwrap_err(),

@@ -12,12 +12,9 @@ fn supports_custom_default(version: Option<&str>) -> bool {
         .is_some_and(|order| order != std::cmp::Ordering::Less)
 }
 fn supports_live_save(version: Option<&str>) -> bool {
-    // Live configuration reload is supported only by the 2.4 DLL series.
-    version.is_some_and(|value| {
-        mods::compare_mod_versions(value, "2.4")
-            .is_some_and(|order| order != std::cmp::Ordering::Less)
-            && mods::compare_mod_versions(value, "2.5") == Some(std::cmp::Ordering::Less)
-    })
+    version
+        .and_then(|value| mods::compare_mod_versions(value, "2.4.0"))
+        .is_some_and(|order| order != std::cmp::Ordering::Less)
 }
 pub(crate) fn candidates(mods: &[InstalledMod], generation: u64) -> Vec<ChefTarget> {
     mods::plugin_target::candidates(mods, GUID)
@@ -135,7 +132,7 @@ mod tests {
         }
     }
     #[test]
-    fn live_saving_is_limited_to_the_2_4_dll_series() {
+    fn live_saving_requires_at_least_diychef_2_4_0() {
         for version in [
             "2.4",
             "2.4.0",
@@ -143,6 +140,9 @@ mod tests {
             "2.4.0.0",
             "2.4.9.1",
             "2.4.0-beta.1",
+            "2.5",
+            "2.5.0-beta.1",
+            "3.0",
         ] {
             assert!(supports_live_save(Some(version)), "{version}");
             let installed = serde_json::from_value(serde_json::json!({
@@ -157,15 +157,7 @@ mod tests {
                 "{version}"
             );
         }
-        for version in [
-            None,
-            Some(""),
-            Some("unknown"),
-            Some("2.3.9"),
-            Some("2.5"),
-            Some("2.5.0-beta.1"),
-            Some("3.0"),
-        ] {
+        for version in [None, Some(""), Some("unknown"), Some("2.3.9")] {
             assert!(!supports_live_save(version), "{version:?}");
         }
     }

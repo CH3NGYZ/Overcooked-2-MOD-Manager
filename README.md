@@ -1,23 +1,87 @@
+<div align="center">
+
+<img src="src/assets/app-icon.png" width="104" height="104" alt="OC2 MOD Manager icon" />
+
 # OC2 MOD Manager
 
-《胡闹厨房 2》桌面模组管理器，支持 Windows 和 macOS。可以安装和更新 BepInEx、MOD 与 DIYLevel 自制地图，并在同一个界面管理已安装内容。
+A desktop companion for **Overcooked! 2**.<br />
+Install MODs, explore custom maps, customize your chefs, and keep your setup organized.
 
-## 下载
+**English** · **[简体中文](README.zh-CN.md)**
 
-- [官方网站](https://oc2modmanager.ch3ng.top/)
-- [GitHub 最新版本与更新日志](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/CH3NGYZ/Overcooked-2-MOD-Manager?label=Download&color=E6A23C)](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/CH3NGYZ/Overcooked-2-MOD-Manager/total?color=409EFF)](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases)
 
-## 主要功能
+**[Website](https://oc2modmanager.ch3ng.top/)** · **[Download](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/latest)** · **[Release notes](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases)** · **[Report an issue](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/issues)**
 
-- 从仓库源浏览 MOD 和自制地图，也可拖入本地 ZIP 安装。
-- 更新、重装、启用或停用已安装内容。处理依赖和冲突时，先查看整套变更，再确认应用。
-- 从总览定位需要处理的 MOD 或地图。回收站可恢复由管理器回收的内容。
-- 在「工具 → 自制图维护」使用一键修复和自制图存档备份。
+</div>
 
-## MOD 换仓与地区切换
+![Overview in English](assets/readme/overview-en.webp)
 
-官方源中的 MOD 迁到新仓后，刷新 MOD 源即可查看可用更新。符合续接条件时，确认更新或重装即可接管旧安装清单。
+## Download & get started
 
-支持地区换仓的构建会根据设置选择 DIYLevel Web 前置的发布仓。中国大陆使用 Gitee，国际使用 GitHub。两端通过相同的插件 GUID 识别为同一个 MOD。切换地区后，选择同一版本并确认换仓。包内文件与本地安装一致时，管理器只更新清单归属，保留已装文件和启停状态。这项改动晚于公开版 2.5.8。
+| Platform | Available builds |
+| --- | --- |
+| Windows | x64 |
+| macOS | Apple silicon · Intel |
 
-仓库源设置方法与可复制示例见资源仓库。 [仓库源配置指南](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager-Repos#配置示例)
+1. Download the build for your computer from the website or the latest GitHub release.
+2. Open the manager and confirm your Overcooked! 2 game directory in **Settings**. On macOS, select the native game or your CrossOver installation as appropriate.
+3. Set up **BepInEx** for MODs and **DIYLevel** for custom maps, then browse the install pages or drag in a local package.
+
+The built-in guided tour introduces the main pages. You can replay the tour or open individual chapters from **Tools**.
+
+## MODs & custom maps
+
+| Feature | What you can do |
+| --- | --- |
+| Overview | Check BepInEx, DIYLevel, online catalogs, and installed content at a glance. Jump directly to items that need attention. |
+| Framework management | Install, enable, disable, reinstall, back up, and restore BepInEx and DIYLevel through their management panels. |
+| MOD discovery | Browse repository sources and community repositories, search and filter entries, read project descriptions, and inspect releases and their assets. |
+| MOD installation | Install online releases or import local ZIP/DLL files. Choose a version, update, or reinstall an existing MOD. |
+| Installed MODs | Search and filter local MODs, toggle individual items or groups, inspect metadata and status, edit supported configuration files, view logs, and open file locations. |
+| Map discovery | Browse source categories, search custom map collections, inspect available versions, and download collections with their required dependencies. |
+| Local maps | Import ZIP collections, update or reinstall maps, enable or disable collections individually or in bulk, inspect bundled plugins, and organize nested collection folders. |
+| Dependencies & conflicts | Review the complete change plan before applying it, including required versions, conflicts, affected MODs/maps, and file changes. Eligible historical installation records can be selected for replacement with a second confirmation. |
+| Level previews | Browse a collection's levels, view available thumbnails, ingredients, recipes, and cooking steps, and copy a formatted level preview as an image. |
+| Resource optimization | Convert supported UnityFS map and shared resources in the background, track progress, and review misplaced shared resources before cleanup. |
+
+## Make it yours
+
+| Feature | What you can do |
+| --- | --- |
+| Colorful names | Style individual characters with colors and sizes, preview the result, copy rich-text output, reuse name history, and send it to a compatible running Colorful Name MOD. |
+| DIYChef Settings | Preview native and custom chefs, enable or disable them, reorder the lineup, choose a default, pair hats, use multi-selection, undo changes, and configure lobby chef switching. DIYChef 2.4.0 or later supports saving while the game is running. |
+| Map publishing | Prepare map ZIPs, edit collection information and version-specific dependencies, and manage releases and ZIP assets in an existing GitHub or GitCode repository. Open **Tools → Map publishing** to begin. |
+| Appearance & language | Choose light, dark, or system appearance, an accent color, and interface zoom. The interface supports 12 languages. |
+| Game setup | Select or detect the game directory, configure launch behavior, and manage the framework setup for the selected installation. |
+
+Colorful names, DIYChef customization, and custom maps use their corresponding game MODs. The manager provides the editing and management interface.
+
+## Maintenance & settings
+
+| Feature | What you can do |
+| --- | --- |
+| Recycle bin | Inspect content recycled by the manager, restore eligible items, or remove them permanently. Configure deletion behavior in Settings. |
+| Custom-map maintenance | Run one-click repair and back up custom-map saves from **Tools → Custom map maintenance**. |
+| Sources & downloads | Manage MOD/map sources, import or export supported source settings, configure API credentials, download timeouts, network access, and processing concurrency. |
+| Manager updates | Check for updates, download in the background, read the changelog, and choose when to install. |
+| Logs & diagnostics | View backend, frontend, and crash logs, inspect MOD logs, and open developer tools for troubleshooting. |
+| Data & caches | Open or migrate the manager data directory, clear repository-avatar/map/chef caches, reset configuration, and restore the default window layout. |
+| Help & feedback | Revisit tutorials, find feedback channels, and support development from the Tools page. |
+
+## Screenshots
+
+Captured from the **2.5.13 frontend** in English using the built-in tutorial sample data. The screenshots show the current interface with a consistent dark theme.
+
+| Installed MODs | Custom-map catalog |
+| --- | --- |
+| [![Installed MODs in English](assets/readme/mods-en.webp)](assets/readme/mods-en.webp) | [![Custom-map catalog in English](assets/readme/maps-en.webp)](assets/readme/maps-en.webp) |
+| **DIYChef Settings** | **Colorful names** |
+| [![DIYChef Settings in English](assets/readme/diychef-en.webp)](assets/readme/diychef-en.webp) | [![Colorful names in English](assets/readme/rename-en.webp)](assets/readme/rename-en.webp) |
+
+## Sources & feedback
+
+For repository-source syntax and copyable examples, see the resource repository's configuration guide. [Source configuration guide](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager-Repos#配置示例)
+
+When reporting a problem, include your manager version, operating system, reproduction steps, and relevant logs from **Tools**. [Open an issue](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/issues)

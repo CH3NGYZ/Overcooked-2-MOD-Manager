@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "2.5.12"
+version = "2.5.13"
 description = "Overcooked2 MOD Manager"
 authors = ["GitHub@CH3NGYZ"]
 license = ""

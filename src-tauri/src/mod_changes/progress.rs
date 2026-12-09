@@ -76,6 +76,16 @@ pub(crate) struct ManifestOverwriteOffer {
     pub fingerprint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_switch: Option<SourceSwitch>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ManifestConflict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ManifestConflict {
+    pub manifest_path: String,
+    pub recorded_paths: Vec<String>,
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

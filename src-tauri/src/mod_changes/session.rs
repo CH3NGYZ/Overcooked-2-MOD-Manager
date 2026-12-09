@@ -20,6 +20,8 @@ pub(crate) struct PlanRequest {
     pub bulk_toggle: bool,
     #[serde(rename = "manifestOverwrite")]
     pub manifest_overwrite: Option<ManifestOverwriteIntent>,
+    #[serde(default, rename = "manifestConflictSelections")]
+    pub manifest_conflict_selections: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -144,6 +144,7 @@ impl OverwriteConfirmation {
                 recorded_paths: record.manifest.files.clone(),
                 fingerprint,
                 source_switch,
+                conflicts: vec![],
             },
             approved,
         })

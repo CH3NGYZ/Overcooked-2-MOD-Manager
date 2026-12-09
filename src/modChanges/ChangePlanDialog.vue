@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, useTemplateRef, watch } from 'vue'
-import { NAlert, NButton, NProgress, NSpin } from 'naive-ui'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { NAlert, NButton, NCheckbox, NCheckboxGroup, NProgress, NSpin } from 'naive-ui'
 import AppModal from '../components/AppModal.vue'
 import { locale, pickI18n, t } from '../i18n'
 import { backendMessageOf, backendPayloadOf } from '../locale/backend'
@@ -45,6 +45,9 @@ const recoveryEntry = computed(() => needsRecoveryApproval(plan.value) || recove
 const offerOverwrite = computed(() => state.value?.phase === 'failed' && !!manifestOverwrite.value && !recoveryEntry.value)
 const overwriteReview = computed(() => !!applyReview.value && !!manifestOverwrite.value)
 const sourceSwitch = computed(() => manifestOverwrite.value?.sourceSwitch)
+const manifestConflicts = computed(() => manifestOverwrite.value?.conflicts ?? [])
+const selectedManifests = ref<string[]>([])
+watch(manifestOverwrite, () => { selectedManifests.value = [] })
 const reviewedOverwrites = computed(() => {
   const verified = plan.value
   if (state.value?.phase !== 'reconfirming' || !applyReview.value || verified?.status !== 'ready' || !verified.prepared) return []
@@ -200,7 +203,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
       </NAlert>
       <NAlert v-if="manifestOverwrite && (offerOverwrite || overwriteReview)" type="warning" :bordered="false" data-manifest-overwrite
         :title="t(sourceSwitch ? 'modChanges.manifestOverwrite.sourceSwitch' : offerOverwrite ? 'modChanges.manifestOverwrite.conflict' : 'modChanges.manifestOverwrite.title')">
-        <p v-if="offerOverwrite" class="manifest-copy plan-message">{{ t('modChanges.manifestOverwrite.recheck') }}</p>
+        <p v-if="offerOverwrite && !manifestConflicts.length" class="manifest-copy plan-message">{{ t('modChanges.manifestOverwrite.recheck') }}</p>
         <template v-if="sourceSwitch">
           <p class="manifest-copy plan-message">{{ t(sourceSwitch.installedPath ? 'modChanges.manifestOverwrite.replaceInstalled' : 'modChanges.manifestOverwrite.installMissing') }}</p>
           <dl class="source-switch-evidence plan-message">
@@ -218,13 +221,23 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
             <dd><ChangeEvidenceList :rows="[{ path: sourceSwitch.targetPath }]" /></dd>
           </dl>
         </template>
-        <template v-else>
+        <template v-else-if="manifestOverwrite.fingerprint">
           <ChangeEvidenceList :rows="[{ path: manifestOverwrite.manifestPath }]" />
           <p class="manifest-copy plan-message">{{ t('modChanges.manifestOverwrite.description') }}</p>
           <template v-if="manifestOverwrite.recordedPaths.length">
             <div>{{ t('modChanges.manifestOverwrite.paths') }}</div>
             <ChangeEvidenceList :rows="manifestOverwrite.recordedPaths.map(path => ({ path }))" />
           </template>
+        </template>
+        <template v-if="manifestConflicts.length">
+          <p class="manifest-copy plan-message">{{ t(offerOverwrite ? 'modChanges.manifestOverwrite.selectConflicts' : 'modChanges.manifestOverwrite.removeConflicts') }}</p>
+          <NCheckboxGroup v-if="offerOverwrite" v-model:value="selectedManifests" data-manifest-conflicts>
+            <div v-for="record in manifestConflicts" :key="record.fingerprint" class="manifest-conflict">
+              <NCheckbox :value="record.fingerprint"><code>{{ record.manifestPath }}</code></NCheckbox>
+              <ChangeEvidenceList :rows="record.recordedPaths.map(path => ({ path }))" />
+            </div>
+          </NCheckboxGroup>
+          <ChangeEvidenceList v-else :rows="manifestConflicts.map(record => ({ path: record.manifestPath }))" />
         </template>
       </NAlert>
       <ul v-if="diagnostics.notes.length" class="plan-notes">
@@ -262,7 +275,8 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
             :disabled="!changes.canCancelDownload.value" @click="changes.cancelPreparationDownload">{{ t('common.cancelDownload') }}</NButton>
           <NButton data-plan-action="cancel" :disabled="!canCancel" @click="changes.cancel">{{ t('common.action.cancel') }}</NButton>
           <NButton v-if="offerOverwrite" data-plan-action="overwrite-manifest" type="warning"
-            @click="changes.forceOverwriteManifest">{{ t('modChanges.manifestOverwrite.action') }}</NButton>
+            :disabled="selectedManifests.length !== manifestConflicts.length"
+            @click="changes.forceOverwriteManifest(selectedManifests)">{{ t(manifestConflicts.length ? 'modChanges.manifestOverwrite.forceAction' : 'modChanges.manifestOverwrite.action') }}</NButton>
           <NButton v-else-if="state?.phase === 'failed' || recoveryBlocked || recoveryProofMissing" data-plan-action="retry" type="primary"
             @click="changes.retry">{{ t('modChanges.retry') }}</NButton>
           <TransactionConflictConfirmation v-else-if="recoveryReview && plan && !showTransactionRecovery"
@@ -290,6 +304,8 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
 .overwrite-groups { margin: 8px 0 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .overwrite-groups > li + li { margin-block-start: 8px; }
 .manifest-copy { margin: 4px 0 6px; }
+.manifest-conflict { margin-block: 8px; }
+.manifest-conflict code { overflow-wrap: anywhere; }
 .source-switch-evidence { margin: 8px 0 0; }
 .source-switch-evidence dt { font-weight: 600; }
 .source-switch-evidence dd { margin: 0 0 6px; }

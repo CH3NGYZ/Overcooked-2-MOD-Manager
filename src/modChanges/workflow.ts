@@ -127,6 +127,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
   let current: ChangeWorkflowState | null = null
   let settle: ((value: ChangeExecutionResult | null) => void) | undefined
   let originalRequest: ChangeRequest | undefined
+  let historicalOverwrite: ManifestOverwriteOffer | undefined
   let targetScope: ChangePlan['replan_scope']
   let automaticReplanUsed = false
 
@@ -135,6 +136,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     const resolve = settle
     settle = undefined
     originalRequest = undefined
+    historicalOverwrite = undefined
     targetScope = undefined
     update(null)
     resolve?.(value)
@@ -244,8 +246,8 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
       if (mine !== generation) return
       if (!automaticReplanUsed && plan.replan_scope && (replanAvailable || preparing && isStalePreparation(error))) {
         automaticReplanUsed = true
-        const { manifestOverwrite: _expired, ...intent } = request
-        await planRequest(intent, mine, plan, requireReview || !!applyReview || !!manifestOverwrite)
+        historicalOverwrite = undefined
+        await planRequest(request, mine, plan, requireReview || !!applyReview || !!manifestOverwrite)
       } else {
         update({ phase: 'failed', plan, error, applyReview,
           manifestOverwrite: error instanceof ChangePreparationError ? error.manifestOverwrite : undefined })
@@ -288,16 +290,25 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
   async function retry() {
     if (!current || !originalRequest || isChangePlanLocked(current.phase)
       || (current.phase !== 'failed' && !recoveryBlockedPlan(current.plan) && !missingRecoveryApproval(current.plan))) return
+    historicalOverwrite = undefined
     await planRequest(originalRequest, ++generation, current.plan ?? undefined, true)
   }
 
-  async function forceOverwriteManifest() {
+  async function forceOverwriteManifest(selections: readonly string[] = []) {
     const state = current
     const offer = state?.manifestOverwrite
     if (state?.phase !== 'failed' || !offer || !originalRequest) return
-    const { repositoryId, fingerprint } = offer
-    await planRequest({ ...originalRequest, manifestOverwrite: { repositoryId, fingerprint } },
-      ++generation, state.plan ?? undefined, true, offer)
+    if (offer.conflicts?.length) {
+      const selected = new Set(selections)
+      if (selected.size !== offer.conflicts.length || !offer.conflicts.every(record => selected.has(record.fingerprint))) return
+      historicalOverwrite = offer
+    }
+    const history = historicalOverwrite?.conflicts
+    const request = { ...originalRequest }
+    if (history) request.manifestConflictSelections = history.map(record => record.fingerprint)
+    if (offer.fingerprint) request.manifestOverwrite = { repositoryId: offer.repositoryId, fingerprint: offer.fingerprint }
+    const review = history ? { ...offer, conflicts: history } : offer
+    await planRequest(request, ++generation, state.plan ?? undefined, true, review)
   }
 
   return { run, confirm, confirmRecovery, invalidateRecoveryApproval, cancel, retry, forceOverwriteManifest }

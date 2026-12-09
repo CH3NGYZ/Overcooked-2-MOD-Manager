@@ -28,7 +28,7 @@ registerHooks({
     const fake = source => ({ format: 'module', shortCircuit: true, source })
     if (url === 'change-render:naive') return fake(`import{h}from'vue';
       const leaf=tag=>({props:['percentage','showIndicator','processing','disabled','type'],setup:(p,{slots})=>()=>h(tag,{...p},slots.default?.())});
-      export const NButton=leaf('button'),NProgress=leaf('progress'),NTag=leaf('tag'),NAlert=leaf('alert'),NSpin=leaf('spin'),NIcon=leaf('i');
+      export const NButton=leaf('button'),NProgress=leaf('progress'),NTag=leaf('tag'),NAlert=leaf('alert'),NSpin=leaf('spin'),NIcon=leaf('i'),NCheckbox=leaf('checkbox'),NCheckboxGroup=leaf('checkbox-group');
       export const NTooltip=(_, { slots }) => slots.trigger?.();export const useDialog=()=>({warning:()=>({})})`)
     if (url.endsWith('/src/useNotify.ts')) return fake('export const useNotify=()=>({success(){},error(){}})')
     if (/\/modChanges\/[^/]+\.vue$|\/components\/(?:MarkdownBody|HeaderIconAction)\.vue$/.test(url)) {

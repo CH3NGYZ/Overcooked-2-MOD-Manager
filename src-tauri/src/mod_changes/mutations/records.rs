@@ -115,6 +115,23 @@ impl InstallRecords {
         Ok(result)
     }
 
+    pub(super) fn exclude(&mut self, paths: &BTreeSet<&str>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.records
+            .retain(|record| !paths.contains(record.relative.as_str()));
+        self.claims.clear();
+        for (index, record) in self.records.iter().enumerate() {
+            for file in &record.manifest.files {
+                self.claims
+                    .entry(mods::manifest_dll_key(file))
+                    .or_default()
+                    .insert(index);
+            }
+        }
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &InstallRecord> {
         self.records.iter()
     }

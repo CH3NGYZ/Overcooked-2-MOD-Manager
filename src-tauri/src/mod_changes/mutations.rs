@@ -110,6 +110,9 @@ pub(super) fn assemble(
         return Err(MULTIPLE_INSTALLED_COPIES.into());
     }
     let mut builder = Builder::indexed(session, transaction_roots, map_roots(session, solved)?)?;
+    session
+        .release_target_claims
+        .stage_historical_removals(&mut builder)?;
     let migration = roots::prepare(&mut builder, solved)?;
     for node in &solved.nodes {
         if session.release_target_claims.consumes(&node.id) {
@@ -205,6 +208,15 @@ impl Builder<'_> {
         Ok(builder)
     }
 
+    fn exclude_historical_records(&mut self, paths: BTreeSet<&str>) {
+        if !paths.is_empty() {
+            self.records.exclude(&paths);
+            self.ownership.clear();
+            self.ownership_paths.clear();
+            self.index_ownership();
+        }
+    }
+
     fn index_ownership(&mut self) {
         for (file, owner) in self.records.members() {
             self.ownership
@@ -221,7 +233,9 @@ impl Builder<'_> {
                     .insert(id.clone());
                 self.ownership_paths.insert(member.dll_file.clone());
             }
-            if let Some(path) = &node.map_path {
+            if let Some(path) = &node.map_path
+                && !self.protected_maps.contains(path)
+            {
                 self.protected_maps.push(path.clone());
             }
         }

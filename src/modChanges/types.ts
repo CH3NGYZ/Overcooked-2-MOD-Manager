@@ -7,9 +7,10 @@ export interface ManifestOverwriteIntent { repositoryId: string; fingerprint: st
 export interface ManifestOverwriteOffer extends ManifestOverwriteIntent {
   manifestPath: string
   recordedPaths: string[]
+  conflicts?: { manifestPath: string; recordedPaths: string[]; fingerprint: string }[]
   sourceSwitch?: { previousSource: ModRepositoryBinding; nextSource: ModRepositoryBinding; targetPath: string; installedPath?: string | null } | null
 }
-export type ChangeRequest = { manifestOverwrite?: ManifestOverwriteIntent } & ({
+export type ChangeRequest = { manifestOverwrite?: ManifestOverwriteIntent; manifestConflictSelections?: string[] } & ({
   roots: RootIntent[]
   repair_dependencies_of?: never
   map_import?: { zip_path: string; selected: string[]; origin?: MapInstallOrigin | null; download_id?: string }

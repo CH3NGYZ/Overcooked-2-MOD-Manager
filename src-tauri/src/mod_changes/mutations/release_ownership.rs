@@ -1,6 +1,8 @@
 //! A verified Release can claim loose files only inside a proven MOD directory.
 use super::*;
 
+mod historical_manifests;
+
 pub(in crate::mod_changes) fn prove_loose_dll(
     session: &PlanSession,
     roots: TransactionRoots,

@@ -1,3 +1,4 @@
+use super::historical_manifests::HistoricalManifest;
 use super::loose_files::{LooseFile, exact_replacement};
 use super::manifest_replacement::ManifestReplacement;
 use super::missing_install::{MissingInstallRecord, endpoints};
@@ -32,6 +33,7 @@ pub(in crate::mod_changes) struct ReleaseTargetClaims {
     pub(super) loose: BTreeMap<(String, String), LooseFile>,
     missing_records: BTreeMap<String, MissingInstallRecord>,
     orphan_records: BTreeMap<String, ManifestReplacement>,
+    historical: BTreeMap<String, HistoricalManifest>,
     pub(in crate::mod_changes) retirements: BTreeMap<String, Vec<inventory::RetiredModCopy>>,
 }
 
@@ -40,6 +42,7 @@ impl ReleaseTargetClaims {
         self.loose.is_empty()
             && self.missing_records.is_empty()
             && self.orphan_records.is_empty()
+            && self.historical.is_empty()
             && self.retirements.is_empty()
     }
 
@@ -147,6 +150,22 @@ impl ReleaseTargetClaims {
         self.orphan_records.get(owner)
     }
 
+    pub(in crate::mod_changes::mutations) fn stage_historical_removals(
+        &self,
+        builder: &mut Builder<'_>,
+    ) -> Result<(), String> {
+        builder.exclude_historical_records(self.historical.keys().map(String::as_str).collect());
+        for (relative, record) in &self.historical {
+            builder.remove_retired_file(
+                &record.owner,
+                None,
+                data(relative),
+                &record.stamp.fingerprint,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn check_manifest_replacements(
         &self,
         session: &PlanSession,
@@ -178,6 +197,45 @@ impl ReleaseTargetClaims {
         }
         let mut pending = confirmations.filter(|(_, _, _, confirmation)| !confirmation.approved);
         self.verify_orphan_game_writes(roots, changes)?;
+        let selected = &session.wire_request.manifest_conflict_selections;
+        let required: BTreeSet<_> = self
+            .historical
+            .values()
+            .map(|record| record.evidence.fingerprint.clone())
+            .collect();
+        if selected != &required {
+            let mut records = self.historical.iter();
+            let Some((relative, first)) = records.next() else {
+                return Err("modChanges.targetChanged".into());
+            };
+            let manifests = self
+                .historical
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(PreparationError {
+                message: report_install_block(
+                    "modChanges.installTargetClaimedWithManifests",
+                    &first.owner,
+                    &[("path", &first.target), ("manifests", &manifests)],
+                ),
+                manifest_overwrite: Some(Box::new(
+                    crate::mod_changes::progress::ManifestOverwriteOffer {
+                        repository_id: first.owner.clone(),
+                        manifest_path: relative.clone(),
+                        recorded_paths: vec![],
+                        fingerprint: String::new(),
+                        source_switch: None,
+                        conflicts: self
+                            .historical
+                            .values()
+                            .map(|record| record.evidence.clone())
+                            .collect(),
+                    },
+                )),
+            });
+        }
         if let Some((owner, relative, target, confirmation)) = pending.next() {
             let message = if let Some(target) = target {
                 report_install_block(
@@ -208,14 +266,15 @@ impl ReleaseTargetClaims {
         &self,
     ) -> Vec<(TransactionPath, crate::file_metadata::FileIdentity)> {
         let mut original_files = self
-            .loose
-            .values()
-            .filter_map(|file| {
+            .historical
+            .iter()
+            .map(|(path, record)| (data(path), record.stamp.identity.clone()))
+            .chain(self.loose.values().filter_map(|file| {
                 Some((
                     game(&file.relative),
                     file.conflict.as_ref()?.original_identity.clone(),
                 ))
-            })
+            }))
             .chain(
                 self.orphan_records
                     .values()
@@ -397,6 +456,20 @@ impl ReleaseTargetClaims {
         for (owner, record) in &self.orphan_records {
             record.verify_vacancy(owner, roots)?;
         }
+        for record in self.historical.values() {
+            for path in &record.vacant_paths {
+                if changes.iter().any(|owned| {
+                    matches!(&owned.mutation, Mutation::File(file)
+                    if file.target == game(path) && file.source.is_some())
+                }) {
+                    continue;
+                }
+                let absolute = game(path).resolve(roots)?;
+                if Fingerprint::capture(&absolute)? != Fingerprint::Missing {
+                    return Err(InstallBlock::VerificationChanged.report(&record.owner, path));
+                }
+            }
+        }
         for ((owner, _), file) in &self.loose {
             let Some(conflict) = &file.conflict else {
                 continue;
@@ -425,6 +498,47 @@ impl ReleaseTargetClaims {
         roots: TransactionRoots,
         solved: &Inventory,
     ) -> Result<Self, ReleaseTargetError> {
+        if !solved
+            .nodes
+            .iter()
+            .any(|node| selected_release(session, node).is_some())
+        {
+            return Ok(Self::default());
+        }
+        let mut builder = Builder::indexed(session, roots, map_roots(session, solved)?)?;
+        let ordinary = Self::collect_indexed(&builder, solved);
+        if ordinary.as_ref().is_err_and(|error| match error {
+            ReleaseTargetError::ForeignManifest { .. } => false,
+            ReleaseTargetError::Unverified(message) => {
+                !message.starts_with("modChanges.installTargetClaimed")
+            }
+        }) {
+            return ordinary;
+        }
+        let historical = builder.historical_conflicts(solved, ordinary.is_err())?;
+        if historical.is_empty() {
+            return ordinary;
+        }
+        builder.exclude_historical_records(historical.keys().map(String::as_str).collect());
+        let Ok(mut claims) = Self::collect_indexed(&builder, solved) else {
+            return ordinary;
+        };
+        if historical.values().any(|record| {
+            claims
+                .missing_record(&record.owner)
+                .is_some_and(|recovery| recovery.retired_id.is_some())
+        }) {
+            return ordinary;
+        }
+        claims.historical = historical;
+        Ok(claims)
+    }
+
+    fn collect_indexed(
+        builder: &Builder<'_>,
+        solved: &Inventory,
+    ) -> Result<Self, ReleaseTargetError> {
+        let session = builder.session;
         let mut releases = solved
             .nodes
             .iter()
@@ -432,7 +546,6 @@ impl ReleaseTargetClaims {
         let Some(first) = releases.next() else {
             return Ok(Self::default());
         };
-        let builder = Builder::indexed(session, roots, map_roots(session, solved)?)?;
         let mut result = Self::default();
         let mut seen = BTreeSet::new();
         let mut reserved_records = BTreeSet::new();
@@ -553,7 +666,7 @@ impl ReleaseTargetClaims {
 
 // A downloaded candidate may be retained for retries after it loses the solve.
 // Only the candidate actually selected in the current graph can claim files.
-fn selected_release<'a>(
+pub(super) fn selected_release<'a>(
     session: &'a PlanSession,
     node: &'a ChangeNode,
 ) -> Option<(&'a ChangeNode, &'a Payload)> {

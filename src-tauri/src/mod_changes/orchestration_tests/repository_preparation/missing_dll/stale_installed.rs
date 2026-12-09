@@ -161,27 +161,120 @@ async fn force_overwrite_retries_read_only_and_never_spends_old_game_file_claims
 }
 
 #[tokio::test]
-async fn stale_record_replacement_names_the_competing_manifest_and_its_claim() {
+async fn stale_record_replacement_requires_each_competing_manifest_and_rolls_back_on_failure() {
     let test = setup_installed();
     let stale = stale_record(&test);
     test.write_record(&stale);
-    let mut competing = stale.clone();
-    competing.repository_id = "AnotherRepository".into();
-    competing.repository_binding = None;
-    test.write_record(&competing);
+    const EXTRA: &str = "BepInEx/plugins/LegacyOnly/extra.dll";
+    let old_ids = ["AnotherRepository", "OlderRepository"];
+    for id in old_ids {
+        let mut competing = stale.clone();
+        competing.repository_id = id.into();
+        competing.repository_binding = None;
+        competing.files.push(EXTRA.into());
+        test.write_record(&competing);
+    }
+    let mut unrelated = stale;
+    unrelated.repository_id = "Unrelated".into();
+    unrelated.repository_binding = None;
+    unrelated.files = vec!["BepInEx/plugins/unrelated.dll".into()];
+    test.write_record(&unrelated);
     let before = test.fingerprints();
 
     let blocked = test.prepare().await;
-    assert_failed(&blocked, "old path claimed by another manifest");
-    assert_eq!(
-        blocked.error,
-        Some(install_claim_error(
-            relocated::PREVIOUS,
-            "manifests/AnotherRepository.toml"
-        )),
-    );
-    assert_eq!(overwrite_offer(&blocked), Value::Null);
+    assert_failed(&blocked, "old path claimed by two historical manifests");
+    let offer = overwrite_offer(&blocked);
+    let conflicts = offer["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 2);
+    for (record, id) in conflicts.iter().zip(old_ids) {
+        assert!(
+            record["manifestPath"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("{id}.toml"))
+        );
+        assert_eq!(record["recordedPaths"], json!([relocated::PREVIOUS, EXTRA]));
+    }
+    let proofs = conflicts
+        .iter()
+        .map(|record| record["fingerprint"].as_str().unwrap().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut selection = request(REPO, Some(TAG), true);
+    selection.roots[0].asset_name = Some(ASSET.into());
+    selection.manifest_conflict_selections = proofs.iter().take(1).cloned().collect();
+    let partial = prepare_selection(&test, selection.clone()).await.unwrap();
+    assert_failed(&partial, "all actual blockers require consent");
     assert_eq!(test.fingerprints(), before);
+
+    selection.manifest_conflict_selections = proofs;
+    let plan = prepared_plan(
+        prepare_selection(&test, selection.clone()).await.unwrap(),
+        TAG,
+    );
+    execution::cancel(&test.fixture.state, &plan.plan_id).unwrap();
+    assert_eq!(test.fingerprints(), before);
+
+    let plan = prepared_plan(
+        prepare_selection(&test, selection.clone()).await.unwrap(),
+        TAG,
+    );
+    let mut session = take(&test.fixture, &plan);
+    let old_path = test.manifests_dir().join("AnotherRepository.toml");
+    let other_path = test.manifests_dir().join("OlderRepository.toml");
+    let original = fs::read(&old_path).unwrap();
+    let mut changed = original.clone();
+    changed.extend(b"\n# external edit\n");
+    fs::write(&old_path, changed).unwrap();
+    let changed_snapshot = test.fingerprints();
+    execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap_err();
+    assert_eq!(test.fingerprints(), changed_snapshot);
+    fs::write(&old_path, original).unwrap();
+
+    let plan = prepared_plan(
+        prepare_selection(&test, selection.clone()).await.unwrap(),
+        TAG,
+    );
+    let mut session = take(&test.fixture, &plan);
+    let external = test.fixture.game.join(mods::disabled_dll_file(EXTRA));
+    let mut applied = false;
+    let failure = execution::commit(&test.fixture.state, &mut session, |progress| {
+        let items = serde_json::to_value(progress).unwrap();
+        if !applied
+            && !old_path.exists()
+            && !other_path.exists()
+            && test.fixture.game.join(relocated::DESTINATION).is_file()
+            && items["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["stage"] == "processed")
+        {
+            write(&external, b"externally restored");
+            applied = true;
+        }
+    });
+    assert!(applied && failure.is_err());
+    assert_eq!(fs::read(&external).unwrap(), b"externally restored");
+    fs::remove_file(&external).unwrap();
+    fs::remove_dir(external.parent().unwrap()).unwrap();
+    assert_eq!(test.fingerprints(), before);
+
+    let plan = prepared_plan(prepare_selection(&test, selection).await.unwrap(), TAG);
+    execution::commit(&test.fixture.state, &mut take(&test.fixture, &plan), |_| {}).unwrap();
+    for id in old_ids {
+        assert!(!test.manifests_dir().join(format!("{id}.toml")).exists());
+    }
+    assert!(test.manifests_dir().join("Unrelated.toml").is_file());
+    assert_eq!(
+        archive::read_manifest(&test.manifests_dir(), REPO)
+            .unwrap()
+            .release_tag,
+        TAG
+    );
+    assert_eq!(
+        fs::read(test.fixture.game.join(relocated::DESTINATION)).unwrap(),
+        mod_dll()
+    );
 }
 
 #[tokio::test]

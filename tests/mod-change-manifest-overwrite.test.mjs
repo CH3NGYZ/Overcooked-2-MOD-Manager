@@ -148,17 +148,34 @@ test('refreshed overwrite proof requires a new click and supplies the new finger
   await result
 })
 
+test('conflicting historical records require explicit selections and final confirmation', async () => {
+  const conflicts = ['old-a', 'old-b'].map(fingerprint => ({ fingerprint, manifestPath: `manifests/${fingerprint}.toml`, recordedPaths: [] }))
+  const historical = { ...offer, fingerprint: '', conflicts }
+  const flow = fixture({ prepareError: new types.ChangePreparationError('modChanges.installTargetClaimed', historical) })
+  const result = flow.run(release)
+  await tick()
+  await flow.forceOverwriteManifest(['old-a'])
+  assert.equal(flow.state.phase, 'failed')
+  assert.equal(flow.calls.length, 2)
+  await flow.forceOverwriteManifest(['old-a', 'old-b'])
+  assert.equal(flow.state.phase, 'reconfirming')
+  assert.deepEqual(flow.calls.at(-2), ['plan', { ...release, manifestConflictSelections: ['old-a', 'old-b'] }])
+  assert.equal(flow.calls.some(([name]) => name === 'execute'), false)
+  await flow.confirm()
+  assert.equal((await result).ok, true)
+})
+
 test('the dialog displays backend-provided paths and gates the explicit overwrite button by the offer', () => {
   const read = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')
   const dialog = read('modChanges/ChangePlanDialog.vue')
   assert.match(dialog, /v-if="manifestOverwrite && \(offerOverwrite \|\| overwriteReview\)"[^>]+data-manifest-overwrite/)
   assert.match(dialog, /manifestOverwrite\.manifestPath/)
   assert.match(dialog, /ChangeEvidenceList :rows="manifestOverwrite\.recordedPaths\.map\(path => \(\{ path \}\)\)"/)
-  assert.match(dialog, /v-if="offerOverwrite" data-plan-action="overwrite-manifest"[^>]+@click="changes\.forceOverwriteManifest"/)
+  assert.match(dialog, /v-if="offerOverwrite" data-plan-action="overwrite-manifest"[^>]+@click="changes\.forceOverwriteManifest\(selectedManifests\)"/)
   assert.match(dialog, /data-plan-action="overwrite-manifest"[\s\S]*?<NButton v-else-if="state\?\.phase === 'failed' \|\| recoveryBlocked \|\| recoveryProofMissing" data-plan-action="retry"/)
   assert.match(dialog, /overwriteReview\.value \? 'modChanges\.manifestOverwrite\.confirm'/)
   assert.match(dialog, /:title="t\(overwriteReview \? 'modChanges\.manifestOverwrite\.confirm'/)
-  assert.match(dialog, /v-if="offerOverwrite" class="manifest-copy plan-message">\{\{ t\('modChanges\.manifestOverwrite\.recheck'\)/)
+  assert.match(dialog, /v-if="offerOverwrite && !manifestConflicts\.length" class="manifest-copy plan-message">\{\{ t\('modChanges\.manifestOverwrite\.recheck'\)/)
   assert.match(dialog, /sourceSwitch\.installedPath \? 'modChanges\.manifestOverwrite\.replaceInstalled' : 'modChanges\.manifestOverwrite\.installMissing'/)
   assert.match(dialog, /formatEvidenceRepository\(sourceSwitch\.previousSource\)[\s\S]*?sourceSwitch\.previousSource\.tag/)
   assert.match(dialog, /formatEvidenceRepository\(sourceSwitch\.nextSource\)[\s\S]*?sourceSwitch\.nextSource\.tag/)

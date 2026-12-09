@@ -371,17 +371,28 @@ async fn real_local_zip_updates_older_map_without_binding_a_mirror() {
 }
 
 #[tokio::test]
-async fn running_game_commits_map_data_and_relation_snapshot() {
+async fn running_game_commits_map_data_and_relation_snapshot_while_wloader_rotates_logs() {
     let relations = vec![requires(mods::plugin_target::DIYLEVEL_GUID, ">=0.11.1")];
     let f = setup(vec![], relations.clone());
     let request = import(&f, &[]);
-    let before = snapshot(&f);
+    let log_root = f
+        .game
+        .join("BepInEx/plugins/OC2DIYLevelRuntimeWLoader/logs");
+    fs::create_dir_all(log_root.parent().unwrap()).unwrap();
     running(&f, true);
 
     let plan = planning::create(&f.state, request).unwrap();
     assert_map_only(&plan);
+    let initial_logs = log_root.join("logs_info_20261210_003557");
+    write(&initial_logs.join("BepInExDebugLog.log"), b"initial log");
+    let before = snapshot(&f);
     let prepared = ready(prepare(&f, &plan).await);
     assert_eq!(snapshot(&f), before);
+    fs::remove_dir_all(initial_logs).unwrap();
+    write(
+        &log_root.join("logs_info_20261210_003621/player.log"),
+        b"rotated log",
+    );
     let mut session = take(&f, &prepared);
     execution::commit(&f.state, &mut session, |_| {}).unwrap();
 

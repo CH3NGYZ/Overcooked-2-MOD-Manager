@@ -316,6 +316,18 @@ async fn real_local_diylevel_zip_installs_mod_and_preserves_the_existing_map_tre
         }));
         assert_uncommitted();
         super::super::execution::commit(&fixture.state, &mut session, |_| {}).unwrap();
+        let directories = fs::read_dir(fixture.game.join("BepInEx/plugins"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert!(
+            directories.iter().any(|name| name == "OC2DIYLevel"),
+            "{directories:?}"
+        );
+        assert!(
+            !directories.iter().any(|name| name == "oc2diylevel"),
+            "{directories:?}"
+        );
         let mut release = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let mut release_common = Vec::new();
         std::io::Read::read_to_end(

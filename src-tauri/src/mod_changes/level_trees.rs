@@ -41,9 +41,11 @@ pub(super) fn compose(
     replacements: &[Replacement],
 ) -> Result<Option<Composition>, String> {
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
-    let Some((framework, package)) = mutations::final_framework_package(solved)? else {
+    let Some((framework, _)) = mutations::final_framework_package(solved)? else {
         return Ok(None);
     };
+    let package =
+        mutations::physical_package(session, solved)?.ok_or("modChanges.targetChanged")?;
     let to = format!("{package}/levels");
     let from = session
         .trusted
@@ -454,7 +456,7 @@ pub(crate) fn final_map_paths(
     roots: &TransactionRoots,
 ) -> Result<Vec<(String, String)>, String> {
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
-    let package = mutations::final_package(solved)?;
+    let package = mutations::physical_package(session, solved)?;
     let mut result = Vec::new();
     for node in solved
         .nodes

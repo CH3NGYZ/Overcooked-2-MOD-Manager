@@ -289,7 +289,7 @@ fn commit_inner(
         let transaction_started = Instant::now();
         let transaction = {
             let _phase = time_phase(op, "chain_prepare_transaction");
-            prepare_for_operation(
+            prepare_with_owned_staging(
                 &state.config.mod_change_transactions_dir(),
                 &roots,
                 mutations,
@@ -314,6 +314,7 @@ fn commit_inner(
                             .map(|removal| removal.original_file()),
                     )
                     .collect(),
+                Some(&session.staging),
             )
             .inspect_err(|_| guard::notify(state, false))?
         };

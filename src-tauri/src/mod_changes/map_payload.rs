@@ -179,8 +179,8 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         crate::http_diagnostics::redact_text(&format!("{:?}", request.origin)),
     );
     let source_fingerprint = Fingerprint::capture(&source)?;
-    let downloaded_file_name = if let Some(id) = request.download_id {
-        state.downloaded_sources.verify(
+    let inspection = if let Some(id) = request.download_id {
+        state.downloaded_sources.verify_inspection(
             id,
             &source,
             &source_fingerprint,
@@ -190,7 +190,7 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
     } else {
         None
     };
-    let downloaded = downloaded_file_name.is_some();
+    let downloaded = inspection.is_some();
     match &source_fingerprint {
         Fingerprint::Missing => return Err("mods.fileMissing".into()),
         Fingerprint::Directory { .. } => return Err("modPreview.unsupportedType".into()),
@@ -199,16 +199,22 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
             session.operation_id()
         ),
     }
-    level_sets::require_map_only_zip(&source)?;
-    archive::validate_zip(&source)?;
     let config = &session.trusted.config;
-    let sets = level_sets::inspect_zip_with_progress(
-        &source,
-        downloaded_file_name.as_deref(),
-        crate::concurrency::workers_from(config.map_info_concurrency),
-        crate::concurrency::workers_from(config.mod_metadata_concurrency),
-        &|_, _, _| {},
-    )?;
+    let sets = match inspection {
+        Some(super::downloaded_source::DownloadInspection {
+            maps: Some(sets), ..
+        }) => sets,
+        inspection => {
+            level_sets::require_map_only_zip(&source)?;
+            level_sets::inspect_zip_with_progress(
+                &source,
+                inspection.as_ref().map(|result| result.file_name.as_str()),
+                crate::concurrency::workers_from(config.map_info_concurrency),
+                crate::concurrency::workers_from(config.mod_metadata_concurrency),
+                &|_, _, _| {},
+            )?
+        }
+    };
     let selected = request.selected.iter().collect::<BTreeSet<_>>();
     if selected.is_empty()
         || selected.len() != request.selected.len()
@@ -277,9 +283,6 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
             }
         }
     }
-    if Fingerprint::capture(&source)? != source_fingerprint {
-        return Err("modChanges.payloadChanged".into());
-    }
     let mut inventory = Inventory::default();
     let mut files = BTreeMap::new();
     super::inventory_maps::append_at(
@@ -335,6 +338,9 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
     batch.extra_files = loose_files(&batch)?;
     if !batch.extra_files.is_empty() {
         batch.exclusive_resource_owner = resources::exclusive_owner(&batch.source_path, &sets)?;
+    }
+    if Fingerprint::capture(&batch.source_path)? != batch.source_fingerprint {
+        return Err("modChanges.payloadChanged".into());
     }
     session.map_payload = Some(batch);
     Ok(())

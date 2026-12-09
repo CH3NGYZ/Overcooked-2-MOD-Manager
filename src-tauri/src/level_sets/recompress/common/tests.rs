@@ -108,6 +108,57 @@ fn queue_rules_bind_to_highest_dll_and_ignore_wrong_family_plain_files_and_links
 }
 
 #[test]
+#[ignore = "requires OC2_COMMON_DIY_ZIP and OC2_COMMON_WEB_ZIP; writes only temporary copies"]
+fn real_guid_selected_common_bundles_convert_through_streaming_transactions() {
+    let ws = Workspace::new();
+    for variable in ["OC2_COMMON_DIY_ZIP", "OC2_COMMON_WEB_ZIP"] {
+        let source = PathBuf::from(std::env::var_os(variable).expect(variable));
+        let name = source.file_name().unwrap().to_str().unwrap();
+        crate::archive::extract_local_mod_zip_pending(&source, &ws.game, name)
+            .unwrap()
+            .commit();
+    }
+    let installed =
+        mods::scan_mods_with_manifests(&ws.game, &ws.state.config.load_or_default(), None);
+    let dirs = directories(&ws.game, &installed);
+    assert_eq!(dirs.len(), 2, "GUID-selected DIYLevel and Web directories");
+    let roots = crate::level_sets::LevelSetRoots::new(ws.game.clone(), None);
+    super::super::set_game_running(false, None);
+    let mut converted = [0; 2];
+    for (index, (family, directory)) in dirs.into_iter().enumerate() {
+        let files = paths(&directory, family).unwrap();
+        assert!(!files.is_empty(), "{}", directory.display());
+        for path in files {
+            let needed = crate::asset_bundle::bundle_needs_conversion(&path).unwrap();
+            let started = std::time::Instant::now();
+            let convert = || {
+                super::super::convert(
+                    &path,
+                    &roots,
+                    Some((&directory, family)),
+                    &std::sync::atomic::AtomicBool::new(true),
+                    &ws.state.config.cache_dir().join("conversion-test"),
+                    &ws.state,
+                    &|_, _| {},
+                    super::super::GENERATION.load(Ordering::SeqCst),
+                )
+                .unwrap()
+            };
+            assert_eq!(convert(), Some(needed));
+            assert!(!crate::asset_bundle::bundle_needs_conversion(&path).unwrap());
+            assert_eq!(convert(), Some(false));
+            converted[index] += usize::from(needed);
+            eprintln!(
+                "common streaming: {} converted={needed} elapsed={:?}",
+                path.display(),
+                started.elapsed()
+            );
+        }
+    }
+    assert!(converted.iter().all(|&count| count > 0), "{converted:?}");
+}
+
+#[test]
 fn confirmed_cleanup_backs_up_only_bundles_in_the_wrong_directories() {
     let ws = Workspace::new();
     let [diy, web] = ws.ready();

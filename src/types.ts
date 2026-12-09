@@ -262,6 +262,7 @@ export type WinhttpState = 'modenabled' | 'moddisabled' | 'missing' | 'conflict'
  */
 export interface LevelSetCompressionProgress {
   running: boolean
+  paused: boolean
   sets_done: number
   sets_total: number
   set_name: string

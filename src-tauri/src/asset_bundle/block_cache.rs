@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-const BUDGET: usize = 192 * 1024 * 1024;
+pub(super) const BUDGET: usize = 192 * 1024 * 1024;
 type BlockKey = (PathBuf, usize, usize, usize, u16);
 
 /// Clone shares immutable layouts/blocks, rather than multiplying the budget.

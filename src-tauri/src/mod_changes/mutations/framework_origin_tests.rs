@@ -76,6 +76,46 @@ fn real_framework_mod_copies_keep_highest_version_and_ambiguity_rules() {
 }
 
 #[test]
+fn framework_directory_spelling_comes_from_the_installed_dll_then_the_payload() {
+    let mut f = fixture();
+    let installed = "BepInEx/plugins/InstalledDIY/Main.dll";
+    add_mod(
+        &mut f,
+        "framework",
+        vec![member(installed, true, FRAMEWORK_GUID)],
+        vec![installed.into()],
+    );
+    // The scan stores physical DLL paths separately from normalized member keys.
+    f.session
+        .trusted
+        .files
+        .get_mut("framework")
+        .unwrap()
+        .summary
+        .dll_files = vec![installed.into()];
+    assert_eq!(
+        physical_package(&f.session, f.session.solved.as_ref().unwrap()).unwrap(),
+        Some("BepInEx/plugins/InstalledDIY".into())
+    );
+    payload(
+        &mut f,
+        "framework",
+        "BepInEx/plugins/OC2DIYLevel/Main.dll",
+        true,
+    );
+    f.session.solved.as_mut().unwrap().nodes[0]
+        .current
+        .as_mut()
+        .unwrap()
+        .provides[0]
+        .guid = FRAMEWORK_GUID.into();
+    assert_eq!(
+        physical_package(&f.session, f.session.solved.as_ref().unwrap()).unwrap(),
+        Some("BepInEx/plugins/OC2DIYLevel".into())
+    );
+}
+
+#[test]
 fn framework_migration_keeps_the_map_and_its_disabled_same_guid_member() {
     let mut fixture = fixture();
     framework_at(&mut fixture, true);

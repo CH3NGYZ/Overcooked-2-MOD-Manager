@@ -59,6 +59,23 @@ pub(crate) fn levels_root(roots: &LevelSetRoots) -> Result<PathBuf, String> {
     roots.safe_path(&package.join(LEVELS_DIR))
 }
 
+pub(crate) fn watch_roots(roots: &LevelSetRoots) -> Vec<crate::directory_watch::RootScope> {
+    let disabled = disabled_root(roots.game_root());
+    let enabled = roots.package_root().map(|package| package.join(LEVELS_DIR));
+    enabled
+        .into_iter()
+        .chain([disabled])
+        .filter_map(|logical| {
+            let actual = roots.safe_path(&logical).ok()?;
+            Some(crate::directory_watch::RootScope::new(
+                roots.game_root(),
+                logical,
+                actual,
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(super) fn test_roots(game_root: &Path) -> LevelSetRoots {
     LevelSetRoots::new(

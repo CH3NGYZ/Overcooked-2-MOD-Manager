@@ -36,6 +36,9 @@ impl Context {
         let Some((path, _)) = &doc.backing else {
             return doc.source.clone();
         };
+        if self.info_path.as_deref() == Some(path.as_path()) {
+            return doc.source.clone();
+        }
         let root = self
             .game_root
             .canonicalize()
@@ -762,6 +765,43 @@ mod tests {
             3
         );
     }
+    #[test]
+    #[ignore = "requires mianhua info and installed game resources"]
+    fn real_mianhua_file_preview_first_level_recipe_pictures() {
+        let game = Path::new("E:/SteamLibrary/steamapps/common/Overcooked! 2");
+        let info = std::env::var_os("OC2_LARGE_INFO_FIXTURE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                game.join("BepInEx/plugins/OC2DIYLevel/levels/mianhua/info_mianhua")
+            });
+        let local = info.parent().expect("mianhua fixture parent");
+        let roots = crate::level_sets::paths::test_roots(game);
+        let mut context = Context::load_file(&info, local, &roots).expect("mianhua file preview");
+        let level = context.levels.first().expect("mianhua first level");
+        let active_count = level.active_recipe_count;
+        let recipe_count = level.recipe_count;
+        assert!(active_count > 0);
+
+        let picture = context.picture(0).expect("first level picture");
+        assert_ne!(picture.state, "error");
+        let recipes = context.recipes(0).expect("first level recipes");
+        assert_eq!(recipes.len(), recipe_count);
+        let png = |icon: &&MenuIcon| {
+            icon.data_url
+                .as_deref()
+                .is_some_and(|url| url.starts_with("data:image/png;base64,iVBORw0KGgo"))
+        };
+        let rendered = recipes
+            .iter()
+            .take(active_count)
+            .filter(|recipe| recipe.active && recipe.resolved && recipe.error.is_none())
+            .flat_map(|recipe| &recipe.tiles)
+            .flat_map(|tile| &tile.pictures)
+            .filter(png)
+            .count();
+        assert!(rendered >= 2, "expected first level recipe pictures");
+    }
+
     #[test]
     #[ignore = "requires installed map and optional plugin resources"]
     fn real_plugin_menu() {

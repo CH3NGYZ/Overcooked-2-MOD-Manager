@@ -30,7 +30,7 @@ pub(super) use release_ownership::ReleaseTargetClaims;
 pub(super) use release_ownership::{prove_loose_dll, verify_missing_dll_variant};
 pub(super) use release_ownership::{regional_release_source, related_release_source};
 pub(super) use retirements::stage_recycle;
-pub(super) use roots::{final_framework_package, final_package};
+pub(super) use roots::{final_framework_package, final_package, physical_package};
 
 pub(super) struct Builder<'a> {
     pub roots: TransactionRoots,
@@ -63,7 +63,7 @@ pub(super) fn transaction_roots(
 /// Both the old and solved levels roots belong to maps during a root migration.
 pub(super) fn map_roots(session: &PlanSession, solved: &Inventory) -> Result<Vec<String>, String> {
     let mut roots = installed_map_roots(session)?;
-    if let Some(package) = final_package(solved)? {
+    if let Some(package) = roots::physical_package(session, solved)? {
         roots.push(format!("{package}/levels"));
     }
     Ok(roots)

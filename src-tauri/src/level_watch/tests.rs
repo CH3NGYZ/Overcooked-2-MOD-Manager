@@ -5,20 +5,18 @@ use notify::{
 };
 use std::{fs, path::Path, sync::mpsc, time::Duration};
 
-#[test]
-fn changed_paths_select_only_the_affected_set() {
-    let root = PathBuf::from("game/levels");
-    assert_eq!(
-        changed_sets(
-            std::slice::from_ref(&root),
-            &[root.join("pear/info"), root.join("pear/scene")]
-        ),
-        Some(vec!["pear".into()])
-    );
-    assert_eq!(
-        changed_sets(std::slice::from_ref(&root), &[root.clone()]),
-        None
-    );
+fn changed_sets(roots: &[PathBuf], paths: &[PathBuf]) -> Option<Vec<String>> {
+    let mut names = std::collections::BTreeSet::new();
+    for path in paths {
+        let relative = roots
+            .iter()
+            .find_map(|root| crate::directory_watch::relative_path(path, root))?;
+        let Some(std::path::Component::Normal(name)) = relative.components().next() else {
+            return None;
+        };
+        names.insert(name.to_string_lossy().into_owned());
+    }
+    Some(names.into_iter().collect())
 }
 
 #[test]

@@ -22,7 +22,29 @@ pub(crate) fn copy_tree_with_bytes(
         return Err(file_check::report(check::STAGED, source, file_check::TYPE));
     }
     check::expect(source, check::STAGED, expected)?;
-    copy_checked_tree(source, target, expected, expected, bytes)
+    copy_checked_tree(
+        source,
+        target,
+        expected,
+        expected,
+        bytes,
+        &mut |_, _| Ok(()),
+    )
+}
+
+/// Collect the destination file fingerprints during the copy's readback pass.
+pub(crate) fn copy_tree_with_fingerprints(
+    source: &Path,
+    target: &Path,
+    expected: &Fingerprint,
+    visit: &mut impl FnMut(&Path, &Fingerprint) -> Result<(), String>,
+) -> Result<(), String> {
+    if !matches!(expected, Fingerprint::Directory { .. }) {
+        return Err(file_check::report(check::STAGED, source, file_check::TYPE));
+    }
+    check::expect(source, check::STAGED, expected)?;
+    copy_checked_tree(source, target, expected, expected, None, visit)?;
+    Ok(())
 }
 
 fn copy_checked_tree(
@@ -31,6 +53,7 @@ fn copy_checked_tree(
     verified_source: &Fingerprint,
     expected_target: &Fingerprint,
     mut bytes: Option<&mut dyn FnMut(u64)>,
+    visit: &mut impl FnMut(&Path, &Fingerprint) -> Result<(), String>,
 ) -> Result<Fingerprint, String> {
     copy_directory(source, target, &mut |_, _| Ok(()), &mut bytes)?;
     if verified_source.permissions() != expected_target.permissions() {
@@ -41,9 +64,36 @@ fn copy_checked_tree(
             .map_err(|error| check::writing(target, &error))?;
     }
     check::expect(source, check::STAGED, verified_source)?;
-    let after = check::capture(target, check::STAGED)?;
+    let after = Fingerprint::capture_with_files(target, visit)
+        .map_err(|error| check::context(check::STAGED, target, &error))?;
     check::compare(target, check::STAGED, &after, expected_target, false)?;
     Ok(after)
+}
+
+pub(super) fn move_verified_tree(
+    source: &Path,
+    target: &Path,
+    expected: &Fingerprint,
+) -> Result<bool, String> {
+    let mut single_links = true;
+    let actual = Fingerprint::capture_with_files(source, &mut |path, _| {
+        single_links &= paths::guard_single_link(path).is_ok();
+        Ok(())
+    })
+    .map_err(|error| check::context(check::STAGED, source, &error))?;
+    check::compare(source, check::STAGED, &actual, expected, false)?;
+    if !single_links {
+        return Ok(false);
+    }
+    move_private_tree(source, target)
+}
+
+fn move_private_tree(source: &Path, target: &Path) -> Result<bool, String> {
+    match durable::rename_durable(source, target, false, check::WRITE) {
+        Ok(()) => Ok(true),
+        Err(durable::RenameFailure::Unchanged(_)) => Ok(false),
+        Err(durable::RenameFailure::Sync(error)) => Err(error),
+    }
 }
 
 fn checked_metadata(path: &Path, stage: &str) -> Result<Option<fs::Metadata>, String> {
@@ -166,6 +216,7 @@ pub(super) fn apply(
     else {
         return Err(paths::INVALID.into());
     };
+    let target_is_data = target.root == RootKind::Data;
     let target = check::resolve(target, roots, check::TARGET)?;
     let backup = check::resolve(backup, roots, check::BACKUP)?;
     let temporary = check::resolve(temporary, roots, check::STAGED)?;
@@ -184,9 +235,27 @@ pub(super) fn apply(
     }
     if let Some(payload) = payload {
         let payload = durable::private_path(directory, payload, check::STAGED)?;
-        let stored = check::capture(&payload, check::STAGED)?;
+        let mut single_links = true;
+        let stored = Fingerprint::capture_with_files(&payload, &mut |path, _| {
+            if target_is_data {
+                single_links &= paths::guard_single_link(path).is_ok();
+            }
+            Ok(())
+        })
+        .map_err(|error| check::context(check::STAGED, &payload, &error))?;
         check::compare(&payload, check::STAGED, &stored, after, true)?;
-        copy_checked_tree(&payload, &temporary, &stored, after, None)?;
+        let moved = if target_is_data && single_links && stored == *after {
+            // Data trees are already synced in the journal. Transfer the private
+            // payload to the recovery-owned sibling without rewriting its files.
+            move_private_tree(&payload, &temporary)?
+        } else {
+            false
+        };
+        if !moved {
+            copy_checked_tree(&payload, &temporary, &stored, after, None, &mut |_, _| {
+                Ok(())
+            })?;
+        }
     } else if *after != Fingerprint::Missing {
         return Err(paths::INVALID.into());
     }

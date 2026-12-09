@@ -140,7 +140,7 @@ impl Context {
         // Coordinate only: reject traversal, absolute paths and stream syntax before reading.
         for base in sources::game_resource_roots(&self.game_root) {
             if let Some(p) = self.safe_file(&base, bundle) {
-                self.load_file(&p)?;
+                self.load_resource_bundle(&p)?;
                 break;
             }
         }

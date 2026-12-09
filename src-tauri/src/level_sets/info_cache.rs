@@ -64,18 +64,14 @@ pub(crate) fn seed_info_metadata(info_path: &Path, metadata: LevelSetMetadata) {
 #[cfg(not(test))]
 const INFO_DISK_CACHE_DIR: &str = "level-info";
 
-/// 磁盘缓存格式版本。解析逻辑或字段有变动时递增，旧文件自然失效。
-///
-/// 2：LZMA 解码从纯 Rust 的 `lzma-rs` 换成 liblzma。换之前 liblzma 的头部
-/// 参数写错，一批 `info` 解析失败并把**失败结果**写进了缓存；失败结果同样
-/// 按内容哈希命中，不递增版本的话修好的实现也会一直读到那份旧的失败。
-const INFO_DISK_CACHE_SCHEMA: u32 = 2;
+/// 第 3 版以参与解析的序列化条目为缓存键，格式转换或独立资源流不影响元数据。
+const INFO_DISK_CACHE_SCHEMA: u32 = 3;
 
 /// 磁盘缓存条目。
 #[derive(serde::Serialize, serde::Deserialize)]
 struct InfoDiskEntry {
     schema: u32,
-    /// 解析这份结果时文件内容的 SHA-256（十六进制）。
+    /// 参与解析的有序序列化条目的 SHA-256（十六进制）。
     ///
     /// 冗余存一份是为了自校验：文件名就是哈希，但文件被手工改过时能立刻发现。
     sha256: String,
@@ -117,6 +113,16 @@ pub(super) fn content_sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn metadata_sha256(entries: &[(String, Vec<u8>)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (_, data) in entries {
+        hasher.update((data.len() as u64).to_le_bytes());
+        hasher.update(data);
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// 读磁盘缓存；不存在、格式不符或哈希对不上时返回 `None`。
@@ -229,29 +235,26 @@ pub(crate) fn read_info_metadata(info_path: &Path) -> Result<LevelSetMetadata, S
     /*
      * 两级缓存：
      *   1. 进程内文件标识与变更时间 —— 命中不读文件内容；
-     *   2. 磁盘内容哈希 —— 跨进程有效，重启管理器后仍然命中。
+     *   2. 序列化条目的内容哈希 —— 跨进程有效，也能复用转换前后的解析结果。
      *
-     * 第 2 级要先把文件读进来算哈希（几十 MB / 几十毫秒），但这仍比重新解析
-     * 便宜一到两个数量级，而且只有「这个进程第一次见到这份内容」时才付。
+     * 从磁盘按块读取。哈希和解析都只处理元数据条目，独立的纹理或资源流不读。
      */
-    let bytes = match fs::read(&key) {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(error.to_string()),
-    };
-    let sha256 = content_sha256(&bytes);
-    let disk_dir = info_disk_cache_dir();
-    let cached = disk_dir
-        .as_deref()
-        .and_then(|dir| read_info_disk_cache(dir, &sha256));
-    let result = match cached {
-        Some(cached) => cached,
-        None => {
-            let parsed = asset_bundle::parse_level_set(&bytes).map_err(|error| error.to_string());
-            if let Some(dir) = disk_dir.as_deref() {
-                write_info_disk_cache(dir, &sha256, &parsed);
+    let entries = asset_bundle::read_bundle_metadata_file(&key);
+    let result = match entries {
+        Ok(entries) => {
+            if let Some(dir) = info_disk_cache_dir() {
+                let sha256 = metadata_sha256(&entries);
+                read_info_disk_cache(&dir, &sha256).unwrap_or_else(|| {
+                    let parsed = asset_bundle::parse_level_set_entries(entries)
+                        .map_err(|error| error.to_string());
+                    write_info_disk_cache(&dir, &sha256, &parsed);
+                    parsed
+                })
+            } else {
+                asset_bundle::parse_level_set_entries(entries).map_err(|error| error.to_string())
             }
-            parsed
         }
+        Err(error) => Err(error.to_string()),
     };
     /*
      * 锁只在这几行里持有：解析本身（可能几十毫秒）在锁外做。

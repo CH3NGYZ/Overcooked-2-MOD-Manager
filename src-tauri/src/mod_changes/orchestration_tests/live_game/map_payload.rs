@@ -533,6 +533,59 @@ fn request_for_zip(zip: &Path, selected: &str) -> PlanRequest {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires the original Mianhua archive"]
+async fn real_mianhua_reinstall_reuses_private_recycle_snapshot() {
+    let zip = PathBuf::from(std::env::var_os("OC2_LEVEL_SET_REAL_ZIP").unwrap());
+    let before = Fingerprint::capture(&zip).unwrap();
+    let fixture = setup(vec![], vec![]);
+    let sets = crate::level_sets::inspect_zip(&zip).unwrap();
+    let [set] = sets.as_slice() else {
+        panic!("expected one map")
+    };
+    assert_eq!(set.metadata.levels.len(), 22);
+    use crate::mod_changes::downloaded_source::{DownloadInspection, Source};
+    let receipt = uuid::Uuid::new_v4();
+    fixture
+        .state
+        .downloaded_sources
+        .record_inspection(
+            receipt,
+            &zip,
+            before.clone(),
+            Source::Map(None),
+            DownloadInspection {
+                file_name: zip.file_name().unwrap().to_string_lossy().into_owned(),
+                maps: Some(sets.clone()),
+            },
+        )
+        .unwrap();
+    for expected in [ActionKind::Install, ActionKind::Replace] {
+        let started = std::time::Instant::now();
+        let mut request = request_for_zip(&zip, &set.dir_name);
+        request.map_import.as_mut().unwrap().download_id = Some(receipt);
+        let plan = planning::create(&fixture.state, request).unwrap();
+        assert_eq!(plan.result.actions[0].kind, expected);
+        let planning = started.elapsed();
+        let started = std::time::Instant::now();
+        let prepared = ready(prepare(&fixture, &plan).await);
+        let preparation = started.elapsed();
+        let mut session = take(&fixture, &prepared);
+        let started = std::time::Instant::now();
+        execution::commit(&fixture.state, &mut session, |_| {}).unwrap();
+        eprintln!(
+            "mianhua {expected:?}: plan_ms={} check_ms={} apply_ms={}",
+            planning.as_millis(),
+            preparation.as_millis(),
+            started.elapsed().as_millis()
+        );
+    }
+    assert_eq!(Fingerprint::capture(&zip).unwrap(), before);
+    let entries = crate::recycle_bin::list(&fixture.state.config.mod_recycle_bin_dir()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].files.len(), set.files.len());
+}
+
 fn replacing_disabled_member(f: &Fixture, incoming: &[u8]) -> (PathBuf, PlanRequest) {
     let old_map = installed_map(f);
     write(

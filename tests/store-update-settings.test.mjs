@@ -37,13 +37,15 @@ registerHooks({
     const modules = {
       '/src/services/tauri.ts': `const b=globalThis.__storeUpdateSettings;export const api={
         checkAppUpdate:async(...args)=>{b.calls.push(['check',...args]);return b.result},
-        openUpdateRepository:async()=>{b.calls.push(['open']);return b.opening()}}`,
+        openUpdateRepository:async()=>{b.calls.push(['open']);return b.opening()},
+        levelCompressionProgress:async()=>null};
+        export const watchLevelSetCompression=async()=>()=>{}`,
       '/src/composables/useDashboardStore.ts': `import {ref} from 'vue';export const useDashboard=()=>({
         config:ref(null),game:ref(null),mods:ref([]),diyLevelTarget:ref(null),load:async()=>{},ensureLoaded:async()=>{}})`,
       '/src/composables/useDataProviderSwitch.ts': `import {ref} from 'vue';export const useDataProviderSwitch=()=>({switching:ref(false),switchSelection:async()=>{}})`,
       '/src/modChanges/store.ts': `import {ref} from 'vue';export const useModChanges=()=>({state:ref(null)})`,
       '/src/tutorial/demo.ts': `export const demoActive=globalThis.__storeUpdateSettings.demoActive;
-        export const withDemoConfig=v=>v,withDemoDiyLevelTarget=v=>v,withDemoGame=v=>v,withDemoMods=v=>v`,
+        export const withDemoConfig=v=>v,withDemoDiyLevelTarget=v=>v,withDemoGame=v=>v,withDemoMods=v=>v,withDemoLevelCompression=v=>v`,
       '/src/useNotify.ts': `export const useNotify=()=>({success:v=>globalThis.__storeUpdateSettings.notices.push(['success',v]),error:v=>globalThis.__storeUpdateSettings.notices.push(['error',v])})`,
       '/src/i18n.ts': 'import {ref} from "vue";export const locale=ref("en");export const t=key=>key',
       '/src/theme.ts': 'export const tagColorFor=()=>({})',

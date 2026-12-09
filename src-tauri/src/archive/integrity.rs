@@ -109,7 +109,8 @@ pub fn validate_download_bytes(
     Ok(())
 }
 
-pub fn validate_zip(zip_path: &Path) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn validate_zip(zip_path: &Path) -> Result<(), String> {
     validate_zip_with_cancel(zip_path, || false)
 }
 
@@ -153,7 +154,7 @@ pub(crate) fn validate_zip_with_cancel(
 }
 
 /// Read a ZIP entry through EOF, where the ZIP reader checks its CRC.
-pub(super) fn copy_zip_entry(
+pub(crate) fn copy_zip_entry(
     entry: &mut impl Read,
     mut output: impl Write,
     buffer: &mut [u8],

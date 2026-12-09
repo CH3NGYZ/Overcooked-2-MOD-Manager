@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
+    io::ErrorKind,
     path::Path,
     sync::OnceLock,
 };
@@ -149,8 +150,9 @@ pub(in crate::mod_changes) fn disk_revision(
 ) -> Result<u64, String> {
     let mut hash = DefaultHasher::new();
     scope.hash(&mut hash);
+    let plugins = root.join("BepInEx/plugins");
     for directory in [
-        root.join("BepInEx/plugins"),
+        plugins.clone(),
         level_sets::disabled_root(root),
         state.config.manifests_dir(),
     ] {
@@ -159,19 +161,103 @@ pub(in crate::mod_changes) fn disk_revision(
         }
         let mut entries = Vec::new();
         for entry in walkdir::WalkDir::new(&directory).follow_links(false) {
-            let entry = entry.map_err(|error| error.to_string())?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error)
+                    if error
+                        .io_error()
+                        .is_some_and(|err| err.kind() == ErrorKind::NotFound)
+                        && error
+                            .path()
+                            .is_some_and(|path| is_rotating_log(wloader_path(&plugins, path))) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+            let runtime_path = wloader_path(&plugins, entry.path());
             // Windows directory enumeration may retain the parent's timestamp
             // from before its newest child was closed. Read current metadata by
             // path rather than hashing WalkDir's cached enumeration metadata.
-            let meta =
-                std::fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+            let meta = match std::fs::symlink_metadata(entry.path()) {
+                Ok(meta) => meta,
+                Err(error)
+                    if error.kind() == ErrorKind::NotFound && is_rotating_log(runtime_path) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             if meta.file_type().is_symlink() {
                 return Err("archive.pathEscape".into());
             }
-            entries.push((entry.path().to_path_buf(), meta.len(), meta.modified().ok()));
+            match runtime_path {
+                Some(WLoaderPath::LogFile) if meta.is_file() => continue,
+                Some(WLoaderPath::LogDirectory) if meta.is_dir() => continue,
+                // Creating the log directory changes the plugin folder's timestamp.
+                // Its path and type still identify the installed directory.
+                Some(WLoaderPath::PluginDirectory) if meta.is_dir() => {
+                    entries.push((entry.path().to_path_buf(), true, 0, None));
+                }
+                _ => entries.push((
+                    entry.path().to_path_buf(),
+                    meta.is_dir(),
+                    meta.len(),
+                    meta.modified().ok(),
+                )),
+            }
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
         entries.hash(&mut hash);
     }
     Ok(hash.finish())
+}
+
+#[derive(Clone, Copy)]
+enum WLoaderPath {
+    PluginDirectory,
+    LogDirectory,
+    LogFile,
+}
+
+fn is_rotating_log(path: Option<WLoaderPath>) -> bool {
+    matches!(path, Some(WLoaderPath::LogDirectory | WLoaderPath::LogFile))
+}
+
+// WLoader rotates these logs in the plugins tree while the game is running.
+// Keep scanning their directories for DLLs, unrelated files, and links.
+fn wloader_path(plugins: &Path, path: &Path) -> Option<WLoaderPath> {
+    let mut components = path.strip_prefix(plugins).ok()?.iter();
+    let plugin = components.next()?.to_str()?;
+    if !plugin.eq_ignore_ascii_case("OC2DIYLevelRuntimeWLoader") {
+        return None;
+    }
+    let Some(logs) = components.next() else {
+        return Some(WLoaderPath::PluginDirectory);
+    };
+    if !logs.to_str()?.eq_ignore_ascii_case("logs") {
+        return None;
+    }
+    let Some(batch) = components.next() else {
+        return Some(WLoaderPath::LogDirectory);
+    };
+    let (date, time) = batch
+        .to_str()?
+        .strip_prefix("logs_info_")?
+        .split_once('_')?;
+    if date.len() != 8
+        || time.len() != 6
+        || !date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let Some(file) = components.next() else {
+        return Some(WLoaderPath::LogDirectory);
+    };
+    let file = file.to_str()?;
+    (components.next().is_none()
+        && ["BepInExDebugLog.log", "player.log", "info.log"]
+            .iter()
+            .any(|name| file.eq_ignore_ascii_case(name)))
+    .then_some(WLoaderPath::LogFile)
 }

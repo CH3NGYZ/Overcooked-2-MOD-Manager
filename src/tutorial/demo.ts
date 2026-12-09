@@ -83,7 +83,7 @@ const demoGame: GameInfo = {
   winhttp_state: 'modenabled',
 }
 const demoCompression: LevelSetCompressionProgress = {
-  running: false, sets_done: 0, sets_total: 0, set_name: '',
+  running: false, paused: false, sets_done: 0, sets_total: 0, set_name: '',
   files_done: 0, files_total: 0, done: 0, total: 0,
   converted: 0, skipped: 0, failed: 0, percent: 0, current: '',
 }

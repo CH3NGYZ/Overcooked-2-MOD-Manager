@@ -93,8 +93,10 @@ pub async fn get_local_mods(
             state.local_mod_watch.publish_paths(root, scanned);
         }
         drop(_operation);
-        crate::level_sets::recompress::watch_selected(&state, &app, false);
-        crate::level_sets::recompress::enqueue_installed(&state, &app, None);
+        crate::level_watch::watch_selected(&state, &app);
+        if scan_root.is_some() {
+            crate::level_sets::recompress::request_scan();
+        }
         Ok(snapshot)
     })
     .await

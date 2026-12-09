@@ -11,7 +11,7 @@ use crate::{
     archive::InstallManifest,
     level_sets::{RegisteredLevelSetPlugin, map_resources::MapResource},
     mod_changes::transaction::{
-        Fingerprint, StagedFile as TransactionFile, copy_verified, stage_tree,
+        Fingerprint, StagedFile as TransactionFile, copy_verified, stage_tree_with_fingerprints,
     },
     models::ModRecycleEntry,
 };
@@ -65,19 +65,25 @@ pub(crate) fn stage_directory_snapshot(
     let target = checked_path(&payload, relative)?;
     fs::create_dir(&record_dir).map_err(io_error)?;
     fs::create_dir_all(target.parent().ok_or("recycle.unsafePath")?).map_err(io_error)?;
-    stage_tree(&source, &target, expected)?;
-    let mut files = directory_files(&payload, relative)?
-        .into_iter()
-        .map(|relative| {
-            let (size, sha256) =
-                super::file_io::fingerprint(&checked_path(&payload, &relative)?, None)?;
-            Ok(StagedFile {
-                relative,
-                size,
-                sha256,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut files = Vec::new();
+    stage_tree_with_fingerprints(&source, &target, expected, &mut |path, fingerprint| {
+        let Fingerprint::File { size, sha256, .. } = fingerprint else {
+            return Err(super::errors::INVALID_RECORD.into());
+        };
+        let relative = path
+            .strip_prefix(&payload)
+            .map_err(|_| "archive.pathEscape")?
+            .to_string_lossy()
+            .replace('\\', "/");
+        checked_path(&payload, &relative)?;
+        files.push(StagedFile {
+            relative,
+            size: *size,
+            sha256: sha256.clone(),
+        });
+        Ok(())
+    })?;
+    files.sort_by(|left, right| left.relative.cmp(&right.relative));
     append_snapshot_files(&payload, game, Some(relative), &mut files, extra)?;
     finish_snapshot(
         id,

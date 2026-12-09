@@ -60,11 +60,46 @@ pub(in crate::mod_changes) fn final_package(
     Ok(final_framework_package(inventory)?.map(|(_, package)| package))
 }
 
+/// Comparison keys never determine the spelling of a directory created on disk.
+pub(in crate::mod_changes) fn physical_package(
+    session: &PlanSession,
+    inventory: &Inventory,
+) -> Result<Option<String>, String> {
+    let Some((owner, package)) = final_framework_package(inventory)? else {
+        return Ok(None);
+    };
+    let source = session.payloads.get(owner);
+    let paths = source
+        .into_iter()
+        .flat_map(|payload| payload.files.iter().map(String::as_str))
+        .chain(
+            session
+                .trusted
+                .files
+                .get(owner)
+                .into_iter()
+                .filter(|_| source.is_none())
+                .flat_map(|files| files.summary.dll_files.iter().map(String::as_str)),
+        );
+    for path in paths {
+        let path = Path::new(path);
+        for parent in path.ancestors().skip(1) {
+            let spelling = parent.to_string_lossy().replace('\\', "/");
+            if inventory::key(&spelling) == inventory::key(&package) {
+                return Ok(Some(spelling));
+            }
+        }
+    }
+    // Remote candidates can still be metadata-only during dependency planning.
+    // Their verified payload supplies the physical spelling before mutation assembly.
+    Ok(Some(package))
+}
+
 pub(super) fn prepare(
     builder: &mut Builder<'_>,
     solved: &Inventory,
 ) -> Result<Option<RootMigration>, String> {
-    let Some(new) = final_package(solved)? else {
+    let Some(new) = physical_package(builder.session, solved)? else {
         return Ok(None);
     };
     let to = format!("{new}/levels");
@@ -174,7 +209,8 @@ pub(super) fn toggle_map(
             .as_deref()
             .ok_or_else(missing_owner)?;
         let package = if node.enabled {
-            final_package(
+            physical_package(
+                builder.session,
                 builder
                     .session
                     .solved

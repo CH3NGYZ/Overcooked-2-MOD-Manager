@@ -57,7 +57,7 @@ pub async fn get_level_sets(
          * 目录监听跟着游戏目录走：`watch` 幂等，目标没变直接返回，游戏路径被
          * 用户改掉时重建。这里仍在同步段，`State` 不能跨 await，先把它用掉。
          */
-        crate::level_sets::recompress::watch_selected(&state, &app, false);
+        crate::level_watch::watch_selected(&state, &app);
         let manifests_dir = state.config.manifests_dir();
         // 并行度在同步段算好再 move 进闭包（`State` 不能跨 await）
         let info_workers = crate::concurrency::workers_from(config.map_info_concurrency);
@@ -128,6 +128,7 @@ pub async fn get_level_sets(
                     )
                 }),
         );
+        crate::level_sets::recompress::request_scan();
         Ok(infos)
     })
     .await

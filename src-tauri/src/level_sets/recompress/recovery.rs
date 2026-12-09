@@ -258,7 +258,7 @@ fn restore_unchanged(
     if identity != item.identity {
         return Err(SOURCE_CHANGED.into());
     }
-    let bytes =
+    let original =
         verified_backup(&item.backup, &item.backup_hash).map_err(|error| error.to_string())?;
     ensure_stopped(&item.game_root)?;
     if digest(&mut file).map_err(|error| error.to_string())? != *expected
@@ -266,7 +266,7 @@ fn restore_unchanged(
     {
         return Err(SOURCE_CHANGED.into());
     }
-    if let Err(error) = overwrite(&mut file, bytes.as_slice(), &item.backup_hash) {
+    if let Err(error) = overwrite(&mut file, original, &item.backup_hash) {
         item.source_hash = digest(&mut file).ok();
         return Err(error.to_string());
     }

@@ -3,7 +3,7 @@ use super::paths::{LevelSetRoots, disabled_root, levels_root, migrate_legacy_dis
 use super::plugin_registry::read_registered_plugins;
 use super::zip_inspect::ImportedLevelSet;
 use crate::models::{LevelSetLayout, ZipLevelSetPlugin};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 struct Workspace(PathBuf);
@@ -282,4 +282,84 @@ fn layer_zip_remapping_collision_rolls_back_created_maps_and_overwritten_files()
             .exists()
     );
     assert!(read_registered_plugins(&ws.0.join("manifests")).is_empty());
+}
+
+#[test]
+fn map_extraction_rejects_bad_crc_in_selected_unselected_and_junk_files() {
+    for (layout, prefix) in [
+        (LevelSetLayout::Flattened, ""),
+        (
+            LevelSetLayout::Bepinex,
+            "BepInEx/plugins/OC2DIYLevel/levels/",
+        ),
+    ] {
+        let selected_info = format!("{prefix}One/info");
+        let selected_scene = format!("{prefix}One/scene");
+        let unselected_scene = format!("{prefix}Two/scene");
+        let junk = "__MACOSX/._info";
+        let config = "BepInEx/config/existing.cfg";
+        for corrupt_name in [selected_scene.as_str(), unselected_scene.as_str(), junk] {
+            let ws = Workspace::new();
+            let roots = ws.roots();
+            let existing = roots.game_root().join(config);
+            write(&existing, b"original");
+            let archive_path = ws.0.join("corrupt.zip");
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive_path).unwrap());
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for name in [
+                config,
+                &selected_info,
+                &selected_scene,
+                &unselected_scene,
+                junk,
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(b"archive payload").unwrap();
+            }
+            writer.finish().unwrap();
+            let payload_offset = {
+                let mut archive =
+                    zip::ZipArchive::new(std::fs::File::open(&archive_path).unwrap()).unwrap();
+                let entry = archive.by_name(corrupt_name).unwrap();
+                entry.data_start().unwrap()
+            };
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&archive_path)
+                .unwrap();
+            file.seek(SeekFrom::Start(payload_offset)).unwrap();
+            file.write_all(b"X").unwrap();
+            drop(file);
+
+            let mut one = set("One", layout);
+            one.files = vec![
+                (selected_info.clone(), "info".into()),
+                (selected_scene.clone(), "scene".into()),
+            ];
+            let mut two = set("Two", layout);
+            two.files = vec![(unselected_scene.clone(), "scene".into())];
+            let manifests = ws.0.join("manifests");
+            let error = super::install_parsed_sets(
+                &[one, two],
+                &archive_path,
+                &roots,
+                &manifests,
+                &["One".into()],
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                crate::locale_tag::diagnostic_tag(&error),
+                "archive.zipValidationFailed",
+                "{layout:?} {corrupt_name}"
+            );
+            assert_eq!(std::fs::read(existing).unwrap(), b"original");
+            let levels = levels_root(&roots).unwrap();
+            assert!(!levels.join("One").exists());
+            assert!(!levels.join("Two").exists());
+            assert!(!roots.game_root().join(junk).exists());
+            assert!(read_registered_plugins(&manifests).is_empty());
+        }
+    }
 }

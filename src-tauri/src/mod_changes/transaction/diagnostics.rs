@@ -58,6 +58,7 @@ pub(crate) struct Phase<'a> {
     operation: &'a str,
     stage: &'static str,
     started: Instant,
+    minimum_ms: u128,
 }
 
 impl Drop for Phase<'_> {
@@ -65,6 +66,9 @@ impl Drop for Phase<'_> {
         let operation = self.operation;
         let stage = self.stage;
         let elapsed_ms = self.started.elapsed().as_millis();
+        if elapsed_ms < self.minimum_ms {
+            return;
+        }
         log::info!(target: TARGET, "安装计时 op={operation} {}phase={stage} elapsed_ms={elapsed_ms}", Location);
         #[cfg(test)]
         if std::env::var_os("OC2_INSTALL_TIMING").is_some() {
@@ -81,11 +85,18 @@ pub(crate) fn time_phase<'a>(operation: &'a str, stage: &'static str) -> Phase<'
         operation,
         stage,
         started: Instant::now(),
+        minimum_ms: 0,
     }
 }
 
 pub(super) fn phase(stage: &'static str) -> Phase<'static> {
     time_phase("", stage)
+}
+
+pub(super) fn slow_phase(stage: &'static str) -> Phase<'static> {
+    let mut timer = phase(stage);
+    timer.minimum_ms = 100;
+    timer
 }
 
 pub(super) struct Location;

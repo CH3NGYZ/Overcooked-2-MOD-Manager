@@ -204,7 +204,7 @@ fn cancel_relaunch(directory: &Path) {
     let state = crate::app_state::AppState::with_config(crate::config::ConfigService::for_test(
         directory.join("manager"),
     ));
-    recompress::set_game_running(false);
+    recompress::set_game_running(false, None);
     // An active update rejects elevation without touching the native launch.
     let update = archive::begin_app_update().unwrap();
     assert_eq!(
@@ -218,7 +218,7 @@ fn cancel_relaunch(directory: &Path) {
         assert!(
             matches!(archive::begin_app_update(), Err(reason) if reason == "update.inProgress")
         );
-        assert!(!recompress::take_rescan_request());
+        assert!(!recompress::snapshot().running);
         Err(io::Error::from_raw_os_error(
             winapi::shared::winerror::ERROR_CANCELLED as i32,
         ))
@@ -227,8 +227,7 @@ fn cancel_relaunch(directory: &Path) {
     assert!(!result.ok);
     assert_eq!(result.message, "update.elevationFailed");
     assert!(archive::begin_app_update().is_ok());
-    assert!(recompress::take_rescan_request());
-    assert!(!recompress::take_rescan_request());
+    assert!(!recompress::snapshot().running);
 
     let transaction = state
         .config
@@ -272,7 +271,7 @@ fn cancel_relaunch(directory: &Path) {
     let result = system::relaunch_with(&state, || Err(io::ErrorKind::BrokenPipe.into())).unwrap();
     assert!(!result.ok);
     assert_eq!(std::fs::read(map).unwrap(), b"original");
-    assert!(recompress::take_rescan_request());
+    assert!(!recompress::snapshot().running);
     std::fs::write(directory.join("cancel-complete"), b"passed").unwrap();
 }
 

@@ -19,6 +19,42 @@ fn staged(w: &Workspace, root: &str, relative: &str, bytes: &[u8]) {
 }
 
 #[test]
+fn adopted_recycle_snapshot_is_recovered_after_publication() {
+    let w = Workspace::new();
+    staged(&w, "snapshot", "files/info", b"old map");
+    let source = w.stage.join("snapshot");
+    let target = w.roots.data_root.join("recycle/entry");
+    let mutation = Mutation::Tree(TreeChange {
+        target: TransactionPath {
+            root: RootKind::Data,
+            relative: "recycle/entry".into(),
+        },
+        source: Some(StagedTree::capture(source.clone()).unwrap()),
+        expected: Fingerprint::Missing,
+    });
+    let mut tx = prepare_with_owned_staging(
+        &w.journal_root,
+        &w.roots,
+        vec![mutation],
+        None,
+        Vec::new(),
+        Some(&w.stage),
+    )
+    .unwrap();
+    assert!(!source.exists());
+    tx.journal.state = JournalState::Applying;
+    tx.persist().unwrap();
+    tx.apply_record(0, || {}).unwrap();
+    assert!(!tx.directory.join("after/0").exists());
+    assert_eq!(fs::read(target.join("files/info")).unwrap(), b"old map");
+    drop(tx);
+    let report = recover_all(&w.journal_root, &w.roots).unwrap();
+    assert_eq!(report.recovered.len(), 1);
+    assert!(report.blocked.is_empty());
+    assert!(!target.exists());
+}
+
+#[test]
 fn copying_a_tree_rejects_a_same_length_source_edit_during_copy() {
     let workspace = Workspace::new();
     staged(&workspace, "source", "nested/info", b"old");

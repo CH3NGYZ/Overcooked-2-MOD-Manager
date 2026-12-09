@@ -5,14 +5,11 @@
 //! 目录变更通知（Windows `ReadDirectoryChangesW`、macOS FSEvents）代替轮询：
 //! 轮询要么太慢（1 秒级）要么太贵（每次都要重扫全部 `info`）。
 //!
-//! 事件合并路径后将变化地图集加入后台转换队列，并提醒前端重读；扫描口径（两个根的第一层）、
-//! 排序与身份判定都在 `level_sets` 里，前端重读一次就能拿到完整一致的结果。
+//! 事件合并后提醒前端重读。扫描口径、排序与身份判定由 `level_sets` 负责。
 
 use crate::{
     app_state::AppState,
-    directory_watch::{
-        DirectoryWatcher, RootScope, relative_path, retain_topology, topology_changed,
-    },
+    directory_watch::{DirectoryWatcher, RootScope, retain_topology, topology_changed},
     game, level_sets,
 };
 use notify::Event;
@@ -26,6 +23,20 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 
 const LEVEL_SETS_CHANGED_EVENT: &str = "level-sets-changed";
+
+/// Watch only directories selected by a completed local MOD scan.
+pub(crate) fn watch_selected(state: &AppState, app: &AppHandle) {
+    // Select and install one current watch plan while root changes are excluded.
+    let Ok(_operation) = state.operation.lock() else {
+        return;
+    };
+    let roots = game::detect_game(&state.config.load_or_default())
+        .path
+        .and_then(|game| crate::mods::snapshot::level_roots(state, Path::new(&game)).ok());
+    state
+        .level_watch
+        .watch(app, roots.as_ref().map(|(_, roots)| roots), false);
+}
 
 /// AppState owns the same shared OS watcher used by DIYChef files.
 #[derive(Default)]
@@ -44,7 +55,7 @@ impl LevelWatcher {
             self.directory.stop();
             return;
         };
-        let scopes = level_sets::recompress::watch_roots(&selected);
+        let scopes = level_sets::watch_roots(&selected);
         if scopes.is_empty() {
             self.directory.stop();
             return;
@@ -96,11 +107,9 @@ impl LevelWatcher {
                     sessions.invalidate();
                 }
                 drop(_operation);
-                let names = changed_sets(&roots, &external);
                 if let Err(error) = app.emit(LEVEL_SETS_CHANGED_EVENT, ()) {
                     log::debug!("发送关卡集变化事件失败：{error}");
                 }
-                crate::level_sets::recompress::enqueue_installed(&state, &app, names.as_deref());
             });
         });
     }
@@ -141,7 +150,7 @@ fn accept_event(scopes: &[RootScope], event: &mut Event) -> bool {
     event.paths.retain_mut(|path| {
         for scope in scopes {
             if let Some(relative) = scope.content(path) {
-                // Project the set name only after checking exact write paths.
+                // Keep exact paths so transaction writes can be classified.
                 *path = scope.root.join(relative);
                 return true;
             }
@@ -149,28 +158,6 @@ fn accept_event(scopes: &[RootScope], event: &mut Event) -> bool {
         false
     });
     !event.paths.is_empty()
-}
-
-/// Only changed top-level sets are queued; ancestor notifications recheck all candidates.
-fn changed_sets(roots: &[PathBuf], paths: &[PathBuf]) -> Option<Vec<String>> {
-    let mut names = std::collections::BTreeSet::new();
-    for path in paths {
-        let mut matched = false;
-        for root in roots {
-            if let Some(relative) = relative_path(path, root) {
-                if let Some(std::path::Component::Normal(name)) = relative.components().next() {
-                    names.insert(name.to_string_lossy().into_owned());
-                    matched = true;
-                } else {
-                    return None;
-                }
-            }
-        }
-        if !matched {
-            return None;
-        }
-    }
-    Some(names.into_iter().collect())
 }
 
 #[cfg(test)]

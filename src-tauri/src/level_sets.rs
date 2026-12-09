@@ -43,6 +43,7 @@ pub use paths::LevelSetRoots;
 pub use paths::disabled_root;
 pub(crate) use paths::levels_root;
 pub(crate) use paths::migrate_legacy_disabled_root;
+pub(crate) use paths::watch_roots;
 pub(crate) use plugin_registry::LEVEL_SET_PLUGIN_REGISTRY;
 pub(crate) use plugin_registry::LevelSetPluginOwner;
 pub(crate) use plugin_registry::RegisteredLevelSetPlugin;

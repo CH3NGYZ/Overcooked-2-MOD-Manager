@@ -116,9 +116,13 @@ function canApplyPackage(request: ChangeRequest, plan: ChangePlan, previous?: Ch
     && plan.impacts.every(id => actionTargets.has(id))
 }
 
-function isStalePreparation(error: unknown) {
+function isReplayablePreparation(error: unknown, request: ChangeRequest) {
   const message = error instanceof Error ? error.message : error
-  return typeof message === 'string' && /^modChanges\.(?:inventoryChanged|targetChanged)(?:$|[?:：])/.test(message)
+  if (typeof message !== 'string') return false
+  // Map ZIPs can report a changed destination or scope under the same key.
+  // Ask for an explicit retry before staging and inspecting the ZIP again.
+  return /^modChanges\.inventoryChanged(?:$|[?:：])/.test(message)
+    || !request.map_import && /^modChanges\.targetChanged(?:$|[?:：])/.test(message)
 }
 
 export function createChangeWorkflow(backend: ChangeBackend, publish: (state: ChangeWorkflowState | null) => void,
@@ -244,7 +248,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
       finish(result)
     } catch (error) {
       if (mine !== generation) return
-      if (!automaticReplanUsed && plan.replan_scope && (replanAvailable || preparing && isStalePreparation(error))) {
+      if (!automaticReplanUsed && plan.replan_scope && (replanAvailable || preparing && isReplayablePreparation(error, request))) {
         automaticReplanUsed = true
         historicalOverwrite = undefined
         await planRequest(request, mine, plan, requireReview || !!applyReview || !!manifestOverwrite)

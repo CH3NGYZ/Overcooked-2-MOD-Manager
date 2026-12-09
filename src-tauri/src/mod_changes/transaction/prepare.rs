@@ -51,7 +51,25 @@ pub(crate) fn prepare_for_operation(
     roots: &TransactionRoots,
     mutations: Vec<Mutation>,
     operation: Option<&str>,
+    original_files: Vec<(TransactionPath, FileIdentity)>,
+) -> Result<PreparedTransaction, String> {
+    prepare_with_owned_staging(
+        transaction_root,
+        roots,
+        mutations,
+        operation,
+        original_files,
+        None,
+    )
+}
+
+pub(in crate::mod_changes) fn prepare_with_owned_staging(
+    transaction_root: &Path,
+    roots: &TransactionRoots,
+    mutations: Vec<Mutation>,
+    operation: Option<&str>,
     mut original_files: Vec<(TransactionPath, FileIdentity)>,
+    owned_staging: Option<&Path>,
 ) -> Result<PreparedTransaction, String> {
     let id = Uuid::new_v4().to_string();
     let _scope = diagnostics::enter(&id);
@@ -223,8 +241,20 @@ pub(crate) fn prepare_for_operation(
                     let (payload, after) = if let Some(source) = change.source {
                         let relative = format!("after/{index}");
                         let stored = private_path(&directory, &relative, check::STAGED)?;
-                        let mut after =
-                            super::tree::copy_tree(&source.path, &stored, &source.fingerprint)?;
+                        // This private recycle snapshot has already been copied,
+                        // synced and verified when freezing the install plan.
+                        let mut after = if change.target.root == RootKind::Data
+                            && owned_staging
+                                .is_some_and(|staging| source.path.parent() == Some(staging))
+                            && super::tree::move_verified_tree(
+                                &source.path,
+                                &stored,
+                                &source.fingerprint,
+                            )? {
+                            source.fingerprint
+                        } else {
+                            super::tree::copy_tree(&source.path, &stored, &source.fingerprint)?
+                        };
                         if change.expected != Fingerprint::Missing {
                             super::tree::preserve_replaced_permissions(&target, &stored)?;
                             after = check::capture(&stored, check::STAGED)?;

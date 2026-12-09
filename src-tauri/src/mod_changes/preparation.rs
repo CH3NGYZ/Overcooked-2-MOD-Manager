@@ -70,12 +70,21 @@ async fn prepare_session(
     let before = approval_signature(session)?;
     let initial_plan = session.plan.plan_id.clone();
     let initial_actions = session.plan.result.actions.len();
-    // Freeze and recheck existing payloads before extending the plan.
+    // Check the live target before resolving. Recheck inputs early when the
+    // next round can start network work. Otherwise freezing checks them once
+    // the solver has selected the payloads it will use.
     let fresh_state = state.clone();
     *step = "verify_initial_revision_and_payloads";
     let session = lease.session.take().ok_or("modChanges.planExpired")?;
     let (session, outcome) = tauri::async_runtime::spawn_blocking(move || {
-        let outcome = verify_preparation_freshness(&fresh_state, &session, None);
+        let may_download = session.solved.as_ref().is_none_or(|solved| {
+            solved.nodes.iter().any(|node| {
+                node.current
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.verification_pending)
+            })
+        });
+        let outcome = verify_preparation_freshness(&fresh_state, &session, None, may_download);
         (session, outcome)
     })
     .await
@@ -412,7 +421,7 @@ pub(super) fn select_payloads(session: &mut PlanSession) -> Result<(), String> {
 pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), PreparationError> {
     let op = session.operation_id().to_owned();
     let verify_time = time_phase(&op, "chain_freeze_verify_inputs");
-    verify_preparation_freshness(state, session, None)?;
+    verify_preparation_freshness(state, session, None, true)?;
     if let Some(solved) = &session.solved {
         session
             .release_target_claims
@@ -447,7 +456,7 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
             }
         }
     }
-    verify_preparation_freshness(state, session, Some(&changes))?;
+    verify_preparation_freshness(state, session, Some(&changes), true)?;
     if live_game::touches_mods(session, &roots, &changes)? {
         guard::ensure_game_stopped(state, &roots.game_root)?;
     }
@@ -481,6 +490,7 @@ fn verify_preparation_freshness(
     state: &AppState,
     session: &PlanSession,
     frozen: Option<&[super::application_progress::OwnedMutation]>,
+    check_payloads: bool,
 ) -> Result<(), String> {
     let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
     let recovered = guard::ensure_plannable(state)?;
@@ -490,7 +500,9 @@ fn verify_preparation_freshness(
     if crate::level_sets::recompress::has_pending_recovery(&root) {
         return Err("levelSet.recoveryRequired".into());
     }
-    verify_fingerprints(&session.payload_fingerprints)?;
+    if check_payloads {
+        verify_fingerprints(&session.payload_fingerprints)?;
+    }
     freshness::check_revision(state, session, &root, &scope, recovered, frozen)
 }
 
@@ -507,8 +519,23 @@ pub(crate) fn ensure_fresh(state: &AppState, expected: &str) -> Result<(), Strin
 pub(crate) fn verify_fingerprints(
     expected: &HashMap<std::path::PathBuf, Fingerprint>,
 ) -> Result<(), String> {
-    for (path, before) in expected {
-        if Fingerprint::capture(path)? != *before {
+    let mut paths: Vec<_> = expected.keys().collect();
+    paths.sort_unstable();
+    let mut verified = std::collections::HashSet::with_capacity(paths.len());
+    for path in paths {
+        if verified.contains(path) {
+            continue;
+        }
+        let actual = Fingerprint::capture_with_descendants(path, &mut |child, after| {
+            if let Some((path, before)) = expected.get_key_value(child) {
+                if before != after {
+                    return Err("modChanges.payloadChanged".into());
+                }
+                verified.insert(path);
+            }
+            Ok(())
+        })?;
+        if actual != expected[path] {
             return Err("modChanges.payloadChanged".into());
         }
     }

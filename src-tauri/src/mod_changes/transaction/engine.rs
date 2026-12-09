@@ -426,6 +426,7 @@ impl PreparedTransaction {
     }
 
     pub(super) fn persist(&self) -> Result<(), String> {
+        let _time = diagnostics::slow_phase("write_journal");
         durable::write_journal(&self.directory, &self.journal).inspect_err(|error| {
             diagnostics::transaction(&self.journal, &self.directory, "persist_journal", error);
         })
@@ -436,6 +437,7 @@ impl PreparedTransaction {
         index: usize,
         started: impl FnOnce(),
     ) -> Result<(), String> {
+        let _time = diagnostics::slow_phase("write_record");
         verify_before(&self.journal.records[index], &self.journal.roots)?;
         self.journal.records[index].phase = RecordPhase::Applying;
         self.persist()?;
@@ -534,7 +536,9 @@ impl PreparedTransaction {
             &self.journal.roots,
         )?;
         self.journal.records[index].phase = RecordPhase::Applied;
-        self.persist()
+        // The durable Applying record already covers recovery after publication.
+        // Carry Applied into the next write-ahead or final commit journal write.
+        Ok(())
     }
 }
 

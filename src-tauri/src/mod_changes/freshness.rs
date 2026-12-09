@@ -1,4 +1,6 @@
-use super::{inventory, mutations, session::PlanSession, transaction::verify_frozen_targets};
+use super::{
+    inventory, live_game, mutations, session::PlanSession, transaction::verify_frozen_targets,
+};
 use crate::{app_state::AppState, game, models::AppConfig};
 use std::path::{Path, PathBuf};
 
@@ -50,6 +52,7 @@ pub(super) fn check_revision(
     if revision == session.trusted.revision {
         return Ok(());
     }
+    live_game::check_plan(state, session)?;
     if recovered || !session.may_replan_inventory() {
         return Err(TARGET_CHANGED.into());
     }

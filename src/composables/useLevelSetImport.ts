@@ -56,6 +56,7 @@ export function useLevelSetImport() {
   const zipProgressText = computed(() => {
     const progress = zipProgress.value
     if (!progress) return ''
+    if (progress.phase === 'info' && !progress.total) return t('mapPublish.inspectingZip')
     const position = Math.min(progress.done + 1, progress.total)
     return t(
       progress.phase === 'install' ? 'levelSet.zipInstalling' : 'levelSet.zipReading',

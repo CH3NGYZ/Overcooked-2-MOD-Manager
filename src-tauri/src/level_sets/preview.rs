@@ -1,8 +1,10 @@
 //! 只读预览的目录校验、缓存与重活入口。
 use super::LevelSetRoots;
 use super::{info_cache::content_sha256, locate_level_set_directory, scan::locate_info_file};
+use crate::file_metadata::Stamp;
 use crate::level_sets::preview_reader::{Context, Level, Picture, Recipe};
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -19,62 +21,31 @@ pub(crate) struct Detail {
     pub picture: Option<Picture>,
     pub recipes: Option<Vec<Recipe>>,
 }
-/// External common/game resources may change without changing info. Fingerprint their
-/// directory entries as well, so reopening never revives a stale external image.
-fn fingerprint(roots: &LevelSetRoots, local: &Path, info: &[u8]) -> String {
+/// Native identity and change time cover CAB and streamed texture updates, including
+/// same-length rewrites that preserve last-write time.
+fn fingerprint(roots: &LevelSetRoots, local: &Path, info: &Path) -> Option<String> {
     let root = roots.game_root();
-    let mut keys = vec![
-        content_sha256(info),
-        root.display().to_string(),
-        roots
-            .package_root()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
-        local.display().to_string(),
-        "preview-v12".into(),
-    ];
-    let mut directories = vec![
-        local.to_path_buf(),
-        root.join("Overcooked2_Data/StreamingAssets/Windows"),
-        root.join("Overcooked2.app/Contents/Resources/Data/StreamingAssets/OSX"),
-    ];
-    directories.extend(roots.package_root().map(Path::to_path_buf));
-    for dir in directories {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if let Ok(m) = entry.metadata() {
-                    keys.push(format!(
-                        "{}:{}:{:?}",
-                        entry.path().display(),
-                        m.len(),
-                        m.modified().ok()
-                    ));
-                }
-            }
-        }
+    use super::preview_reader::sources::{common_sources, game_sources, sibling_info_sources};
+    let paths: BTreeSet<_> = std::iter::once(info.to_path_buf())
+        .chain(common_sources(root, local))
+        .chain(game_sources(root))
+        .chain(sibling_info_sources(roots))
+        .collect();
+    let mut keys = vec![format!(
+        "preview-v13|{root:?}|{:?}|{local:?}|{info:?}",
+        roots.package_root()
+    )];
+    for path in paths {
+        let stamp = Stamp::for_file(&path)?;
+        keys.push(format!("{path:?}|{stamp:?}"));
     }
-    for path in super::preview_reader::sources::common_sources(root, local)
-        .into_iter()
-        .chain(super::preview_reader::sources::game_sources(root))
-        .chain(super::preview_reader::sources::sibling_info_sources(roots))
-    {
-        if let Ok(meta) = path.metadata() {
-            keys.push(format!(
-                "{}:{}:{:?}",
-                path.display(),
-                meta.len(),
-                meta.modified().ok()
-            ));
-        }
-    }
-    keys.sort();
-    content_sha256(keys.join("\n").as_bytes())
+    Some(content_sha256(keys.join("\n").as_bytes()))
 }
 fn with_context<T>(
     roots: &LevelSetRoots,
     dir: &str,
     enabled: bool,
-    f: impl FnOnce(&mut Context, &str) -> Result<T, String>,
+    f: impl FnOnce(&mut Context, Option<&str>) -> Result<T, String>,
 ) -> Result<T, String> {
     let local = locate_level_set_directory(roots, dir, enabled)?;
     let info = locate_info_file(&local).ok_or("assetBundle.missingLevelSetInfo")?;
@@ -88,16 +59,17 @@ fn with_context<T>(
     ) {
         return Err("archive.pathEscape".into());
     }
-    let bytes = crate::level_sets::preview_reader::read_limited(&info)?;
-    let key = fingerprint(roots, &local, &bytes);
+    let Some(key) = fingerprint(roots, &local, &canonical) else {
+        return f(&mut Context::load_file(&canonical, &local, roots)?, None);
+    };
     let mut cache = cache().lock().map_err(|_| "lock.poisoned")?;
     if cache.as_ref().is_none_or(|e| e.key != key) {
         *cache = Some(Entry {
             key: key.clone(),
-            context: Context::load(&bytes, &local, roots)?,
+            context: Context::load_file(&canonical, &local, roots)?,
         });
     }
-    f(&mut cache.as_mut().unwrap().context, &key)
+    f(&mut cache.as_mut().unwrap().context, Some(&key))
 }
 pub(crate) fn catalog(
     roots: &LevelSetRoots,
@@ -149,7 +121,8 @@ pub(crate) fn detail(
             return Err("assetBundle.previewUnavailable".into());
         }
         if part == "recipes" {
-            let path = disk_dir().map(|p| p.join(format!("{key}-{index}-recipes.json")));
+            let path = key
+                .and_then(|key| disk_dir().map(|p| p.join(format!("{key}-{index}-recipes.json"))));
             if let Some(path) = &path {
                 if let Some(recipes) = read_disk_json(path, 32 * 1024 * 1024) {
                     return Ok(Detail {
@@ -167,7 +140,7 @@ pub(crate) fn detail(
                 recipes: Some(recipes),
             });
         }
-        let path = disk_dir().map(|p| p.join(format!("{key}-{index}.json")));
+        let path = key.and_then(|key| disk_dir().map(|p| p.join(format!("{key}-{index}.json"))));
         if let Some(path) = &path {
             if let Some(picture) = read_disk_json(path, 12 * 1024 * 1024) {
                 return Ok(Detail {
@@ -208,4 +181,39 @@ pub(crate) fn clear() -> Result<usize, String> {
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn preview_revision_changes_when_stream_sources_are_rewritten() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let local = root.join("BepInEx/plugins/OC2DIYLevel/levels/map");
+        let resources = root.join("Overcooked2_Data/StreamingAssets/Windows");
+        fs::create_dir_all(&local).unwrap();
+        fs::create_dir_all(&resources).unwrap();
+        let info = local.join("info");
+        let bundle = resources.join("bundle18");
+        fs::write(&info, b"info").unwrap();
+        fs::write(&bundle, b"old").unwrap();
+
+        let roots = crate::level_sets::paths::test_roots(&root);
+        let original = fingerprint(&roots, &local, &info).unwrap();
+        assert_eq!(fingerprint(&roots, &local, &info).unwrap(), original);
+
+        let modified = bundle.metadata().unwrap().modified().unwrap();
+        fs::write(&bundle, b"new").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&bundle)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(bundle.metadata().unwrap().modified().unwrap(), modified);
+        assert_ne!(fingerprint(&roots, &local, &info).unwrap(), original);
+    }
 }

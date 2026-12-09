@@ -1,4 +1,6 @@
 //! Resolve map endpoints only after every dependency asset has actual member paths.
+//! Preparation verifies the source ZIP fingerprint around assembly. Assembly uses
+//! the staged files and live targets to build the endpoints.
 use super::*;
 use crate::mod_changes::application_progress::{ItemKey, OwnedMutation};
 use crate::mod_changes::mutations::InstallRecords;
@@ -12,11 +14,8 @@ pub(in crate::mod_changes) fn mutations(
         .map_payload
         .as_ref()
         .ok_or("modChanges.notPrepared")?;
-    if Fingerprint::capture(&batch.source_path)? != batch.source_fingerprint {
-        return Err("modChanges.payloadChanged".into());
-    }
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
-    let package = super::super::mutations::final_package(solved)?;
+    let package = super::super::mutations::physical_package(session, solved)?;
     let mut result = Vec::new();
     let mut targets = BTreeSet::new();
     let stage_roots = TransactionRoots {

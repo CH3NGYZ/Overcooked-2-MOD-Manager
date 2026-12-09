@@ -1,7 +1,7 @@
 //! One file queue across sets. A follow-up for an active set waits until its files finish.
 use super::{Job, Progress};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::SystemTime,
@@ -12,14 +12,15 @@ pub(super) type Signature = Vec<(PathBuf, u64, Option<SystemTime>)>;
 struct Active {
     job: Arc<Job>,
     next: usize,
-    done: usize,
+    finished: BTreeSet<usize>,
+    finalizing: bool,
     processed: BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
 }
 
 pub(super) struct Work {
     pub job: Arc<Job>,
     pub generation: u64,
-    /// Empty sets still need their completion fingerprint recorded.
+    /// None records the completion fingerprint without converting a file.
     pub index: Option<usize>,
 }
 
@@ -29,7 +30,6 @@ pub(super) struct Lifecycle {
     exit_holds: usize,
     pub paused: bool,
     pub generation: u64,
-    pub rescan_requested: bool,
     pub pending: VecDeque<Job>,
     pub progress: Progress,
     pub completed: BTreeMap<PathBuf, Signature>,
@@ -43,7 +43,10 @@ impl Lifecycle {
 
     pub fn pause_for_exit(&mut self) {
         if !self.stopping() {
-            self.discard_batch();
+            self.generation += 1;
+            self.pending.clear();
+            self.active.clear();
+            self.progress = Progress::default();
         }
         self.exit_holds += 1;
     }
@@ -93,18 +96,29 @@ impl Lifecycle {
             return None;
         }
         for active in self.active.values_mut() {
-            if active.next < active.job.files.len() {
+            while active.next < active.job.files.len() {
                 let index = active.next;
                 active.next += 1;
+                if active.finished.contains(&index) {
+                    continue;
+                }
                 return Some(Work {
                     generation: self.generation,
                     job: active.job.clone(),
                     index: Some(index),
                 });
             }
+            // A pause may interrupt fingerprinting after the last file finished.
+            if active.finished.len() == active.job.files.len() && !active.finalizing {
+                active.finalizing = true;
+                return Some(Work {
+                    generation: self.generation,
+                    job: active.job.clone(),
+                    index: None,
+                });
+            }
         }
-        // A notification may enqueue the same set while its conversion is still active.
-        // Skip only that follow-up, rather than blocking unrelated sets behind it.
+        // A follow-up for an active set can wait while workers process unrelated sets.
         while let Some(index) = self
             .pending
             .iter()
@@ -123,7 +137,8 @@ impl Lifecycle {
                 Active {
                     job: job.clone(),
                     next: usize::from(index.is_some()),
-                    done: 0,
+                    finished: BTreeSet::new(),
+                    finalizing: index.is_none(),
                     processed: BTreeMap::new(),
                 },
             );
@@ -142,41 +157,28 @@ impl Lifecycle {
 
     pub fn game_started(&mut self) {
         self.paused = true;
-        self.discard_batch();
-        self.completed.clear();
-    }
-
-    /// Discard the old batch; in-flight transactions still finish safely.
-    fn discard_batch(&mut self) {
         self.generation += 1;
-        self.rescan_requested = true;
-        self.pending.clear();
-        self.active.clear();
-        self.progress = Progress::default();
+        self.completed.clear();
+        for active in self.active.values_mut() {
+            active.next = 0;
+            active.finalizing = false;
+        }
     }
 
     pub fn accepts(&self, generation: u64) -> bool {
         !self.stopping() && !self.paused && self.generation == generation
     }
 
-    /// Only the observer consumes this after old workers have joined.
-    pub fn take_rescan(&mut self) -> bool {
-        if self.stopping() || self.paused || self.running {
-            return false;
-        }
-        std::mem::take(&mut self.rescan_requested)
-    }
-
     pub fn file_finished(
         &mut self,
         job: &Job,
-        path: PathBuf,
+        index: usize,
         stamp: Option<(u64, Option<SystemTime>)>,
     ) -> bool {
         let active = self.active.get_mut(&job.set).expect("claimed set");
-        active.done += 1;
+        active.finished.insert(index);
         if let Some(stamp) = stamp {
-            active.processed.insert(path, stamp);
+            active.processed.insert(job.files[index].clone(), stamp);
         }
         self.progress.set_name = job
             .set
@@ -184,9 +186,10 @@ impl Lifecycle {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.progress.files_done = active.done;
+        self.progress.files_done = active.finished.len();
         self.progress.files_total = job.files.len();
-        active.done == job.files.len()
+        active.finalizing = active.finished.len() == job.files.len();
+        active.finalizing
     }
 
     /// Keep the set active while fingerprinting outside the lock, preventing overlapping rewrites.
@@ -275,34 +278,49 @@ mod tests {
     }
 
     #[test]
-    fn game_start_discards_batch_and_exit_requests_one_fresh_scan() {
+    fn game_exit_resumes_only_requested_work() {
         let mut state = Lifecycle::default();
         state.enqueue(job("first", 2), vec![]);
         state.running = true;
+        let first = state.claim().unwrap();
         let old = state.claim().unwrap();
+        assert!(!state.file_finished(&first.job, first.index.unwrap(), None));
         state.enqueue(job("pending", 1), vec![]);
         state.completed.insert("previous".into(), vec![]);
         state.game_started();
         assert!(!state.accepts(old.generation));
-        assert!(state.pending.is_empty());
-        assert!(!state.has_active());
         assert!(state.completed.is_empty());
         state.enqueue(job("during-game", 1), vec![]);
-        assert!(state.pending.is_empty());
         assert!(state.claim().is_none());
-        assert!(!state.take_rescan());
         state.paused = false;
-        assert!(!state.take_rescan()); // Replacement from the old batch is still joining.
-        state.running = false;
-        assert!(state.take_rescan());
-        assert!(!state.take_rescan());
-        state.enqueue(job("first", 2), vec![]);
-        let fresh = state.claim().unwrap();
-        assert_eq!(fresh.index, Some(0));
-        assert!(state.accepts(fresh.generation));
-        assert!(!state.accepts(old.generation)); // Also rejects old scan admission/completions.
-        assert_eq!(state.progress.done, 0);
-        assert_eq!(state.progress.sets_total, 1);
+        let retry = state.claim().unwrap();
+        assert_eq!(retry.job.set, old.job.set);
+        assert_eq!(retry.index, Some(1));
+        assert!(state.accepts(retry.generation));
+        assert!(!state.accepts(old.generation));
+        let pending = state.claim().unwrap();
+        assert_eq!(pending.job.set, PathBuf::from("pending"));
+        assert!(state.claim().is_none());
+        assert!(state.file_finished(&retry.job, retry.index.unwrap(), None));
+
+        state.game_started();
+        state.paused = false;
+        let finalize = state.claim().unwrap();
+        assert_eq!(finalize.job.set, retry.job.set);
+        assert!(finalize.index.is_none());
+        assert_eq!(state.progress.sets_total, 2);
+    }
+
+    #[test]
+    fn game_exit_and_cancelled_relaunch_leave_an_idle_queue_empty() {
+        let mut state = Lifecycle::default();
+        state.game_started();
+        state.paused = false;
+        assert!(state.claim().is_none());
+        state.pause_for_exit();
+        assert!(state.resume_after_exit());
+        assert!(state.claim().is_none());
+        assert!(!state.running);
     }
     #[test]
     fn four_single_file_sets_run_together_and_accept_new_work_while_busy() {
@@ -354,7 +372,7 @@ mod tests {
                 processed.fetch_add(1, Ordering::SeqCst);
                 let mut state = queue.0.lock().unwrap();
                 let index = work.index.unwrap();
-                if state.file_finished(&work.job, work.job.files[index].clone(), None) {
+                if state.file_finished(&work.job, index, None) {
                     state.set_finished(&work.job, None);
                     queue.1.notify_all();
                 }
@@ -376,7 +394,7 @@ mod tests {
         let other = state.claim().unwrap();
         assert_eq!(other.job.set, PathBuf::from("other"));
         assert!(state.claim().is_none());
-        state.file_finished(&first.job, first.job.files[0].clone(), None);
+        state.file_finished(&first.job, 0, None);
         state.set_finished(&first.job, None);
         let followup = state.claim().unwrap();
         assert_eq!(followup.job.set, first.job.set);

@@ -15,9 +15,11 @@ use super::zip_info::is_info_file;
 use super::zip_inspect::ImportedLevelSet;
 use crate::asset_bundle::LevelSetMetadata;
 use crate::models::LevelSetLayout;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
+use zip::{ZipArchive, read::ZipFile};
 
 /// 找到与 `dir_name` 同名的已装关卡集并读出它的身份（先 `levels/` 再 `BepInEx/cache/modmanager_disabled_maps/`）。
 ///
@@ -132,43 +134,64 @@ pub(crate) fn install_parsed_sets(
         resolved.push((dir_name, *set));
     }
 
-    let mut installed = Vec::new();
-    for (dir_name, set) in &resolved {
-        write_level_set(zip_path, roots, dir_name, set)?;
-        installed.push(dir_name.clone());
-    }
-    let installed_sets: Vec<&ImportedLevelSet> = resolved.iter().map(|(_, set)| *set).collect();
-    record_installed_mapset_versions(manifests_dir, &installed_sets, origin);
-    Ok(installed)
-}
-
-/// 把单个关卡集从 ZIP 写入 `levels/`。
-fn write_level_set(
-    zip_path: &Path,
-    roots: &LevelSetRoots,
-    dir_name: &str,
-    set: &ImportedLevelSet,
-) -> Result<(), String> {
-    let destination = roots.safe_path(&levels_root(roots)?.join(dir_name))?;
-    fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
-
-    let file = fs::File::open(zip_path).map_err(|error| error.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
-    /*
-     * 先建「条目名 → 索引」表，再用 `by_index` 取内容。
-     *
-     * `by_name` 每次都从头线性扫描中央目录；一个含 11 个文件的 ZIP 上不明显，
-     * 但多关卡集（几十个文件）会明显变慢，而这是用户点一次「安装」就要等的。
-     */
-    let mut index_of = std::collections::HashMap::new();
+    let mut archive = open_install_zip(zip_path)?;
+    let index_of: HashMap<_, _> = archive
+        .file_names()
+        .enumerate()
+        .filter_map(|(index, name)| name.ok().map(|name| (name.replace('\\', "/"), index)))
+        .collect();
+    let selected_indices: HashSet<_> = resolved
+        .iter()
+        .flat_map(|(_, set)| &set.files)
+        .filter_map(|(entry_name, _)| index_of.get(entry_name).copied())
+        .collect();
+    let mut buffer = [0; 64 * 1024];
+    // Selected files check their CRC during extraction. Read every other file
+    // through EOF too, including entries ignored during map inspection.
     for index in 0..archive.len() {
-        if let Ok(entry) = archive.by_index_raw(index) {
-            if let Ok(name) = entry.name() {
-                index_of.insert(name.replace('\\', "/"), index);
+        if !selected_indices.contains(&index) {
+            let mut entry = read_install_entry(&mut archive, index)?;
+            if !entry.is_dir() {
+                crate::archive::copy_zip_entry(&mut entry, io::sink(), &mut buffer, &|| Ok(()))?;
             }
         }
     }
 
+    fs::create_dir_all(&levels_dir).map_err(|error| error.to_string())?;
+    let mut created = Vec::with_capacity(resolved.len());
+    let result = resolved.iter().try_for_each(|(dir_name, set)| {
+        let destination = roots.safe_path(&levels_dir.join(dir_name))?;
+        fs::create_dir(&destination).map_err(|error| error.to_string())?;
+        created.push(destination.clone());
+        write_level_set(
+            &mut archive,
+            &index_of,
+            roots,
+            &destination,
+            set,
+            &mut buffer,
+        )
+    });
+    if let Err(error) = result {
+        for directory in created.iter().rev() {
+            let _ = fs::remove_dir_all(directory);
+        }
+        return Err(error);
+    }
+    let installed_sets: Vec<&ImportedLevelSet> = resolved.iter().map(|(_, set)| *set).collect();
+    record_installed_mapset_versions(manifests_dir, &installed_sets, origin);
+    Ok(resolved.into_iter().map(|(dir_name, _)| dir_name).collect())
+}
+
+/// 把单个关卡集从 ZIP 写入 `levels/`。
+fn write_level_set(
+    archive: &mut ZipArchive<fs::File>,
+    index_of: &HashMap<String, usize>,
+    roots: &LevelSetRoots,
+    destination: &Path,
+    set: &ImportedLevelSet,
+    buffer: &mut [u8],
+) -> Result<(), String> {
     for (entry_name, relative) in &set.files {
         if !is_safe_relative(relative) {
             log::warn!(
@@ -176,8 +199,6 @@ fn write_level_set(
                 entry_name,
                 relative
             );
-            // 已创建的目录要清掉，避免留下半个关卡集
-            let _ = fs::remove_dir_all(&destination);
             return Err("archive.pathEscape".into());
         }
         /*
@@ -194,25 +215,44 @@ fn write_level_set(
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let Some(index) = index_of.get(entry_name) else {
-            let _ = fs::remove_dir_all(&destination);
             return Err(crate::locale_tag::with_params(
                 "levelSet.zipEntryMissing",
                 &[("entry", entry_name)],
             ));
         };
-        let mut entry = archive
-            .by_index(*index)
-            .map_err(|error| error.to_string())?;
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        fs::write(&target, &bytes).map_err(|error| {
-            crate::locale_tag::with_params(
-                "levelSet.writeFailed",
-                &[("reason", &error.to_string())],
-            )
-        })?;
+        let mut entry = read_install_entry(archive, *index)?;
+        write_zip_resource(&mut entry, &target, buffer)?;
     }
     Ok(())
+}
+
+pub(super) fn open_install_zip(path: &Path) -> Result<ZipArchive<fs::File>, String> {
+    let file = fs::File::open(path).map_err(|error| error.to_string())?;
+    ZipArchive::new(file).map_err(|error| {
+        crate::locale_tag::with_params("archive.zipReadFailed", &[("reason", &error.to_string())])
+    })
+}
+
+pub(super) fn read_install_entry(
+    archive: &mut ZipArchive<fs::File>,
+    index: usize,
+) -> Result<ZipFile<'_, fs::File>, String> {
+    archive.by_index(index).map_err(|error| {
+        crate::locale_tag::with_params(
+            "archive.zipEntryReadFailed",
+            &[("reason", &error.to_string())],
+        )
+    })
+}
+
+pub(super) fn write_zip_resource(
+    entry: &mut impl Read,
+    target: &Path,
+    buffer: &mut [u8],
+) -> Result<(), String> {
+    let write_error = |error: std::io::Error| {
+        crate::locale_tag::with_params("levelSet.writeFailed", &[("reason", &error.to_string())])
+    };
+    let mut output = fs::File::create(target).map_err(write_error)?;
+    crate::archive::copy_zip_entry(entry, &mut output, buffer, &|| Ok(()))
 }

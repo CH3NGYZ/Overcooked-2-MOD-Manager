@@ -28,6 +28,7 @@ pub(crate) use paths::{validate_absolute as validate_path, validate_relative};
 #[cfg(test)]
 pub(crate) use prepare::prepare;
 pub(crate) use prepare::prepare_for_operation;
+pub(super) use prepare::prepare_with_owned_staging;
 pub(super) use prepare::verify_frozen_targets;
 pub(super) use publication::prepare_file;
 pub(crate) use recovery::remove_private_tree;
@@ -39,6 +40,7 @@ pub(crate) use recovery_control::{
 };
 pub(crate) use tree::copy_tree as stage_tree;
 pub(crate) use tree::copy_tree_with_bytes as stage_tree_with_bytes;
+pub(crate) use tree::copy_tree_with_fingerprints as stage_tree_with_fingerprints;
 pub(crate) use tree::preserve_replaced_permissions as preserve_replaced_tree_permissions;
 pub(crate) use types::{
     FileChange, Fingerprint, MoveChange, Mutation, RecoveryDecisionState, RecoveryEntry,

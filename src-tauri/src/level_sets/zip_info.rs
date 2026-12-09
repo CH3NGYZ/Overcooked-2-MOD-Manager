@@ -3,8 +3,7 @@
 use crate::asset_bundle;
 use crate::asset_bundle::LevelSetMetadata;
 use std::fs;
-use std::io::Read;
-use std::io::Seek;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// 一个待解析的 `info` 目录：ZIP 内目录名 + 该目录下全部候选条目。
@@ -97,25 +96,14 @@ pub(super) fn parse_zip_info_directories(
                     outcome.last_error = "archive.zipReadFailed".to_string();
                     break;
                 };
-                match read_zip_entry(archive, *entry_index) {
-                    Ok(bytes) => match asset_bundle::parse_level_set(&bytes) {
-                        Ok(parsed) => {
-                            outcome.metadata = Some(parsed);
-                            break;
-                        }
-                        Err(error) => {
-                            log::debug!(
-                                "候选 info 不是关卡集，继续试下一个：目录={}，条目={}，原因={}",
-                                directory.directory,
-                                entry_name,
-                                error
-                            );
-                            outcome.last_error = error.to_string();
-                        }
-                    },
+                match read_zip_metadata(archive, *entry_index) {
+                    Ok(parsed) => {
+                        outcome.metadata = Some(parsed);
+                        break;
+                    }
                     Err(reason) => {
-                        log::warn!(
-                            "候选 info 读取失败，继续试下一个：目录={}，条目={}，原因={}",
+                        log::debug!(
+                            "候选 info 读取或解析失败，继续试下一个：目录={}，条目={}，原因={}",
                             directory.directory,
                             entry_name,
                             reason
@@ -172,17 +160,85 @@ pub(super) fn parse_zip_info_directories(
     Ok(parsed)
 }
 
-/// 读出一个 ZIP 条目的全部字节（`info` 是自包含容器，识别不需要落盘）。
-fn read_zip_entry(
+fn read_zip_metadata(
     archive: &mut zip::ZipArchive<fs::File>,
     index: usize,
-) -> Result<Vec<u8>, String> {
-    let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
-    entry
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    Ok(bytes)
+) -> Result<LevelSetMetadata, String> {
+    let entry = archive.by_index(index).map_err(|error| error.to_string())?;
+    let length = usize::try_from(entry.size()).map_err(|error| error.to_string())?;
+    read_entry_metadata(entry, length).map_err(|error| error.to_string())
+}
+
+fn read_entry_metadata(
+    mut entry: impl Read,
+    length: usize,
+) -> Result<LevelSetMetadata, asset_bundle::ParseError> {
+    let mut prefix = vec![0; length.min(asset_bundle::BUNDLE_PREFIX_SIZE)];
+    entry.read_exact(&mut prefix)?;
+    if asset_bundle::bundle_info_at_end(&prefix, length)? {
+        // A ZIP entry cannot rewind through its outer compression stream. Spool
+        // the uncommon end-table layout to disk so it never needs a full buffer.
+        let mut spool = tempfile::tempfile()?;
+        spool.write_all(&prefix)?;
+        if io::copy(&mut entry, &mut spool)? != (length - prefix.len()) as u64 {
+            return Err(asset_bundle::ParseError::Corrupt("bundle size".into()));
+        }
+        return asset_bundle::parse_level_set_reader(spool, length);
+    }
+    // Front-table info can be recognized from a prefix of the ZIP entry. The
+    // installation's extraction still reads the whole entry and checks its CRC.
+    asset_bundle::parse_level_set_reader(
+        ForwardInfo {
+            entry,
+            prefix,
+            position: 0,
+        },
+        length,
+    )
+}
+
+struct ForwardInfo<R> {
+    entry: R,
+    prefix: Vec<u8>,
+    position: usize,
+}
+
+impl<R: Read> Read for ForwardInfo<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = if let Some(remaining) = self
+            .prefix
+            .get(self.position..)
+            .filter(|bytes| !bytes.is_empty())
+        {
+            let count = buffer.len().min(remaining.len());
+            buffer[..count].copy_from_slice(&remaining[..count]);
+            count
+        } else {
+            self.entry.read(buffer)?
+        };
+        self.position += count;
+        Ok(count)
+    }
+}
+
+impl<R: Read> Seek for ForwardInfo<R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        let SeekFrom::Start(target) = position else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        let target = usize::try_from(target).map_err(io::Error::other)?;
+        if target <= self.prefix.len() && self.position <= self.prefix.len() {
+            self.position = target;
+        } else if target < self.position {
+            return Err(io::ErrorKind::Unsupported.into());
+        } else {
+            let distance = (target - self.position) as u64;
+            if io::copy(&mut self.take(distance), &mut io::sink())? != distance {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        Ok(target as u64)
+    }
 }
 
 /// 是否是 macOS 打包产生的垃圾条目。
@@ -206,8 +262,57 @@ pub(super) fn split_entry(name: &str) -> (String, String) {
     }
 }
 
-/// 供 ZIP 读取测试用：把内存字节包成可 seek 的读取器。
-#[allow(dead_code)]
-trait ReadSeek: Read + Seek {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use asset_bundle::ParseError;
 
-impl<T: Read + Seek> ReadSeek for T {}
+    #[test]
+    fn front_table_inspection_does_not_read_the_external_stream_tail() {
+        let stream_length = 1024 * 1024u32;
+        let mut info = vec![0; 16];
+        info.extend_from_slice(&2u32.to_be_bytes());
+        for size in [20u32, stream_length] {
+            info.extend_from_slice(&size.to_be_bytes());
+            info.extend_from_slice(&size.to_be_bytes());
+            info.extend_from_slice(&0u16.to_be_bytes());
+        }
+        info.extend_from_slice(&2u32.to_be_bytes());
+        for (offset, size, name) in [
+            (0u64, 20u32, "CAB-test"),
+            (20, stream_length, "CAB-test.resS"),
+        ] {
+            info.extend_from_slice(&offset.to_be_bytes());
+            info.extend_from_slice(&(size as u64).to_be_bytes());
+            info.extend_from_slice(&0u32.to_be_bytes());
+            info.extend_from_slice(name.as_bytes());
+            info.push(0);
+        }
+        let mut prefix = b"UnityFS\0\0\0\0\x06".to_vec();
+        prefix.extend_from_slice(b"5.x.x\0");
+        prefix.extend_from_slice(b"2018.4.0f1\0");
+        let length = prefix.len() + 20 + info.len() + 20 + stream_length as usize;
+        prefix.extend_from_slice(&(length as u64).to_be_bytes());
+        prefix.extend_from_slice(&(info.len() as u32).to_be_bytes());
+        prefix.extend_from_slice(&(info.len() as u32).to_be_bytes());
+        prefix.extend_from_slice(&0x40u32.to_be_bytes());
+        prefix.extend(info);
+        prefix.resize(asset_bundle::BUNDLE_PREFIX_SIZE, 0);
+
+        // Reaching the synthetic CAB with only the prefix proves the tail was skipped.
+        assert!(matches!(
+            read_entry_metadata(prefix.as_slice(), length),
+            Err(ParseError::MissingLevelSetInfo)
+        ));
+    }
+
+    #[cfg(feature = "bundle-recompression")]
+    #[test]
+    fn end_table_inspection_spools_the_entry_and_reads_its_metadata() {
+        let bytes = asset_bundle::recompress::tests::fixture(&[0; 8192], true);
+        assert!(matches!(
+            read_entry_metadata(bytes.as_slice(), bytes.len()),
+            Err(ParseError::MissingLevelSetInfo)
+        ));
+    }
+}

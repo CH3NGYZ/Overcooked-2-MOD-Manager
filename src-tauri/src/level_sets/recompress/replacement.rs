@@ -58,17 +58,16 @@ pub(super) fn digest(file: &mut File) -> io::Result<Vec<u8>> {
     Ok(digest.finalize().to_vec())
 }
 
-pub(super) fn verified_backup(path: &Path, expected: &[u8]) -> io::Result<Vec<u8>> {
-    let (file, _) = open_existing(path, false)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BUNDLE_BYTES || Sha256::digest(&bytes).as_slice() != expected {
+pub(super) fn verified_backup(path: &Path, expected: &[u8]) -> io::Result<File> {
+    let (mut file, _) = open_existing(path, false)?;
+    if digest(&mut file)? != expected {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "rollback backup hash mismatch",
         ));
     }
-    Ok(bytes)
+    file.rewind()?;
+    Ok(file)
 }
 
 pub(super) fn overwrite(file: &mut File, mut bytes: impl Read, expected: &[u8]) -> io::Result<()> {
@@ -116,12 +115,12 @@ pub(super) fn replace(
         });
     if let Err(error) = result {
         let rollback: Result<(), String> = (|| {
-            let bytes = verified_backup(backup, source_hash).map_err(|error| error.to_string())?;
+            let original =
+                verified_backup(backup, source_hash).map_err(|error| error.to_string())?;
             if !is_current(path, &target, &identity) {
                 return Err(super::recovery::SOURCE_CHANGED.into());
             }
-            overwrite(&mut target, bytes.as_slice(), source_hash)
-                .map_err(|error| error.to_string())?;
+            overwrite(&mut target, original, source_hash).map_err(|error| error.to_string())?;
             if !is_current(path, &target, &identity) {
                 return Err(super::recovery::SOURCE_CHANGED.into());
             }

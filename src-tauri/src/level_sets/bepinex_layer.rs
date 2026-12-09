@@ -1,5 +1,6 @@
 //! BepInEx 表层布局识别、选择性安装与回滚。
 
+use super::install::{open_install_zip, read_install_entry, write_zip_resource};
 use super::installed_versions::record_installed_mapset_versions;
 use super::paths::LevelSetRoots;
 use super::paths::disabled_root;
@@ -29,7 +30,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -337,10 +338,7 @@ fn extract_bepinex_layer(
     owned_plugins: &HashMap<String, bool>,
     publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let file = fs::File::open(zip_path).map_err(|error| error.to_string())?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|error| {
-        crate::locale_tag::with_params("archive.zipReadFailed", &[("reason", &error.to_string())])
-    })?;
+    let mut archive = open_install_zip(zip_path)?;
     let mut created: Vec<PathBuf> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let mut overwritten: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -397,13 +395,9 @@ fn extract_bepinex_layer_entries(
     let game_root = roots.game_root();
     let levels_dir = levels_root(roots)?;
     let mut targets = HashSet::new();
+    let mut buffer = [0; 64 * 1024];
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|error| {
-            crate::locale_tag::with_params(
-                "archive.zipEntryReadFailed",
-                &[("reason", &error.to_string())],
-            )
-        })?;
+        let mut entry = read_install_entry(archive, index)?;
         if entry.is_dir() {
             continue;
         }
@@ -411,25 +405,25 @@ fn extract_bepinex_layer_entries(
             .name()
             .map_err(|error| error.to_string())?
             .replace('\\', "/");
-        if is_junk_entry(&name) {
-            continue;
-        }
-        if !is_safe_relative(&name) {
+        let junk = is_junk_entry(&name);
+        if !junk && !is_safe_relative(&name) {
             log::warn!("拒绝不安全的 ZIP 条目：条目={}", name);
             return Err("archive.pathEscape".into());
         }
         let lower = name.to_lowercase();
-        if lower.starts_with(BEPINEX_LEVELS_PREFIX) {
-            let rest = &lower[BEPINEX_LEVELS_PREFIX.len()..];
-            let first = rest.split('/').next().unwrap_or_default();
-            if !selected_dirs.contains(first) {
-                continue;
-            }
-        }
-        if lower.ends_with(".dll") && owned_plugins.get(&lower) == Some(&false) {
+        let map_path = lower.strip_prefix(BEPINEX_LEVELS_PREFIX);
+        let unselected_map = map_path.is_some_and(|rest| {
+            let directory = rest.split('/').next().unwrap_or_default();
+            !selected_dirs.contains(directory)
+        });
+        let unselected_plugin =
+            lower.ends_with(".dll") && owned_plugins.get(&lower) == Some(&false);
+        if junk || unselected_map || unselected_plugin {
+            // Skipped files still participate in the whole archive CRC check.
+            crate::archive::copy_zip_entry(&mut entry, io::sink(), &mut buffer, &|| Ok(()))?;
             continue;
         }
-        let target = if lower.starts_with(BEPINEX_LEVELS_PREFIX) {
+        let target = if map_path.is_some() {
             roots.safe_path(&levels_dir.join(&name[BEPINEX_LEVELS_PREFIX.len()..]))?
         } else {
             roots.safe_path(&game_root.join(&name))?
@@ -456,10 +450,6 @@ fn extract_bepinex_layer_entries(
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             created_dirs.extend(missing.into_iter().rev());
         }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
         if target.exists() {
             let metadata = fs::metadata(&target).map_err(|error| error.to_string())?;
             if metadata.len() > MAX_OVERWRITE_ROLLBACK_BYTES {
@@ -473,12 +463,7 @@ fn extract_bepinex_layer_entries(
         } else {
             created.push(target.clone());
         }
-        fs::write(&target, &bytes).map_err(|error| {
-            crate::locale_tag::with_params(
-                "levelSet.writeFailed",
-                &[("reason", &error.to_string())],
-            )
-        })?;
+        write_zip_resource(&mut entry, &target, &mut buffer)?;
     }
     Ok(())
 }

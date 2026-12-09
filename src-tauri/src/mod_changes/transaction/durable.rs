@@ -99,7 +99,10 @@ pub(super) fn rename_durable(
         })
     };
     sync(source)?;
-    sync(target)
+    if source.parent() != target.parent() {
+        sync(target)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -268,6 +271,7 @@ pub(super) fn copy_new_file(
     created: impl FnOnce(&File) -> Result<(), String>,
     bytes: &mut Option<&mut dyn FnMut(u64)>,
 ) -> Result<(), String> {
+    let _time = diagnostics::slow_phase("copy_and_sync_file");
     validate_absolute(target).map_err(|error| check::context(write_stage, target, &error))?;
     let write_error = |error| diagnostic_io(write_stage, target, error, file_check::WRITE);
     let mut input = File::open(source)

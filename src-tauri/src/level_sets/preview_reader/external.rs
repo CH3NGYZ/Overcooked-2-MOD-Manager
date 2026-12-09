@@ -2,16 +2,22 @@
 //! objects and texture streams are read through the shared bounded block reader.
 use super::*;
 impl Context {
-    pub(super) fn load_external(&mut self, path: &Path) -> Result<(), String> {
+    pub(super) fn add_stream(&mut self, name: String, path: &Path, node: String) {
+        self.streams
+            .entry(name)
+            .or_default()
+            .push((path.to_path_buf(), node));
+    }
+
+    pub(super) fn load_external(&mut self, path: &Path, source_name: &str) -> Result<(), String> {
+        let stamp = crate::file_metadata::Stamp::for_file(path);
         let names = crate::asset_bundle::bundle_file_names(path).map_err(|_| failure())?;
         let mut documents = vec![];
         let mut streams = vec![];
         for node in names {
-            let name = node.rsplit('/').next().unwrap_or(&node).to_string();
-            if name.to_ascii_lowercase().ends_with(".ress")
-                || name.to_ascii_lowercase().ends_with(".resource")
-            {
-                streams.push((name, (path.to_path_buf(), node)));
+            let name = basename(&node).to_string();
+            if is_resource_node(&name) {
+                streams.push((name, node));
                 continue;
             }
             if self.documents.iter().any(|d| d.name == name) {
@@ -22,11 +28,7 @@ impl Context {
             documents.push(Document {
                 backing: Some((path.into(), node)),
                 name,
-                source: path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into(),
+                source: source_name.into(),
                 file,
             });
         }
@@ -41,7 +43,12 @@ impl Context {
             return Err(failure());
         }
         self.documents.extend(documents);
-        self.streams.extend(streams);
+        for (name, node) in streams {
+            self.add_stream(name, path, node);
+        }
+        if let Some(stamp) = stamp {
+            self.source_stamps.insert(path.to_path_buf(), stamp);
+        }
         Ok(())
     }
 }

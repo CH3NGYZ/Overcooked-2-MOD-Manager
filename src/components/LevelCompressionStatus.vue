@@ -30,7 +30,8 @@ const pending = shallowRef<LevelCommonCleanupPreview | null>(null)
 const review = shallowRef<LevelCommonCleanupPreview | null>(null)
 const seen = new Set<string>()
 const busy = computed(() => !!compression.value?.running)
-const scanKey = computed(() => !disabled && !demoActive.value && !game.value?.kitchen_running && !busy.value
+const paused = computed(() => !!compression.value?.paused)
+const scanKey = computed(() => !disabled && !demoActive.value && !game.value?.kitchen_running && !busy.value && !paused.value
   && !modsLoading.value && modsGeneration.value && game.value?.path
   ? JSON.stringify([game.value.path, modsGeneration.value]) : '')
 const blocked = computed(() => appModalOpen.value || dialogs.value.length > 0 || updatePrompt.value || changesBusy.value)
@@ -76,8 +77,9 @@ const percent = computed(() => {
 })
 const rows = computed(() => {
   const status = compression.value
+  const state = paused.value ? 'levelPreview.conversionPaused' : busy.value ? 'levelPreview.conversionActive' : 'levelPreview.conversionIdle'
   return [
-    { label: t('levelPreview.conversionStatus'), value: t(busy.value ? 'levelPreview.conversionActive' : 'levelPreview.conversionIdle') },
+    { label: t('levelPreview.conversionStatus'), value: t(state) },
     { label: t('levelPreview.conversionSets'), value: `${status?.sets_done ?? 0}/${status?.sets_total ?? 0}` },
     { label: t('levelPreview.conversionFiles'), value: `${status?.files_done ?? 0}/${status?.files_total ?? 0}` },
     { label: t('levelPreview.conversionTotal'), value: `${status?.done ?? 0}/${status?.total ?? 0}` },

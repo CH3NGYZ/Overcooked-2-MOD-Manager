@@ -262,6 +262,32 @@ test('execution errors after entering the transaction are never automatically re
   await f.cancel(); assert.equal(await pending, null)
 })
 
+test('a changed map destination is staged again only on explicit retry and confirmed before writing', async () => {
+  const mapRequest = { roots: [], map_import: { zip_path: 'local.zip', selected: ['map'] } }
+  const mapPlan = id => plan(id, { replan_scope: 'same', roots: [{ node_id: 'map:local' }],
+    actions: [{ node_id: 'map:local', kind: 'replace' }] })
+  let plans = 0
+  const f = fixture({
+    plan: async value => { f.calls.push(['plan', value]); return mapPlan(`map-${++plans}`) },
+    prepare: async id => {
+      f.calls.push(['prepare', id])
+      if (id === 'map-1') throw new Error('modChanges.targetChanged')
+      return { ...mapPlan(id), prepared: true }
+    },
+  })
+  const pending = f.run(mapRequest)
+  await tick()
+  assert.equal(f.state.phase, 'failed')
+  assert.match(f.state.error.message, /modChanges.targetChanged/)
+  assert.deepEqual(f.calls, [['plan', mapRequest], ['prepare', 'map-1']])
+  await f.retry()
+  assert.equal(f.state.phase, 'reconfirming')
+  assert.deepEqual(f.calls.slice(2), [['cancel', 'map-1'], ['plan', mapRequest], ['prepare', 'map-2']])
+  await f.confirm()
+  assert.equal((await pending).ok, true)
+  assert.deepEqual(f.calls.at(-1), ['execute', 'map-2'])
+})
+
 test('the one automatic refresh is shared by prepare and execute', async () => {
   let attempts = 0
   const f = fixture({

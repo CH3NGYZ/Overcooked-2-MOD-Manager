@@ -5,7 +5,10 @@ use crate::http_diagnostics::redact_text;
 use crate::level_sets::staging::cache_file_to_discard;
 use crate::level_sets::staging::validate_map_release_sets;
 use crate::level_sets::staging::zip_level_sets;
-use crate::mod_changes::{downloaded_source::Source, transaction::Fingerprint};
+use crate::mod_changes::{
+    downloaded_source::{DownloadInspection, Source},
+    transaction::Fingerprint,
+};
 use crate::models::{
     AppConfig, LevelSetImportResult, MapInstallOrigin, MapRepositoryConfig, StagedMapSource,
 };
@@ -13,6 +16,7 @@ use crate::releases;
 use std::fs;
 use std::path::PathBuf;
 use tauri::AppHandle;
+use tauri::Emitter;
 use tauri::State;
 
 /// 准备一个地图来源：本地 ZIP 只解析，直链先下载到缓存目录。
@@ -98,11 +102,20 @@ async fn inspect_staged_zip(
     let parse_app = app.clone();
     let parse_path = path.clone();
     let downloaded_sources = state.downloaded_sources.clone();
+    let _ = app.emit(
+        "level-set-zip-progress",
+        crate::models::LevelSetZipProgress {
+            phase: "info".into(),
+            done: 0,
+            total: 0,
+            current: String::new(),
+        },
+    );
     let parsed = tauri::async_runtime::spawn_blocking(move || {
         let downloaded_fingerprint = downloaded
             .then(|| Fingerprint::capture(&parse_path))
             .transpose()?;
-        let sets = zip_level_sets(
+        let (sets, inspected) = zip_level_sets(
             &parse_app,
             &config,
             &parse_path,
@@ -124,12 +137,15 @@ async fn inspect_staged_zip(
             if Fingerprint::capture(&parse_path)? != fingerprint {
                 return Err("modChanges.payloadChanged".into());
             }
-            downloaded_sources.record(
+            downloaded_sources.record_inspection(
                 stage,
                 &parse_path,
                 fingerprint,
                 Source::Map(origin.clone()),
-                &file_name,
+                DownloadInspection {
+                    file_name,
+                    maps: Some(inspected),
+                },
             )?;
         }
         Ok::<_, String>((sets, origin))

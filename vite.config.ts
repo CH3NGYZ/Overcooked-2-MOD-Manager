@@ -4,6 +4,22 @@ import vue from '@vitejs/plugin-vue'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [vue()],
+  build: {
+    // Mermaid 的 ELK 单文件压缩后约 1.46 MB，保持按需加载并据此设置上限。
+    chunkSizeWarningLimit: 1600,
+    rolldownOptions: {
+      output: {
+        // 分包后保持模块初始化顺序，语言表之间也有共享引用。
+        strictExecutionOrder: true,
+        codeSplitting: {
+          groups: [
+            { name: 'locales', test: /[\\/]src[\\/]locale[\\/]/, maxSize: 300_000 },
+            { name: 'markdown', test: /[\\/]node_modules[\\/](?:markdown-it|highlight\.js)[\\/]/, maxSize: 300_000 },
+          ],
+        },
+      },
+    },
+  },
   // 依赖扫描只看真实入口，避免把 src-tauri/target 下的验证用 html 当作页面。
   optimizeDeps: {
     entries: ['index.html', 'src/**/*.ts', 'src/**/*.vue'],

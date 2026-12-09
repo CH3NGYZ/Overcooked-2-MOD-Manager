@@ -11,7 +11,7 @@ pub(crate) fn zip_level_sets(
     config: &AppConfig,
     path: &Path,
     downloaded_file_name: Option<&str>,
-) -> Result<Vec<ZipLevelSet>, String> {
+) -> Result<(Vec<ZipLevelSet>, Vec<super::ImportedLevelSet>), String> {
     crate::level_sets::require_map_only_zip(path)?;
     // `info` 是地图线、随包插件是 DLL（MOD 线），两条线各有自己的并行度设置。
     let progress_app = app.clone();
@@ -32,20 +32,21 @@ pub(crate) fn zip_level_sets(
             );
         },
     )?;
-    Ok(sets
-        .into_iter()
+    let summary = sets
+        .iter()
         .map(|set| ZipLevelSet {
-            dir_name: set.dir_name,
+            dir_name: set.dir_name.clone(),
             layout: set.layout,
-            name: set.metadata.name,
-            name_zh: set.metadata.name_zh,
-            author: set.metadata.author,
-            version: set.metadata.version,
+            name: set.metadata.name.clone(),
+            name_zh: set.metadata.name_zh.clone(),
+            author: set.metadata.author.clone(),
+            version: set.metadata.version.clone(),
             level_count: set.metadata.levels.len(),
             file_count: set.files.len(),
-            plugins: set.plugins,
+            plugins: set.plugins.clone(),
         })
-        .collect())
+        .collect();
+    Ok((summary, sets))
 }
 
 /// 校验「这个路径可以当作暂存文件丢弃」，返回解析后的真实路径。

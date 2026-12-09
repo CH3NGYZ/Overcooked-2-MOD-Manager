@@ -37,9 +37,7 @@ pub(crate) fn start_observer(app: AppHandle) {
             })
             .await;
             if !matches!(&result, Ok((_, Ok(_)))) {
-                if let Some(progress) = crate::level_sets::recompress::set_game_running(true) {
-                    let _ = app.emit("level-set-compression-progress", progress);
-                }
+                crate::level_sets::recompress::set_game_running(true, Some(&app));
             }
             match result {
                 Ok((next, Ok(change))) => {
@@ -52,18 +50,16 @@ pub(crate) fn start_observer(app: AppHandle) {
                         .map_or(true, |info| {
                             info.as_ref().is_none_or(|info| info.kitchen_running)
                         });
-                    if let Some(progress) = crate::level_sets::recompress::set_game_running(running)
-                    {
-                        let _ = app.emit("level-set-compression-progress", progress);
-                    }
-                    if crate::level_sets::recompress::take_rescan_request() {
+                    crate::level_sets::recompress::set_game_running(running, Some(&app));
+                    if !running && crate::level_sets::recompress::take_scan_request() {
                         let handle = app.clone();
                         tauri::async_runtime::spawn_blocking(move || {
-                            crate::level_sets::recompress::enqueue_installed(
+                            if let Err(error) = crate::level_sets::recompress::enqueue_installed(
                                 &handle.state::<AppState>(),
                                 &handle,
-                                None,
-                            );
+                            ) {
+                                log::debug!("地图资源优化扫描未入队：{error}");
+                            }
                         });
                     }
                     if let Some(info) = change {

@@ -1,4 +1,5 @@
 use super::transaction::Fingerprint;
+use crate::level_sets::ImportedLevelSet;
 use crate::models::MapInstallOrigin;
 use std::{
     collections::HashMap,
@@ -19,8 +20,14 @@ struct Receipt {
     path: PathBuf,
     fingerprint: Fingerprint,
     source: Source,
-    file_name: String,
+    inspection: DownloadInspection,
     issued: Instant,
+}
+
+#[derive(Clone)]
+pub(crate) struct DownloadInspection {
+    pub(crate) file_name: String,
+    pub(crate) maps: Option<Vec<ImportedLevelSet>>,
 }
 
 #[derive(Default)]
@@ -35,6 +42,26 @@ impl Downloads {
         source: Source,
         file_name: &str,
     ) -> Result<(), String> {
+        self.record_inspection(
+            id,
+            path,
+            fingerprint,
+            source,
+            DownloadInspection {
+                file_name: file_name.to_owned(),
+                maps: None,
+            },
+        )
+    }
+
+    pub(crate) fn record_inspection(
+        &self,
+        id: Uuid,
+        path: &Path,
+        fingerprint: Fingerprint,
+        source: Source,
+        inspection: DownloadInspection,
+    ) -> Result<(), String> {
         if !matches!(fingerprint, Fingerprint::File { .. }) {
             return Err("modChanges.payloadChanged".into());
         }
@@ -47,7 +74,7 @@ impl Downloads {
                 path,
                 fingerprint,
                 source,
-                file_name: file_name.to_owned(),
+                inspection,
                 issued: Instant::now(),
             },
         );
@@ -62,6 +89,19 @@ impl Downloads {
         source: &Source,
         required: bool,
     ) -> Result<Option<String>, String> {
+        Ok(self
+            .verify_inspection(id, path, fingerprint, source, required)?
+            .map(|result| result.file_name))
+    }
+
+    pub(crate) fn verify_inspection(
+        &self,
+        id: Uuid,
+        path: &Path,
+        fingerprint: &Fingerprint,
+        source: &Source,
+        required: bool,
+    ) -> Result<Option<DownloadInspection>, String> {
         let receipts = self.0.lock().map_err(|_| "lock.poisoned")?;
         let Some(receipt) = receipts.get(&id) else {
             return if required {
@@ -77,7 +117,7 @@ impl Downloads {
         {
             return Err("modChanges.payloadChanged".into());
         }
-        Ok(Some(receipt.file_name.clone()))
+        Ok(Some(receipt.inspection.clone()))
     }
 
     pub(crate) fn forget_path(&self, path: &Path) {

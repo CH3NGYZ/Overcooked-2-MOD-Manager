@@ -330,13 +330,19 @@ fn mixed_disabled_rename_directory_migration_and_manifest_rollback_after_restart
 fn write_ahead_gap_after_rename_is_recovered() {
     let w = Workspace::new();
     w.write("a.dll", b"old");
-    let mut pending = w.prepare(vec![w.file("a.dll", Some(b"new"))]);
+    let mut pending = w.prepare(vec![
+        w.file("a.dll", Some(b"new")),
+        w.file("b.dll", Some(b"second")),
+    ]);
     pending.journal.state = JournalState::Applying;
     pending.persist().unwrap();
     pending.apply_record(0, || {}).unwrap();
-    pending.journal.records[0].phase = types::RecordPhase::Applying;
-    pending.persist().unwrap();
+    assert_eq!(w.read("a.dll"), b"new");
+    let on_disk = durable::read_journal(&pending.directory).unwrap();
+    assert_eq!(on_disk.records[0].phase, types::RecordPhase::Applying);
+    assert_eq!(on_disk.records[1].phase, types::RecordPhase::Pending);
     drop(pending);
+    w.write("b.dll", b"external edit");
     assert!(
         recover_all(&w.journal_root, &w.roots)
             .unwrap()
@@ -344,6 +350,7 @@ fn write_ahead_gap_after_rename_is_recovered() {
             .is_empty()
     );
     assert_eq!(w.read("a.dll"), b"old");
+    assert_eq!(w.read("b.dll"), b"external edit");
 }
 
 #[test]

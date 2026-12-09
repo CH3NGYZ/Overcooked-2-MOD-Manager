@@ -1,4 +1,5 @@
-use super::{Context, Map, Ref, V, failure, int_of};
+use super::{Context, Map, Ref, V, basename, failure, int_of};
+use crate::unity_assets::Source;
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, RgbaImage, imageops};
 use std::collections::HashMap;
@@ -30,19 +31,41 @@ fn number(m: &Map, k: &str) -> u32 {
         _ => int_of(m, k).max(0) as u32,
     }
 }
+
+fn stream_number(stream: &Map, field: &str) -> Option<usize> {
+    match stream.get(field)? {
+        V::UInt64(value) => usize::try_from(*value).ok(),
+        value => usize::try_from(value.as_i64()?).ok(),
+    }
+}
+
 impl Context {
-    fn shared_texture_key(&self, r: Ref) -> Option<String> {
+    fn shared_texture_key(&self, r: Ref, stream: Option<&Source>) -> Option<String> {
         let document = self.documents.get(r.file)?;
         let (path, node) = document.backing.as_ref()?;
-        let metadata = path.metadata().ok()?;
+        let stamp = self.source_stamps.get(path)?;
+        let stream_stamp = match stream {
+            Some(Source::Bundle(path, node)) => Some((path, node, self.source_stamps.get(path)?)),
+            _ => None,
+        };
         Some(format!(
-            "{}|{}|{}:{:?}|{}",
-            path.display(),
-            node,
-            metadata.len(),
-            metadata.modified().ok(),
+            "{path:?}|{node:?}|{stamp:?}|{stream_stamp:?}|{}",
             r.id
         ))
+    }
+
+    fn texture_stream(&self, r: Ref, name: &str) -> Option<Source> {
+        let owner = self.documents[r.file]
+            .backing
+            .as_ref()
+            .map(|(path, _)| path)
+            .or(self.info_path.as_ref());
+        let candidates = self.streams.get(name)?;
+        candidates
+            .iter()
+            .find(|(path, _)| Some(path) == owner)
+            .or_else(|| candidates.last())
+            .map(|(path, node)| Source::Bundle(path.clone(), node.clone()))
     }
     pub(super) fn image(&mut self, r: Ref, max_side: u32) -> Result<(String, u32, u32), String> {
         if let Some(image) = self.images.get(&(r.file, r.id, max_side)) {
@@ -65,11 +88,40 @@ impl Context {
             (r, m, None, 0)
         };
         let (width, height) = crate::unity_assets::texture_dimensions(&texture)?;
+        let mut raw_stream = None;
+        let mut bundle_stream = None;
+        if let Some(V::Map(stream)) = texture.get("m_StreamData")
+            && stream.contains_key("size")
+        {
+            let size = stream_number(stream, "size").ok_or_else(failure)?;
+            if size > 0 {
+                let offset = stream_number(stream, "offset").ok_or_else(failure)?;
+                let end = offset.checked_add(size).ok_or_else(failure)?;
+                if size > 128 * 1024 * 1024 {
+                    return Err(failure());
+                }
+                let path = super::string_of(stream, "path");
+                let name = basename(&path);
+                if let Some(bytes) = self.raw.get(name) {
+                    raw_stream = Some(bytes.get(offset..end).ok_or_else(failure)?);
+                } else {
+                    let source = self.texture_stream(texture_ref, name).ok_or_else(failure)?;
+                    bundle_stream = Some((source, offset, size));
+                }
+            }
+        }
         let cached = self
             .textures
             .get(&(texture_ref.file, texture_ref.id))
             .cloned();
-        let shared_key = self.shared_texture_key(texture_ref);
+        let shared_key = if cached.is_none() && raw_stream.is_none() {
+            self.shared_texture_key(
+                texture_ref,
+                bundle_stream.as_ref().map(|(source, _, _)| source),
+            )
+        } else {
+            None
+        };
         let shared = shared_key.as_ref().and_then(|key| {
             shared_textures()
                 .lock()
@@ -82,35 +134,18 @@ impl Context {
             let inline = texture
                 .get("image data")
                 .or_else(|| texture.get("image_data"));
-            let mut data = match inline {
-                Some(V::Bytes(b)) => b.clone(),
-                _ => vec![],
+            let loaded;
+            let data: &[u8] = if let Some(bytes) = raw_stream {
+                bytes
+            } else if let Some((source, offset, size)) = bundle_stream {
+                loaded = crate::unity_assets::read_range(&source, offset, size, &mut self.blocks)?;
+                &loaded
+            } else if let Some(V::Bytes(bytes)) = inline {
+                bytes
+            } else {
+                &[]
             };
-            if let Some(V::Map(stream)) = texture.get("m_StreamData") {
-                let size = number(stream, "size") as usize;
-                if size > 0 {
-                    let path = super::string_of(stream, "path");
-                    let name = path.rsplit('/').next().ok_or_else(failure)?;
-                    let offset = number(stream, "offset") as usize;
-                    let end = offset.checked_add(size).ok_or_else(failure)?;
-                    data = if let Some(bytes) = self.raw.get(name) {
-                        bytes.get(offset..end).ok_or_else(failure)?.to_vec()
-                    } else if let Some((path, node)) = self.streams.get(name) {
-                        crate::asset_bundle::read_bundle_file_range(
-                            path,
-                            node,
-                            offset,
-                            Some(size),
-                            Some(&mut self.blocks),
-                        )
-                        .map_err(|_| failure())?
-                    } else {
-                        return Err(failure());
-                    };
-                }
-            }
-            let decoded =
-                std::sync::Arc::new(crate::unity_assets::decode_texture(&texture, &data)?);
+            let decoded = std::sync::Arc::new(crate::unity_assets::decode_texture(&texture, data)?);
             let used: usize = self
                 .textures
                 .values()

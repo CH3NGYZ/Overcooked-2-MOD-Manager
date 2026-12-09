@@ -1,14 +1,16 @@
 //! Background map-resource conversion queue. Exit cancels work and joins active transactions.
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{Read, Seek},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
+use tauri::Emitter;
 
 #[derive(Clone, Default, serde::Serialize)]
 pub(crate) struct Progress {
@@ -20,6 +22,7 @@ pub(crate) struct Progress {
     pub percent: usize,
     pub current: String,
     pub running: bool,
+    pub paused: bool,
     pub sets_done: usize,
     pub sets_total: usize,
     pub set_name: String,
@@ -40,36 +43,43 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 // Unknown startup state is conservative until the initial game probe completes.
 static GAME_RUNNING: AtomicBool = AtomicBool::new(true);
+static SCAN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_scan() {
+    SCAN_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+pub(crate) fn take_scan_request() -> bool {
+    SCAN_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
 fn lifecycle() -> &'static (Mutex<Lifecycle>, std::sync::Condvar) {
     LIFECYCLE.get_or_init(Default::default)
 }
 
-pub(crate) fn set_game_running(running: bool) -> Option<Progress> {
+pub(crate) fn set_game_running(running: bool, app: Option<&tauri::AppHandle>) {
     let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
     let changed = GAME_RUNNING.swap(running, Ordering::SeqCst) != running;
-    if running && (changed || !queue.paused) {
+    if !changed && queue.paused == running {
+        return;
+    }
+    if running {
         queue.game_started();
         GENERATION.store(queue.generation, Ordering::SeqCst);
     }
     queue.paused = running;
-    queue.progress.running = queue.running && !running && !queue.rescan_requested;
+    queue.progress.running = queue.running && !running && !queue.stopping();
+    queue.progress.paused = queue.running && running && !queue.stopping();
     lifecycle().1.notify_all();
-    changed.then(|| queue.progress.clone())
+    if let Some(app) = app {
+        let _ = app.emit("level-set-compression-progress", &queue.progress);
+    }
 }
 
 fn may_convert(generation: u64) -> bool {
     !CANCEL.load(Ordering::SeqCst)
         && !GAME_RUNNING.load(Ordering::SeqCst)
         && GENERATION.load(Ordering::SeqCst) == generation
-}
-
-/// Called by the existing game observer, never performs filesystem IO.
-pub(crate) fn take_rescan_request() -> bool {
-    lifecycle()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take_rescan()
 }
 
 /// Let a failed relaunch leave the current window's compression queue usable.
@@ -162,88 +172,29 @@ pub(crate) fn snapshot() -> Progress {
         .clone()
 }
 
-/// Watch only directories selected by a completed local MOD scan.
-pub(crate) fn watch_selected(
-    state: &crate::app_state::AppState,
-    app: &tauri::AppHandle,
-    reattach: bool,
-) {
-    // Root changes and scan invalidation hold the same lock. A late callback must
-    // select and install one current watch plan without a mutation between them.
-    let Ok(_operation) = state.operation.lock() else {
-        log::warn!("操作锁已中毒，暂不重建关卡集监听");
-        return;
-    };
-    let roots = crate::game::detect_game(&state.config.load_or_default())
-        .path
-        .and_then(|game| crate::mods::snapshot::level_roots(state, Path::new(&game)).ok());
-    state
-        .level_watch
-        .watch(app, roots.as_ref().map(|(_, roots)| roots), reattach);
-}
-
-pub(crate) fn watch_roots(roots: &super::LevelSetRoots) -> Vec<crate::directory_watch::RootScope> {
-    let disabled = super::disabled_root(roots.game_root());
-    let enabled = roots
-        .package_root()
-        .map(|package| package.join(super::paths::LEVELS_DIR));
-    enabled
-        .into_iter()
-        .chain([disabled])
-        .filter_map(|logical| {
-            let actual = roots.safe_path(&logical).ok()?;
-            Some(crate::directory_watch::RootScope::new(
-                roots.game_root(),
-                logical,
-                actual,
-            ))
-        })
-        .collect()
-}
-
-/// Completed local scans pass None; installation passes only successful directories.
+/// Enumerate installed bundles after a completed scan or a filesystem change.
 pub(crate) fn enqueue_installed(
     state: &crate::app_state::AppState,
     app: &tauri::AppHandle,
-    selected: Option<&[String]>,
-) {
+) -> Result<bool, String> {
     {
-        let Ok(_operation) = state.operation.lock() else {
-            return;
-        };
-        if crate::mod_changes::guard::check_unscoped_write(state).is_err() {
-            return;
-        }
+        let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
+        crate::mod_changes::guard::check_unscoped_write(state)?;
     }
     let config = state.config.load_or_default();
     let info = crate::game::detect_game(&config);
-    if let Some(progress) = set_game_running(info.kitchen_running) {
-        use tauri::Emitter;
-        let _ = app.emit("level-set-compression-progress", progress);
-    }
     let generation = GENERATION.load(Ordering::SeqCst);
-    if !may_convert(generation) {
-        return;
+    let game = PathBuf::from(info.path.ok_or("game.notFound")?);
+    if info.kitchen_running {
+        request_scan();
+        return Err("game.running".into());
     }
-    let Some(game) = info.path else {
-        return;
-    };
-    let game = PathBuf::from(game);
-    let Ok((snapshot, roots)) = crate::mods::snapshot::level_roots(state, &game) else {
-        return;
-    };
-    let Ok(valid_scan) = state
+    let (snapshot, roots) = crate::mods::snapshot::level_roots(state, &game)?;
+    let valid_scan = state
         .local_mod_snapshot
         .lock()
-        .map_err(|_| ())
-        .and_then(|scans| {
-            scans
-                .lease(snapshot.generation, roots.game_root())
-                .map_err(|_| ())
-        })
-    else {
-        return;
-    };
+        .map_err(|_| "lock.poisoned")?
+        .lease(snapshot.generation, roots.game_root())?;
     let game = roots.game_root();
     let mut sets = Vec::new();
     let mut map_roots = vec![super::disabled_root(game)];
@@ -267,25 +218,18 @@ pub(crate) fn enqueue_installed(
             {
                 continue;
             }
-            if selected.is_some_and(|names| {
-                !names.iter().any(|name| {
-                    set.file_name()
-                        .is_some_and(|part| part == std::ffi::OsStr::new(name))
-                })
-            }) {
-                continue;
-            }
             sets.push(set);
         }
     }
     sets.sort();
     sets.dedup();
     // Enumerate outside the queue lock; no directory IO while workers publish progress.
-    let common_dirs = if selected.is_none() {
-        common::directories(game, &snapshot.mods)
-    } else {
-        Vec::new()
-    };
+    let common_dirs = common::directories(game, &snapshot.mods);
+    log::info!(
+        "地图资源优化扫描：地图目录={}，公共资源目录={:?}",
+        sets.len(),
+        common_dirs.iter().map(|(_, path)| path).collect::<Vec<_>>()
+    );
     let jobs = sets
         .into_iter()
         .map(|set| (None, set))
@@ -312,7 +256,10 @@ pub(crate) fn enqueue_installed(
                         .is_ok()
                         && &magic == b"UnityFS\0"
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            if files.is_empty() {
+                return None;
+            }
             Some((
                 Job {
                     roots: roots.clone(),
@@ -327,28 +274,43 @@ pub(crate) fn enqueue_installed(
             ))
         })
         .collect::<Vec<_>>();
+    log::info!(
+        "地图资源优化入队：目录={}，UnityFS文件={}，流式转换=true",
+        jobs.len(),
+        jobs.iter().map(|(job, _)| job.files.len()).sum::<usize>()
+    );
     let (lock, _) = lifecycle();
     let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if !queue.accepts(generation) || queue.rescan_requested || !valid_scan.load(Ordering::SeqCst) {
-        return;
+    if queue.stopping() || crate::archive::app_update_in_progress() {
+        return Err("update.inProgress".into());
+    }
+    if queue.paused {
+        request_scan();
+        return Err("game.running".into());
+    }
+    if !queue.accepts(generation) || !valid_scan.load(Ordering::SeqCst) {
+        if !queue.accepts(generation) {
+            request_scan();
+        }
+        return Err("diychef.staleScan".into());
     }
     let workers = crate::concurrency::workers_from(config.map_compression_concurrency);
-    let was_running = queue.running;
     for (job, signature) in jobs {
         queue.enqueue(job, signature);
     }
-    queue.progress.running = queue.running && !queue.paused;
-    lifecycle().1.notify_all();
-    if was_running || queue.pending.is_empty() {
-        return;
+    if queue.running {
+        return Ok(true);
+    }
+    if queue.pending.is_empty() {
+        return Ok(false);
     }
     queue.running = true;
-    queue.progress.running = !queue.paused;
+    queue.progress.running = true;
+    let _ = app.emit("level-set-compression-progress", &queue.progress);
     drop(queue);
     let app = app.clone();
     let state = state.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Emitter;
         struct Finish(bool);
         impl Drop for Finish {
             fn drop(&mut self) {
@@ -359,29 +321,37 @@ pub(crate) fn enqueue_installed(
                 let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
                 queue.running = false;
                 queue.progress.running = false;
+                queue.progress.paused = false;
                 wake.notify_all();
             }
         }
         let mut finish = Finish(true);
         loop {
-            run_workers(&state, workers, &|progress| {
+            let generation = GENERATION.load(Ordering::SeqCst);
+            run_workers(&state, workers, generation, &|progress| {
                 let _ = app.emit("level-set-compression-progress", progress);
             });
-            let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
-            // Admission and going idle share a lock: an enqueue at the boundary cannot be lost.
-            if !queue.stopping() && !queue.paused && !queue.pending.is_empty() {
+            let (lock, wake) = lifecycle();
+            let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !queue.stopping()
+                && queue.paused
+                && (!queue.pending.is_empty() || queue.has_active())
+            {
+                queue = wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+            }
+            if !queue.stopping() && (!queue.pending.is_empty() || queue.has_active()) {
                 continue;
             }
             finish.0 = false;
             queue.running = false;
             queue.progress.running = false;
-            lifecycle().1.notify_all();
-            let progress = queue.progress.clone();
-            drop(queue);
-            let _ = app.emit("level-set-compression-progress", progress);
+            queue.progress.paused = false;
+            wake.notify_all();
+            let _ = app.emit("level-set-compression-progress", &queue.progress);
             break;
         }
     });
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -416,17 +386,6 @@ impl Drop for PendingRecoveryFixture {
     }
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|e| e.to_string())
-}
-
 fn convert(
     path: &Path,
     roots: &super::LevelSetRoots,
@@ -450,43 +409,57 @@ fn convert(
     if file.read_exact(&mut magic).is_err() || &magic != b"UnityFS\0" {
         return Ok(Some(false));
     }
-    drop(file);
-    if fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_BUNDLE_BYTES {
-        return Err("bundle size limit".into());
-    }
     if !crate::asset_bundle::bundle_needs_conversion(path).map_err(|e| e.to_string())? {
         return Ok(Some(false));
     }
     if !may_convert() {
         return Ok(None);
     }
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
     fs::create_dir_all(cache).map_err(|e| e.to_string())?;
     let work = cache.join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&work).map_err(|e| e.to_string())?;
     let backup = work.join("original-bundle");
     let output_path = work.join("converted-bundle");
-    let source_hash = Sha256::digest(&bytes).to_vec();
-    // Record recovery coordinates before any source modification.
-    fs::write(work.join("source.txt"), path.to_string_lossy().as_bytes())
-        .map_err(|e| e.to_string())?;
-    write_new(&backup, &bytes)?;
-    if hash(&backup).map_err(|error| error.to_string())? != source_hash {
-        return Err("backup hash mismatch".into());
-    }
-    let output = crate::asset_bundle::recompress::to_lz4hc3(&bytes, progress, &may_convert)
-        .map_err(|e| e.to_string())?;
-    drop(bytes);
-    let Some(output) = output else {
-        fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
-        return Ok(None);
+    let staged = (|| -> Result<Option<_>, crate::asset_bundle::ParseError> {
+        // Record recovery coordinates before any source modification.
+        fs::write(work.join("source.txt"), path.to_string_lossy().as_bytes())?;
+        let mut original = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup)?;
+        file.rewind()?;
+        std::io::copy(&mut file, &mut original)?;
+        original.sync_all()?;
+        drop(original);
+        let source_hash = hash(&backup)?;
+        let mut output = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&output_path)?;
+        if !crate::asset_bundle::recompress::to_lz4hc3_file(
+            &backup,
+            &mut output,
+            progress,
+            &may_convert,
+        )? {
+            return Ok(None);
+        }
+        output.sync_all()?;
+        Ok(Some((source_hash, hash(&output_path)?)))
+    })();
+    drop(file);
+    let (source_hash, output_hash) = match staged {
+        Ok(Some(hashes)) => hashes,
+        Ok(None) => {
+            fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
+            return Ok(None);
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&work);
+            return Err(error.to_string());
+        }
     };
-    write_new(&output_path, &output)?;
-    let output_hash = Sha256::digest(&output).to_vec();
-    drop(output);
-    if hash(&output_path).map_err(|error| error.to_string())? != output_hash {
-        return Err("staging hash mismatch".into());
-    }
     // Shutdown can discard work before replacement; once copying begins rollback must finish.
     if !may_convert() {
         fs::remove_file(&output_path).map_err(|e| e.to_string())?;
@@ -539,7 +512,7 @@ fn convert(
         }
         // Refresh the real process state at the write boundary, covering observer latency.
         if crate::game::is_game_running(game) {
-            set_game_running(true);
+            set_game_running(true, None);
             fs::remove_dir_all(&work).map_err(|e| e.to_string())?;
             return Ok(None);
         }
@@ -565,7 +538,8 @@ fn convert(
 fn run_workers(
     state: &crate::app_state::AppState,
     workers: usize,
-    emit: &(dyn Fn(Progress) + Sync),
+    generation: u64,
+    emit: &(dyn Fn(&Progress) + Sync),
 ) {
     crate::concurrency::run_queue(
         workers,
@@ -574,10 +548,13 @@ fn run_workers(
             let (lock, wake) = lifecycle();
             let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
+                if !queue.accepts(generation) {
+                    return None;
+                }
                 if let Some(work) = queue.claim() {
                     return Some(work);
                 }
-                if queue.stopping() || queue.paused || !queue.has_active() {
+                if !queue.has_active() {
                     return None;
                 }
                 queue = wake.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -595,16 +572,13 @@ fn run_workers(
                     &job.cache,
                     state,
                     &|done, total| {
-                        let progress = {
-                            let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
-                            if !queue.accepts(work.generation) {
-                                return;
-                            }
-                            queue.progress.percent = done.saturating_mul(100) / total.max(1);
-                            queue.progress.current = crate::display_path::display_path(path);
-                            queue.progress.clone()
-                        };
-                        emit(progress);
+                        let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
+                        if !queue.accepts(work.generation) {
+                            return;
+                        }
+                        queue.progress.percent = done.saturating_mul(100) / total.max(1);
+                        queue.progress.current = crate::display_path::display_path(path);
+                        emit(&queue.progress);
                     },
                     work.generation,
                 )
@@ -618,25 +592,16 @@ fn run_workers(
                 let result = result.flatten().unwrap_or_else(|| {
                     Err("conversion worker panicked; recovery materials retained".into())
                 });
-                if matches!(result, Ok(None)) {
-                    let queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
-                    if !queue.accepts(work.generation) {
-                        lifecycle().1.notify_all();
-                        let progress = queue.progress.clone();
-                        drop(queue);
-                        emit(progress);
-                        return;
-                    }
-                }
                 let stamp = result
                     .as_ref()
                     .ok()
                     .filter(|result| result.is_some())
                     .and_then(|_| fs::metadata(path).ok())
                     .map(|meta| (meta.len(), meta.modified().ok()));
-                let progress = {
+                {
                     let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
                     if !queue.accepts(work.generation) {
+                        emit(&queue.progress);
                         return;
                     }
                     match result {
@@ -651,10 +616,9 @@ fn run_workers(
                     queue.progress.done += 1;
                     queue.progress.current = crate::display_path::display_path(path);
                     queue.progress.percent = 100;
-                    finished = queue.file_finished(job, path.clone(), stamp);
-                    queue.progress.clone()
-                };
-                emit(progress);
+                    finished = queue.file_finished(job, index, stamp);
+                    emit(&queue.progress);
+                }
             }
             if finished {
                 let fingerprint = job
@@ -662,16 +626,13 @@ fn run_workers(
                     .load(Ordering::SeqCst)
                     .then(|| fingerprint(job.roots.game_root(), &job.set, job.common).ok())
                     .flatten();
-                let progress = {
-                    let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
-                    if !queue.accepts(work.generation) {
-                        return;
-                    }
-                    queue.set_finished(job, fingerprint);
-                    lifecycle().1.notify_all();
-                    queue.progress.clone()
-                };
-                emit(progress);
+                let mut queue = lifecycle().0.lock().unwrap_or_else(|e| e.into_inner());
+                if !queue.accepts(work.generation) {
+                    return;
+                }
+                queue.set_finished(job, fingerprint);
+                lifecycle().1.notify_all();
+                emit(&queue.progress);
             }
         },
     );
@@ -834,7 +795,7 @@ mod tests {
     #[test]
     #[ignore = "requires installed map fixtures; writes only a temporary copy"]
     fn real_map_resource_conversion_transaction() {
-        set_game_running(false);
+        set_game_running(false, None);
         let source = std::env::var_os("OC2_LZMA_SCENE_FIXTURE").map(PathBuf::from).unwrap_or_else(||
             "E:/SteamLibrary/steamapps/common/Overcooked! 2/BepInEx/plugins/OC2DIYLevel/levels/blni_v2.1(小NO)/s_blni_1".into()
         );
@@ -858,9 +819,9 @@ mod tests {
                 &cache,
                 &state,
                 &|_, _| {
-                    set_game_running(true);
+                    set_game_running(true, None);
                     // Even a rapid exit must not revive this old conversion.
-                    set_game_running(false);
+                    set_game_running(false, None);
                 },
                 GENERATION.load(Ordering::SeqCst)
             )
@@ -869,7 +830,7 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
-        set_game_running(false);
+        set_game_running(false, None);
         assert_eq!(
             convert(
                 &path,

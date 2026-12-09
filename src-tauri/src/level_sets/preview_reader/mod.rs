@@ -1,5 +1,8 @@
 //! 按引用读取关卡声明；图片/配方与普通扫描分离。
-use crate::asset_bundle::{int_of, read_bundle_entries, string_of, try_read_serialized};
+use crate::{
+    asset_bundle::{int_of, string_of, try_read_serialized},
+    file_metadata::NativeStamp,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use unityfs::{Reader, SerializedFile, UnityValue as V};
@@ -72,7 +75,8 @@ struct Document {
 pub struct Context {
     documents: Vec<Document>,
     raw: HashMap<String, Vec<u8>>,
-    streams: HashMap<String, (PathBuf, String)>,
+    streams: HashMap<String, Vec<(PathBuf, String)>>,
+    source_stamps: HashMap<PathBuf, NativeStamp>,
     blocks: crate::asset_bundle::BundleBlockCache,
     objects: HashMap<(usize, i64), Map>,
     images: HashMap<(usize, i64, u32), (String, u32, u32)>,
@@ -88,11 +92,21 @@ pub struct Context {
     pub levels: Vec<Level>,
     level_refs: Vec<Ref>,
     local_root: PathBuf,
+    info_path: Option<PathBuf>,
     game_root: PathBuf,
     roots: crate::level_sets::LevelSetRoots,
 }
 fn failure() -> String {
     "assetBundle.previewUnavailable".into()
+}
+fn basename(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+fn is_resource_node(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("resS") || extension.eq_ignore_ascii_case("resource")
+    })
 }
 fn array<'a>(map: &'a Map, key: &str) -> &'a [V] {
     match map.get(key) {
@@ -115,7 +129,7 @@ fn reference(value: &V, file: usize, docs: &[Document]) -> Option<Ref> {
             .file
             .externals
             .get((*file_id as usize).checked_sub(1)?)?;
-        let name = external.path_name.rsplit('/').next()?;
+        let name = basename(&external.path_name);
         docs.iter()
             .position(|d| d.name.eq_ignore_ascii_case(name))?
     };
@@ -125,15 +139,52 @@ fn reference(value: &V, file: usize, docs: &[Document]) -> Option<Ref> {
     })
 }
 impl Context {
+    #[cfg(test)]
     pub fn load(
         bytes: &[u8],
         local_root: &Path,
         roots: &crate::level_sets::LevelSetRoots,
     ) -> Result<Self, String> {
-        let mut c = Self {
+        let mut context = Self::new(local_root, roots);
+        let entries = crate::asset_bundle::read_bundle_entries(bytes).map_err(|e| e.to_string())?;
+        context.add_entries(entries)?;
+        context.read_levels()?;
+        Ok(context)
+    }
+
+    pub fn load_file(
+        path: &Path,
+        local_root: &Path,
+        roots: &crate::level_sets::LevelSetRoots,
+    ) -> Result<Self, String> {
+        let mut context = Self::new(local_root, roots);
+        context.info_path = Some(path.to_path_buf());
+        let lzma = crate::asset_bundle::bundle_needs_conversion(path).map_err(|e| e.to_string())?;
+        // Read each LZMA block once for the CABs. Small object reads can require
+        // replaying its compressed prefix. Other layouts can read by object.
+        if lzma || context.load_external(path, "info").is_err() {
+            let names = crate::asset_bundle::bundle_file_names(path).map_err(|_| failure())?;
+            let entries =
+                crate::asset_bundle::read_bundle_metadata_file(path).map_err(|e| e.to_string())?;
+            context.add_entries(entries)?;
+            for node in names {
+                let name = basename(&node);
+                if is_resource_node(name) {
+                    context.add_stream(name.to_string(), path, node);
+                }
+            }
+        }
+        context.loaded.insert(path.to_path_buf());
+        context.read_levels()?;
+        Ok(context)
+    }
+
+    fn new(local_root: &Path, roots: &crate::level_sets::LevelSetRoots) -> Self {
+        Self {
             documents: vec![],
             raw: HashMap::new(),
             streams: HashMap::new(),
+            source_stamps: HashMap::new(),
             blocks: Default::default(),
             objects: HashMap::new(),
             images: HashMap::new(),
@@ -149,23 +200,32 @@ impl Context {
             levels: vec![],
             level_refs: vec![],
             local_root: local_root.into(),
+            info_path: None,
             game_root: roots.game_root().into(),
             roots: roots.clone(),
-        };
-        c.add_bundle(bytes, "info")?;
+        }
+    }
+
+    fn read_levels(&mut self) -> Result<(), String> {
         let mut set = None;
         // Metadata only: never walk arbitrary scene objects or texture byte arrays here.
-        for i in 0..c.documents.len() {
-            let ids: Vec<_> = c.documents[i]
+        for i in 0..self.documents.len() {
+            let ids: Vec<_> = self.documents[i]
                 .file
                 .objects
                 .iter()
-                .filter(|o| o.class_id == 114 && o.byte_size <= 1024 * 1024)
+                .filter(|o| {
+                    o.class_id == 114
+                        && o.byte_size <= 1024 * 1024
+                        && o.serialized_type.as_ref().is_some_and(|ty| {
+                            ty.nodes.iter().any(|node| node.m_Name == "levelSetName")
+                        })
+                })
                 .map(|o| o.path_id)
                 .collect();
             for id in ids {
                 let r = Ref { file: i, id };
-                if let Ok(m) = c.object(r) {
+                if let Ok(m) = self.object(r) {
                     if m.contains_key("levelSetName") {
                         set = Some((i, m));
                         break;
@@ -181,18 +241,18 @@ impl Context {
             return Err(failure());
         }
         for v in array(&set, "levelInfos") {
-            let r = reference(v, file, &c.documents).ok_or_else(failure)?;
-            let m = c.object(r)?;
+            let r = reference(v, file, &self.documents).ok_or_else(failure)?;
+            let m = self.object(r)?;
             let scene = string_of(&m, "sceneName");
             let count = array(&m, "recipes").len();
             if count > 4096 {
                 return Err(failure());
             }
             let limit = int_of(&m, "debugRecipeCount");
-            c.levels.push(Level {
+            self.levels.push(Level {
                 name: string_of(&m, "levelName"),
                 name_zh: string_of(&m, "levelNameZH"),
-                scene_exists: c.safe_file(&c.local_root, &scene).is_some(),
+                scene_exists: self.safe_file(&self.local_root, &scene).is_some(),
                 scene_name: scene,
                 min_order_count: int_of(&m, "minOrderCount"),
                 max_order_count: int_of(&m, "maxOrderCount"),
@@ -213,15 +273,11 @@ impl Context {
                     count.min(limit.max(0) as usize)
                 },
             });
-            c.level_refs.push(r);
+            self.level_refs.push(r);
         }
-        Ok(c)
+        Ok(())
     }
-    fn add_bundle(&mut self, bytes: &[u8], source: &str) -> Result<(), String> {
-        let entries = read_bundle_entries(bytes).map_err(|e| e.to_string())?;
-        self.add_entries(entries, source)
-    }
-    fn add_entries(&mut self, entries: Vec<(String, Vec<u8>)>, source: &str) -> Result<(), String> {
+    fn add_entries(&mut self, entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
         let retained: usize = self
             .documents
             .iter()
@@ -232,13 +288,14 @@ impl Context {
             return Err(failure());
         }
         for (name, bytes) in entries {
-            let basename = name.rsplit('/').next().unwrap_or(&name).to_string();
+            let basename = basename(&name).to_string();
             if self.raw.contains_key(&basename) || self.documents.iter().any(|d| d.name == basename)
             {
                 continue;
             }
             // resource streams aren't SerializedFiles; never feed arbitrary bytes to its panic-prone parser.
-            if bytes.len() >= 20
+            if !is_resource_node(&basename)
+                && bytes.len() >= 20
                 && matches!(u32::from_be_bytes(bytes[8..12].try_into().unwrap()), 9..=30)
             {
                 let mut reader = Reader::new(bytes, unityfs::UnityVersion::default());
@@ -246,7 +303,7 @@ impl Context {
                 self.documents.push(Document {
                     backing: None,
                     name: basename,
-                    source: source.into(),
+                    source: "info".into(),
                     file,
                 });
             } else {
@@ -307,11 +364,11 @@ impl Context {
         else {
             return;
         };
-        let name = e.path_name.rsplit('/').next().unwrap_or("").to_string();
+        let name = basename(&e.path_name);
         if self
             .documents
             .iter()
-            .any(|d| d.name.eq_ignore_ascii_case(&name))
+            .any(|d| d.name.eq_ignore_ascii_case(name))
         {
             return;
         }
@@ -327,7 +384,7 @@ impl Context {
                 if let Ok(names) = crate::asset_bundle::bundle_file_names(&path) {
                     for name in names {
                         index
-                            .entry(name.to_ascii_lowercase())
+                            .entry(basename(&name).to_ascii_lowercase())
                             .or_insert_with(|| path.clone());
                     }
                 }
@@ -340,17 +397,18 @@ impl Context {
             .and_then(|index| index.get(&name.to_ascii_lowercase()))
             .cloned()
         {
-            let _ = self.load_file(&path);
+            let _ = self.load_resource_bundle(&path);
         }
     }
-    fn load_file(&mut self, path: &Path) -> Result<(), String> {
+    fn load_resource_bundle(&mut self, path: &Path) -> Result<(), String> {
         if self.loaded.contains(path) {
             return Ok(());
         }
         if self.failed.contains(path) {
             return Err(failure());
         }
-        let result = self.load_external(path);
+        let source = path.file_name().unwrap_or_default().to_string_lossy();
+        let result = self.load_external(path, &source);
         if result.is_ok() {
             self.loaded.insert(path.into());
         } else {
@@ -454,8 +512,9 @@ impl Picture {
     }
 }
 
-/// Bounds apply before allocating file bytes, including external bundles.
-pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
+/// Read fixtures for the byte-backed preview regression tests.
+#[cfg(test)]
+fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| failure())?;
     if file.metadata().map_err(|_| failure())?.len() > 256 * 1024 * 1024 {
@@ -493,10 +552,9 @@ mod tests {
             if !path.exists() {
                 path = Path::new("..").join(relative);
             }
-            let bytes = read_limited(&path).expect("real info required");
             let start = std::time::Instant::now();
-            let mut c = Context::load(
-                &bytes,
+            let mut c = Context::load_file(
+                &path,
                 path.parent().unwrap(),
                 &crate::level_sets::paths::test_roots(game),
             )
@@ -540,28 +598,10 @@ mod tests {
         eprintln!("ACCEPTANCE levels={total} pictures={ready} recipes={resolved}/{recipes}");
     }
     pub(super) fn empty_context() -> Context {
-        Context {
-            documents: vec![],
-            raw: HashMap::new(),
-            streams: HashMap::new(),
-            blocks: Default::default(),
-            objects: HashMap::new(),
-            images: HashMap::new(),
-            textures: HashMap::new(),
-            menu_budget: 0,
-            recipe_cache: HashMap::new(),
-            recipe_budget: 0,
-            assets: HashMap::new(),
-            indexed_docs: Default::default(),
-            loaded: Default::default(),
-            failed: Default::default(),
-            external_index: None,
-            levels: vec![],
-            level_refs: vec![],
-            local_root: PathBuf::new(),
-            game_root: PathBuf::new(),
-            roots: crate::level_sets::LevelSetRoots::new(PathBuf::new(), None),
-        }
+        Context::new(
+            Path::new(""),
+            &crate::level_sets::LevelSetRoots::new(PathBuf::new(), None),
+        )
     }
     #[test]
     fn rejects_unsafe_paths_and_missing_sources() {
@@ -590,23 +630,27 @@ mod tests {
 #[cfg(test)]
 mod real_regressions {
     use super::*;
+    use crate::asset_bundle::read_bundle_entries;
     fn fixture() -> Vec<u8> {
         read_limited(Path::new("../.tmp/info_rw.bin"))
             .or_else(|_| read_limited(Path::new(".tmp/info_rw.bin")))
             .expect("real RW fixture required")
     }
     fn lz4_bundle(bytes: &[u8]) -> Vec<u8> {
+        const BLOCK_SIZE: usize = 128 * 1024;
         let entries = read_bundle_entries(bytes).unwrap();
-        let data: Vec<u8> = entries
+        let blocks: Vec<_> = entries
             .iter()
-            .flat_map(|(_, b)| b.iter().copied())
+            .flat_map(|(_, bytes)| bytes.chunks(BLOCK_SIZE))
+            .map(|block| (block.len(), lz4_flex::block::compress(block)))
             .collect();
-        let compressed = lz4_flex::block::compress(&data);
         let mut table = vec![0u8; 16];
-        table.extend(1u32.to_be_bytes());
-        table.extend((data.len() as u32).to_be_bytes());
-        table.extend((compressed.len() as u32).to_be_bytes());
-        table.extend(2u16.to_be_bytes());
+        table.extend((blocks.len() as u32).to_be_bytes());
+        for (size, compressed) in &blocks {
+            table.extend((*size as u32).to_be_bytes());
+            table.extend((compressed.len() as u32).to_be_bytes());
+            table.extend(2u16.to_be_bytes());
+        }
         table.extend((entries.len() as u32).to_be_bytes());
         let mut offset = 0i64;
         for (name, b) in entries {
@@ -627,7 +671,9 @@ mod real_regressions {
         output.extend((table.len() as u32).to_be_bytes());
         output.extend(0x40u32.to_be_bytes());
         output.extend(table);
-        output.extend(compressed);
+        for (_, compressed) in blocks {
+            output.extend(compressed);
+        }
         let len = output.len() as u64;
         output[size_offset..size_offset + 8].copy_from_slice(&len.to_be_bytes());
         output
@@ -661,6 +707,20 @@ mod real_regressions {
         for (name, source) in [("lzma", &bytes), ("lz4", &lz4)] {
             let path = before.join(name);
             std::fs::write(&path, source).unwrap();
+            let roots = crate::level_sets::paths::test_roots(game);
+            let mut file_preview = Context::load_file(&path, &before, &roots).unwrap();
+            assert!(file_preview.raw.is_empty());
+            assert!(file_preview.levels[0].scene_exists);
+            if name == "lz4" {
+                assert!(file_preview.documents.iter().all(|d| d.backing.is_some()));
+                let unpacked_total: usize = read_bundle_entries(source)
+                    .unwrap()
+                    .iter()
+                    .map(|(_, bytes)| bytes.len())
+                    .sum();
+                assert!(file_preview.blocks.stats().0 < unpacked_total);
+            }
+            assert_eq!(file_preview.picture(0).unwrap().data_url, first.data_url);
             let mut cache = crate::asset_bundle::BundleBlockCache::default();
             for (node, data) in read_bundle_entries(source).unwrap() {
                 let n = data.len().min(127);
@@ -709,8 +769,12 @@ mod real_regressions {
             crate::asset_bundle::parse_level_set(&bytes).unwrap()
         );
         std::fs::rename(&before, &after).unwrap();
-        let mut renamed =
-            Context::load(&bytes, &after, &crate::level_sets::paths::test_roots(game)).unwrap();
+        let mut renamed = Context::load_file(
+            &after.join("info"),
+            &after,
+            &crate::level_sets::paths::test_roots(game),
+        )
+        .unwrap();
         assert!(renamed.levels[0].scene_exists);
         assert_eq!(renamed.picture(0).unwrap().data_url, first.data_url);
         let r = renamed.level_refs[0];

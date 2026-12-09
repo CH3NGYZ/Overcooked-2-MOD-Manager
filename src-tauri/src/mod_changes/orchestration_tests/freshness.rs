@@ -23,6 +23,23 @@ fn add_external(fixture: &Fixture) {
     );
 }
 
+#[test]
+fn runtime_log_directories_keep_unexpected_dlls_in_inventory() {
+    let (fixture, _) = online();
+    let config = fixture.state.config.load().unwrap();
+    let revision = || inventory::revision(&fixture.state, &fixture.game, &config).unwrap();
+    let log_directory = fixture
+        .game
+        .join("BepInEx/plugins/OC2DIYLevelRuntimeWLoader/logs/logs_info_20261210_003557");
+    let log = log_directory.join("BepInExDebugLog.log");
+    write(&log, b"initial log");
+    let before = revision();
+    write(&log, b"appended log content");
+    assert_eq!(revision(), before);
+    write(&log_directory.join("unexpected.dll"), b"different file");
+    assert_ne!(revision(), before);
+}
+
 fn selected(fixture: &Fixture, request: PlanRequest) -> PlanSession {
     let plan = planning::create(&fixture.state, request).unwrap();
     let mut session = take(fixture, &plan);
@@ -174,6 +191,28 @@ fn final_prepare_and_execute_distinguish_inventory_change_before_any_live_write(
     execution::commit(&fixture.state, &mut fresh, |_| {}).unwrap();
     assert!(fixture.game.join(TARGET).is_file());
     assert!(!execution::can_replan_failure(&fresh, &error));
+}
+
+#[test]
+fn a_known_mod_write_reports_game_running_before_replanning_changed_inventory() {
+    let (fixture, request) = online();
+    let mut preparing = selected(&fixture, request);
+    add_external(&fixture);
+    let game_running = &fixture.state.game_running_for_test;
+    game_running.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        preparation::finish(&fixture.state, &mut preparing)
+            .unwrap_err()
+            .message,
+        "game.running"
+    );
+    game_running.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        preparation::finish(&fixture.state, &mut preparing)
+            .unwrap_err()
+            .message,
+        "modChanges.inventoryChanged"
+    );
 }
 
 #[test]

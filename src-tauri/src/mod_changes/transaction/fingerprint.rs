@@ -14,6 +14,18 @@ impl Fingerprint {
         path: &Path,
         visit: &mut impl FnMut(&Path, &Self) -> Result<(), String>,
     ) -> Result<Self, String> {
+        Self::capture_with_descendants(path, &mut |path, fingerprint| {
+            if matches!(fingerprint, Self::File { .. }) {
+                visit(path, fingerprint)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(in crate::mod_changes) fn capture_with_descendants(
+        path: &Path,
+        visit: &mut impl FnMut(&Path, &Self) -> Result<(), String>,
+    ) -> Result<Self, String> {
         Self::capture_inner(path, visit, None)
     }
 
@@ -63,13 +75,11 @@ impl Fingerprint {
             if size != metadata.len() || PermissionsSnapshot::capture(path)? != permissions {
                 return Err(MODIFIED.into());
             }
-            let fingerprint = Self::File {
+            Self::File {
                 size,
                 sha256: format!("{:x}", digest.finalize()),
                 permissions,
-            };
-            visit(path, &fingerprint)?;
-            fingerprint
+            }
         } else if metadata.is_dir() {
             let read_error = |error| io_at(path, "fingerprint_list", error);
             let mut children = fs::read_dir(path)
@@ -98,6 +108,7 @@ impl Fingerprint {
         } else {
             return Err(UNSAFE.into());
         };
+        visit(path, &fingerprint)?;
         if let (Some(committed), Some(stamp)) = (committed, stamp)
             && Stamp::capture(path).is_ok_and(|current| current == stamp)
         {

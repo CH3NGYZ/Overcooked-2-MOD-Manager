@@ -8,6 +8,7 @@ export interface LevelPreview {
   scene_exists: boolean
   recipe_count: number
   active_recipe_count: number
+  horde_players?: number[]
 }
 export interface LevelPreviewPicture {
   data_url: string | null
@@ -37,4 +38,18 @@ export interface LevelPreviewRecipe {
 export interface LevelPreviewDetail {
   picture: LevelPreviewPicture | null
   recipes: LevelPreviewRecipe[] | null
+  horde?: LevelPreviewHordePlayer[] | null
+}
+export interface LevelPreviewHordePlayer {
+  players: number
+  waves: LevelPreviewHordeWave[]
+}
+export interface LevelPreviewHordeWave {
+  enemies: LevelPreviewHordeEnemy[]
+  recipes: LevelPreviewRecipe[]
+}
+export interface LevelPreviewHordeEnemy {
+  name: string
+  count: number
+  spawn_times: { time_seconds: number | null; count: number }[]
 }

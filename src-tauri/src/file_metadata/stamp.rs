@@ -56,7 +56,16 @@ impl Stamp {
     /// An unavailable identity (or a link to another entry) cannot validate
     /// cached bytes. The caller can still read and parse the file normally.
     pub(crate) fn for_file(path: &Path) -> Option<NativeStamp> {
-        native_stamp(path).ok().filter(NativeStamp::is_file)
+        native_stamp(path)
+            .ok()
+            .filter(|stamp| stamp.is_file() && stamp.is_reliable())
+    }
+
+    pub(crate) fn is_reliable(&self) -> bool {
+        match self {
+            Self::Missing => true,
+            Self::Present(stamp) => stamp.is_reliable(),
+        }
     }
 }
 
@@ -82,6 +91,10 @@ impl NativeStamp {
 
     fn is_directory(&self) -> bool {
         self.directory
+    }
+
+    fn is_reliable(&self) -> bool {
+        true
     }
 
     fn identity(&self) -> io::Result<FileIdentity> {
@@ -142,6 +155,10 @@ impl NativeStamp {
             == FILE_ATTRIBUTE_DIRECTORY
     }
 
+    fn is_reliable(&self) -> bool {
+        self.has_change_time()
+    }
+
     fn identity(&self) -> io::Result<FileIdentity> {
         if self.file == [0; 16] {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
@@ -150,6 +167,10 @@ impl NativeStamp {
             volume: self.volume,
             file: self.file,
         })
+    }
+
+    pub(super) fn has_change_time(&self) -> bool {
+        self.changed != 0
     }
 
     pub(super) fn checked_volume(&self) -> io::Result<u64> {
@@ -179,7 +200,7 @@ fn native_stamp(path: &Path) -> io::Result<NativeStamp> {
 pub(super) fn stamp_file(file: &fs::File) -> io::Result<NativeStamp> {
     use std::mem::{MaybeUninit, size_of};
     use std::os::windows::io::AsRawHandle;
-    use winapi::um::fileapi::{FILE_BASIC_INFO, FILE_ID_INFO};
+    use winapi::um::fileapi::{BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_ID_INFO};
     use winapi::um::minwinbase::{FileBasicInfo, FileIdInfo};
     use winapi::um::winbase::GetFileInformationByHandleEx;
     let handle = file.as_raw_handle().cast();
@@ -193,30 +214,50 @@ pub(super) fn stamp_file(file: &fs::File) -> io::Result<NativeStamp> {
             basic.as_mut_ptr().cast(),
             size_of::<FILE_BASIC_INFO>() as u32,
         ) == 0
-            || GetFileInformationByHandleEx(
-                handle,
-                FileIdInfo,
-                identity.as_mut_ptr().cast(),
-                size_of::<FILE_ID_INFO>() as u32,
-            ) == 0
         {
             return Err(io::Error::last_os_error());
         }
         let basic = basic.assume_init();
-        let identity = identity.assume_init();
         let changed = *basic.ChangeTime.QuadPart();
-        if changed == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "filesystem did not supply a change time",
-            ));
-        }
+        let modified = *basic.LastWriteTime.QuadPart();
+        let attributes = basic.FileAttributes;
+        let volume_and_file = if GetFileInformationByHandleEx(
+            handle,
+            FileIdInfo,
+            identity.as_mut_ptr().cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        ) != 0
+        {
+            let identity = identity.assume_init();
+            (identity.VolumeSerialNumber, identity.FileId.Identifier)
+        } else {
+            let error = io::Error::last_os_error();
+            if !matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(
+                    winapi::shared::winerror::ERROR_INVALID_FUNCTION
+                        | winapi::shared::winerror::ERROR_INVALID_PARAMETER
+                        | winapi::shared::winerror::ERROR_NOT_SUPPORTED
+                )
+            ) {
+                return Err(error);
+            }
+            let mut legacy = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+            if winapi::um::fileapi::GetFileInformationByHandle(handle, legacy.as_mut_ptr()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let legacy = legacy.assume_init();
+            let mut file = [0; 16];
+            file[..4].copy_from_slice(&legacy.nFileIndexLow.to_le_bytes());
+            file[4..8].copy_from_slice(&legacy.nFileIndexHigh.to_le_bytes());
+            (u64::from(legacy.dwVolumeSerialNumber), file)
+        };
         Ok(NativeStamp {
-            volume: identity.VolumeSerialNumber,
-            file: identity.FileId.Identifier,
+            volume: volume_and_file.0,
+            file: volume_and_file.1,
             changed,
-            modified: *basic.LastWriteTime.QuadPart(),
-            attributes: basic.FileAttributes,
+            modified,
+            attributes,
         })
     }
 }

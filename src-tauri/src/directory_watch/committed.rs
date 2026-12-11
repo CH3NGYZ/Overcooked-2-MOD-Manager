@@ -65,7 +65,7 @@ enum Endpoint {
 
 impl CommittedPaths {
     pub(crate) fn present(&mut self, path: &Path, stamp: Stamp) {
-        if matches!(stamp, Stamp::Present(_)) {
+        if matches!(stamp, Stamp::Present(_)) && stamp.is_reliable() {
             self.roots
                 .insert(path.to_path_buf(), Endpoint::Present(stamp));
         }
@@ -96,7 +96,9 @@ impl CommittedPaths {
                     }
                     *verified.entry(actual_path).or_insert_with(|| {
                         Stamp::capture(actual_path).is_ok_and(|actual| match endpoint {
-                            Endpoint::Present(expected) => &actual == expected,
+                            Endpoint::Present(expected) => {
+                                actual.is_reliable() && &actual == expected
+                            }
                             Endpoint::Missing { .. } => actual == Stamp::Missing,
                         })
                     })

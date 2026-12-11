@@ -26,6 +26,14 @@ impl From<io::Error> for WriteVolumeError {
 }
 
 pub(crate) fn write_volume(directory: &Path) -> Result<u64, WriteVolumeError> {
+    check_volume(directory, false)
+}
+
+pub(crate) fn write_transaction_volume(directory: &Path) -> Result<u64, WriteVolumeError> {
+    check_volume(directory, true)
+}
+
+fn check_volume(directory: &Path, allow_exfat: bool) -> Result<u64, WriteVolumeError> {
     let entry = directory
         .ancestors()
         .find_map(|path| match fs::symlink_metadata(path) {
@@ -66,23 +74,46 @@ pub(crate) fn write_volume(directory: &Path) -> Result<u64, WriteVolumeError> {
                 .unwrap_or(system.len())],
         )
     };
-    if flags & FILE_PERSISTENT_ACLS == 0 {
-        return Err(WriteVolumeError::Unsupported(filesystem()));
+    let filesystem = filesystem();
+    let relaxed = allow_exfat && relaxed_filesystem(&filesystem);
+    if !relaxed && (!filesystem.eq_ignore_ascii_case("NTFS") || flags & FILE_PERSISTENT_ACLS == 0) {
+        return Err(WriteVolumeError::Unsupported(filesystem));
     }
-    stamp_file(&entry)
-        .and_then(|stamp| stamp.checked_volume())
-        .map_err(|error| {
-            if error.kind() == ErrorKind::Unsupported
-                || error.raw_os_error().is_some_and(|code| {
-                    matches!(
-                        code as u32,
-                        ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED
-                    )
-                })
-            {
-                WriteVolumeError::Unsupported(filesystem())
-            } else {
-                error.into()
-            }
+    let stamp = stamp_file(&entry).map_err(|error| map_stamp_error(error, &filesystem))?;
+    if !relaxed && !stamp.has_change_time() {
+        return Err(WriteVolumeError::Unsupported(filesystem));
+    }
+    stamp
+        .checked_volume()
+        .map_err(|error| map_stamp_error(error, &filesystem))
+}
+
+fn relaxed_filesystem(filesystem: &str) -> bool {
+    filesystem.eq_ignore_ascii_case("exFAT")
+}
+
+fn map_stamp_error(error: io::Error, filesystem: &str) -> WriteVolumeError {
+    if error.kind() == ErrorKind::Unsupported
+        || error.raw_os_error().is_some_and(|code| {
+            matches!(
+                code as u32,
+                ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED
+            )
         })
+    {
+        WriteVolumeError::Unsupported(filesystem.to_owned())
+    } else {
+        WriteVolumeError::Unverified(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_exfat_uses_relaxed_transaction_checks() {
+        assert!(super::relaxed_filesystem("exFAT"));
+        for filesystem in ["FAT", "FAT32", "FAT16", "NTFS", "ReFS"] {
+            assert!(!super::relaxed_filesystem(filesystem));
+        }
+    }
 }

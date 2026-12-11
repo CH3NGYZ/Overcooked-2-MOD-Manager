@@ -487,13 +487,14 @@ export function demoLevelPreview(set: LevelSetInfo): LevelPreview[] | null {
   if (!isDemoId(set.dir_name)) return null
   return (set.levels ?? []).map(level => ({
     ...level, name_zh: level.name_zh ?? '', dependencies: [], scene_exists: true,
-    recipe_count: 0, active_recipe_count: 0,
+    recipe_count: 0, active_recipe_count: 0, horde_players: [],
   }))
 }
 
-export function demoLevelPreviewDetail(set: LevelSetInfo): LevelPreviewDetail | null {
+export function demoLevelPreviewDetail(set: LevelSetInfo, part: 'picture' | 'recipes' | 'horde'): LevelPreviewDetail | null {
   return isDemoId(set.dir_name)
-    ? { picture: { data_url: null, width: 0, height: 0, state: 'missing' }, recipes: [] }
+    ? { picture: part === 'picture' ? { data_url: null, width: 0, height: 0, state: 'missing' } : null,
+        recipes: part === 'recipes' ? [] : null, horde: part === 'horde' ? [] : null }
     : null
 }
 

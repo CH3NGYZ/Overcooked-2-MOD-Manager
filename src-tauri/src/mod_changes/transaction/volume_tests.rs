@@ -15,6 +15,7 @@ use std::{
 const NTFS_GAME: &str = "OC2_VOLUME_TEST_NTFS_GAME";
 const NTFS_DATA: &str = "OC2_VOLUME_TEST_NTFS_DATA";
 const EXFAT: &str = "OC2_VOLUME_TEST_EXFAT";
+const FAT: &str = "OC2_VOLUME_TEST_FAT";
 const FIXTURE_ROOT: &str = "OC2ModManager-VolumeFixtures";
 const MARKER: &str = "marker.txt";
 const BEFORE: &[u8] = b"before";
@@ -74,20 +75,25 @@ fn isolated(variable: &str) -> (tempfile::TempDir, PathBuf) {
     (fixture, physical)
 }
 
-fn assert_exfat_error(error: &str, root: &Path) {
+fn assert_unsupported_volume_error(error: &str, root: &Path, filesystem: &str) {
     let expected = crate::locale_tag::with_params(
         "modChanges.writeVolumeUnsupported",
         &[
             ("path", &crate::display_path::display_path(root)),
-            ("filesystem", "exFAT"),
+            ("filesystem", filesystem),
         ],
     );
     assert_eq!(error, expected);
 }
 
-fn rejected_exfat(game: &str, data: &str, exfat: RootKind) {
+fn rejected_unsupported_volume(
+    game: &str,
+    data: &str,
+    unsupported_root: RootKind,
+    filesystem: &str,
+) {
     let volumes = Volumes::new(game, data);
-    let unsupported = match exfat {
+    let unsupported = match unsupported_root {
         RootKind::Game => &volumes.roots.game_root,
         RootKind::Data => &volumes.roots.data_root,
     };
@@ -96,7 +102,7 @@ fn rejected_exfat(game: &str, data: &str, exfat: RootKind) {
         &volumes.roots,
         vec![Mutation::File(FileChange {
             target: TransactionPath {
-                root: exfat,
+                root: unsupported_root,
                 relative: MARKER.into(),
             },
             source: None,
@@ -105,9 +111,9 @@ fn rejected_exfat(game: &str, data: &str, exfat: RootKind) {
         })],
     );
     let Err(error) = result else {
-        panic!("exFAT must be refused before journal or target fingerprint creation");
+        panic!("{filesystem} must be refused before journal or target fingerprint creation");
     };
-    assert_exfat_error(&error, unsupported);
+    assert_unsupported_volume_error(&error, unsupported, filesystem);
     assert!(!volumes.journal().exists());
     volumes.assert_markers(BEFORE);
 
@@ -130,7 +136,7 @@ fn rejected_exfat(game: &str, data: &str, exfat: RootKind) {
         ..Default::default()
     };
     let error = planning::create(&state, request).unwrap_err();
-    assert_exfat_error(&error, unsupported);
+    assert_unsupported_volume_error(&error, unsupported, filesystem);
     assert!(!volumes.journal().exists());
     assert!(!volumes.roots.data_root.join("mod-change-staging").exists());
     volumes.assert_markers(BEFORE);
@@ -138,25 +144,11 @@ fn rejected_exfat(game: &str, data: &str, exfat: RootKind) {
     volumes.close();
 }
 
-#[test]
-#[ignore = "requires explicit exFAT and NTFS OC2ModManager-VolumeFixtures roots"]
-fn real_exfat_game_root_is_refused_before_staging_and_journal() {
-    rejected_exfat(EXFAT, NTFS_DATA, RootKind::Game);
-}
-
-#[test]
-#[ignore = "requires explicit NTFS and exFAT OC2ModManager-VolumeFixtures roots"]
-fn real_exfat_data_root_is_refused_before_staging_and_journal() {
-    rejected_exfat(NTFS_GAME, EXFAT, RootKind::Data);
-}
-
-#[test]
-#[ignore = "requires explicit OC2ModManager-VolumeFixtures roots on two NTFS volumes"]
-fn real_separate_ntfs_roots_commit_and_roll_back_together() {
-    let volumes = Volumes::new(NTFS_GAME, NTFS_DATA);
+fn accepted_volume_commits_and_rolls_back(game: &str, data: &str) {
+    let volumes = Volumes::new(game, data);
     assert_ne!(
-        crate::file_metadata::write_volume(&volumes.roots.game_root).unwrap(),
-        crate::file_metadata::write_volume(&volumes.roots.data_root).unwrap(),
+        crate::file_metadata::write_transaction_volume(&volumes.roots.game_root).unwrap(),
+        crate::file_metadata::write_transaction_volume(&volumes.roots.data_root).unwrap(),
     );
     let staged = volumes.roots.data_root.join("replacement.txt");
     fs::write(&staged, AFTER).unwrap();
@@ -200,4 +192,40 @@ fn real_separate_ntfs_roots_commit_and_roll_back_together() {
     volumes.assert_markers(AFTER);
     assert!(!has_pending(&volumes.journal()).unwrap());
     volumes.close();
+}
+
+#[test]
+#[ignore = "requires explicit exFAT and NTFS OC2ModManager-VolumeFixtures roots"]
+fn real_exfat_game_root_commits_and_rolls_back() {
+    accepted_volume_commits_and_rolls_back(EXFAT, NTFS_DATA);
+}
+
+#[test]
+#[ignore = "requires an explicit exFAT OC2ModManager-VolumeFixtures root"]
+fn real_exfat_remains_rejected_by_strict_volume_policy() {
+    let (fixture, root) = isolated(EXFAT);
+    assert!(matches!(
+        crate::file_metadata::write_volume(&root),
+        Err(crate::file_metadata::WriteVolumeError::Unsupported(filesystem))
+            if filesystem == "exFAT"
+    ));
+    fixture.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires explicit FAT and NTFS OC2ModManager-VolumeFixtures roots"]
+fn real_fat_game_root_is_refused_before_staging_and_journal() {
+    rejected_unsupported_volume(FAT, NTFS_DATA, RootKind::Game, "FAT");
+}
+
+#[test]
+#[ignore = "requires explicit NTFS and exFAT OC2ModManager-VolumeFixtures roots"]
+fn real_exfat_data_root_commits_and_rolls_back() {
+    accepted_volume_commits_and_rolls_back(NTFS_GAME, EXFAT);
+}
+
+#[test]
+#[ignore = "requires explicit OC2ModManager-VolumeFixtures roots on two NTFS volumes"]
+fn real_separate_ntfs_roots_commit_and_roll_back_together() {
+    accepted_volume_commits_and_rolls_back(NTFS_GAME, NTFS_DATA);
 }

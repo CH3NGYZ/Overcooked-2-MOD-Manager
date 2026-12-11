@@ -274,7 +274,7 @@ export const api = {
   retryLevelCompressionRecovery: (id: string) => invoke<LevelCompressionRecovery[]>('retry_level_compression_recovery', { recoveryId: id }),
   ignoreLevelCompressionRecovery: (id: string) => invoke<LevelCompressionRecovery[]>('ignore_level_compression_recovery', { recoveryId: id }),
   levelSetPreview: (dirName: string, enabled: boolean) => invoke<LevelPreview[]>('get_level_set_preview', { dirName, enabled }),
-  levelPreviewDetail: (dirName: string, enabled: boolean, index: number, part: 'picture' | 'recipes') => invoke<LevelPreviewDetail>('get_level_preview_detail', { dirName, enabled, index, part }),
+  levelPreviewDetail: (dirName: string, enabled: boolean, index: number, part: 'picture' | 'recipes' | 'horde') => invoke<LevelPreviewDetail>('get_level_preview_detail', { dirName, enabled, index, part }),
   /**
    * 整理地图目录：把 `info` 埋在子文件夹里的目录搬成规范的 `levels/<集名>/`。
    *

@@ -70,7 +70,8 @@ onBeforeUnmount(() => observer?.disconnect())
         </tr>
         <tr><th scope="row">{{ t('levelPreview.scene') }}</th><td>{{ level.scene_name || '—' }}</td><th scope="row">{{ t('levelPreview.file') }}</th><td :class="{'missing-file':!level.scene_exists}">{{ t(level.scene_exists ? 'levelPreview.exists' : 'levelPreview.absent') }}</td></tr>
         <tr><th scope="row">{{ t('levelPreview.minOrders') }}</th><td>{{ level.min_order_count }}</td><th scope="row">{{ t('levelPreview.maxOrders') }}</th><td>{{ level.max_order_count }}</td></tr>
-        <tr><th scope="row">{{ t('levelPreview.totalRecipes') }}</th><td>{{ level.recipe_count }}</td><th scope="row">{{ t('levelPreview.activeRecipes') }}</th><td>{{ level.active_recipe_count }}</td></tr>
+        <tr v-if="level.horde_players?.length"><th scope="row">{{ t('levelPreview.gameMode') }}</th><td>{{ t('levelPreview.hordeMode') }}</td><th scope="row">{{ t('levelPreview.hordePlayers') }}</th><td>{{ level.horde_players.map(players=>t('levelPreview.playerCount',{count:players})).join(', ') }}</td></tr>
+        <tr v-else><th scope="row">{{ t('levelPreview.totalRecipes') }}</th><td>{{ level.recipe_count }}</td><th scope="row">{{ t('levelPreview.activeRecipes') }}</th><td>{{ level.active_recipe_count }}</td></tr>
 
       </tbody>
     </table>

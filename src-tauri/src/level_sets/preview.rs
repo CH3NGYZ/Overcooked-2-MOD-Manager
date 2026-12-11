@@ -2,7 +2,7 @@
 use super::LevelSetRoots;
 use super::{info_cache::content_sha256, locate_level_set_directory, scan::locate_info_file};
 use crate::file_metadata::Stamp;
-use crate::level_sets::preview_reader::{Context, Level, Picture, Recipe};
+use crate::level_sets::preview_reader::{Context, HordePlayer, Level, Picture, Recipe};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -20,6 +20,7 @@ fn cache() -> &'static Mutex<Option<Entry>> {
 pub(crate) struct Detail {
     pub picture: Option<Picture>,
     pub recipes: Option<Vec<Recipe>>,
+    pub horde: Option<Vec<HordePlayer>>,
 }
 /// Native identity and change time cover CAB and streamed texture updates, including
 /// same-length rewrites that preserve last-write time.
@@ -32,7 +33,7 @@ fn fingerprint(roots: &LevelSetRoots, local: &Path, info: &Path) -> Option<Strin
         .chain(sibling_info_sources(roots))
         .collect();
     let mut keys = vec![format!(
-        "preview-v13|{root:?}|{:?}|{local:?}|{info:?}",
+        "preview-v14|{root:?}|{:?}|{local:?}|{info:?}",
         roots.package_root()
     )];
     for path in paths {
@@ -113,31 +114,55 @@ pub(crate) fn detail(
     index: usize,
     part: &str,
 ) -> Result<Detail, String> {
-    if !matches!(part, "picture" | "recipes") {
+    if !matches!(part, "picture" | "recipes" | "horde") {
         return Err("assetBundle.previewUnavailable".into());
     }
     with_context(roots, dir, enabled, |c, key| {
         if index >= c.levels.len() {
             return Err("assetBundle.previewUnavailable".into());
         }
-        if part == "recipes" {
-            let path = key
-                .and_then(|key| disk_dir().map(|p| p.join(format!("{key}-{index}-recipes.json"))));
+        if part != "picture" {
+            let cache_part = if part == "recipes" {
+                "recipes"
+            } else {
+                "horde"
+            };
+            let path = key.and_then(|key| {
+                disk_dir().map(|p| p.join(format!("{key}-{index}-{cache_part}.json")))
+            });
             if let Some(path) = &path {
-                if let Some(recipes) = read_disk_json(path, 32 * 1024 * 1024) {
+                if part == "recipes" {
+                    if let Some(recipes) = read_disk_json(path, 32 * 1024 * 1024) {
+                        return Ok(Detail {
+                            picture: None,
+                            recipes: Some(recipes),
+                            horde: None,
+                        });
+                    }
+                } else if let Some(horde) = read_disk_json(path, 32 * 1024 * 1024) {
                     return Ok(Detail {
                         picture: None,
-                        recipes: Some(recipes),
+                        recipes: None,
+                        horde: Some(horde),
                     });
                 }
             }
-            let recipes = c.recipes(index)?;
+            let (recipes, horde) = if part == "recipes" {
+                (Some(c.recipes(index)?), None)
+            } else {
+                (None, c.horde(index)?)
+            };
             if let Some(path) = path {
-                write_disk_json(&path, &recipes, 32 * 1024 * 1024);
+                if part == "recipes" {
+                    write_disk_json(&path, recipes.as_ref().unwrap(), 32 * 1024 * 1024);
+                } else if let Some(horde) = &horde {
+                    write_disk_json(&path, horde, 32 * 1024 * 1024);
+                }
             }
             return Ok(Detail {
                 picture: None,
-                recipes: Some(recipes),
+                recipes,
+                horde,
             });
         }
         let path = key.and_then(|key| disk_dir().map(|p| p.join(format!("{key}-{index}.json"))));
@@ -146,6 +171,7 @@ pub(crate) fn detail(
                 return Ok(Detail {
                     picture: Some(picture),
                     recipes: None,
+                    horde: None,
                 });
             }
         }
@@ -158,6 +184,7 @@ pub(crate) fn detail(
         Ok(Detail {
             picture: Some(picture),
             recipes: None,
+            horde: None,
         })
     })
 }
@@ -187,6 +214,16 @@ pub(crate) fn clear() -> Result<usize, String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn detail_cache_files_include_the_horde_part() {
+        let key = "preview-key";
+        let index = 4;
+        assert_ne!(
+            format!("{key}-{index}-recipes.json"),
+            format!("{key}-{index}-horde.json")
+        );
+    }
 
     #[test]
     fn preview_revision_changes_when_stream_sources_are_rewritten() {

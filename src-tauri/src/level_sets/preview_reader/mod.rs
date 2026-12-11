@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use unityfs::{Reader, SerializedFile, UnityValue as V};
 mod external;
+mod horde;
 mod menu;
 mod recipes;
 pub(crate) mod sources;
@@ -25,6 +26,8 @@ pub struct Level {
     pub scene_exists: bool,
     pub recipe_count: usize,
     pub active_recipe_count: usize,
+    #[serde(default)]
+    pub horde_players: Vec<u8>,
 }
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct MenuIcon {
@@ -53,6 +56,27 @@ pub struct Recipe {
     pub source: String,
     pub error: Option<String>,
     pub tiles: Vec<MenuTile>,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HordePlayer {
+    pub players: u8,
+    pub waves: Vec<HordeWave>,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HordeWave {
+    pub enemies: Vec<HordeEnemy>,
+    pub recipes: Vec<Recipe>,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HordeEnemy {
+    pub name: String,
+    pub count: usize,
+    pub spawn_times: Vec<HordeSpawnTime>,
+}
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HordeSpawnTime {
+    pub time_seconds: Option<i32>,
+    pub count: usize,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
@@ -249,6 +273,24 @@ impl Context {
                 return Err(failure());
             }
             let limit = int_of(&m, "debugRecipeCount");
+            let mut horde_players = Vec::new();
+            for players in 1u8..=4 {
+                let Some(config_value) = m.get(&format!("config_{players}p")) else {
+                    continue;
+                };
+                let Ok(config_ref) = self.resolve(r, config_value) else {
+                    continue;
+                };
+                let Ok(config) = self.object(config_ref) else {
+                    continue;
+                };
+                if config
+                    .get("hordeLevelConfig")
+                    .is_some_and(|value| matches!(value, V::PPtr { path_id, .. } if *path_id != 0))
+                {
+                    horde_players.push(players);
+                }
+            }
             self.levels.push(Level {
                 name: string_of(&m, "levelName"),
                 name_zh: string_of(&m, "levelNameZH"),
@@ -272,6 +314,7 @@ impl Context {
                 } else {
                     count.min(limit.max(0) as usize)
                 },
+                horde_players,
             });
             self.level_refs.push(r);
         }
@@ -471,14 +514,20 @@ impl Context {
                     Ok(mut recipe) => {
                         recipe.active = i < active;
                         icon_bytes += recipe.icon.as_ref().map_or(0, String::len);
-                        if icon_bytes > 16 * 1024 * 1024 {
+                        if icon_bytes > 32 * 1024 * 1024 {
                             recipe.icon = None;
+                            for tile in &mut recipe.tiles {
+                                for icon in tile.pictures.iter_mut().chain(&mut tile.modifiers) {
+                                    icon.data_url = None;
+                                }
+                            }
                         }
                         for tile in &mut recipe.tiles {
                             for icon in tile.pictures.iter_mut().chain(&mut tile.modifiers) {
                                 icon_bytes += icon.data_url.as_ref().map_or(0, String::len);
-                                if icon_bytes > 16 * 1024 * 1024 {
+                                if icon_bytes > 32 * 1024 * 1024 {
                                     icon.data_url = None;
+                                    continue;
                                 }
                             }
                         }

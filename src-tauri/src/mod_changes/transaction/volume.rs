@@ -2,7 +2,7 @@ use super::{
     check, paths,
     types::{TransactionPath, TransactionRoots},
 };
-use crate::file_metadata::{WriteVolumeError, write_volume};
+use crate::file_metadata::{WriteVolumeError, write_transaction_volume};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ fn probe(directory: &Path) -> Result<u64, String> {
     let unverified = "modChanges.writeVolumeUnverified";
     paths::validate_absolute(directory)
         .map_err(|_| crate::locale_tag::with_params(unverified, &[("path", &path)]))?;
-    write_volume(directory).map_err(|error| match error {
+    write_transaction_volume(directory).map_err(|error| match error {
         WriteVolumeError::Unsupported(filesystem) => crate::locale_tag::with_params(
             "modChanges.writeVolumeUnsupported",
             &[("path", &path), ("filesystem", &filesystem)],

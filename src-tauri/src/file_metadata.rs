@@ -7,7 +7,7 @@ pub(crate) use stamp::{FileIdentity, NativeStamp, Stamp};
 #[cfg(windows)]
 mod volume;
 #[cfg(windows)]
-pub(crate) use volume::{WriteVolumeError, write_volume};
+pub(crate) use volume::{WriteVolumeError, write_transaction_volume, write_volume};
 
 /// BepInEx and MOD assemblies remain PE files even for native Unix games.
 pub fn read_file_version(path: &Path) -> Option<String> {

@@ -1152,4 +1152,4 @@ export interface MapTreeProgress {
   excluded_map_identities: MapCatalogIdentity[]
 }
 
-export type { LevelPreview, LevelPreviewPicture, LevelPreviewRecipe, LevelPreviewDetail, LevelPreviewMenuIcon, LevelPreviewMenuTile } from './levelPreviewTypes'
+export type { LevelPreview, LevelPreviewPicture, LevelPreviewRecipe, LevelPreviewDetail, LevelPreviewHordePlayer, LevelPreviewHordeWave, LevelPreviewHordeEnemy, LevelPreviewMenuIcon, LevelPreviewMenuTile } from './levelPreviewTypes'

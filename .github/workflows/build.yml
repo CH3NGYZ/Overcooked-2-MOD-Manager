@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+      actions: write
     strategy:
       fail-fast: false
       matrix:
@@ -90,10 +91,55 @@ jobs:
           targets: ${{ matrix.target }}
           components: rustfmt
 
-      - name: Restore shared platform cache (read only)
-        uses: ./.github/actions/build-cache
+      - name: Find the current platform cache
+        id: cache
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHE_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: node scripts/build-cache.mjs init "$CACHE_TARGET"
+
+      - name: Download the platform cache from its build run
+        id: cache-download
+        if: steps.cache.outputs.artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
         with:
-          target: ${{ matrix.target }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ steps.cache.outputs.run-id }}
+          artifact-ids: ${{ steps.cache.outputs.artifact-id }}
+          path: ${{ steps.cache.outputs.path }}
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Restore npm downloads and Cargo dependencies from the platform cache
+        id: cache-restore
+        if: steps.cache-download.outcome == 'success'
+        continue-on-error: true
+        env:
+          CACHE_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: node scripts/build-cache.mjs restore "$CACHE_TARGET" artifact
+
+      - name: Restore the previous Actions cache during migration
+        if: steps.cache.outputs.legacy-path != '' && steps.cache-restore.outcome != 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          path: ${{ steps.cache.outputs.legacy-path }}
+          restore-keys: |
+            ${{ steps.cache.outputs.restore-key }}
+            oc2-build-v1-${{ matrix.target }}
+
+      - name: Restore npm downloads and Cargo dependencies from the previous cache
+        if: steps.cache.outputs.legacy-path != '' && steps.cache-restore.outcome != 'success'
+        continue-on-error: true
+        env:
+          CACHE_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: node scripts/build-cache.mjs restore "$CACHE_TARGET" legacy
 
       - name: Install frontend dependencies
         run: npm ci
@@ -208,6 +254,41 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP "oc2-msix-$([guid]::NewGuid().ToString('N'))"
           $package = & ./scripts/package-msix.ps1 -BinaryPath $binary -Version $env:RELEASE_VERSION -OutputDirectory $output
           node scripts/release.mjs msix $env:RELEASE_ID $package
+
+      - name: Snapshot dependencies from the successful tag build
+        id: cache-snapshot
+        if: github.event_name == 'push' && steps.cache.outputs.save == 'true'
+        continue-on-error: true
+        env:
+          CACHE_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: node scripts/build-cache.mjs snapshot "$CACHE_TARGET"
+
+      - name: Upload the new platform cache
+        id: cache-upload
+        if: steps.cache-snapshot.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cache.outputs.name }}
+          path: ${{ steps.cache.outputs.path }}/
+          include-hidden-files: true
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 30
+
+      - name: Verify the new platform cache and remove older entries
+        if: >-
+          github.event_name == 'push' && (steps.cache-upload.outcome == 'success' ||
+          (steps.cache.outputs.retry-cleanup == 'true' && steps.cache-restore.outcome == 'success'))
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHE_TARGET: ${{ matrix.target }}
+          CACHE_ARTIFACT_ID: ${{ steps.cache-upload.outputs.artifact-id || steps.cache.outputs.artifact-id }}
+          CACHE_ARTIFACT_DIGEST: ${{ steps.cache-upload.outputs.artifact-digest || steps.cache.outputs.artifact-digest }}
+        shell: bash
+        run: node scripts/build-cache.mjs replace "$CACHE_TARGET"
 
   updater-manifest:
     needs: [prepare, build]

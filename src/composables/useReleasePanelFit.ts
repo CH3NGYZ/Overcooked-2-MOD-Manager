@@ -38,12 +38,14 @@ export function useReleasePanelFit(options: UseReleasePanelFitOptions) {
 
   const activeTabValue = () => toValue(options.activeTab)
   const panelStyle = computed(() =>
-    fittedPanelHeight.value ? { height: `${fittedPanelHeight.value}px` } : undefined,
+    activeTabValue() === 'install' && fittedPanelHeight.value
+      ? { height: `${fittedPanelHeight.value}px` }
+      : undefined,
   )
   const logBoxStyle = computed(() =>
     activeTabValue() === 'install' ? { minHeight: `${RELEASE_LOG_MIN_HEIGHT}px` } : undefined,
   )
-  const isFitted = computed(() => fittedPanelHeight.value !== null)
+  const isFitted = computed(() => activeTabValue() === 'install' && fittedPanelHeight.value !== null)
 
   let fitObserver: ResizeObserver | null = null
   let fitFrame = 0

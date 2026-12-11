@@ -502,12 +502,7 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
   from { opacity: 0; }
   to { opacity: 1; }
 }
-/* 说明页同样占满锁定高度：内容长了在页内滚，切 tab 时面板高度不变 */
-.detail--fill .detail-tabs :deep(.info-pane) {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-}
+/* 高度锁只服务安装页；说明页内容始终自然撑开，由抽屉统一滚动。 */
 .detail--fill .summary { flex: 1 1 auto; min-height: 0; }
 .detail--fill .release-log { flex: 1 1 auto; min-height: 0; }
 /* 固定行不参与伸缩：只有日志框吸收剩余高度 */

@@ -29,6 +29,12 @@ test('release panel delegates DOM sizing and lifecycle to one composable', () =>
   assert.match(fit, /releasePanelHeight\(/)
 })
 
+test('install-tab height fitting is removed from the info tab', () => {
+  assert.match(fit, /activeTabValue\(\) === 'install' && fittedPanelHeight\.value/)
+  assert.match(fit, /activeTabValue\(\) === 'install' && fittedPanelHeight\.value !== null/)
+  assert.doesNotMatch(panel, /\.detail--fill \.detail-tabs :deep\(\.info-pane\)/)
+})
+
 test('both online pages use the shared release panel through their domain adapters', () => {
   assert.match(repositoryDetail, /<ReleaseDetailPanel v-if="repo"/)
   assert.match(repositoryDetail, /:initial-tab="initialTab"/)

@@ -285,6 +285,7 @@ pub fn save_mod_repository(
         cached_releases_complete: false,
         release_prerelease_metadata: Default::default(),
         releases_cached_at: None,
+        releases_cache_expires_at: None,
         last_error: None,
     };
     config

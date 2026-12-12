@@ -148,17 +148,48 @@ repository='b'
             ..ctx
         };
         acquire(&ctx, address).await;
-        let fresh = load_release_tag_maps(declaration, &label, false, &origin, &ctx)
+        let ctx = MapSourceContext {
+            force: false,
+            ..ctx
+        };
+        let first_forced = load_release_tag_maps(declaration, &label, false, &origin, &ctx)
             .await
             .unwrap();
         let same_pass = fetch_map_release_data(&ctx, &maps[0]).await.unwrap();
-        assert_eq!(requests.lock().unwrap().len(), 2, "force once per pass");
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            2,
+            "overlapping pass shares fetch"
+        );
         assert_eq!(same_pass.latest_mapset_version.as_deref(), Some("2.0"));
         assert_eq!(same_pass.latest_info_version.as_deref(), Some("2.1"));
         assert_eq!(same_pass.cached_releases[0].tag_name, "2.0");
-        assert_eq!(fresh[0].cached_releases[0].tag_name, "2.0");
-        // A new card action must use the newer raw snapshot, even if its own
-        // old projected cache is still fresh. Repeating must not extend raw TTL.
+        assert_eq!(first_forced[0].cached_releases[0].tag_name, "2.0");
+        let forced_ctx = MapSourceContext { force: true, ..ctx };
+        acquire(&forced_ctx, address).await;
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            3,
+            "completed force fetches again"
+        );
+        let forced_ctx = MapSourceContext {
+            force: false,
+            ..forced_ctx
+        };
+        let second_forced = load_release_tag_maps(declaration, &label, false, &origin, &forced_ctx)
+            .await
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        assert_eq!(second_forced[0].cached_releases[0].tag_name, "3.0");
+        let fresh = load_release_tag_maps(declaration, &label, false, &origin, &forced_ctx)
+            .await
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        assert_eq!(fresh[0].cached_releases[0].tag_name, "3.0");
+        let same_pass = fetch_map_release_data(&ctx, &maps[0]).await.unwrap();
+        assert_eq!(same_pass.latest_mapset_version.as_deref(), Some("3.0"));
+        assert_eq!(same_pass.latest_info_version.as_deref(), Some("3.1"));
+        assert_eq!(same_pass.cached_releases[0].tag_name, "3.0");
         let ctx = MapSourceContext {
             pass_id: Some("later-card"),
             force: false,
@@ -170,23 +201,19 @@ repository='b'
                 .unwrap()
                 .latest_mapset_version
                 .as_deref(),
-            Some("2.0")
+            Some("3.0")
         );
-        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_eq!(requests.lock().unwrap().len(), 3);
         cache.expire_for_test(&fixture_cache_key(&ctx));
         acquire(&ctx, address).await;
         let expired = fetch_map_release_data(&ctx, &maps[0]).await.unwrap();
-        assert_eq!(requests.lock().unwrap().len(), 3);
-        assert_eq!(expired.latest_mapset_version.as_deref(), Some("3.0"));
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        assert_eq!(expired.latest_mapset_version.as_deref(), Some("4.0"));
         let cached = load_release_tag_maps(declaration, &label, false, &origin, &ctx)
             .await
             .unwrap();
-        assert_eq!(cached[0].latest_mapset_version.as_deref(), Some("3.0"));
-        assert_eq!(
-            requests.lock().unwrap().len(),
-            3,
-            "source refresh shares card-acquired snapshot"
-        );
+        assert_eq!(cached[0].latest_mapset_version.as_deref(), Some("4.0"));
+        assert_eq!(requests.lock().unwrap().len(), 4);
     }
     .await;
     stopped.store(true, Ordering::Relaxed);

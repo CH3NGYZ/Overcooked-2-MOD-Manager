@@ -148,6 +148,7 @@ fn stable_cache(repository: &mut ModRepositoryConfig, server: &Server, zip: &[u8
             race: Some(false),
             max_parallelism: Some(1),
             download_threads: Some(1),
+            cache_seconds: None,
         }),
         ..Default::default()
     }));

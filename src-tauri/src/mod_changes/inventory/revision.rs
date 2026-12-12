@@ -38,11 +38,13 @@ pub(crate) fn replan_scope(
         repository.cached_releases_complete = false;
         repository.release_prerelease_metadata.clear();
         repository.releases_cached_at = None;
+        repository.releases_cache_expires_at = None;
         repository.last_error = None;
     }
     for repository in &mut settings.map_repositories {
         repository.cached_releases.clear();
         repository.releases_cached_at = None;
+        repository.releases_cache_expires_at = None;
         repository.last_error = None;
     }
     settings.staged_release_cache.clear();

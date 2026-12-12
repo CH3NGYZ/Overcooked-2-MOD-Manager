@@ -28,7 +28,10 @@ pub struct RouteOverride {
     pub max_parallelism: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_threads: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_seconds: Option<u32>,
 }
+
 impl RouteOverride {
     fn inherit(&self, parent: &Self) -> Self {
         Self {
@@ -36,6 +39,7 @@ impl RouteOverride {
             race: self.race.or(parent.race),
             max_parallelism: self.max_parallelism.or(parent.max_parallelism),
             download_threads: self.download_threads.or(parent.download_threads),
+            cache_seconds: self.cache_seconds.or(parent.cache_seconds),
         }
     }
 }

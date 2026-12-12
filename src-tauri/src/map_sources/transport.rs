@@ -71,7 +71,7 @@ async fn release_integrity(
         network_plan: inherited.clone(),
         source_id: None,
     };
-    let releases = match crate::releases::cached_releases(
+    let (releases, _) = match crate::releases::cached_releases_with_expiry(
         ctx.cache,
         ctx.client,
         &probe,

@@ -69,7 +69,9 @@ fn ordinary_map_indexes_the_latest_release_in_its_channel() {
             note(" BREAKFAST ", " 早餐铺 ", " COOK ", "main"),
         ),
     ];
-    let refreshed = project_static_map_snapshot(&map(), &releases).unwrap();
+    let refreshed = project_static_map_snapshot(&map(), &releases, i64::MAX).unwrap();
+    assert_eq!(refreshed.releases_cache_expires_at, Some(i64::MAX));
+    assert!(refreshed.releases_cached_at.is_some());
     let info = map_to_info(&refreshed);
 
     assert_eq!(info.latest_tag.as_deref(), Some("v2.0.0"));
@@ -96,7 +98,7 @@ fn pinned_map_indexes_only_its_exact_raw_tag_before_removing_the_note_block() {
             note("Breakfast", "早餐铺", "Cook", "pinned"),
         ),
     ];
-    let refreshed = project_static_map_snapshot(&map, &releases).unwrap();
+    let refreshed = project_static_map_snapshot(&map, &releases, i64::MAX).unwrap();
     let info = map_to_info(&refreshed);
 
     assert_eq!(info.latest_tag.as_deref(), Some("2.0.0"));
@@ -107,7 +109,8 @@ fn pinned_map_indexes_only_its_exact_raw_tag_before_removing_the_note_block() {
 #[test]
 fn current_release_without_matching_names_clears_the_old_index() {
     let older = release("v1.0.0", false, note("Breakfast", "早餐铺", "Cook", "old"));
-    let indexed = project_static_map_snapshot(&map(), std::slice::from_ref(&older)).unwrap();
+    let indexed =
+        project_static_map_snapshot(&map(), std::slice::from_ref(&older), i64::MAX).unwrap();
     assert_eq!(indexed.cached_level_names.len(), 1);
 
     for body in [
@@ -118,15 +121,18 @@ fn current_release_without_matching_names_clears_the_old_index() {
         note("Breakfast", "", "Cook", "missing Chinese name"),
         note("Breakfast", "早餐铺", "Another Cook", "wrong author"),
     ] {
-        let refreshed =
-            project_static_map_snapshot(&indexed, &[older.clone(), release("v2.0.0", false, body)])
-                .unwrap();
+        let refreshed = project_static_map_snapshot(
+            &indexed,
+            &[older.clone(), release("v2.0.0", false, body)],
+            i64::MAX,
+        )
+        .unwrap();
         assert_eq!(refreshed.cached_releases.len(), 2);
         assert!(refreshed.cached_level_names.is_empty());
         assert!(map_to_info(&refreshed).level_names.is_empty());
     }
 
-    let refreshed = project_static_map_snapshot(&indexed, &[]).unwrap();
+    let refreshed = project_static_map_snapshot(&indexed, &[], i64::MAX).unwrap();
     assert!(refreshed.cached_level_names.is_empty());
 }
 
@@ -140,6 +146,7 @@ fn source_reload_preserves_same_binding_cache_with_explicit_names_taking_precede
             false,
             note("Breakfast", "早餐铺", "Cook", "release"),
         )],
+        i64::MAX,
     )
     .unwrap();
     let persisted = serde_json::to_string(&indexed).unwrap();

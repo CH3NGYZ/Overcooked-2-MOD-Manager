@@ -18,7 +18,7 @@ pub(crate) use crate::providers::{
 };
 pub(crate) use assets::{select_cached_release, select_install_asset};
 pub(crate) use client::{build_client, build_download_client};
-pub(crate) use fetch::{cached_releases, fetch_repository_default_branch};
+pub(crate) use fetch::{cached_releases_with_expiry, fetch_repository_default_branch};
 #[cfg(test)]
 pub(crate) use fetch::{fetch_releases, release_cache_key_for_test};
 pub(crate) use projection::filter_channel;

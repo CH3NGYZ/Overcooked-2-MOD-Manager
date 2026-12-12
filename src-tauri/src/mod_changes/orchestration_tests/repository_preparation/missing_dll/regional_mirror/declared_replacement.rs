@@ -21,6 +21,7 @@ fn removed_gitee_fixture() -> RegionalFixture {
             max_parallelism: Some(1),
             race: Some(false),
             download_threads: Some(1),
+            cache_seconds: None,
         }),
         ..Default::default()
     }));

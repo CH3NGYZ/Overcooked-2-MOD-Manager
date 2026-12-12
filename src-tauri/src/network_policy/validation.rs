@@ -76,6 +76,7 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
                 || route.race
                 || route.max_parallelism != 1
                 || route.download_threads != 1
+                || route.cache_seconds.is_some()
                 || route.route.first() != Some(&Step::Direct)
                 || (plan.provider != Provider::Github && route.route != [Step::Direct])
             {
@@ -94,6 +95,8 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             || route.max_parallelism > 3
             || (!route.race && route.max_parallelism != 1)
             || (intent == Intent::Api && (route.race || route.max_parallelism != 1))
+            || (intent != Intent::Api && route.cache_seconds.is_some())
+            || route.cache_seconds.is_some_and(|seconds| seconds > 86_400)
         {
             return Err("proxy.validationFailed".into());
         }

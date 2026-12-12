@@ -144,7 +144,8 @@ async fn bundle_refresh_projects_each_card_from_one_repository_snapshot() {
             .await
             .unwrap();
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // A completed forced result is not reused; only overlapping calls share it.
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
 }
 
 #[test]

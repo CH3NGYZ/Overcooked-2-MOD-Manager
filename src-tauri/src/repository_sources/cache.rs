@@ -65,6 +65,7 @@ pub(super) fn clear_source_repositories(
         if !repo.cached_releases.is_empty()
             || !repo.release_prerelease_metadata.is_empty()
             || repo.releases_cached_at.is_some()
+            || repo.releases_cache_expires_at.is_some()
         {
             config.staged_release_cache.insert(
                 repo.id.clone(),
@@ -78,6 +79,7 @@ pub(super) fn clear_source_repositories(
                     release_prerelease_metadata: repo.release_prerelease_metadata.clone(),
                     releases: repo.cached_releases.clone(),
                     cached_at: repo.releases_cached_at,
+                    expires_at: repo.releases_cache_expires_at,
                     last_error: repo.last_error.clone(),
                 },
             );

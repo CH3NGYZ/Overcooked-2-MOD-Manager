@@ -14,7 +14,7 @@ pub(crate) async fn fetch_map_release_data(
     map: &MapRepositoryConfig,
 ) -> Result<MapRepositoryConfig, String> {
     let probe = crate::releases::RepositoryRequest::from(map);
-    let releases = crate::releases::cached_releases(
+    let (releases, expires_at) = crate::releases::cached_releases_with_expiry(
         ctx.cache,
         ctx.client,
         &probe,
@@ -56,6 +56,7 @@ pub(crate) async fn fetch_map_release_data(
             map.builtin,
             &origin,
             std::slice::from_ref(release),
+            expires_at,
             None,
         )
         .into_iter()
@@ -66,12 +67,13 @@ pub(crate) async fn fetch_map_release_data(
         }
         return Ok(refreshed);
     }
-    project_static_map_snapshot(map, &releases)
+    project_static_map_snapshot(map, &releases, expires_at)
 }
 
 pub(super) fn project_static_map_snapshot(
     map: &MapRepositoryConfig,
     releases: &[ReleaseInfo],
+    expires_at: i64,
 ) -> Result<MapRepositoryConfig, String> {
     let mut refreshed = map.clone();
     refreshed.cached_releases = project_map_releases(map, releases)?;
@@ -85,6 +87,7 @@ pub(super) fn project_static_map_snapshot(
         .map(|release| matching_level_names(map, &release.body))
         .unwrap_or_default();
     refreshed.releases_cached_at = Some(crate::release_cache::freshness::now_millis());
+    refreshed.releases_cache_expires_at = Some(expires_at);
     refreshed.last_error = None;
     Ok(refreshed)
 }

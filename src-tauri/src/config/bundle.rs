@@ -461,6 +461,7 @@ impl ConfigService {
                     let cached_releases_complete = existing.cached_releases_complete;
                     let metadata = std::mem::take(&mut existing.release_prerelease_metadata);
                     let releases_cached_at = existing.releases_cached_at;
+                    let releases_cache_expires_at = existing.releases_cache_expires_at;
                     let last_error = existing.last_error.clone();
                     *existing = mod_repository_from_export(&item, id, builtin);
                     existing.cached_releases = cached_releases;
@@ -469,6 +470,7 @@ impl ConfigService {
                     // platform metadata with an older imported snapshot.
                     existing.release_prerelease_metadata.extend(metadata);
                     existing.releases_cached_at = releases_cached_at;
+                    existing.releases_cache_expires_at = releases_cache_expires_at;
                     existing.last_error = last_error;
                     imported_ids.push(existing.id.clone());
                 }

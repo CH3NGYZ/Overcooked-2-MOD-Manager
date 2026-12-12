@@ -248,13 +248,15 @@ pub struct MapRepositoryConfig {
     /// Source/ancestor restrictions survive config reloads without a persisted tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_regions: Option<Vec<String>>,
-    /// Release 缓存，与 `ModRepositoryConfig` 同一套字段与 TTL 语义。
+    /// Release 缓存，与 `ModRepositoryConfig` 同一套获取时间和过期时间。
     #[serde(default)]
     pub cached_releases: Vec<ReleaseInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) cached_level_names: Vec<LevelName>,
     #[serde(default)]
     pub releases_cached_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases_cache_expires_at: Option<i64>,
     #[serde(default)]
     pub last_error: Option<String>,
 }

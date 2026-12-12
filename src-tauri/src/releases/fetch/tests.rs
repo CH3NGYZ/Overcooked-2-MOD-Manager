@@ -43,8 +43,8 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
 async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() {
     use crate::models::RepositoryKind;
     use crate::network_policy::NetworkPolicy;
-
     let cache = RepoReleaseCache::default();
+
     let mut mod_repo = api_test_repository();
     mod_repo.provider = Provider::Github;
     mod_repo.username = " Owner ".into();
@@ -66,7 +66,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
     );
     assert_ne!(
         authenticated,
-        release_cache_key_for_test(&map_repo, "cn", Some("fixture-b"))
+        release_cache_key_for_test(&mod_repo, "cn", Some("fixture-b"))
     );
 
     map_repo.network_plan = toml::from_str("mainland = 'qingyuqingxue-map-proxy-only'").unwrap();
@@ -75,7 +75,6 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         proxy_only,
         release_cache_key_for_test(&map_repo, "cn", None)
     );
-
     let mut policy = NetworkPolicy::shared().unwrap().clone();
     policy
         .proxies
@@ -86,33 +85,32 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         release_cache_key_for_test(&map_repo, "cn", None)
     });
     assert_ne!(proxy_only, changed_proxy);
-
     let client = api_test_client();
     let ordinary = seed_test_snapshot(&cache, authenticated, "v1.0.0").await;
     map_repo.network_plan = mod_repo.network_plan.clone();
-    let shared = cached_releases(
+    let (shared, _) = cached_releases_with_expiry(
         &cache,
         &client,
         &map_repo,
         "cn",
         Some("fixture-a"),
         Some("same-pass"),
-        true,
+        false,
     )
     .await
     .unwrap();
     assert!(Arc::ptr_eq(&ordinary, &shared));
 
-    let changed = seed_test_snapshot(&cache, proxy_only, "v2.0.0").await;
+    let changed = seed_test_snapshot(&cache, proxy_only.clone(), "v2.0.0").await;
     map_repo.network_plan = toml::from_str("mainland = 'qingyuqingxue-map-proxy-only'").unwrap();
-    let shared = cached_releases(
+    let (shared, _) = cached_releases_with_expiry(
         &cache,
         &client,
         &map_repo,
         "cn",
         None,
         Some("same-pass"),
-        true,
+        false,
     )
     .await
     .unwrap();
@@ -127,15 +125,22 @@ async fn seed_test_snapshot(
     tag: &str,
 ) -> Arc<Vec<ReleaseInfo>> {
     cache
-        .list(key, Some("same-pass"), true, || async {
+        .list_with_expiry(key, Some("seed"), false, || async {
             super::super::projection::parse_release_json(
                 &serde_json::json!([{ "tag_name": tag }]),
                 &Provider::Github,
             )
+            .map(|releases| {
+                (
+                    releases,
+                    crate::release_cache::freshness::now_millis() + 60_000,
+                )
+            })
             .map_err(|error| error.to_string())
         })
         .await
         .unwrap()
+        .0
 }
 
 #[tokio::test]
@@ -481,10 +486,16 @@ async fn gitcode_429_routes_around_a_cooling_official_across_repositories_and_de
             .await
             .unwrap();
     assert_eq!(releases[0].tag_name, "v2.0.0");
-    let branch =
-        fetch_default_branch_from_targets(&client, &repo, &address, targets(&address, 2), &gate)
-            .await
-            .unwrap();
+    let branch = fetch_default_branch_from_targets(
+        &client,
+        &repo,
+        &address,
+        targets(&address, 2),
+        &gate,
+        300,
+    )
+    .await
+    .unwrap();
     assert_eq!(branch, "main");
     assert_eq!(official.requests().len(), 1);
     assert_eq!(limited_proxy.requests().len(), 1);

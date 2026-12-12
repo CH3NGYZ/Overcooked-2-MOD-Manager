@@ -40,7 +40,7 @@ pub(super) async fn load_release_tag_maps(
     ctx: &MapSourceContext<'_>,
 ) -> Result<Vec<MapRepositoryConfig>, String> {
     let probe = declaration_request(declaration);
-    let releases = crate::releases::cached_releases(
+    let (releases, expires_at) = crate::releases::cached_releases_with_expiry(
         ctx.cache,
         ctx.client,
         &probe,
@@ -64,6 +64,7 @@ pub(super) async fn load_release_tag_maps(
         builtin,
         origin,
         &releases,
+        expires_at,
         ctx.observer,
     ))
 }
@@ -75,6 +76,7 @@ pub(super) fn project_release_tag_maps(
     builtin: bool,
     origin: &SourceLocation,
     releases: &[crate::models::ReleaseInfo],
+    expires_at: i64,
     observer: Option<&SourceObserver>,
 ) -> Vec<MapRepositoryConfig> {
     let mut maps = Vec::new();
@@ -132,6 +134,7 @@ pub(super) fn project_release_tag_maps(
                         map.cached_releases = projected;
                         map.releases_cached_at =
                             Some(crate::release_cache::freshness::now_millis());
+                        map.releases_cache_expires_at = Some(expires_at);
                     }
                     Err(error) => map.last_error = Some(error),
                 }

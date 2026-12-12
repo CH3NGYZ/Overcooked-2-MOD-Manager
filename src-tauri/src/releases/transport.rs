@@ -11,6 +11,7 @@ use reqwest::StatusCode;
 use serde_json::Value;
 
 const REPOSITORY_API_ATTEMPTS: usize = 3;
+pub(super) const DEFAULT_API_CACHE_SECONDS: u32 = 300;
 
 fn gate_kind<'a>(official_url: &str, target_url: &'a str, token: Option<&str>) -> GateKind<'a> {
     if target_url != official_url {
@@ -30,6 +31,7 @@ pub(super) fn api_target_kind(
     gate_kind(official_url, target_url, request_token).label()
 }
 
+#[cfg(test)]
 pub(super) fn repository_api_targets<'a>(
     repo: &crate::releases::RepositoryRequest,
     region: &str,
@@ -44,6 +46,7 @@ pub(super) type ApiTargets<'a> = Vec<(String, Option<&'a str>)>;
 pub(super) struct RepositoryApiRoute {
     policy: std::sync::Arc<NetworkPolicy>,
     steps: Vec<Step>,
+    cache_seconds: u32,
 }
 
 impl RepositoryApiRoute {
@@ -58,7 +61,12 @@ impl RepositoryApiRoute {
         Ok(Self {
             policy,
             steps: plan.api.route,
+            cache_seconds: plan.api.cache_seconds.unwrap_or(DEFAULT_API_CACHE_SECONDS),
         })
+    }
+
+    pub(super) fn cache_seconds(&self) -> u32 {
+        self.cache_seconds
     }
 
     pub(super) fn targets<'a>(
@@ -104,6 +112,7 @@ pub(super) struct RepositoryApiTarget<'a> {
     url: &'a str,
     provider: &'a Provider,
     token: Option<&'a str>,
+    cache_seconds: u32,
     gate: Option<(&'a ApiRateGate, GateKind<'a>)>,
 }
 
@@ -119,8 +128,14 @@ impl<'a> RepositoryApiTarget<'a> {
             url,
             provider,
             token,
+            cache_seconds: DEFAULT_API_CACHE_SECONDS,
             gate: gate.map(|gate| (gate, gate_kind(official, url, token))),
         }
+    }
+
+    pub(super) fn with_cache_seconds(mut self, cache_seconds: u32) -> Self {
+        self.cache_seconds = cache_seconds;
+        self
     }
 
     fn check(&self) -> Result<(), ReleaseError> {
@@ -155,7 +170,7 @@ impl<'a> RepositoryApiTarget<'a> {
 pub(super) async fn fetch_release_api_with_retries(
     client: &Client,
     target: RepositoryApiTarget<'_>,
-) -> Result<(Vec<ReleaseInfo>, usize), ReleaseError> {
+) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let provider = target.provider;
     fetch_api_with_retries(client, target, |value| {
         let count = value
@@ -165,13 +180,14 @@ pub(super) async fn fetch_release_api_with_retries(
         Ok((parse_release_json(value, provider)?, count))
     })
     .await
+    .map(|((releases, count), expires_at)| (releases, count, expires_at))
 }
 
 pub(super) async fn fetch_api_with_retries<T>(
     client: &Client,
     target: RepositoryApiTarget<'_>,
     parse: impl Fn(&Value) -> Result<T, ReleaseError>,
-) -> Result<T, ReleaseError> {
+) -> Result<(T, i64), ReleaseError> {
     let provider = target.provider;
     let mut last_error = None;
     for attempt in 0..REPOSITORY_API_ATTEMPTS {
@@ -184,7 +200,7 @@ pub(super) async fn fetch_api_with_retries<T>(
         );
         match fetch_api_json(client, &target)
             .await
-            .and_then(|value| parse(&value))
+            .and_then(|(value, expires_at)| parse(&value).map(|result| (result, expires_at)))
         {
             Ok(result) => {
                 if let Some((gate, kind)) = target.gate {
@@ -249,7 +265,7 @@ pub(super) async fn fetch_api_with_retries<T>(
 async fn fetch_api_json(
     client: &Client,
     target: &RepositoryApiTarget<'_>,
-) -> Result<Value, ReleaseError> {
+) -> Result<(Value, i64), ReleaseError> {
     let RepositoryApiTarget {
         url,
         provider,
@@ -291,6 +307,9 @@ async fn fetch_api_json(
         }
         return Err(ReleaseError::Status(status));
     }
+    let fetched_at = crate::release_cache::freshness::now_millis();
+    let expires_at =
+        response_cache_expires_at(response.headers(), target.cache_seconds, fetched_at);
     let value = response.json::<Value>().await.map_err(|e| {
         let error = ReleaseError::Json(e.without_url().to_string());
         log::warn!(
@@ -300,7 +319,105 @@ async fn fetch_api_json(
         );
         error
     })?;
-    Ok(value)
+    Ok((value, expires_at))
+}
+
+fn response_cache_expires_at(
+    headers: &reqwest::header::HeaderMap,
+    plan_seconds: u32,
+    now: i64,
+) -> i64 {
+    let response_date = headers
+        .get(reqwest::header::DATE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
+        .map(|date| date.timestamp_millis())
+        .filter(|date| *date <= now);
+    let age = ["x-oc2-age", "x-gh-age", "age"]
+        .iter()
+        .filter_map(|name| headers.get(*name).and_then(|value| value.to_str().ok()))
+        .filter_map(parse_cache_seconds)
+        .max();
+    let cache_control = ["x-oc2-cache-control", "x-gh-cache-control", "cache-control"]
+        .iter()
+        .filter_map(|name| headers.get(*name).and_then(|value| value.to_str().ok()))
+        .collect::<Vec<_>>();
+    let cache_control_forbids_storage = cache_control.iter().any(|value| {
+        value.split(',').any(|directive| {
+            matches!(
+                directive
+                    .trim()
+                    .split('=')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "no-store" | "no-cache" | "private"
+            )
+        })
+    });
+    if cache_control_forbids_storage {
+        return now.saturating_add(i64::from(plan_seconds) * 1000);
+    }
+    let cdn_seconds = [
+        "x-oc2-cache-control",
+        "x-gh-cache-control",
+        "cloudflare-cdn-cache-control",
+        "cdn-cache-control",
+        "surrogate-control",
+        "cache-control",
+    ]
+    .iter()
+    .filter_map(|name| headers.get(*name).and_then(|value| value.to_str().ok()))
+    .filter_map(parse_cache_control_seconds)
+    .map(|seconds| {
+        let apparent_age = response_date
+            .map(|date| now.saturating_sub(date).max(0) as u64 / 1000)
+            .unwrap_or(0);
+        seconds.saturating_sub(age.unwrap_or(0).max(apparent_age))
+    })
+    .max()
+    .unwrap_or(0);
+    let plan_expires_at = now.saturating_add(i64::from(plan_seconds) * 1000);
+    let cdn_expires_at =
+        now.saturating_add((cdn_seconds.min(i64::MAX as u64 / 1000) * 1000) as i64);
+    plan_expires_at.max(cdn_expires_at)
+}
+
+fn parse_cache_seconds(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn parse_cache_control_seconds(value: &str) -> Option<u64> {
+    let directives = value.split(',').collect::<Vec<_>>();
+    if directives.iter().any(|directive| {
+        matches!(
+            directive
+                .trim()
+                .split('=')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
+            "no-store" | "no-cache" | "private"
+        )
+    }) {
+        return None;
+    }
+    let seconds_for = |wanted: &str| {
+        directives.iter().find_map(|directive| {
+            let (name, seconds) = directive.trim().split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case(wanted)
+                .then(|| parse_cache_seconds(seconds.trim().trim_matches('"')))
+                .flatten()
+        })
+    };
+    seconds_for("s-maxage").or_else(|| seconds_for("max-age"))
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ export interface RequestRouteOverride {
   race?: boolean
   max_parallelism?: number
   download_threads?: number
+  cache_seconds?: number
 }
 export type RequestPlanReference = string | {
   id?: string

@@ -3,11 +3,12 @@ use super::error::release_error_kind;
 use super::transport::api_target_kind;
 use super::transport::fetch_api_with_retries;
 use super::transport::fetch_release_api_with_retries;
-use super::transport::repository_api_targets;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
 use crate::api_rate_gate::{ApiRateGate, global_gate};
 use crate::models::Provider;
 use crate::models::ReleaseInfo;
+#[cfg(test)]
+use crate::network_policy::NetworkPolicy;
 use crate::providers::repository_file_url;
 use crate::providers::repository_release_api_url;
 use crate::providers::repository_release_api_url_page;
@@ -18,7 +19,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use url::Url;
 
-pub(crate) async fn cached_releases(
+pub(crate) async fn cached_releases_with_expiry(
     cache: &RepoReleaseCache,
     client: &Client,
     repo: &RepositoryRequest,
@@ -26,11 +27,11 @@ pub(crate) async fn cached_releases(
     token: Option<&str>,
     pass_id: Option<&str>,
     force: bool,
-) -> Result<Arc<Vec<ReleaseInfo>>, String> {
+) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     let ResolvedReleaseRoute { route, first, key } =
         resolve_release_route(repo, region, token).map_err(|error| error.to_string())?;
     cache
-        .list(key, pass_id, force, || async {
+        .list_with_expiry(key, pass_id, force, || async {
             fetch_releases_on_route(client, repo, &route, first, token)
                 .await
                 .map_err(|error| error.to_string())
@@ -46,7 +47,9 @@ pub async fn fetch_releases(
     token: Option<&str>,
 ) -> Result<Vec<ReleaseInfo>, ReleaseError> {
     let result = resolve_release_route(repo, region, token)?;
-    fetch_releases_on_route(client, repo, &result.route, result.first, token).await
+    fetch_releases_on_route(client, repo, &result.route, result.first, token)
+        .await
+        .map(|(releases, _)| releases)
 }
 
 struct ResolvedReleaseRoute<'a> {
@@ -124,9 +127,10 @@ async fn fetch_releases_on_route(
     route: &RepositoryApiRoute,
     first: (String, ApiTargets<'_>),
     token: Option<&str>,
-) -> Result<Vec<ReleaseInfo>, ReleaseError> {
+) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
     let mut first = Some(first);
-    super::pagination::collect_release_pages(|page| {
+    let cache_seconds = route.cache_seconds();
+    super::pagination::collect_release_pages_with_expiry(|page| {
         let target: Result<_, ReleaseError> = first.take().map(Ok).unwrap_or_else(|| {
             let official = release_page_url(repo, page)?;
             let targets = route.targets(&official, token)?;
@@ -143,8 +147,15 @@ async fn fetch_releases_on_route(
                 token.is_some(),
                 request_targets.len()
             );
-            fetch_releases_from_targets(client, repo, &official, request_targets, global_gate())
-                .await
+            fetch_releases_from_targets_with_expiry(
+                client,
+                repo,
+                &official,
+                request_targets,
+                global_gate(),
+                cache_seconds,
+            )
+            .await
         }
     })
     .await
@@ -167,6 +178,7 @@ fn record_target_error(
     }
 }
 
+#[cfg(test)]
 async fn fetch_releases_from_targets(
     client: &Client,
     repo: &RepositoryRequest,
@@ -174,6 +186,32 @@ async fn fetch_releases_from_targets(
     request_targets: ApiTargets<'_>,
     gate: &ApiRateGate,
 ) -> Result<(Vec<ReleaseInfo>, usize), ReleaseError> {
+    fetch_releases_from_targets_with_expiry(
+        client,
+        repo,
+        official,
+        request_targets,
+        gate,
+        NetworkPolicy::active()
+            .map_err(ReleaseError::Http)?
+            .resolve(&repo.provider, repo.kind, "global", &repo.network_plan)
+            .map_err(ReleaseError::Http)?
+            .api
+            .cache_seconds
+            .unwrap_or(300),
+    )
+    .await
+    .map(|(releases, received, _)| (releases, received))
+}
+
+async fn fetch_releases_from_targets_with_expiry(
+    client: &Client,
+    repo: &RepositoryRequest,
+    official: &str,
+    request_targets: ApiTargets<'_>,
+    gate: &ApiRateGate,
+    cache_seconds: u32,
+) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let mut last_error = None;
     let mut skip_gitee_official = false;
     for (index, (url, request_token)) in request_targets.into_iter().enumerate() {
@@ -190,9 +228,10 @@ async fn fetch_releases_from_targets(
             request_token.is_some()
         );
         let target =
-            RepositoryApiTarget::new(official, &url, &repo.provider, request_token, Some(gate));
+            RepositoryApiTarget::new(official, &url, &repo.provider, request_token, Some(gate))
+                .with_cache_seconds(cache_seconds);
         match fetch_release_api_with_retries(client, target).await {
-            Ok((mut releases, received)) => {
+            Ok((mut releases, received, expires_at)) => {
                 for release in &mut releases {
                     release.assets.retain(|asset| {
                         !crate::community::is_source_archive(
@@ -210,7 +249,7 @@ async fn fetch_releases_from_targets(
                     target_kind,
                     releases.len()
                 );
-                return Ok((releases, received));
+                return Ok((releases, received, expires_at));
             }
             Err(error) => {
                 log::warn!(
@@ -258,8 +297,18 @@ pub async fn fetch_repository_default_branch(
         .pop();
     url.set_query(None);
     let official = url.to_string();
-    let targets = repository_api_targets(repo, region, &official, token)?;
-    fetch_default_branch_from_targets(client, repo, &official, targets, global_gate()).await
+    let route = RepositoryApiRoute::resolve(repo, region)?;
+    let targets = route.targets(&official, token)?;
+    let cache_seconds = route.cache_seconds();
+    fetch_default_branch_from_targets(
+        client,
+        repo,
+        &official,
+        targets,
+        global_gate(),
+        cache_seconds,
+    )
+    .await
 }
 
 async fn fetch_default_branch_from_targets(
@@ -268,6 +317,7 @@ async fn fetch_default_branch_from_targets(
     official: &str,
     targets: ApiTargets<'_>,
     gate: &ApiRateGate,
+    cache_seconds: u32,
 ) -> Result<String, ReleaseError> {
     let gate = (repo.provider == Provider::Gitcode).then_some(gate);
     let mut last_error = None;
@@ -281,7 +331,8 @@ async fn fetch_default_branch_from_targets(
             repo.id,
             api_target_kind(official, &url, request_token)
         );
-        let target = RepositoryApiTarget::new(official, &url, &repo.provider, request_token, gate);
+        let target = RepositoryApiTarget::new(official, &url, &repo.provider, request_token, gate)
+            .with_cache_seconds(cache_seconds);
         let fetched = fetch_api_with_retries(client, target, |value| {
             let branch = value
                 .get("default_branch")
@@ -299,7 +350,7 @@ async fn fetch_default_branch_from_targets(
         })
         .await;
         match fetched {
-            Ok(branch) => return Ok(branch),
+            Ok((branch, _)) => return Ok(branch),
             Err(error) => {
                 if repo.provider == Provider::Gitee && url == official && error.is_forbidden() {
                     skip_official = true;

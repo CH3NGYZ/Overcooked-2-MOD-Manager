@@ -1,0 +1,3 @@
+[build]
+# 产物留在仓库根的 .tmp，与源码分开；oc2-info.bat 从这里查找 exe。
+target-dir = "../../.tmp/oc2-info-target"

@@ -1,0 +1,29 @@
+[package]
+name = "oc2-info"
+version = "0.1.0"
+description = "读取 Overcooked! 2 DIYLevel 关卡集 info 文件的元数据"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+# 解析器直接复用 `src-tauri/src/asset_bundle.rs`（见 src/main.rs 的 #[path]）。
+# 依赖版本必须与 `src-tauri/Cargo.toml` 保持一致，否则同一个文件在两个 crate 里
+# 会按不同的 crate 版本编译：轻则重复编一份，重则行为分叉。
+[dependencies]
+sha2 = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = { version = "0.8", features = ["preserve_order"] }
+unityfs = "0.1"
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+# Default builds support --convert; --no-default-features keeps the pure Rust reader.
+lz4 = { version = "1.28", optional = true }
+native-xz2 = { package = "xz2", version = "0.1.7", features = ["static"], optional = true }
+tempfile = { version = "3", optional = true }
+# 只读构建使用 lzma-rs，经 src/xz2.rs 兼容层复用解析器，不依赖 C 工具链。
+# 默认转换构建使用上方 native-xz2，与共享转换器使用同一原生解码实现。
+lzma-rs = "0.3"
+
+[features]
+default = ["bundle-recompression"]
+bundle-recompression = ["dep:lz4", "dep:native-xz2", "dep:tempfile"]

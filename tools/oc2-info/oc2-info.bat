@@ -114,7 +114,7 @@ rem    OC2_MAP_RELEASE_RELATIONS     version-scoped relation groups (JSON array)
 rem  A flag always wins over the same-named environment value.
 rem
 rem  Exe lookup order: %OC2_INFO_EXE%, then
-rem  <repo>\.tmp\oc2-info-target\release\oc2-info.exe, then this folder.
+rem  target\release\oc2-info.exe next to this script, then this folder.
 rem ===========================================================================
 
 rem Remember the current code page, switch to UTF-8 so the exe's Chinese output
@@ -124,7 +124,7 @@ for /f "tokens=2 delims=:." %%c in ('chcp') do set "OC2_INFO_OLD_CP=%%c"
 chcp 65001 >nul
 
 if defined OC2_INFO_EXE goto :have_exe
-set "OC2_INFO_EXE=%~dp0..\..\.tmp\oc2-info-target\release\oc2-info.exe"
+set "OC2_INFO_EXE=%~dp0target\release\oc2-info.exe"
 
 :have_exe
 if exist "%OC2_INFO_EXE%" goto :run
@@ -132,7 +132,7 @@ set "OC2_INFO_EXE=%~dp0oc2-info.exe"
 if exist "%OC2_INFO_EXE%" goto :run
 
 echo Cannot find oc2-info.exe:
-echo   %~dp0..\..\.tmp\oc2-info-target\release\oc2-info.exe
+echo   %~dp0target\release\oc2-info.exe
 echo Set OC2_INFO_EXE to override the path.
 echo Build it with: cd tools\oc2-info ^&^& cargo build --release
 set "OC2_INFO_CODE=2"

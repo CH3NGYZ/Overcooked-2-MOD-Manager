@@ -328,7 +328,7 @@ DIYLevel `>=0.12`。命中时该组完整替换顶层关系，未命中时使用
 直到下一个 `--relations-for`。写在第一组之前的关系归入顶层。
 
 ```powershell
-.tmp\oc2-info-target\release\oc2-info.exe --info .tmp\qyq\info\info_daxue `
+.\tools\oc2-info\target\release\oc2-info.exe --info .tmp\qyq\info\info_daxue `
     --asset 'daxue_v${version}.zip' --latest 0.3.2 `
     --requires dev.gua.overcooked.diylevel ">=0.10.0" `
     --relations-for ">=0.4.0" `
@@ -404,7 +404,7 @@ UTF-8 中文注释会把后面每一行都错位（实测报 `'o.bat' 不是内�
 （参数里有中文时直接调 exe，别走 `.bat`：cmd 在脚本执行前就按当前代码页解析完了命令行）：
 
 ```powershell
-.tmp\oc2-info-target\release\oc2-info.exe --info D:\qyq\info_daxue `
+.\tools\oc2-info\target\release\oc2-info.exe --info D:\qyq\info_daxue `
     --asset 'daxue_v${version}.zip' --latest 0.3.2 `
     --zh '胡闹达学' --zh-tw '胡鬧達學' --en 'GAODA' --ko 'GAODA' --ja 'GAODA' `
     --note-zh '共 2 张关卡。需要 DIYLevel 框架。' `
@@ -445,15 +445,15 @@ gh release create daxue -R CH3NGYZ/oc2 --title "胡闹达学" --notes-file .tmp\
 cd tools/oc2-info
 cargo build --release --locked
 cargo test --locked
-# 产物位于 <仓库根>/.tmp/oc2-info-target/release/oc2-info.exe
+# Windows exe：.\target\release\oc2-info.exe
 
 $env:OC2_INFO_CHANMAO = 'D:\maps\info_chanmao' # 馋猫 3.1.1 的真实 info
 cargo test --locked --test level_names_cli -- --ignored
 ```
 
-从 `tools/oc2-info` 运行 Cargo，以便加载 `.cargo/config.toml` 并将产物写入仓库根的
-`.tmp/oc2-info-target/`；BAT 默认也从这里查找 exe。若指定了其他 `--target-dir`，
-可以直接运行它的 `release/oc2-info.exe`，或通过 `OC2_INFO_EXE` 指定位置。
+从 `tools/oc2-info` 运行 Cargo，默认产物位于 `tools/oc2-info/target/`，整个目录不纳入 Git。
+BAT 默认从 `target/release/` 查找 exe。若指定了其他 `--target-dir`，可以直接运行那里的
+`release/oc2-info.exe`，或通过 `OC2_INFO_EXE` 指定位置。
 
 ## 为什么这样接解析器
 

@@ -227,6 +227,7 @@ pub(crate) fn require_framework(relations: &mut Vec<RepositoryRelation>) {
             guid: crate::mods::plugin_target::DIYLEVEL_GUID.into(),
             map_id: None,
             filename: None,
+            hash: None,
             version: String::new(),
             prerelease: None,
             location: None,

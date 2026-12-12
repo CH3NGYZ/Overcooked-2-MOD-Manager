@@ -12,6 +12,7 @@ pub(super) struct RelationRow {
     target: &'static str,
     name: String,
     details: RelationDetails,
+    hash: Option<String>,
 }
 
 impl RelationRow {
@@ -50,7 +51,19 @@ impl RelationRow {
             target,
             name,
             details,
+            hash: None,
         })
+    }
+
+    fn with_hash(mut self, hash: Option<String>) -> Result<Self, String> {
+        if let Some(hash) = hash {
+            let hash = hash.trim();
+            if self.target != "filename" || !crate::file_relation_hash::valid(hash) {
+                return Err("hash 仅用于 filename 关系，必须是 64 位十六进制 SHA-256".into());
+            }
+            self.hash = Some(hash.to_ascii_lowercase());
+        }
+        Ok(self)
     }
 
     /// Returns true if the CLI supersedes the entire environment row.
@@ -109,6 +122,7 @@ impl Relations {
         kind: RelationKind,
         target: &str,
         values: Vec<String>,
+        hash: Option<String>,
     ) -> Result<(), String> {
         if let Some(filename) = target.strip_prefix("filename:") {
             let details = RelationDetails {
@@ -116,10 +130,13 @@ impl Relations {
                 ..Default::default()
             };
             self.rows
-                .push(RelationRow::new(kind, "filename", filename, details)?);
+                .push(RelationRow::new(kind, "filename", filename, details)?.with_hash(hash)?);
             return Ok(());
         }
 
+        if hash.is_some() {
+            return Err("--hash 仅用于 filename 关系".into());
+        }
         let mut values = values.into_iter();
         let spec = values.next().unwrap_or_default();
         let is_map = target.contains('|');
@@ -196,14 +213,18 @@ impl Relations {
                         continue;
                     }
                 };
-                rows.push(render_row(kind, "guid", name, details));
+                rows.push(render_row(kind, "guid", name, details, None));
             }
         }
-        rows.extend(
-            self.rows
-                .iter()
-                .map(|row| render_row(row.kind, row.target, &row.name, &row.details)),
-        );
+        rows.extend(self.rows.iter().map(|row| {
+            render_row(
+                row.kind,
+                row.target,
+                &row.name,
+                &row.details,
+                row.hash.as_deref(),
+            )
+        }));
         let mut files = Vec::new();
         for file in &self.file_conflicts {
             if let Some(row) = exact_filename_conflict(&file.filepath, file.hash.as_deref()) {
@@ -253,6 +274,7 @@ fn exact_filename_conflict(filepath: &str, hash: Option<&str>) -> Option<String>
                 location: Some(vec![directory.into()]),
                 ..Default::default()
             },
+            None,
         )
     })
 }
@@ -261,12 +283,21 @@ fn is_exact_filename(name: &str) -> bool {
     !name.contains(['/', '<', '>', '"', '|', '?', '*'])
 }
 
-fn render_row(kind: RelationKind, target: &str, name: &str, details: &RelationDetails) -> String {
+fn render_row(
+    kind: RelationKind,
+    target: &str,
+    name: &str,
+    details: &RelationDetails,
+    hash: Option<&str>,
+) -> String {
     let mut fields = vec![
         format!("kind = {}", toml_string(kind.key())),
         format!("{target} = {}", toml_string(name)),
     ];
     fields.extend(render_relation_details(details));
+    if let Some(hash) = hash {
+        fields.push(format!("hash = {}", toml_string(hash)));
+    }
     format!("{{ {} }}", fields.join(", "))
 }
 
@@ -332,6 +363,10 @@ fn parse_row(source: &str, row: Value) -> Result<RelationRow, String> {
     {
         return Err(format!("{source} 的 filename 不能带版本或预发布条件"));
     }
+    let hash = fields
+        .remove("hash")
+        .map(|value| json_text(&value, source, &name, "hash"))
+        .transpose()?;
     let value = relation_from_json(source, &name, &Value::Object(fields))?;
     let RelationValue::Detailed(details) = value else {
         return Err(format!(
@@ -339,7 +374,9 @@ fn parse_row(source: &str, row: Value) -> Result<RelationRow, String> {
         ));
     };
     let target = if target == "mapid" { "map_id" } else { target };
-    RelationRow::new(kind, target, &name, details).map_err(|error| format!("{source}: {error}"))
+    RelationRow::new(kind, target, &name, details)
+        .and_then(|row| row.with_hash(hash))
+        .map_err(|error| format!("{source}: {error}"))
 }
 
 pub(super) fn validate_details(

@@ -28,7 +28,7 @@ const fileFields = [
 function setRow(kind: RelationKind, index: number, row: RelationRow) {
   emit('update', kind, props.tables[kind].map((current, i) => i === index ? row : current))
 }
-function update(kind: RelationKind, index: number, field: RelationTarget | 'range' | 'location', value: string) {
+function update(kind: RelationKind, index: number, field: RelationTarget | 'range' | 'location' | 'hash', value: string) {
   const next = field === 'location' ? (value ? value.split('\n') : undefined) : value
   setRow(kind, index, { ...props.tables[kind][index]!, [field]: next })
 }
@@ -71,7 +71,11 @@ function updateFile(index: number, field: keyof MapFileConflict, value: string) 
             <td><div v-if="relationTarget(row) !== 'filename'" :data-validation-field="`${prefix}-${kind.id}-${index}-range`">
               <n-input :value="row.range" size="small" :input-props="{ 'aria-label': `${kind.label} · ${t('mapPublish.versionRangeColumn')}` }"
                 :placeholder="t('mapPublish.relationRangePlaceholder')" :disabled="disabled" @update:value="update(kind.id, index, 'range', $event)" />
-            </div><span v-else class="muted">—</span></td>
+            </div><div v-else :data-validation-field="`${prefix}-${kind.id}-${index}-hash`">
+              <n-input :value="row.hash ?? ''" size="small" :disabled="disabled"
+                :input-props="{ 'aria-label': t('mapPublish.conflictHash') }" :placeholder="t('mapPublish.conflictHash')"
+                @update:value="update(kind.id, index, 'hash', $event)" />
+            </div></td>
             <td v-if="kind.showLocation">
               <div v-if="allowsLocation(kind.id, relationTarget(row))" :data-validation-field="`${prefix}-${kind.id}-${index}-location`">
                 <n-input :value="row.location?.join('\n') ?? ''" size="small" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }"

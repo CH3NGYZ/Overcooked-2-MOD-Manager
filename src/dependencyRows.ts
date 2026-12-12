@@ -240,7 +240,7 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
   const view = relationStatusView(status)
   const row: DependencyRow = {
     key: status.file ? JSON.stringify(status.file) : JSON.stringify([
-      target, relationTargetKey(relation, target), kind, line, version, relationLocationKey(kind, target, relation.location),
+      target, relationTargetKey(relation, target), kind, line, version, relationLocationKey(kind, target, relation.location), relation.hash,
     ]),
     name: status.file?.filename ?? dependencyTargetName(relation, options, status.targetMap),
     kind,

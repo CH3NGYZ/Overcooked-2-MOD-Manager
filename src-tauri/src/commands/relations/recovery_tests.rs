@@ -29,6 +29,7 @@ fn dependency_snapshot_sync_keeps_manifests_when_an_applying_journal_cannot_reco
         guid: "fixture-dependency".into(),
         map_id: None,
         filename: None,
+        hash: None,
         version: ">=2.0.0".into(),
         prerelease: None,
         location: None,

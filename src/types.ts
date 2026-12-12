@@ -99,6 +99,8 @@ export interface RepositoryRelation {
   /** 只读兼容别名；写入统一用 map_id。 */
   mapid?: string
   filename?: string
+  /** Optional strict SHA-256 for filename relations. */
+  hash?: string
   /**
    * 版本要求，pip 风格区间表达式：`>=1.8.0,<2.0.0`、`==1.2.3`、`!=1.0`…
    *

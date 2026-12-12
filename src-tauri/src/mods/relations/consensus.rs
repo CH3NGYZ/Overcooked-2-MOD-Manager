@@ -54,6 +54,16 @@ impl ComparableRelation<'_> {
         let right = other.relation;
         left.kind == right.kind
             && left.guid.trim().eq_ignore_ascii_case(right.guid.trim())
+            && left.map_id == right.map_id
+            && left
+                .filename
+                .as_deref()
+                .map(crate::mod_changes::inventory::key)
+                == right
+                    .filename
+                    .as_deref()
+                    .map(crate::mod_changes::inventory::key)
+            && left.hash == right.hash
             && left.prerelease == right.prerelease
             && left.optional == right.optional
             && self.location == other.location
@@ -71,22 +81,23 @@ fn unique_relations(relations: &[RepositoryRelation]) -> Vec<ComparableRelation<
         let entry = ComparableRelation {
             relation,
             range: VersionRange::parse(&relation.version).ok(),
-            location: (relation.kind == RelationKind::Conflicts).then(|| {
-                relation
-                    .location
-                    .clone()
-                    .unwrap_or_else(|| vec![DEFAULT_CONFLICT_LOCATION.to_owned()])
-                    .into_iter()
-                    .map(|location| {
-                        let path = normalize_conflict_location(&location).unwrap_or(location);
-                        crate::mod_changes::inventory::key(&path)
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    .into_iter()
-                    .collect()
-            }),
+            location: (relation.kind == RelationKind::Conflicts || relation.filename.is_some())
+                .then(|| {
+                    relation
+                        .location
+                        .clone()
+                        .unwrap_or_else(|| vec![DEFAULT_CONFLICT_LOCATION.to_owned()])
+                        .into_iter()
+                        .map(|location| {
+                            let path = normalize_conflict_location(&location).unwrap_or(location);
+                            crate::mod_changes::inventory::key(&path)
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                }),
         };
         if !entry.contained_in(&entries) {
             entries.push(entry);

@@ -109,7 +109,7 @@ interface DiagnosticBranch {
 function diagnosticEdgeKey({ owner_id, owner_version, relation, targets, state, reason }: FailureStep) {
   return JSON.stringify([owner_id, owner_version ?? null, state, reason,
     relation ? [relation.kind, relationTarget(relation), relationTargetKey(relation), relation.version,
-      relation.prerelease, relation.optional, relation.location] : null,
+      relation.prerelease, relation.optional, relation.location, relation.hash] : null,
     targets.map(({ node_id, version, enabled }) => [node_id, version ?? null, enabled]),
   ])
 }

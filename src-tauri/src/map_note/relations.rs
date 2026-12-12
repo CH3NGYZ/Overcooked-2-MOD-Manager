@@ -311,6 +311,7 @@ fn push_relations(
                 guid: guid.to_string(),
                 map_id: None,
                 filename: None,
+                hash: None,
                 version,
                 prerelease,
                 location: Some(location),
@@ -326,6 +327,7 @@ fn push_relations(
             guid: guid.to_string(),
             map_id: None,
             filename: None,
+            hash: None,
             version,
             // 「可选的冲突」没有含义，只有 requires 保留 optional
             optional: optional && matches!(kind, RelationKind::Requires),

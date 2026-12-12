@@ -81,18 +81,19 @@ pub(crate) struct MapBatch {
 }
 
 impl MapBatch {
-    pub(super) fn projected_external_paths<'a>(
+    pub(super) fn projected_external_files<'a>(
         &'a self,
         solved: &'a Inventory,
-    ) -> impl Iterator<Item = String> + 'a {
+    ) -> impl Iterator<Item = (String, PathBuf)> + 'a {
         self.external.iter().filter_map(move |external| {
             let enabled = output::external_enabled(solved, external).ok()?;
             let canonical = crate::mods::canonical_dll_name(&external.target);
-            Some(if enabled {
+            let target = if enabled {
                 canonical
             } else {
                 crate::mods::disabled_dll_file(&canonical)
-            })
+            };
+            Some((target, self.stage_root.join(&external.stage_path)))
         })
     }
 

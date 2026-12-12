@@ -157,8 +157,8 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   --requires   <GUID 或地图 ID> [区间]         必须存在且版本符合要求
   --compatible <GUID 或地图 ID> [区间]         已安装时版本必须符合要求
   --conflicts  <GUID 或地图 ID> [区间 [目录...]]  已安装且版本命中时冲突
-  --requires   filename:<文件名> [目录...]      依赖指定文件
-  --conflicts  filename:<文件名> [目录...]      与指定文件冲突
+  --requires   filename:<文件名> [目录...] [--hash SHA-256]  依赖指定文件
+  --conflicts  filename:<文件名> [目录...] [--hash SHA-256]  与指定文件冲突
 
   地图 ID 来自目标地图 info 的 --json 输出（map_id），格式为 作者|英文集名|中文集名。
   --conflicts "gaoda|gaoda|胡闹达学" ">=0.3.0,<0.4.0"
@@ -215,6 +215,7 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
       location 可写单个目录或目录数组，只匹配直接父目录。filename 支持 DLL 等精确文件名，
       只用于 requires / conflicts，不接受版本和预发布条件。可选目录限 BepInEx/plugins
       及其子目录（地图目录除外），省略时只检查 BepInEx/plugins 的直接文件。
+      filename 可加 hash（64 位十六进制 SHA-256），只匹配指定目录内内容相同的同名文件。
       关系输入也接受 mapid 字段名。输出中的 location 统一为数组。
   OC2_MAP_RELEASE_RELATIONS
       按版本覆盖的关系组，JSON 数组（或单个对象），每项形如
@@ -428,6 +429,8 @@ struct Overrides {
     release_relations: Vec<ReleaseRelations>,
 }
 
+#[path = "../../../src-tauri/src/file_relation_hash.rs"]
+mod file_relation_hash;
 mod paths;
 mod relations_wire;
 
@@ -561,11 +564,19 @@ fn main() -> ExitCode {
                 while let Some(value) = arguments.next_if(operand) {
                     values.push(value);
                 }
+                let hash = if arguments.next_if(|next| next == "--hash").is_some() {
+                    let Some(hash) = arguments.next_if(operand) else {
+                        return usage_error("--hash 后面缺少 SHA-256");
+                    };
+                    Some(hash)
+                } else {
+                    None
+                };
                 let relations = match current_relations_for {
                     None => &mut overrides.relations,
                     Some(index) => &mut overrides.release_relations[index].relations,
                 };
-                if let Err(message) = relations.insert_cli(kind, &target, values) {
+                if let Err(message) = relations.insert_cli(kind, &target, values, hash) {
                     return content_error(&message);
                 }
             }

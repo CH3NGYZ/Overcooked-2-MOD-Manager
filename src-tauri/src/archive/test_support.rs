@@ -31,6 +31,7 @@ pub(super) fn requires(guid: &str, min: &str) -> crate::models::RepositoryRelati
         guid: guid.into(),
         map_id: None,
         filename: None,
+        hash: None,
         version: if min.trim().is_empty() {
             String::new()
         } else {

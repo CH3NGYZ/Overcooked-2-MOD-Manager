@@ -30,7 +30,7 @@ rem                               still read). omit it and the manager picks the
 rem                               max from the asset names
 rem    --requires / --compatible <GUID or map ID> [range]
 rem    --conflicts <GUID or map ID> [range [directory...]]
-rem    --requires / --conflicts filename:<file> [directory...]
+rem    --requires / --conflicts filename:<file> [directory...] [--hash SHA-256]
 rem    Map IDs have the form author, English name, Chinese name joined by pipes.
 rem    Quote map IDs and ranges. Use "*" before directories to match any version.
 rem    Directories match only the direct parent; repeat to accept several.

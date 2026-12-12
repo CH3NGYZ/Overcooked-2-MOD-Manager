@@ -178,3 +178,69 @@ async fn map_import_confirms_and_recycles_only_direct_conflicting_libraries() {
     }
     assert!(crate::recycle_bin::list(&recycle).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn filename_hash_requires_matching_installed_or_staged_music() {
+    use sha2::{Digest, Sha256};
+    let content = b"required music";
+    let requirement = RepositoryRelation {
+        hash: Some(format!("{:X}", Sha256::digest(content))),
+        ..filename_relation(RelationKind::Requires, MUSIC_NAME, Some(MUSIC_DIR))
+    };
+    let f = setup(vec![], vec![requirement]);
+    write(
+        &f.game.join(MUSIC_DIR).join("nested").join(MUSIC_NAME),
+        content,
+    );
+    let wrong =
+        planning::create(&f.state, import(&f, &[(MUSIC_PATH, b"wrong staged bytes")])).unwrap();
+    assert_missing_music(&wrong);
+    let staged = planning::create(&f.state, import(&f, &[(MUSIC_PATH, content)])).unwrap();
+    assert_map_only(&staged);
+    let staged = ready(prepare(&f, &staged).await);
+    execution::cancel(&f.state, &staged.plan_id).unwrap();
+
+    let path = f.game.join(MUSIC_PATH);
+    write(&path, b"wrong installed bytes");
+    assert_missing_music(&planning::create(&f.state, import(&f, &[])).unwrap());
+    write(&path, content);
+    let live = planning::create(&f.state, import(&f, &[])).unwrap();
+    assert_map_only(&live);
+    let live = ready(prepare(&f, &live).await);
+    execution::commit(&f.state, &mut take(&f, &live), |_| {}).unwrap();
+    assert_eq!(fs::read(path).unwrap(), content);
+}
+
+#[tokio::test]
+async fn filename_hash_recycles_only_same_name_directory_and_content() {
+    use sha2::{Digest, Sha256};
+    let content = b"old music";
+    let other = "BepInEx/plugins/OtherMusic/theme.bank";
+    let renamed = "BepInEx/plugins/FixtureMusic/renamed.bank";
+    let nested = "BepInEx/plugins/FixtureMusic/nested/theme.bank";
+    let conflict = RepositoryRelation {
+        hash: Some(format!("{:x}", Sha256::digest(content))),
+        location: Some(vec![MUSIC_DIR.into(), "BepInEx/plugins/OtherMusic".into()]),
+        ..filename_relation(RelationKind::Conflicts, MUSIC_NAME, None)
+    };
+    let f = setup(vec![], vec![conflict]);
+    for path in [MUSIC_PATH, renamed, nested] {
+        write(&f.game.join(path), content);
+    }
+    write(&f.game.join(other), b"same name, different bytes");
+    let plan = planning::create(&f.state, import(&f, &[])).unwrap();
+    assert_map_only(&plan);
+    let plan = ready(prepare(&f, &plan).await);
+    assert_eq!(
+        plan.file_conflict_removals
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        [MUSIC_PATH]
+    );
+    execution::commit(&f.state, &mut take(&f, &plan), |_| {}).unwrap();
+    assert!(!f.game.join(MUSIC_PATH).exists());
+    for path in [other, renamed, nested] {
+        assert!(f.game.join(path).exists(), "{path}");
+    }
+}

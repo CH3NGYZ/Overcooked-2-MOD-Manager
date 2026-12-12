@@ -51,6 +51,7 @@ mod manager_data;
 mod map_sources;
 // Release note 里的地图元数据块（`<!-- oc2-map ... -->`）：一个仓库放多张地图时
 // 每张地图的信息跟着自己的 Release 走，不再需要一份集中式 TOML
+mod file_relation_hash;
 mod map_identity;
 mod map_level_names;
 mod map_note;

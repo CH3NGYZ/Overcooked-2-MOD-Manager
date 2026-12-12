@@ -235,6 +235,15 @@ fn validate_relation_for(
             ],
         )));
     }
+    if relation
+        .hash
+        .as_deref()
+        .is_some_and(|hash| relation.filename.is_none() || !crate::file_relation_hash::valid(hash))
+    {
+        return Err(ConfigError::Invalid(
+            "hash 仅用于 filename 关系，必须是 64 位十六进制 SHA-256".into(),
+        ));
+    }
     if relation.filename.is_some()
         && crate::mod_changes::map_file_conflicts::filename_paths(relation).is_err()
     {

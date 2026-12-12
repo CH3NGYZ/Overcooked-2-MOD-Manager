@@ -15,6 +15,7 @@ fn relation(kind: RelationKind, guid: &str, version: &str) -> OwnedRelation {
             guid: guid.into(),
             map_id: None,
             filename: None,
+            hash: None,
             version: version.into(),
             prerelease: None,
             location: None,

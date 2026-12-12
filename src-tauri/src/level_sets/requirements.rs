@@ -35,6 +35,7 @@ pub fn runtime_relation(min_version: &str) -> Option<crate::models::RepositoryRe
         guid: RUNTIME_WLOADER_GUID.to_string(),
         map_id: None,
         filename: None,
+        hash: None,
         version: if min_version.trim().is_empty() {
             String::new()
         } else {

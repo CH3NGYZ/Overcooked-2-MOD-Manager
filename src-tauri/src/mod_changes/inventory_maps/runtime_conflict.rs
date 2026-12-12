@@ -95,6 +95,7 @@ pub(in crate::mod_changes) fn solve_toggle(
                 guid: guid.into(),
                 map_id: None,
                 filename: None,
+                hash: None,
                 version: String::new(),
                 prerelease: None,
                 // The inferred conflict follows the verified peer, not the default plugins root.

@@ -90,7 +90,7 @@ pub(crate) use policy::DependencyPolicy;
 
 fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
     format!(
-        "{owner}|{}|{}|{}|{}|{}|{:?}|{:?}",
+        "{owner}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}",
         relation.kind.as_str(),
         relation.guid.to_lowercase(),
         relation
@@ -105,7 +105,8 @@ fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
             .to_lowercase(),
         relation.version,
         relation.prerelease,
-        relation.location
+        relation.location,
+        relation.hash
     )
 }
 

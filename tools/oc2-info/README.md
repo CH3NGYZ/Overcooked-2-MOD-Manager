@@ -125,6 +125,24 @@ oc2-info --info .\info_my_map `
 `info` 文件或地图集目录本身。GUID 填 DLL 的直接父目录；`filename` 填文件的直接父目录。
 列多个目录时，命中任意一个即可，不递归。
 
+### 文件 SHA-256（可选）
+
+在 `--requires filename:…` 或 `--conflicts filename:…` 的目录参数后加 `--hash <SHA-256>`。
+只有**指定目录中的同名文件**且 **SHA-256 一致**才匹配，不递归，也不搜索改名或移位的副本。
+哈希是 64 位十六进制，输入不区分大小写；不写哈希时仍按文件名和目录判断。
+
+```powershell
+$required = (Get-FileHash .\music.bundle -Algorithm SHA256).Hash
+$conflicting = (Get-FileHash .\old-music.bundle -Algorithm SHA256).Hash
+oc2-info --info .\info_my_map `
+    --requires filename:music.bundle "BepInEx/plugins/Music" --hash $required `
+    --conflicts filename:music.bundle "BepInEx/plugins/Music" "BepInEx/plugins/Legacy" --hash $conflicting
+```
+
+生成的 `relations` 条目有 `filename`、可选 `location` 和 `hash`。`OC2_MAP_RELATIONS`、
+`OC2_MAP_RELEASE_RELATIONS` 和 `--print` 也支持这个字段。不要给 GUID 或地图 ID 加 `hash`。
+安装端须使用支持此字段的管理器；只更新 exe 不会给旧管理器增加匹配能力。
+
 ### 兼容旧文件冲突
 
 新声明不需要 `--file-conflict` 或 `filepath`。已有脚本的 `--conflicts <文件名> <完整游戏相对路径> [SHA-256]`、

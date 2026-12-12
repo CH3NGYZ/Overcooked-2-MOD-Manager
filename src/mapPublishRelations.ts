@@ -4,7 +4,7 @@ import { pickReleaseRelationOverride } from './modRelations.ts'
 import { canonicalMapId, PLUGIN_DIRECTORY, RELATION_TARGETS, mapIdParts, relationLocationKey, relationLocations, relationTarget, relationTargetKey, relationTargetValue, type RelationTarget } from './relationTarget.ts'
 
 export const RELATION_KINDS: readonly RelationKind[] = ['requires', 'compatible', 'conflicts']
-export interface RelationRow extends Pick<RepositoryRelation, RelationTarget | 'prerelease' | 'optional'> {
+export interface RelationRow extends Pick<RepositoryRelation, RelationTarget | 'prerelease' | 'optional' | 'hash'> {
   range: string
   location?: string[]
 }
@@ -48,11 +48,11 @@ function targetValue(row: RelationRow, target: RelationTarget) {
 function targetKey(kind: RelationKind, row: RelationRow) {
   const target = relationTarget(row)
   return JSON.stringify([target, relationTargetKey(row, target), row.prerelease, !!row.optional,
-    relationLocationKey(kind, target, row.location)])
+    relationLocationKey(kind, target, row.location), row.hash?.trim().toLowerCase() || undefined])
 }
 
-function rowFromRelation({ guid, map_id, mapid, filename, version, prerelease, optional, location }: RepositoryRelation): RelationRow {
-  return { guid, map_id: map_id ?? mapid, filename, range: version ?? '', prerelease, optional,
+function rowFromRelation({ guid, map_id, mapid, filename, hash, version, prerelease, optional, location }: RepositoryRelation): RelationRow {
+  return { guid, map_id: map_id ?? mapid, filename, hash, range: version ?? '', prerelease, optional,
     location: location === undefined ? undefined : [...relationLocations(location)] }
 }
 
@@ -87,8 +87,10 @@ function buildRelations(tables: RelationTables): RepositoryRelation[] {
   return RELATION_KINDS.flatMap(kind => tables[kind].map((row): RepositoryRelation => {
     const target = relationTarget(row)
     const location = cleanLocations(row)
+    const hash = row.hash?.trim().toLowerCase()
     return {
       kind, [target]: targetValue(row, target),
+      ...(target === 'filename' && hash && { hash }),
       ...(target !== 'filename' && { version: formatVersionSpec(row.range) || '*' }),
       ...(target !== 'filename' && row.prerelease !== undefined && { prerelease: row.prerelease }),
       ...(kind === 'requires' && row.optional && { optional: true }),
@@ -164,6 +166,8 @@ export function relationIssue(defaults: RelationTables, overrides: readonly Publ
 
         if (target === 'map_id' && !mapIdParts(value)) return `${field}-${target}`
         const range = parseVersionSpec(row.range)
+        const hash = row.hash?.trim()
+        if (hash && (target !== 'filename' || !/^[a-f0-9]{64}$/i.test(hash))) return `${field}-hash`
         if (target === 'filename') {
           if (!validFilename(value) || /[<>"|?*]/.test(value) || range?.length !== 0 || row.prerelease !== undefined) return `${field}-${target}`
         } else if (!range) return `${field}-range`

@@ -225,7 +225,7 @@ pub(crate) fn filename_paths(relation: &RepositoryRelation) -> Result<Vec<String
         .collect()
 }
 
-fn matches_hash(fingerprint: &Fingerprint, hash: &str) -> bool {
+pub(super) fn matches_hash(fingerprint: &Fingerprint, hash: &str) -> bool {
     matches!(fingerprint, Fingerprint::File { sha256, .. } if sha256.eq_ignore_ascii_case(hash))
 }
 
@@ -264,7 +264,13 @@ pub(super) fn collect(
                 && owned.relation.filename.is_some()
         }) {
             for path in filename_paths(&owned.relation)? {
-                if let Some(expected) = matcher.fingerprint(&path)? {
+                if let Some(expected) = matcher.fingerprint(&path)?
+                    && owned
+                        .relation
+                        .hash
+                        .as_deref()
+                        .is_none_or(|hash| matches_hash(&expected, hash))
+                {
                     hits.push((path, expected));
                 }
             }

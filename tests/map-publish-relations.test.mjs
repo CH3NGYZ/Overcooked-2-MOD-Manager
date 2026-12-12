@@ -125,6 +125,18 @@ test('一条关系只能填一个合法目标，文件名只用于依赖和冲�
   assert.equal(relationIssue(tables, []), null)
 })
 
+test('统一文件关系保留 SHA-256，区分同名文件的不同内容', () => {
+  const hash = 'AB'.repeat(32)
+  const row = { kind: 'conflicts', filename: 'theme.bank', hash }
+  const tables = readRelationTables({ relations: [row, { ...row, hash: 'cd'.repeat(32) }] })
+  assert.equal(relationIssue(tables, []), null)
+  assert.equal(buildRelationFields(tables).relations[0].hash, hash.toLowerCase())
+  const drafts = overrideDrafts([{ version: '>=1', relations: [{ ...row, kind: 'requires' }] }])
+  assert.equal(buildOverrides(drafts)[0].relations[0].hash, hash.toLowerCase())
+  drafts[0].requires[0].hash = 'invalid'
+  assert.equal(relationIssue(tables, drafts), 'relation-override-0-requires-0-hash')
+})
+
 test('IPC、草稿重置与保存都携带 release_relations，进度用每次请求的回调开关', () => {
   const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const draft = read('src/composables/useMapPublishDraft.ts')

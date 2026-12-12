@@ -227,6 +227,9 @@ fn render_relations(block: &mut String, relations: &[RepositoryRelation]) {
         if let Some(locations) = &relation.location {
             fields.push(format!("location = {}", toml_locations(locations)));
         }
+        if let Some(hash) = &relation.hash {
+            fields.push(format!("hash = {}", toml_string(hash)));
+        }
         if relation.optional {
             fields.push("optional = true".to_owned());
         }

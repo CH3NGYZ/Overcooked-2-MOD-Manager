@@ -80,6 +80,7 @@ fn real_chanmao_info_outputs_matching_bilingual_level_names() {
 fn real_chanmao_relations_from_cli_and_ci_round_trip() {
     let path = std::env::var_os("OC2_INFO_CHANMAO").expect("OC2_INFO_CHANMAO must be set");
     let hash = "aB".repeat(32);
+    let strict_hash = "cD".repeat(32);
     let declaration = stdout(
         cli()
             .arg("--info")
@@ -88,14 +89,14 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
                 "--asset", "chan_v${version}.zip",
                  "--requires", "example.base", ">=2.0",
                  "--requires", "Author | Music Collection | 音乐集", ">=0.69",
-                 "--requires", "filename:music.bundle",
+                 "--requires", "filename:music.bundle", "--hash", &strict_hash,
                  "--compatible", "cli.extra", ">=1",
                  "--compatible", "Author | Future Map | 新地图", ">=1.0",
                  "--conflicts", "legacy.loader", "*", r"BepInEx\plugins\Legacy",
                  "--conflicts", "common-old", r"BepInEx\plugins\Legacy\common-old",
                  "--conflicts", "Author | Legacy Map | 旧地图", ">=1.0,<2.0",
                  "BepInEx/plugins/DIYLevel/levels", "BepInEx/plugins/Legacy/levels",
-                 "--conflicts", "filename:obsolete.json", "BepInEx/plugins/Legacy", "BepInEx/plugins/Other",
+                 "--conflicts", "filename:obsolete.json", "BepInEx/plugins/Legacy", "BepInEx/plugins/Other", "--hash", &strict_hash,
                  "--relations-for", ">=3.0",
                  "--conflicts", "release-old", "BepInEx/plugins/release-old",
                  "--conflicts", "bundle-alias", "BepInEx/plugins/Legacy/bundle", &hash,
@@ -134,11 +135,11 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
              {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Archive"]},
              {"kind":"conflicts","filename":"BundledDependency.dll","location":["BepInEx/plugins"]},
              {"kind":"requires","map_id":"author|music collection|音乐集","version":">=0.69"},
-             {"kind":"requires","filename":"music.bundle","location":["BepInEx/plugins"]},
+             {"kind":"requires","filename":"music.bundle","location":["BepInEx/plugins"],"hash":strict_hash.to_ascii_lowercase()},
              {"kind":"compatible","map_id":"author|future map|新地图","version":">=1.0"},
              {"kind":"conflicts","map_id":"author|legacy map|旧地图","version":">=1.0,<2.0",
               "location":["BepInEx/plugins/DIYLevel/levels", "BepInEx/plugins/Legacy/levels"]},
-             {"kind":"conflicts","filename":"obsolete.json","location":["BepInEx/plugins/Legacy", "BepInEx/plugins/Other"]}
+             {"kind":"conflicts","filename":"obsolete.json","location":["BepInEx/plugins/Legacy", "BepInEx/plugins/Other"],"hash":strict_hash.to_ascii_lowercase()}
         ])
     );
     assert_eq!(

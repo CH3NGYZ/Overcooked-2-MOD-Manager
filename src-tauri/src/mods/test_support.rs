@@ -119,6 +119,7 @@ pub(super) fn requires(guid: &str, version: &str) -> crate::models::RepositoryRe
         guid: guid.into(),
         map_id: None,
         filename: None,
+        hash: None,
         version: version.into(),
         prerelease: None,
         location: None,

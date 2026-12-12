@@ -60,6 +60,9 @@ pub struct RepositoryRelation {
     pub map_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
+    /// Strict SHA-256 filter for a filename rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
     /// 版本区间；空字符串表示不限版本。
     ///
     /// 语法见 `version_range`：逗号分隔的多个条件是 AND，支持
@@ -130,6 +133,8 @@ where
         #[serde(default)]
         filename: Option<String>,
         #[serde(default)]
+        hash: Option<String>,
+        #[serde(default)]
         version: String,
         /// 旧写法，仍接受：与 `max_version` 一起折成 `version`。
         #[serde(default)]
@@ -172,10 +177,8 @@ where
                  仓库字段必须写在这些关系之前。"
             )));
         }
-        if entry.extra.contains_key("filepath") || entry.extra.contains_key("hash") {
-            return Err(serde::de::Error::custom(
-                "filepath 和 hash 仅用于旧版文件冲突表",
-            ));
+        if entry.extra.contains_key("filepath") {
+            return Err(serde::de::Error::custom("filepath 仅用于旧版文件冲突表"));
         }
         let kind = if entry.kind.trim().is_empty() {
             RelationKind::Requires
@@ -200,6 +203,14 @@ where
         if entry.kind.trim().is_empty() && (entry.map_id.is_some() || entry.filename.is_some()) {
             return Err(serde::de::Error::custom("新版 relations 条目必须指定 kind"));
         }
+        let hash = entry.hash.as_deref().map(str::trim);
+        if hash
+            .is_some_and(|hash| entry.filename.is_none() || !crate::file_relation_hash::valid(hash))
+        {
+            return Err(serde::de::Error::custom(
+                "hash 仅用于 filename 关系，必须是 64 位十六进制 SHA-256",
+            ));
+        }
         let version = relation_version(
             entry.version.trim(),
             entry.min_version.trim(),
@@ -212,6 +223,7 @@ where
             guid: entry.guid.unwrap_or_default(),
             map_id: entry.map_id,
             filename: entry.filename,
+            hash: hash.map(str::to_ascii_lowercase),
             version,
             prerelease: entry.prerelease,
             location,

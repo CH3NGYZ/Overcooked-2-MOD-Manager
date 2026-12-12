@@ -34,6 +34,7 @@ fn bundled_zip_existing_map_dll_keeps_only_real_inventory_member_and_bytes() {
         guid: mods::plugin_target::DIYLEVEL_GUID.into(),
         map_id: None,
         filename: None,
+        hash: None,
         version: ">=0.10".into(),
         prerelease: None,
         location: None,

@@ -28,6 +28,7 @@ export function sameRelation(left: RepositoryRelation, right: RepositoryRelation
     && relationTargetKey(left, target) === relationTargetKey(right, target)
     && kind === (right.kind ?? 'requires')
     && formatVersionSpec(left.version) === formatVersionSpec(right.version)
+    && left.hash?.toLowerCase() === right.hash?.toLowerCase()
     && left.prerelease === right.prerelease && !!left.optional === !!right.optional
     && JSON.stringify(relationLocationKey(kind, target, left.location)) === JSON.stringify(relationLocationKey(kind, target, right.location))
 }

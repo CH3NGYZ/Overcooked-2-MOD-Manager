@@ -55,8 +55,12 @@ pub struct RepositoryRelation {
     /// Exactly one target selector: plugin GUID, stable map identity, or filename.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub guid: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(alias = "mapid", deserialize_with = "deserialize_map_id")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "mapid",
+        deserialize_with = "deserialize_map_id"
+    )]
     pub map_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filename: Option<String>,
@@ -128,7 +132,7 @@ where
         kind: String,
         #[serde(default)]
         guid: Option<String>,
-        #[serde(default, alias = "mapid", deserialize_with = "deserialize_map_id")]
+        #[serde(default, rename = "mapid", deserialize_with = "deserialize_map_id")]
         map_id: Option<String>,
         #[serde(default)]
         filename: Option<String>,
@@ -197,7 +201,7 @@ where
             + usize::from(entry.filename.is_some());
         if target_count != 1 {
             return Err(serde::de::Error::custom(
-                "关系必须且只能指定 guid、map_id 或 filename 之一",
+                "关系必须且只能指定 guid、mapid 或 filename 之一",
             ));
         }
         if entry.kind.trim().is_empty() && (entry.map_id.is_some() || entry.filename.is_some()) {
@@ -240,7 +244,7 @@ where
     Option::<String>::deserialize(deserializer)?
         .map(|id| {
             crate::map_identity::normalize(&id).ok_or_else(|| {
-                serde::de::Error::custom("map_id 必须是 作者|英文集名|中文集名（% 与 | 须转义）")
+                serde::de::Error::custom("mapid 必须是 作者|英文集名|中文集名（% 与 | 须转义）")
             })
         })
         .transpose()

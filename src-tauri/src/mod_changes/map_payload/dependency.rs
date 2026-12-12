@@ -113,7 +113,7 @@ fn verify(
                 set.metadata.name_zh.as_deref(),
                 &set.metadata.author,
             )
-            .is_some_and(|id| id == map_id.guid)
+            .is_some_and(|id| id.eq_ignore_ascii_case(&map_id.guid))
         });
         let Some(primary) = matches.next().filter(|_| matches.next().is_none()) else {
             log::warn!(

@@ -7,18 +7,15 @@ import { PLUGIN_DIRECTORY, RELATION_TARGETS, relationTarget, type RelationTarget
 import type { MapFileConflict, RelationKind } from '../../types'
 const props = defineProps<{ tables: RelationTables; prefix: string; disabled: boolean }>()
 const emit = defineEmits<{ update: [kind: RelationKind, rows: RelationRow[]]; files: [rows: MapFileConflict[]] }>()
-const targetLabels = computed(() => ({
-  guid: 'MOD GUID', map_id: t('mapPublish.relationMapId'), filename: t('mapPublish.conflictFilename'),
-}))
 const targetPlaceholders = computed(() => ({
   guid: t('mapPublish.relationGuidPlaceholder'),
-  map_id: t('mapPublish.relationMapIdPlaceholder', { separator: '|' }),
+  mapid: t('mapPublish.relationMapIdPlaceholder', { separator: '|' }),
   filename: 'Example.dll',
 }))
 const kinds = computed(() => RELATION_KINDS.map(id => ({
   id, label: t(`mapPublish.${id}`), showLocation: id !== 'compatible',
   targets: RELATION_TARGETS.filter(target => allowsTarget(id, target))
-    .map(value => ({ value, label: targetLabels.value[value] })),
+    .map(value => ({ value, label: value })),
 })))
 const fileFields = [
   { key: 'filename', label: 'mapPublish.conflictFilename' },
@@ -44,7 +41,7 @@ function updateFile(index: number, field: keyof MapFileConflict, value: string) 
 }
 </script>
 <template>
-  <p class="hint no-top">{{ t('mapPublish.relationHint', { mapId: targetPlaceholders.map_id, directory: PLUGIN_DIRECTORY }) }}</p>
+  <p class="hint no-top">{{ t('mapPublish.relationHint', { mapId: targetPlaceholders.mapid, directory: PLUGIN_DIRECTORY }) }}</p>
   <section v-for="kind in kinds" :key="kind.id" class="relation-table-group" :data-relation-kind="kind.id" :aria-label="kind.label">
     <div class="relation-table-head">
       <h4>{{ kind.label }} <span class="section-count">{{ tables[kind.id].length }}</span></h4>
@@ -63,7 +60,7 @@ function updateFile(index: number, field: keyof MapFileConflict, value: string) 
                 @update:value="switchTarget(kind.id, index, $event)" />
               <div :data-validation-field="`${prefix}-${kind.id}-${index}-${relationTarget(row)}`">
                 <n-input :value="row[relationTarget(row)] ?? ''" size="small"
-                  :input-props="{ 'aria-label': `${kind.label} · ${targetLabels[relationTarget(row)]}` }"
+                  :input-props="{ 'aria-label': `${kind.label} · ${relationTarget(row)}` }"
                   :placeholder="targetPlaceholders[relationTarget(row)]" :disabled="disabled"
                   @update:value="update(kind.id, index, relationTarget(row), $event)" />
               </div>

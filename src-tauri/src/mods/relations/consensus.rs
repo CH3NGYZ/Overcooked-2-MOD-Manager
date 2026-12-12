@@ -54,7 +54,11 @@ impl ComparableRelation<'_> {
         let right = other.relation;
         left.kind == right.kind
             && left.guid.trim().eq_ignore_ascii_case(right.guid.trim())
-            && left.map_id == right.map_id
+            && match (&left.map_id, &right.map_id) {
+                (Some(left), Some(right)) => left.eq_ignore_ascii_case(right),
+                (None, None) => true,
+                _ => false,
+            }
             && left
                 .filename
                 .as_deref()

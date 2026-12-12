@@ -202,7 +202,7 @@ fn render_relations(block: &mut String, relations: &[RepositoryRelation]) {
     block.push_str("relations = [\n");
     for relation in relations {
         let selector = if relation.map_id.is_some() {
-            "map_id"
+            "mapid"
         } else if relation.filename.is_some() {
             "filename"
         } else {

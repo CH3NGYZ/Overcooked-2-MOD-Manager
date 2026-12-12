@@ -53,7 +53,7 @@
 //! - `compatible` 目标**若存在**，版本必须落在区间内；否则不兼容、要卸载。
 //! - `conflicts`  目标**若存在**且版本落在区间内 → 冲突、要卸载。
 //!
-//! 声明块用 `relations` 数组，每行通过 `kind` 与 `guid` / `map_id` / `filename` 表明关系。
+//! 声明块用 `relations` 数组，每行通过 `kind` 与 `guid` / `mapid` / `filename` 表明关系。
 
 #[allow(dead_code)] // 共享模块也包含管理器专用的诊断入口。
 #[path = "../../../src-tauri/src/locale_tag.rs"]
@@ -160,14 +160,14 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   --requires   filename:<文件名> [目录...] [--hash SHA-256]  依赖指定文件
   --conflicts  filename:<文件名> [目录...] [--hash SHA-256]  与指定文件冲突
 
-  地图 ID 来自目标地图 info 的 --json 输出（map_id），格式为 作者|英文集名|中文集名。
+  地图 ID 来自目标地图 info 的 --json 输出（mapid），格式为 作者|英文集名|中文集名。
   --conflicts "gaoda|gaoda|胡闹达学" ">=0.3.0,<0.4.0"
   --conflicts com.example.oldloader "*" "BepInEx/plugins/Legacy"
   --conflicts filename:common-old "BepInEx/plugins/Legacy"
 
   省略区间表示任意版本。只限定冲突目录时，用 "*" 占据区间位置。
   目录为游戏相对路径，只匹配直接父目录。文件目标省略目录时检查 BepInEx/plugins 本层。
-  上述关系输出到同一个 relations 数组，地图目标写作 map_id。
+  上述关系输出到同一个 relations 数组，地图目标写作 mapid。
 
   --relations-for "<区间>"     后续关系归入该覆盖组，直到下一个 --relations-for。
                                命中时整组替换顶层关系。每组至少一条关系，区间须有限定。
@@ -190,7 +190,7 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
                        按内容识别 UnityFS，LZMA 转为 LZ4HC3 并安全替换源文件，
                        跳过非 Bundle、LZ4、LZ4HC 与未压缩文件；不再读取 info
                        或输出 JSON / 声明块。进度和汇总写 stderr，失败退出 1
-  --json               输出地图身份（含可用于关系的 map_id）、关卡、路径与外部引用（一行 JSON）
+  --json               输出地图身份（含可用于关系的 mapid）、关卡、路径与外部引用（一行 JSON）
   --print <note 文件>  回读模式：解析文件里的 <!-- oc2-map --> 块（含旧 [conflicts]、
                        file_conflicts 与 [[release_relations]]）并按统一格式重新输出；
                        只读文件、不修改。与 --info / --json 互斥
@@ -208,15 +208,15 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
       对象值支持 version / prerelease / optional / location。旧 min_version 和 max_version 折成 version。
       OC2_MAP_CONFLICTS 也接受 {"common-old":{"filepath":"BepInEx/plugins/Legacy/common-old"}}。
   OC2_MAP_RELATIONS
-      统一关系 JSON 数组，每项填写 kind，并从 guid、map_id、filename 中选择一个目标字段。
-      例：[{"kind":"requires","map_id":"gaoda|gaoda|胡闹达学","version":">=0.3.1"},
+      统一关系 JSON 数组，每项填写 kind，并从 guid、mapid、filename 中选择一个目标字段。
+      例：[{"kind":"requires","mapid":"GAODA|GAODA|胡闹达学","version":">=0.3.1"},
            {"kind":"conflicts","filename":"old.dll","location":["BepInEx/plugins/Legacy"]}]
       GUID 与地图 ID 可省略 version。目录范围用于 conflicts 和 requires + filename。
       location 可写单个目录或目录数组，只匹配直接父目录。filename 支持 DLL 等精确文件名，
       只用于 requires / conflicts，不接受版本和预发布条件。可选目录限 BepInEx/plugins
       及其子目录（地图目录除外），省略时只检查 BepInEx/plugins 的直接文件。
       filename 可加 hash（64 位十六进制 SHA-256），只匹配指定目录内内容相同的同名文件。
-      关系输入也接受 mapid 字段名。输出中的 location 统一为数组。
+      地图 ID 使用 mapid 字段，保留原本的大小写。
   OC2_MAP_RELEASE_RELATIONS
       按版本覆盖的关系组，JSON 数组（或单个对象），每项形如
       {"version":">=0.4.0","relations":[{"kind":"requires","filename":"music.bundle"}]}
@@ -1607,7 +1607,7 @@ fn print_json(
     };
     let object = payload.as_object_mut().unwrap();
     object.insert(
-        "map_id".into(),
+        "mapid".into(),
         serde_json::json!(relations_wire::map_id(metadata)),
     );
     let level_names = map_level_names::from_levels(&metadata.levels);
@@ -2657,28 +2657,28 @@ relations = [
   { kind = "requires", mapid = " GAODA | GAODA | 胡闹达学 " },
   { kind = "requires", filename = "music.bundle" },
   { kind = "conflicts", filename = "old.dll", location = ['BepInEx\plugins', "BepInEx/plugins/Legacy"] },
-  { kind = "conflicts", map_id = "author|map%7cname|", version = "<2.0", location = "BepInEx/plugins/Legacy/levels" },
-  { kind = "compatible", map_id = "author|Map 100%25|", version = "=2.0" },
+  { kind = "conflicts", mapid = "author|map%7cname|", version = "<2.0", location = "BepInEx/plugins/Legacy/levels" },
+  { kind = "compatible", mapid = "author|Map 100%25|", version = "=2.0" },
 ]
 
 [[release_relations]]
 version = ">=1.0"
 relations = [
   { kind = "requires", filename = "music.bundle", optional = true, location = ["BepInEx/plugins/Music"] },
-  { kind = "conflicts", map_id = "|other map|" },
+  { kind = "conflicts", mapid = "|other map|" },
 ]
 -->
 "#;
         let rendered = render_parsed(&parse_block(note).unwrap());
         for expected in [
             r#"{ kind = "requires", guid = "example.base", version = ">=1.0" }"#,
-            r#"{ kind = "requires", map_id = "gaoda|gaoda|胡闹达学" }"#,
+            r#"{ kind = "requires", mapid = "GAODA|GAODA|胡闹达学" }"#,
             r#"{ kind = "requires", filename = "music.bundle", location = ["BepInEx/plugins"] }"#,
             r#"{ kind = "conflicts", filename = "old.dll", location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"] }"#,
-            r#"{ kind = "conflicts", map_id = "author|map%7Cname|", version = "<2.0", location = ["BepInEx/plugins/Legacy/levels"] }"#,
-            r#"{ kind = "compatible", map_id = "author|map 100%25|", version = "==2.0" }"#,
+            r#"{ kind = "conflicts", mapid = "author|map%7Cname|", version = "<2.0", location = ["BepInEx/plugins/Legacy/levels"] }"#,
+            r#"{ kind = "compatible", mapid = "author|Map 100%25|", version = "==2.0" }"#,
             r#"{ kind = "requires", filename = "music.bundle", optional = true, location = ["BepInEx/plugins/Music"] }"#,
-            r#"{ kind = "conflicts", map_id = "|other map|" }"#,
+            r#"{ kind = "conflicts", mapid = "|other map|" }"#,
         ] {
             assert!(rendered.contains(expected), "{expected}\n{rendered}");
         }
@@ -2712,20 +2712,17 @@ relations = [
     fn malformed_unified_rows_are_rejected() {
         for (row, expected) in [
             (
-                r#"{"kind":"requires","guid":"example.base","map_id":"author|map|"}"#,
+                r#"{"kind":"requires","guid":"example.base","mapid":"author|map|"}"#,
                 "只能指定",
             ),
-            (
-                r#"{"kind":"requires","mapid":"author|map|","map_id":"author|map|"}"#,
-                "只能指定",
-            ),
-            (r#"{"kind":"requires","map_id":"author||中文名"}"#, "map_id"),
+            (r#"{"kind":"requires","map_id":"author|map|"}"#, "只能指定"),
+            (r#"{"kind":"requires","mapid":"author||中文名"}"#, "mapid"),
             (
                 r#"{"kind":"requires","guid":"example.base","location":"BepInEx/plugins"}"#,
                 "目录范围",
             ),
             (
-                r#"{"kind":"conflicts","map_id":"author|map|","location":[]}"#,
+                r#"{"kind":"conflicts","mapid":"author|map|","location":[]}"#,
                 "不能为空数组",
             ),
             (
@@ -2783,16 +2780,16 @@ relations = [
         map.name = "  Map 100%7C ".into();
         map.name_zh = Some("  中文|图  ".into());
         let id = relations_wire::map_id(&map).unwrap();
-        assert_eq!(id, "Äuthor%7Cteam|map 100%257c|中文%7C图");
+        assert_eq!(id, "Äuthor%7CTeam|Map 100%257C|中文%7C图");
         let note = format!(
-            "<!-- oc2-map\nlevel_set_name = \"X\"\nrelations = [{{ kind = \"requires\", map_id = \"{id}\" }}]\n-->"
+            "<!-- oc2-map\nlevel_set_name = \"X\"\nrelations = [{{ kind = \"requires\", mapid = \"{id}\" }}]\n-->"
         );
         let rendered = render_parsed(&parse_block(&note).unwrap());
-        assert!(rendered.contains(&format!("map_id = \"{id}\"")));
+        assert!(rendered.contains(&format!("mapid = \"{id}\"")));
         map.name_zh = None;
         assert_eq!(
             relations_wire::map_id(&map).as_deref(),
-            Some("Äuthor%7Cteam|map 100%257c|")
+            Some("Äuthor%7CTeam|Map 100%257C|")
         );
         map.name = " ".into();
         assert_eq!(relations_wire::map_id(&map), None);

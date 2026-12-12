@@ -69,7 +69,7 @@ export function relationsForSubject(subject: EvaluationSubject, mods: readonly I
 }
 
 export function targetMap(evaluation: RelationEvaluation) {
-  if (relationTarget(evaluation.relation) !== 'map_id') return undefined
+  if (relationTarget(evaluation.relation) !== 'mapid') return undefined
   return readSnapshot()?.nodes.find(node => node.kind === 'map' && evaluation.targets.includes(node.node_id))
 }
 

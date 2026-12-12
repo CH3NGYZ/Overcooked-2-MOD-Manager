@@ -84,10 +84,11 @@ asset_rules = [{ type = "glob", value = "solo_v*.zip" }]
     )
     .unwrap();
     let relation = &doc.maps[0].relations[0];
-    assert_eq!(relation.map_id.as_deref(), Some("author|other|另一张图"));
+    assert_eq!(relation.map_id.as_deref(), Some("Author|Other|另一张图"));
     assert_eq!(relation.version, ">=1");
     assert!(parse_row(r#"{ kind = "requires", guid = "dep", filename = "music" }"#).is_err());
     assert!(parse_row(r#"{ kind = "requires", mapid = "a-source-id" }"#).is_err());
+    assert!(parse_row(r#"{ kind = "requires", map_id = "Author|Other|另一张图" }"#).is_err());
     let err = error_tag(parse_row(
         r#"{ kind = "conflicts", filename = "music", location = "outside" }"#,
     ));

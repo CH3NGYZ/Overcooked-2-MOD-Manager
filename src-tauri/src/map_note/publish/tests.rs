@@ -86,7 +86,7 @@ file_conflicts = [{ filename = "legacy", filepath = "BepInEx/plugins/legacy", ha
 
 [[release_relations]]
 version = ">=3,<4"
-relations = [{ kind = "conflicts", map_id = "author|other|" }]
+relations = [{ kind = "conflicts", mapid = "author|other|" }]
 "#,
         "News",
     );
@@ -97,6 +97,9 @@ relations = [{ kind = "conflicts", map_id = "author|other|" }]
     assert!(draft.relations[0].optional);
     let rendered = render_release_body(&draft, &note.body);
     assert!(!rendered.contains("\nrequires ="));
+    assert!(rendered.contains(r#"mapid = "Author|Music Collection|音乐集""#));
+    assert!(rendered.contains(r#"mapid = "author|other|""#));
+    assert!(!rendered.contains("map_id ="));
     let next = parse_release_note(&rendered).unwrap().unwrap();
     assert_eq!(next.metadata.relations(), note.metadata.relations());
     assert_eq!(

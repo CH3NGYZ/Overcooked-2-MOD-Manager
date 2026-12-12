@@ -70,8 +70,8 @@ test('canonical file evaluations show one row and actual paths in MOD, local map
 })
 
 test('map IDs resolve to backend or source names and never share a GUID or filename key', () => {
-  const relation = { kind: 'requires', map_id: 'team|new map|新图' }
-  const maps = [{ map_identity: relation.map_id, name: 'Map from source', name_i18n: { 'zh-CN': '来源地图' } }]
+  const relation = { kind: 'requires', mapid: 'team|new map|新图' }
+  const maps = [{ map_identity: relation.mapid, name: 'Map from source', name_i18n: { 'zh-CN': '来源地图' } }]
   evaluationSnapshot([{ id: 'mod:owner', dlls: ['Owner.dll'], rows: [{ relation, targets: ['map:other'] }] }],
     [{ node_id: 'map:other', kind: 'map', dll_files: [], label: 'Map from inventory', map_name_zh: '本地地图' }])
   try {
@@ -80,12 +80,12 @@ test('map IDs resolve to backend or source names and never share a GUID or filen
   } finally {
     clearEvaluation()
   }
-  assert.equal(dependencyRowFromRelation(relation).name, relation.map_id)
+  assert.equal(dependencyRowFromRelation(relation).name, relation.mapid)
   assert.equal(sameRelation(relation, { kind: 'requires', mapid: 'TEAM | New Map | 新图' }), true)
-  assert.equal(sameRelation(relation, { guid: relation.map_id }), false)
-  assert.equal(sameRelation({ map_id: 'a|m|Ä' }, { mapid: 'a|m|ä' }), false)
+  assert.equal(sameRelation(relation, { guid: relation.mapid }), false)
+  assert.equal(sameRelation({ mapid: 'a|m|Ä' }, { mapid: 'a|m|ä' }), false)
   assert.equal(sameRelation({ filename: 'helper.dll' }, { filename: 'Helper.DLL', location: 'BepInEx\\plugins' }), true)
-  const rules = [relation, { guid: relation.map_id }, { filename: relation.map_id }]
+  const rules = [relation, { guid: relation.mapid }, { filename: relation.mapid }]
   assert.equal(new Set(dependencyRowsFor(rules).map(row => row.key)).size, 3)
 })
 

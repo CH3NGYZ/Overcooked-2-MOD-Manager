@@ -52,7 +52,6 @@ export const mapPublishVersions: DomainMessages = {
   fileConflicts: { 'zh-CN': '冲突文件', 'zh-TW': '衝突檔案', en: 'Conflicting files', ko: '충돌 파일', ja: '競合ファイル', de: 'Konfliktdateien', fr: 'Fichiers en conflit', it: 'File in conflitto', 'es-ES': 'Archivos en conflicto', ru: 'Конфликтующие файлы', pl: 'Pliki powodujące konflikt', 'pt-BR': 'Arquivos em conflito' },
   conflictLocation: { 'zh-CN': '目录（可选）', 'zh-TW': '目錄（選填）', en: 'Directories (optional)', ko: '폴더 (선택)', ja: 'フォルダー（任意）', de: 'Ordner (optional)', fr: 'Dossiers (facultatif)', it: 'Cartelle (facoltative)', 'es-ES': 'Carpetas (opcional)', ru: 'Папки (необязательно)', pl: 'Foldery (opcjonalnie)', 'pt-BR': 'Pastas (opcional)' },
   relationTargetType: { 'zh-CN': '目标类型', 'zh-TW': '目標類型', en: 'Target type', ko: '대상 유형', ja: '対象の種類', de: 'Zieltyp', fr: 'Type de cible', it: 'Tipo di destinazione', 'es-ES': 'Tipo de objetivo', ru: 'Тип цели', pl: 'Typ celu', 'pt-BR': 'Tipo de alvo' },
-  relationMapId: { 'zh-CN': '地图 ID', 'zh-TW': '地圖 ID', en: 'Map ID', ko: '맵 ID', ja: 'マップ ID', de: 'Karten-ID', fr: 'ID de la carte', it: 'ID mappa', 'es-ES': 'ID del mapa', ru: 'ID карты', pl: 'ID mapy', 'pt-BR': 'ID do mapa' },
   relationMapIdPlaceholder: {
     'zh-CN': '作者{separator}英文名{separator}中文名', 'zh-TW': '作者{separator}英文名{separator}中文名',
     en: 'Author{separator}English name{separator}Chinese name', ko: '작성자{separator}영문 이름{separator}중문 이름',

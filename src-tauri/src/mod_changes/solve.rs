@@ -140,7 +140,7 @@ fn preserves_package_identity(current: &Candidate, candidate: &Candidate) -> boo
             .map_identity
             .as_ref()
             .zip(candidate.map_identity.as_ref())
-            .is_some_and(|(left, right)| left.guid == right.guid)
+            .is_some_and(|(left, right)| same_guid(&left.guid, &right.guid))
         // Historical versions can predate optional bundled plugins. The trusted
         // repository plus a surviving GUID identifies the same replacement unit;
         // required retired members are still checked by the whole-graph solver.

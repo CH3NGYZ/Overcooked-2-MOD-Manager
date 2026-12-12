@@ -118,7 +118,9 @@ async fn recursive_map_dependencies_commit_only_verified_region_and_version_matc
     );
     let mut repo = repository(MOD, MOD_GUID, &["1.0.0"], vec![]);
     repo.cached_releases[0].assets = vec![asset(&server, 4, MOD_DLL, &dll)];
-    let f = setup(vec![repo], vec![map_requires(PARENT, ">=2")]);
+    let mut legacy_requires = map_requires(PARENT, ">=2");
+    legacy_requires.map_id = legacy_requires.map_id.map(|id| id.to_ascii_lowercase());
+    let f = setup(vec![repo], vec![legacy_requires]);
     write(
         &f.game.join("BepInEx/core/BepInEx.dll"),
         include_bytes!("../duplicate_release_target/fastinit_version.pe"),

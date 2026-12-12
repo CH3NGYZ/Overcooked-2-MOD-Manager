@@ -24,8 +24,8 @@ impl RelationRow {
     ) -> Result<Self, String> {
         let name = match target {
             "guid" => normalize_guid(name)?,
-            "map_id" => crate::map_identity::normalize(name)
-                .ok_or("map_id 必须是 作者|英文集名|中文集名（字段内的 % 与 | 须转义）")?,
+            "mapid" => crate::map_identity::normalize(name)
+                .ok_or("mapid 必须是 作者|英文集名|中文集名（字段内的 % 与 | 须转义）")?,
             _ => name.trim().to_owned(),
         };
         if target == "filename" {
@@ -75,9 +75,11 @@ impl RelationRow {
                     && name.eq_ignore_ascii_case(&self.name)
             });
         }
-        if self.target == "map_id" {
+        if self.target == "mapid" {
             return overrides.rows.iter().any(|row| {
-                row.kind == self.kind && row.target == self.target && row.name == self.name
+                row.kind == self.kind
+                    && row.target == self.target
+                    && row.name.eq_ignore_ascii_case(&self.name)
             });
         }
         let filename = plugin_path_key(&self.name);
@@ -171,7 +173,7 @@ impl Relations {
         };
         if is_map {
             self.rows
-                .push(RelationRow::new(kind, "map_id", target, details)?);
+                .push(RelationRow::new(kind, "mapid", target, details)?);
             return Ok(());
         }
         self.insert(kind, target, RelationValue::Detailed(details))
@@ -347,14 +349,14 @@ fn parse_row(source: &str, row: Value) -> Result<RelationRow, String> {
         .remove("kind")
         .and_then(|value| kind_from_key(value.as_str()?))
         .ok_or_else(|| format!("{source} 的 relations 缺少有效的 kind"))?;
-    let targets = ["guid", "map_id", "mapid", "filename"];
+    let targets = ["guid", "mapid", "filename"];
     let mut present = targets
         .into_iter()
         .filter_map(|key| fields.remove(key).map(|value| (key, value)));
     let (target, value) = present
         .next()
         .filter(|_| present.next().is_none())
-        .ok_or_else(|| format!("{source} 必须且只能指定 guid、map_id 或 filename 之一"))?;
+        .ok_or_else(|| format!("{source} 必须且只能指定 guid、mapid 或 filename 之一"))?;
     let name = json_text(&value, source, "relations", target)?;
     if target == "filename"
         && ["version", "min_version", "max_version", "prerelease"]
@@ -373,7 +375,6 @@ fn parse_row(source: &str, row: Value) -> Result<RelationRow, String> {
             "{source} 带 filepath/hash 的旧文件冲突须写在 conflicts 表中"
         ));
     };
-    let target = if target == "mapid" { "map_id" } else { target };
     RelationRow::new(kind, target, &name, details)
         .and_then(|row| row.with_hash(hash))
         .map_err(|error| format!("{source}: {error}"))
@@ -394,11 +395,11 @@ pub(super) fn validate_details(
     if let Some(locations) = details.location.as_mut() {
         if !matches!(
             (kind, target),
-            (RelationKind::Conflicts, "guid" | "map_id")
+            (RelationKind::Conflicts, "guid" | "mapid")
                 | (RelationKind::Requires | RelationKind::Conflicts, "filename")
         ) {
             return Err(format!(
-                "{} 里的 {name} 不能使用 location；仅 conflicts 的 GUID / map_id 与 requires / conflicts 的 filename 关系支持目录范围",
+                "{} 里的 {name} 不能使用 location；仅 conflicts 的 GUID / mapid 与 requires / conflicts 的 filename 关系支持目录范围",
                 kind.key()
             ));
         }

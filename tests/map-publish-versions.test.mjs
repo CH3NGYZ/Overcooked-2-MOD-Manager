@@ -53,7 +53,7 @@ test('地图资料与版本保存互不夹带草稿，初次提交包含完整�
     latest_mapset_version: '1', latest_info_version: '0.9', asset_versions: [{ mapset_version: '1', info_version: '0.9' }],
     release_relations: [{ version: '>=1', relations: [relation('saved')] }] }
   const draft = { ...saved, asset: 'ignored', name_i18n: { en: 'draft' }, requires: {},
-    relations: [{ kind: 'requires', map_id: 'a|map|地图' }],
+    relations: [{ kind: 'requires', mapid: 'a|map|地图' }],
     latest_mapset_version: '2', latest_info_version: '2', asset_versions: [{ mapset_version: '2', info_version: '2' }],
     release_relations: [{ version: '==2', relations: [relation('draft')] }] }
   const info = metadataForStep('metadata', saved, draft)

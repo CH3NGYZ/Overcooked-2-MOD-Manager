@@ -42,7 +42,7 @@ function inPluginDirectory(path: string) {
 
 function targetValue(row: RelationRow, target: RelationTarget) {
   const value = relationTargetValue(row, target)
-  return target === 'map_id' ? canonicalMapId(value) ?? value : value
+  return target === 'mapid' ? canonicalMapId(value) ?? value : value
 }
 
 function targetKey(kind: RelationKind, row: RelationRow) {
@@ -51,8 +51,8 @@ function targetKey(kind: RelationKind, row: RelationRow) {
     relationLocationKey(kind, target, row.location), row.hash?.trim().toLowerCase() || undefined])
 }
 
-function rowFromRelation({ guid, map_id, mapid, filename, hash, version, prerelease, optional, location }: RepositoryRelation): RelationRow {
-  return { guid, map_id: map_id ?? mapid, filename, hash, range: version ?? '', prerelease, optional,
+function rowFromRelation({ guid, mapid, filename, hash, version, prerelease, optional, location }: RepositoryRelation): RelationRow {
+  return { guid, mapid, filename, hash, range: version ?? '', prerelease, optional,
     location: location === undefined ? undefined : [...relationLocations(location)] }
 }
 
@@ -164,7 +164,7 @@ export function relationIssue(defaults: RelationTables, overrides: readonly Publ
           || !allowsTarget(kind, target) || seen.has(key)) return `${field}-${target}`
         seen.add(key)
 
-        if (target === 'map_id' && !mapIdParts(value)) return `${field}-${target}`
+        if (target === 'mapid' && !mapIdParts(value)) return `${field}-${target}`
         const range = parseVersionSpec(row.range)
         const hash = row.hash?.trim()
         if (hash && (target !== 'filename' || !/^[a-f0-9]{64}$/i.test(hash))) return `${field}-hash`

@@ -95,8 +95,6 @@ export interface RepositoryRelation {
   /** 省略时按 `requires` 处理（历史写法只写 guid）。 */
   kind?: RelationKind
   guid?: string
-  map_id?: string
-  /** 只读兼容别名；写入统一用 map_id。 */
   mapid?: string
   filename?: string
   /** Optional strict SHA-256 for filename relations. */

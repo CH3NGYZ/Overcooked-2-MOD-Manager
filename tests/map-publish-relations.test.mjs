@@ -50,7 +50,7 @@ test('顶层兼容旧 GUID 表和 SHA-256 文件规则，新字段统一写入 r
       { kind: 'requires', filename: 'Runtime.dll', location: ['BepInEx/plugins', 'BepInEx/plugins/Extra'] },
       { kind: 'requires', guid: 'Legacy', version: '>=1', optional: true },
       { kind: 'compatible', guid: 'other', version: '<3' },
-      { kind: 'conflicts', map_id: 'author %7C team|map 100%25|地图', version: '*', location: ['BepInEx/plugins/Maps'], prerelease: false },
+      { kind: 'conflicts', mapid: 'Author %7C Team|Map 100%25|地图', version: '*', location: ['BepInEx/plugins/Maps'], prerelease: false },
       { kind: 'conflicts', filename: 'old-data' },
       { kind: 'conflicts', guid: 'Old', version: '<=1', location: ['BepInEx/plugins/Legacy'], prerelease: true },
     ],
@@ -68,7 +68,7 @@ test('逐版本 mapid、目录和文件规则往返；文件不带版本或发�
   assert.equal(relationIssue(emptyRelationTables(), drafts), null)
   const saved = buildOverrides(drafts)
   assert.deepEqual(saved, [{ version: '==1.2', relations: [
-    { kind: 'requires', map_id: 'a|map|地图', version: '>=1.0' },
+    { kind: 'requires', mapid: 'A|Map|地图', version: '>=1.0' },
     { kind: 'conflicts', filename: 'helper.dll', location: ['BepInEx/plugins/Legacy'] },
   ], file_conflicts: [file] }])
   assert.deepEqual(buildOverrides(overrideDrafts(JSON.parse(JSON.stringify(saved)))), saved)
@@ -94,17 +94,17 @@ test('关系编辑拒绝空 GUID、重复、坏区间及无范围或无内容的
 
 test('一条关系只能填一个合法目标，文件名只用于依赖和冲突', () => {
   for (const [kind, row, field] of [
-    ['requires', { guid: 'plugin.id', map_id: 'a|m|地图' }, 'map_id'],
-    ['requires', { map_id: 'bad-id' }, 'map_id'],
-    ['requires', { map_id: 'a||地图' }, 'map_id'],
+    ['requires', { guid: 'plugin.id', mapid: 'a|m|地图' }, 'mapid'],
+    ['requires', { mapid: 'bad-id' }, 'mapid'],
+    ['requires', { mapid: 'a||地图' }, 'mapid'],
     ['compatible', { filename: 'Runtime.dll' }, 'filename'],
     ['requires', { filename: 'dir/Runtime.dll' }, 'filename'],
     ['requires', { filename: 'Runtime?.dll' }, 'filename'],
     ['conflicts', { filename: 'Runtime.dll', range: '>=1' }, 'filename'],
     ['conflicts', { filename: 'Runtime.dll', prerelease: false }, 'filename'],
     ['requires', { guid: 'plugin.id', location: ['BepInEx/plugins'] }, 'guid'],
-    ['requires', { map_id: 'a|m|地图', location: ['BepInEx/plugins'] }, 'map_id'],
-    ['conflicts', { map_id: 'a|m|地图', location: ['BepInEx/plugins/../A'] }, 'location'],
+    ['requires', { mapid: 'a|m|地图', location: ['BepInEx/plugins'] }, 'mapid'],
+    ['conflicts', { mapid: 'a|m|地图', location: ['BepInEx/plugins/../A'] }, 'location'],
     ['requires', { filename: 'Runtime.dll', location: ['BepInEx/core'] }, 'location'],
   ]) {
     const tables = emptyRelationTables()

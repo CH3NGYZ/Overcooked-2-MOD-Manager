@@ -50,12 +50,8 @@ fn real_chanmao_info_outputs_matching_bilingual_level_names() {
     assert_eq!(facts["name"], "chanmao");
     assert_eq!(facts["name_zh"], "“馋猫”早餐铺");
     assert_eq!(facts["version"], "3.1.1");
-    let author = facts["author"]
-        .as_str()
-        .unwrap()
-        .trim()
-        .to_ascii_lowercase();
-    assert_eq!(facts["map_id"], format!("{author}|chanmao|“馋猫”早餐铺"));
+    let author = facts["author"].as_str().unwrap().trim();
+    assert_eq!(facts["mapid"], format!("{author}|chanmao|“馋猫”早餐铺"));
     assert_eq!(facts["level_names"], expected_names);
     let levels = facts["levels"].as_array().unwrap();
     assert_eq!(levels.len(), 3);
@@ -107,7 +103,7 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
             .env("OC2_MAP_RELATIONS", r#"[
                 {"kind":"requires","guid":"Example.BASE","version":"<2.0"},
                  {"kind":"requires","mapid":" NEW | DEST | 中文 ","version":">=1.0"},
-                 {"kind":"requires","map_id":"author|music collection|音乐集","version":"<0.69"},
+                 {"kind":"requires","mapid":"author|music collection|音乐集","version":"<0.69"},
                  {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Legacy","BepInEx/plugins/Archive"]},
                  {"kind":"conflicts","filename":"obsolete.json","location":"BepInEx/plugins/Legacy"},
                 {"kind":"conflicts","filename":"BundledDependency.dll"}
@@ -131,13 +127,13 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
             {"kind":"compatible","guid":"legacy.suggested","version":"<5","prerelease":false},
              {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Legacy"]},
              {"kind":"conflicts","guid":"legacy.loader","version":"*","location":["BepInEx/plugins/Legacy"]},
-             {"kind":"requires","map_id":"new|dest|中文","version":">=1.0"},
+             {"kind":"requires","mapid":"NEW|DEST|中文","version":">=1.0"},
              {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Archive"]},
              {"kind":"conflicts","filename":"BundledDependency.dll","location":["BepInEx/plugins"]},
-             {"kind":"requires","map_id":"author|music collection|音乐集","version":">=0.69"},
+             {"kind":"requires","mapid":"Author|Music Collection|音乐集","version":">=0.69"},
              {"kind":"requires","filename":"music.bundle","location":["BepInEx/plugins"],"hash":strict_hash.to_ascii_lowercase()},
-             {"kind":"compatible","map_id":"author|future map|新地图","version":">=1.0"},
-             {"kind":"conflicts","map_id":"author|legacy map|旧地图","version":">=1.0,<2.0",
+             {"kind":"compatible","mapid":"Author|Future Map|新地图","version":">=1.0"},
+             {"kind":"conflicts","mapid":"Author|Legacy Map|旧地图","version":">=1.0,<2.0",
               "location":["BepInEx/plugins/DIYLevel/levels", "BepInEx/plugins/Legacy/levels"]},
              {"kind":"conflicts","filename":"obsolete.json","location":["BepInEx/plugins/Legacy", "BepInEx/plugins/Other"],"hash":strict_hash.to_ascii_lowercase()}
         ])
@@ -156,7 +152,7 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
             ]},
             {"version":">=3.0","relations":[
                  {"kind":"conflicts","filename":"release-old","location":["BepInEx/plugins"]},
-                 {"kind":"conflicts","map_id":"|another map|另一张地图"}
+                 {"kind":"conflicts","mapid":"|Another Map|另一张地图"}
             ], "conflicts":{"bundle-alias":{"filepath":"BepInEx/plugins/Legacy/bundle","hash":hash}}}
         ])
     );

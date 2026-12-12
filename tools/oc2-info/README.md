@@ -14,7 +14,7 @@
 
 ```powershell
 oc2-info --info <info 文件路径> [选项]   # 读 info 生成声明块
-oc2-info --info <info 文件路径> --json   # 读取 map_id、关卡与资源路径
+oc2-info --info <info 文件路径> --json   # 读取 mapid、关卡与资源路径
 oc2-info --print <note 文件>             # 回读已有声明块，校验后重新输出
 oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操作
 ```
@@ -43,7 +43,7 @@ oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操�
 | `--conflicts <GUID或地图ID> [区间 [目录...]]` | 安装了目标且版本命中就排斥；可列出多个限定目录 | 例 `--conflicts com.example.oldloader "*" "BepInEx/plugins/Legacy"` | 不生成此条关系 |
 | `--requires filename:<文件名> [目录...]` / `--conflicts filename:<文件名> [目录...]` | 按精确文件名声明依赖或排斥；可列出多个限定目录 | 例 `--requires filename:music.bundle` | 不生成此条关系 |
 | `--relations-for <区间>` | **按版本覆盖**，后续关系只在该区间生效（可重复） | 例 `">=0.4.0"`，不能是 `*` 或空，每组至少一条关系 | 关系全部写在块的顶层（对所有版本生效） |
-| `--json` | 单行 JSON，含地图身份 `map_id`、关卡列表、内部路径及外部引用 | — | — |
+| `--json` | 单行 JSON，含地图身份 `mapid`、关卡列表、内部路径及外部引用 | — | — |
 | `--convert <路径>` | 独立将 LZMA UnityFS Bundle 转为 LZ4HC3，文件夹递归扫描所有文件 | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
 | `--print <文件>` | 回读模式：解析该 note 里的 `<!-- oc2-map -->` 块（含 `[[release_relations]]`）并重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（2）；与 `--info` / `--json` 互斥；存在 `--convert` 时忽略本操作 |
 | `--help` / `-h` | 打印完整说明 | — | — |
@@ -59,7 +59,7 @@ stdout 只有结果（方便重定向），提示与警告都在 stderr。
 
 ## 关系：requires / compatible / conflicts
 
-声明块使用 `relations` 数组。每条写一个 `kind`，目标从 `guid`、`map_id`、`filename`
+声明块使用 `relations` 数组。每条写一个 `kind`，目标从 `guid`、`mapid`、`filename`
 中选一个。普通文件、地图和 MOD 都写入同一个 `relations` 数组；带 SHA-256 的旧规则另见兼容说明。
 
 | `kind` | 目标不存在时 | 目标存在、版本在区间内 | 目标存在、版本不在区间内 |
@@ -79,17 +79,17 @@ stdout 只有结果（方便重定向），提示与警告都在 stderr。
 | 字段 | 必填？ | 填写规则 |
 |---|---|---|
 | `kind` | 必填 | `requires`、`compatible`、`conflicts`。`filename` 不支持 `compatible`。 |
-| `guid` / `map_id` / `filename` | 三选一 | 插件 GUID、地图身份、精确文件名（含 DLL 或普通文件，不含路径或通配符）。GUID 不受 DLL 改名影响。旧别名 `mapid` 可读，输出统一为 `map_id`。 |
+| `guid` / `mapid` / `filename` | 三选一 | MOD 的插件 GUID、地图身份、精确文件名（含 DLL 或普通文件，不含路径或通配符）。GUID 不受 DLL 改名影响。 |
 | `version` | 选填，仅 GUID / 地图 | 如 `">=1.0,<2.0"`。省略、`""` 或 `"*"` 不限版本。文件名关系不写此字段。 |
 | `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。文件名和 GUID 冲突默认 `BepInEx/plugins`，地图冲突默认不限制目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
 | `optional` | 选填，仅 `requires` | 布尔值；默认 `false`，设为 `true` 时缺失不会阻止安装。 |
 | `prerelease` | 选填，仅 GUID / 地图 | `true` 仅匹配预发布，`false` 仅匹配正式版，省略不限制。地图声明保留旧 `requires` 中的写法；MOD 仓库的 `requires` 不接受此字段。 |
 
-`map_id` 可直接复制目标地图 `oc2-info --info <文件> --json` 的输出。格式为
-`作者|英文集名|中文集名`，三段分别裁去首尾空白并转小写 ASCII，段内 `%` 和 `|`
-分别转义为 `%25` 和 `%7C`。英文集名必填，作者或中文集名可以为空。换发布源不改变地图身份。
+`mapid` 可直接复制目标地图 `oc2-info --info <文件> --json` 的输出。格式为
+`作者|英文集名|中文集名`，三段分别裁去首尾空白并保留原始大小写，段内 `%` 和 `|`
+分别转义为 `%25` 和 `%7C`。英文集名必填，作者或中文集名可以为空。换发布源不改变地图身份；匹配时仍忽略英文字母大小写，旧小写 ID 不用改。
 
-`filepath`、`hash` 不写入 `relations`，旧格式见下一节。
+`hash` 仅用于 `filename` 关系；`filepath` 不写入 `relations`，仅用于下文的旧格式。
 
 ### PowerShell 示例
 
@@ -100,7 +100,7 @@ stdout 只有结果（方便重定向），提示与警告都在 stderr。
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 # 从目标地图的 info 读取地图集 ID，不必手拼。
-$targetMapId = (oc2-info --info .\info_old_map --json | ConvertFrom-Json).map_id
+$targetMapId = (oc2-info --info .\info_old_map --json | ConvertFrom-Json).mapid
 
 # 排斥旧 MOD、旧版地图集，以及两个目录里的同名文件。
 oc2-info --info .\info_my_map `
@@ -185,7 +185,7 @@ oc2-info --info .\info_my_map --conflicts old-layout.json "BepInEx/plugins/Legac
 ```powershell
 $env:OC2_MAP_RELATIONS = @'
 [
-  {"kind":"requires","map_id":"gaoda|gaoda|胡闹达学","version":">=0.3.1"},
+  {"kind":"requires","mapid":"GAODA|GAODA|胡闹达学","version":">=0.3.1"},
   {"kind":"requires","filename":"music.bundle","optional":true},
   {"kind":"conflicts","guid":"com.example.oldloader","version":">=2.0","prerelease":true},
   {"kind":"conflicts","filename":"BundledDependency.dll","location":["BepInEx/plugins","BepInEx/plugins/Legacy"]}
@@ -252,7 +252,7 @@ oc2-info --info .\info_x
 | `OC2_MAP_REQUIRES` | 依赖的 JSON 对象：`{"GUID": "version 表达式"}` 或 `{"GUID": {…}}` |
 | `OC2_MAP_COMPATIBLE` | 兼容关系，同上 |
 | `OC2_MAP_CONFLICTS` | GUID 排斥关系，支持 `version` / `prerelease` / `location`，也支持文件名键及 `{ "filepath": "…", "hash": "…" }` |
-| `OC2_MAP_RELATIONS` | 统一关系 JSON 数组，每项写 `kind` 和 `guid` / `map_id` / `filename` 三者之一 |
+| `OC2_MAP_RELATIONS` | 统一关系 JSON 数组，每项写 `kind` 和 `guid` / `mapid` / `filename` 三者之一 |
 | `OC2_MAP_RELEASE_RELATIONS` | 按版本覆盖的关系组，接受 JSON 数组或单对象，见「按版本覆盖关系」 |
 
 命令行优先于环境变量：同 `kind` 和目标的 GUID / 地图规则被替换；统一的文件名规则只覆盖同 `kind`、
@@ -496,7 +496,7 @@ BAT 默认从 `target/release/` 查找 exe。若指定了其他 `--target-dir`�
 
 `oc2-info --info "<info路径>" --json` 保留 `name` / `name_zh` / `author` / `version`，并输出 `uid` / `base_uid` / `levels`，以及以下字段。
 
-- `map_id`：目标地图身份，可直接用于 `OC2_MAP_RELATIONS` 与声明块中的地图关系。
+- `mapid`：目标地图身份，可直接用于 `OC2_MAP_RELATIONS` 与声明块中的地图关系。
 - `bundle_path`：AssetBundle对象的m_AssetBundleName原值，例如`pear/info_pear`。
 - `folder_name`：内置路径的目录部分，例如`pear`；`file_name`为`info_pear`。缺少声明时为null，不按本地目录猜测。
 - `local_folder_name`：本次输入文件的父目录名，和内部声明分开。

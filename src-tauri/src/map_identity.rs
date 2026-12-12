@@ -1,17 +1,13 @@
 //! Source-independent identity shared by the manager and the author tool.
 
+/// Keep the source spelling; match identities with ASCII case folding at lookup time.
 pub(crate) fn encode(name: &str, name_zh: Option<&str>, author: &str) -> Option<String> {
     if name.trim().is_empty() {
         return None;
     }
     Some(
         [author, name, name_zh.unwrap_or_default()]
-            .map(|part| {
-                part.trim()
-                    .to_ascii_lowercase()
-                    .replace('%', "%25")
-                    .replace('|', "%7C")
-            })
+            .map(|part| part.trim().replace('%', "%25").replace('|', "%7C"))
             .join("|"),
     )
 }

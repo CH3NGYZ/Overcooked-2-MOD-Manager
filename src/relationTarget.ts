@@ -1,18 +1,18 @@
 import type { RelationKind, RepositoryRelation } from './types.ts'
 
-export const RELATION_TARGETS = ['guid', 'map_id', 'filename'] as const
+export const RELATION_TARGETS = ['guid', 'mapid', 'filename'] as const
 export type RelationTarget = typeof RELATION_TARGETS[number]
-type TargetFields = Pick<RepositoryRelation, RelationTarget | 'mapid'>
+type TargetFields = Pick<RepositoryRelation, RelationTarget>
 
 export const PLUGIN_DIRECTORY = 'BepInEx/plugins'
 
 export function relationTarget(relation: TargetFields): RelationTarget {
-  if (relation.map_id !== undefined || relation.mapid !== undefined) return 'map_id'
+  if (relation.mapid !== undefined) return 'mapid'
   return relation.filename !== undefined ? 'filename' : 'guid'
 }
 
 export function relationTargetValue(relation: TargetFields, target = relationTarget(relation)): string {
-  return (relation[target] ?? (target === 'map_id' ? relation.mapid : undefined) ?? '').trim()
+  return (relation[target] ?? '').trim()
 }
 
 export function mapIdParts(id: string) {
@@ -22,13 +22,13 @@ export function mapIdParts(id: string) {
 
 export function canonicalMapId(id: string): string | undefined {
   return mapIdParts(id)?.map(part => part.replace(/%7c/gi, '|').replaceAll('%25', '%')
-    .replace(/[A-Z]/g, letter => letter.toLowerCase()).replaceAll('%', '%25').replaceAll('|', '%7C')).join('|')
+    .replaceAll('%', '%25').replaceAll('|', '%7C')).join('|')
 }
 
 export function relationTargetKey(relation: TargetFields, target = relationTarget(relation)): string {
   const value = relationTargetValue(relation, target)
   if (target === 'filename') return value.toLowerCase()
-  return (target === 'map_id' ? canonicalMapId(value) ?? value : value).replace(/[A-Z]/g, letter => letter.toLowerCase())
+  return (target === 'mapid' ? canonicalMapId(value) ?? value : value).replace(/[A-Z]/g, letter => letter.toLowerCase())
 }
 
 export function relationLocations(location?: string | readonly string[]): readonly string[] {

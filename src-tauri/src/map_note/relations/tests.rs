@@ -264,7 +264,7 @@ relations = [
     assert_eq!(relations.len(), 3);
     assert_eq!(
         relations[0].map_id.as_deref(),
-        Some("author %7C team|second map|第二张图")
+        Some("Author %7C Team|Second Map|第二张图")
     );
     assert_eq!(relations[1].filename.as_deref(), Some("old.dll"));
     assert_eq!(relations[2].prerelease, Some(true));

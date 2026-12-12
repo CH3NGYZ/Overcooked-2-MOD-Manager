@@ -1,7 +1,6 @@
 //! Logical member keys authorize an owner; live renames retain filesystem spelling.
 use super::*;
-use same_file::Handle;
-use std::io::ErrorKind;
+use crate::file_metadata::FileIdentity;
 
 impl Builder<'_> {
     pub(super) fn verify_declared_bundle_write(
@@ -26,22 +25,26 @@ impl Builder<'_> {
         if path_key(&source_path) != path_key(&destination_path) {
             return Err(InstallBlock::BundlePathChanged.report(owner, destination));
         }
-        let file_handle = |path: &Path, relative: &str| {
-            Handle::from_path(path).map_err(|error| {
-                log::debug!("无法核对随包插件文件：路径={relative}，系统错误={error}");
-                let reason = if error.kind() == ErrorKind::NotFound {
-                    InstallBlock::VerificationChanged
-                } else {
-                    InstallBlock::Unreadable
-                };
-                reason.report(owner, relative)
-            })
+        let file_identity = |path: &Path, relative: &str| {
+            FileIdentity::capture(path)
+                .map_err(|error| {
+                    log::debug!("无法核对随包插件文件：路径={relative}，系统错误={error}");
+                    let reason = if error.kind() == std::io::ErrorKind::NotFound {
+                        InstallBlock::VerificationChanged
+                    } else {
+                        InstallBlock::Unreadable
+                    };
+                    reason.report(owner, relative)
+                })?
+                .ok_or_else(|| InstallBlock::VerificationChanged.report(owner, relative))
         };
-        let source_file = file_handle(&source_path, &physical)?;
-        if file_handle(&destination_path, destination)? != source_file {
+        let source_file = file_identity(&source_path, &physical)?;
+        if file_identity(&destination_path, destination)? != source_file {
             return Err(InstallBlock::AliasesOrLink.report(owner, destination));
         }
-        if !has_single_link(source_file.as_file()) {
+        let source_handle = fs::File::open(&source_path)
+            .map_err(|_| InstallBlock::Unreadable.report(owner, &physical))?;
+        if !has_single_link(&source_handle) {
             return Err(InstallBlock::AliasesOrLink.report(owner, destination));
         }
         // Ownership is indexed by logical keys. Also reject aliases to the same
@@ -51,12 +54,14 @@ impl Builder<'_> {
                 return false; // ensure_owner checked these spellings together.
             }
             let resolves_to_source = |relative: &str| {
-                game(relative).resolve(&self.roots).map_or(true, |path| {
-                    match Handle::from_path(path) {
-                        Ok(file) => file == source_file,
-                        Err(error) => error.kind() != ErrorKind::NotFound,
-                    }
-                })
+                game(relative).resolve(&self.roots).map_or(
+                    true,
+                    |path| match FileIdentity::capture(&path) {
+                        Ok(Some(identity)) => identity == source_file,
+                        Ok(None) => false,
+                        Err(_) => true,
+                    },
+                )
             };
             let canonical = mods::canonical_dll_name(claim);
             resolves_to_source(claim)

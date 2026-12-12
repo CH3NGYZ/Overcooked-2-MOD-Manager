@@ -262,3 +262,118 @@ async fn forced_refresh_without_pass_never_reuses_ttl() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn persisted_tag_times_seed_a_failed_first_lookup_without_guessing_legacy_dates() {
+    let cache = RepoReleaseCache::default();
+    let key = "tags:gitcode:owner:repo".to_string();
+    cache.seed_tag_times(
+        key.clone(),
+        BTreeMap::from([(
+            "raw-tag".to_string(),
+            Some("2026-12-01T00:00:00Z".to_string()),
+        )]),
+    );
+    let (times, _) = cache
+        .tag_times_with_expiry(key.clone(), Some("pass"), true, 30, || async {
+            Err("offline".to_string())
+        })
+        .await;
+    assert_eq!(
+        times.unwrap().get("raw-tag").unwrap().as_deref(),
+        Some("2026-12-01T00:00:00Z")
+    );
+    let refreshed = cache
+        .tag_times_with_expiry(key.clone(), Some("tag-without-date"), true, 30, || async {
+            Ok((
+                BTreeMap::from([("raw-tag".to_string(), None)]),
+                freshness::now_millis() + 30_000,
+            ))
+        })
+        .await
+        .0
+        .unwrap();
+    assert_eq!(refreshed.get("raw-tag"), Some(&None));
+
+    let unknown = RepoReleaseCache::default();
+    let (times, _) = unknown
+        .tag_times_with_expiry(key, Some("pass"), true, 30, || async {
+            Err("offline".to_string())
+        })
+        .await;
+    assert!(times.is_none());
+}
+
+#[tokio::test]
+async fn concurrent_tag_lookups_without_pass_share_only_overlapping_fetches() {
+    let cache = RepoReleaseCache::default();
+    let calls = AtomicUsize::new(0);
+    let read = || {
+        cache.tag_times_with_expiry("tags:gitcode:owner:repo".into(), None, true, 30, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok((
+                BTreeMap::from([("v1".into(), None)]),
+                freshness::now_millis() + 30_000,
+            ))
+        })
+    };
+    let (first, second) = tokio::join!(read(), read());
+    let first = first.0.unwrap();
+    assert!(Arc::ptr_eq(&first, &second.0.unwrap()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let forced_again = read().await.0.unwrap();
+    assert!(!Arc::ptr_eq(&first, &forced_again));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn tags_are_cached_separately_and_failure_keeps_the_last_known_times() {
+    let cache = RepoReleaseCache::default();
+    let calls = AtomicUsize::new(0);
+    let key = "tags:gitee:owner:repo".to_string();
+    let first = cache
+        .tag_times_with_expiry(key.clone(), Some("first-pass"), false, 30, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok((
+                BTreeMap::from([(
+                    "v1.0.0".to_string(),
+                    Some("2026-12-01T00:00:00Z".to_string()),
+                )]),
+                freshness::now_millis() + 30_000,
+            ))
+        })
+        .await
+        .0
+        .unwrap();
+    let reused = cache
+        .tag_times_with_expiry(key.clone(), Some("later-pass"), false, 30, || async {
+            panic!("fresh Tags cache must not fetch")
+        })
+        .await
+        .0
+        .unwrap();
+    assert!(Arc::ptr_eq(&first, &reused));
+
+    let (after_failure, expires_at) = cache
+        .tag_times_with_expiry(key.clone(), Some("force-pass"), true, 30, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("offline".to_string())
+        })
+        .await;
+    assert!(Arc::ptr_eq(&first, &after_failure.unwrap()));
+    assert!(expires_at > freshness::now_millis());
+    let retained = cache
+        .tag_times_with_expiry(key, Some("retry-pass"), false, 30, || async {
+            panic!("the failed refresh should retain the previous Tags snapshot briefly")
+        })
+        .await
+        .0
+        .unwrap();
+    assert_eq!(
+        retained.get("v1.0.0").unwrap().as_deref(),
+        Some("2026-12-01T00:00:00Z")
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

@@ -55,18 +55,10 @@ pub(super) fn check_targets<'a>(
     };
     for (target, move_to) in endpoints {
         let from = check::resolve(target, roots, check::TARGET)?;
-        let source_volume = volume(&from)?;
+        volume(&from)?;
         if let Some(to) = move_to {
             let to = check::resolve(to, roots, check::TARGET)?;
-            if source_volume != volume(&to)? {
-                return Err(crate::locale_tag::with_params(
-                    "modChanges.crossVolumeMove",
-                    &[
-                        ("from", &crate::display_path::display_path(&from)),
-                        ("path", &crate::display_path::display_path(&to)),
-                    ],
-                ));
-            }
+            volume(&to)?;
         }
     }
     Ok(())

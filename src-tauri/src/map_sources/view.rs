@@ -1,4 +1,23 @@
-use crate::models::{MapInfo, RequiredFramework};
+use crate::archive::release_download;
+use crate::models::{MapInfo, MapRepositoryConfig, ReleaseInfo, RequiredFramework};
+
+fn package_upload_time(map: &MapRepositoryConfig, release: &ReleaseInfo) -> Option<i64> {
+    let primary = super::releases::select_map_stage_asset(map, release, None)?;
+    if !primary.name.to_ascii_lowercase().ends_with(".zip") {
+        return None;
+    }
+    release_download::asset_set(primary, &release.assets)
+        .ok()?
+        .iter()
+        .map(|asset| {
+            chrono::DateTime::parse_from_rfc3339(asset.created_at.as_deref()?)
+                .ok()
+                .map(|date| date.timestamp_millis())
+        })
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .max()
+}
 
 /// 把内部地图配置转成 IPC 模型。
 ///
@@ -12,16 +31,16 @@ use crate::models::{MapInfo, RequiredFramework};
 /// 因此 `required_frameworks` 只给出**声明**（`installed_version` 恒为 `None`），
 /// `unmet_frameworks` 恒为空。字段保留是为了兼容尚未迁移的旧前端代码 ——
 /// 删字段会让它在 `map.unmet_frameworks ?? []` 之外的访问路径上崩掉。
-pub(crate) fn map_to_info(map: &crate::models::MapRepositoryConfig) -> MapInfo {
+pub(crate) fn map_to_info(map: &MapRepositoryConfig) -> MapInfo {
     /*
      * 覆盖表按「这张卡现在代表哪个版本」选：作者钉死的 `latest_mapset_version`
      * 优先，其次是最新一次拉到的 Release tag；两个都没有就只看固定声明。
      */
-    let release_version = map.latest_mapset_version.as_deref().or_else(|| {
-        map.cached_releases
-            .first()
-            .map(|release| release.tag_name.as_str())
-    });
+    let latest = map.cached_releases.first();
+    let release_version = map
+        .latest_mapset_version
+        .as_deref()
+        .or_else(|| latest.map(|release| release.tag_name.as_str()));
     let declared: Vec<RequiredFramework> =
         crate::mods::effective_map_relations(map, release_version)
             .iter()
@@ -68,11 +87,9 @@ pub(crate) fn map_to_info(map: &crate::models::MapRepositoryConfig) -> MapInfo {
         latest_mapset_version: map.latest_mapset_version.clone(),
         latest_info_version: map.latest_info_version.clone(),
         asset_versions: map.asset_versions.clone(),
-        latest_tag: map
-            .cached_releases
-            .first()
-            .map(|release| release.tag_name.clone()),
-        latest_release: map.cached_releases.first().cloned(),
+        latest_tag: latest.map(|release| release.tag_name.clone()),
+        latest_release: latest.cloned(),
+        latest_package_uploaded_at: latest.and_then(|release| package_upload_time(map, release)),
         // 详情抽屉要列出可安装的版本（含回滚到旧版），只给最新一条不够
         cached_releases: map.cached_releases.clone(),
         cached_release_count: map.cached_releases.len(),

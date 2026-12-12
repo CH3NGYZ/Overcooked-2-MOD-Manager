@@ -2,6 +2,52 @@ use super::super::test_support::{ApiTestServer, api_test_client, api_test_reposi
 use super::*;
 
 #[test]
+fn tags_use_only_exact_raw_names_and_tagger_dates() {
+    let (tags, received) = parse_tag_json(&serde_json::json!([
+        {
+            "name": "maps",
+            "tagger": { "date": "2026-12-01T12:00:00Z" },
+            "commit": { "date": "2026-12-02T12:00:00Z" }
+        },
+        { "name": "lightweight", "commit": { "date": "2026-12-03T12:00:00Z" } },
+        { "name": "" }
+    ]))
+    .unwrap();
+    assert_eq!(received, 3);
+    assert_eq!(
+        tags,
+        [
+            ("maps".to_string(), Some("2026-12-01T12:00:00Z".to_string())),
+            ("lightweight".to_string(), None),
+        ]
+    );
+
+    let mut releases = super::super::projection::parse_release_json(
+        &serde_json::json!([
+            { "tag_name": "maps" },
+            { "tag_name": "1.0.0" }
+        ]),
+        &Provider::Gitee,
+    )
+    .unwrap();
+    merge_tag_created_at(
+        &mut releases,
+        &std::collections::BTreeMap::from([(
+            "maps".to_string(),
+            Some("2026-12-01T12:00:00Z".to_string()),
+        )]),
+    );
+    assert_eq!(
+        releases[0].tag_created_at.as_deref(),
+        Some("2026-12-01T12:00:00Z")
+    );
+    assert_eq!(
+        releases[1].tag_created_at, None,
+        "never match a synthetic version to a raw tag"
+    );
+}
+
+#[test]
 fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
     let mut repo = api_test_repository();
     repo.provider = Provider::Github;
@@ -96,6 +142,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         Some("fixture-a"),
         Some("same-pass"),
         false,
+        Some(&std::collections::BTreeMap::new()),
     )
     .await
     .unwrap();
@@ -111,6 +158,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         None,
         Some("same-pass"),
         false,
+        Some(&std::collections::BTreeMap::new()),
     )
     .await
     .unwrap();

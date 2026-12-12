@@ -31,4 +31,5 @@ pub(crate) mod relations;
 pub(crate) mod repository_sources;
 pub(crate) mod settings;
 pub(crate) mod system;
+pub(crate) mod system_notifications;
 pub(crate) mod update;

@@ -63,6 +63,7 @@ fn application_and_latest_recovery_errors_stay_separate() {
         || false,
         || Ok(()),
         || {
+            fs::remove_file(super::tests::held_path(&directory, 0)).unwrap();
             fs::remove_file(&backup).unwrap();
             Err(application.into())
         },
@@ -103,6 +104,7 @@ fn paused_retry_is_persistent_across_reads_and_only_success_cleans() {
     assert_eq!(fs::read(directory.join(JOURNAL_FILE)).unwrap(), before);
 
     let backup = directory.join("before/0");
+    fs::remove_file(super::tests::held_path(&directory, 0)).unwrap();
     let saved = directory.join("saved-backup");
     fs::rename(&backup, &saved).unwrap();
     assert_eq!(
@@ -552,6 +554,21 @@ fn legacy_v2_error_is_not_reclassified_and_validation_does_not_upgrade_v2() {
     let mut journal = durable::read_journal(&directory).unwrap();
     assert_eq!(journal.version, JOURNAL_VERSION);
     journal.version = 2;
+    let types::RecordedMutation::File {
+        direct_write,
+        before_identity,
+        held_identity,
+        temporary,
+        ..
+    } = &mut journal.records[0].operation
+    else {
+        unreachable!()
+    };
+    *direct_write = false;
+    *before_identity = None;
+    *held_identity = None;
+    fs::remove_file(temporary.resolve(&workspace.roots).unwrap()).unwrap();
+    journal.records[0].publication = None;
     journal.legacy_error = Some("modChanges.verifyInstallBackup".into());
     durable::write_journal(&directory, &journal).unwrap();
     let entry = get(&workspace);

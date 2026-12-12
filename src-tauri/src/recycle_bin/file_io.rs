@@ -9,7 +9,7 @@ use super::paths::checked_path;
 use super::paths::is_link;
 use super::paths::{validate_absolute_path, validate_absolute_path_for};
 use super::records::StagedFile;
-use crate::{archive, file_check};
+use crate::{archive, file_check, file_metadata::FileIdentity};
 use sha2::Digest;
 use sha2::Sha256;
 use std::fs;
@@ -83,11 +83,54 @@ pub(super) fn matches_fingerprint(
 
 // Cross-volume moves fall back to a verified copy. The source is removed only
 // after all bytes were flushed and match the original fingerprint.
-pub(super) fn move_file(
+#[derive(Clone)]
+pub(super) struct MoveReceipt {
+    pub(super) file: StagedFile,
+    pub(super) source_identity: FileIdentity,
+    pub(super) destination_identity: Option<FileIdentity>,
+}
+
+pub(super) fn prepare_move(source: &Path, file: &StagedFile) -> Result<MoveReceipt, String> {
+    let verify = None;
+    validate_absolute_path_for(source, verify)?;
+    if !matches_fingerprint(source, file, verify)? {
+        return Err(checked_error(
+            verify,
+            source,
+            file_check::CONTENT,
+            INCOMPLETE,
+        ));
+    }
+    Ok(MoveReceipt {
+        file: file.clone(),
+        source_identity: capture_identity(source, verify)?,
+        destination_identity: None,
+    })
+}
+
+pub(super) fn move_tracked(
+    source: &Path,
+    target: &Path,
+    receipt: &mut MoveReceipt,
+    restore: bool,
+) -> Result<(), String> {
+    move_file_inner(
+        source,
+        target,
+        &receipt.file,
+        restore,
+        Some(&receipt.source_identity),
+        Some(&mut receipt.destination_identity),
+    )
+}
+
+fn move_file_inner(
     source: &Path,
     target: &Path,
     file: &StagedFile,
     restore: bool,
+    expected_source: Option<&FileIdentity>,
+    mut destination_identity: Option<&mut Option<FileIdentity>>,
 ) -> Result<(), String> {
     let verify = restore.then_some(VERIFY_FILES);
     let write = restore.then_some(WRITE_RESTORED_FILE);
@@ -99,7 +142,24 @@ pub(super) fn move_file(
     {
         return Err(checked_error(write, target, file_check::EXISTS, CONFLICT));
     }
-    if !matches_fingerprint(source, file, verify)? {
+    let source_identity = capture_identity(source, verify)?;
+    if expected_source.is_some_and(|expected| expected != &source_identity)
+        || !matches_fingerprint(source, file, verify)?
+    {
+        return Err(checked_error(
+            verify,
+            source,
+            file_check::CONTENT,
+            INCOMPLETE,
+        ));
+    }
+    let input = File::open(source)
+        .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?;
+    if FileIdentity::from_file(&input)
+        .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?
+        != source_identity
+        || capture_identity(source, verify)? != source_identity
+    {
         return Err(checked_error(
             verify,
             source,
@@ -111,45 +171,146 @@ pub(super) fn move_file(
         fs::create_dir_all(parent)
             .map_err(|error| checked_io_error(write, parent, error, file_check::WRITE))?;
     }
-    match fs::rename(source, target) {
+    match crate::mod_changes::transaction::durable_rename(source, target, false) {
         Ok(()) => {
+            let moved_identity = FileIdentity::from_file(&input)
+                .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?;
+            if let Some(identity) = destination_identity.as_deref_mut() {
+                *identity = Some(moved_identity.clone());
+            }
+            if capture_identity(target, write)? != moved_identity
+                || !matches_fingerprint(target, file, write)?
+            {
+                return Err(checked_error(
+                    write,
+                    target,
+                    file_check::CONTENT,
+                    INCOMPLETE,
+                ));
+            }
             log::trace!("回收站文件移动完成：{}", file.relative);
             Ok(())
         }
-        Err(rename_error) => copy_verified_and_remove(source, target, file, restore)
+        Err(rename_error) => {
+            let source_exists = source
+                .try_exists()
+                .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?;
+            if !source_exists {
+                let moved_identity = FileIdentity::from_file(&input)
+                    .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?;
+                if capture_identity(target, write)? == moved_identity
+                    && let Some(identity) = destination_identity.as_deref_mut()
+                {
+                    *identity = Some(moved_identity);
+                }
+                return Err(rename_error);
+            }
+            if FileIdentity::from_file(&input)
+                .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?
+                != source_identity
+                || capture_identity(source, verify)? != source_identity
+                || !matches_fingerprint(source, file, verify)?
+            {
+                return Err(checked_error(
+                    verify,
+                    source,
+                    file_check::CONTENT,
+                    INCOMPLETE,
+                ));
+            }
+            copy_verified_and_remove_inner(
+                source,
+                target,
+                file,
+                restore,
+                Some(&source_identity),
+                destination_identity.as_deref_mut(),
+            )
             .inspect_err(|error| {
                 log::warn!(
-                    "回收站改名和复制兜底均失败：恢复={restore}，源={:?}，目标={:?}，改名OS码={:?}，改名分类={:?}，复制兜底原因={:?}",
+                    "回收站改名和复制兜底均失败：恢复={restore}，源={:?}，目标={:?}，改名错误={:?}，复制兜底原因={:?}",
                     log_path(source),
                     log_path(target),
-                    rename_error.raw_os_error(),
-                    rename_error.kind(),
+                    crate::locale_tag::diagnostic_tag(&rename_error),
                     crate::locale_tag::diagnostic_tag(error),
                 );
-            }),
+            })
+        }
     }
 }
 
+#[cfg(test)]
 pub(super) fn copy_verified_and_remove(
     source: &Path,
     target: &Path,
     file: &StagedFile,
     restore: bool,
 ) -> Result<(), String> {
+    copy_verified_and_remove_inner(source, target, file, restore, None, None)
+}
+
+fn copy_verified_and_remove_inner(
+    source: &Path,
+    target: &Path,
+    file: &StagedFile,
+    restore: bool,
+    expected_source: Option<&FileIdentity>,
+    mut destination_identity: Option<&mut Option<FileIdentity>>,
+) -> Result<(), String> {
     log::debug!("回收站跨目录复制校验：{}", file.relative);
     let mut created_copy = false;
+    let mut copy_identity = None;
     let verify = restore.then_some(VERIFY_FILES);
     let write = restore.then_some(WRITE_RESTORED_FILE);
+    let source_identity = match capture_identity(source, verify) {
+        Ok(identity) if expected_source.is_some_and(|expected| expected != &identity) => {
+            return Err(checked_error(
+                verify,
+                source,
+                file_check::CONTENT,
+                INCOMPLETE,
+            ));
+        }
+        Ok(identity) => identity,
+        Err(error) => return Err(error),
+    };
+    let mut input = File::open(source)
+        .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?;
+    if FileIdentity::from_file(&input)
+        .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?
+        != source_identity
+        || capture_identity(source, verify)? != source_identity
+        || !matches_fingerprint(source, file, verify)?
+    {
+        return Err(checked_error(
+            verify,
+            source,
+            file_check::CONTENT,
+            INCOMPLETE,
+        ));
+    }
     let target_error = |error| checked_io_error(write, target, error, file_check::WRITE);
     let result = (|| {
-        let mut input = File::open(source)
-            .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?;
         let mut output = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(target)
             .map_err(target_error)?;
         created_copy = true;
+        let output_identity = FileIdentity::from_file(&output)
+            .map_err(|error| checked_io_error(write, target, error, file_check::READ))?;
+        if capture_identity(target, write)? != output_identity {
+            return Err(checked_error(
+                write,
+                target,
+                file_check::CONTENT,
+                INCOMPLETE,
+            ));
+        }
+        copy_identity = Some(output_identity.clone());
+        if let Some(identity) = destination_identity.as_deref_mut() {
+            *identity = Some(output_identity.clone());
+        }
         std::io::copy(&mut input, &mut output).map_err(|error| {
             log::warn!(
                 "回收站文件复制失败：恢复={restore}，源={:?}，目标={:?}，OS码={:?}，分类={:?}",
@@ -166,7 +327,9 @@ pub(super) fn copy_verified_and_remove(
         })?;
         output.sync_all().map_err(target_error)?;
         drop(output);
-        if !matches_fingerprint(target, file, write)? {
+        if !matches_fingerprint(target, file, write)?
+            || capture_identity(target, write)? != output_identity
+        {
             return Err(checked_error(
                 write,
                 target,
@@ -174,7 +337,12 @@ pub(super) fn copy_verified_and_remove(
                 INCOMPLETE,
             ));
         }
-        if !matches_fingerprint(source, file, verify)? {
+        if !matches_fingerprint(source, file, verify)?
+            || FileIdentity::from_file(&input)
+                .map_err(|error| checked_io_error(verify, source, error, file_check::READ))?
+                != source_identity
+            || capture_identity(source, verify)? != source_identity
+        {
             return Err(checked_error(
                 verify,
                 source,
@@ -195,21 +363,51 @@ pub(super) fn copy_verified_and_remove(
                 super::errors::IO_ERROR,
             )
         })?;
+        if capture_identity(source, verify)? != source_identity
+            || !matches_fingerprint(source, file, verify)?
+        {
+            return Err(checked_error(
+                verify,
+                source,
+                file_check::CONTENT,
+                INCOMPLETE,
+            ));
+        }
         fs::remove_file(source)
             .map_err(|error| checked_io_error(write, source, error, file_check::WRITE))
     })();
     if result.is_err() && created_copy && source.exists() && target.exists() {
-        if let Err(error) = fs::remove_file(target) {
-            log::error!(
-                "回收站复制失败的副本未能清理：源={:?}，副本={:?}，OS码={:?}，分类={:?}",
+        let source_intact = capture_identity(source, verify)
+            .is_ok_and(|identity| identity == source_identity)
+            && matches_fingerprint(source, file, verify).unwrap_or(false);
+        let copy_owned = copy_identity.as_ref().is_some_and(|identity| {
+            capture_identity(target, write).is_ok_and(|current| current == *identity)
+                && matches_fingerprint(target, file, write).unwrap_or(false)
+        });
+        if source_intact && copy_owned {
+            if let Err(error) = fs::remove_file(target) {
+                log::error!(
+                    "回收站复制失败的副本未能清理：源={:?}，副本={:?}，OS码={:?}，分类={:?}",
+                    log_path(source),
+                    log_path(target),
+                    error.raw_os_error(),
+                    error.kind(),
+                );
+            }
+        } else {
+            log::warn!(
+                "回收站复制失败后无法证明源和副本归属，保留两者：源={:?}，副本={:?}",
                 log_path(source),
                 log_path(target),
-                error.raw_os_error(),
-                error.kind(),
             );
         }
     }
     result
+}
+fn capture_identity(path: &Path, stage: Option<&str>) -> Result<FileIdentity, String> {
+    FileIdentity::capture(path)
+        .map_err(|error| checked_io_error(stage, path, error, file_check::READ))?
+        .ok_or_else(|| checked_error(stage, path, file_check::MISSING, INCOMPLETE))
 }
 
 pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -246,12 +444,59 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
-pub(super) fn rollback_moves(from: &Path, to: &Path, moved: &[StagedFile]) -> bool {
+pub(super) fn rollback_moves(from: &Path, to: &Path, moved: &mut [MoveReceipt]) -> bool {
     let mut complete = true;
-    for file in moved.iter().rev() {
+    for receipt in moved.iter_mut().rev() {
+        let file = &receipt.file;
         let result = checked_path(from, &file.relative).and_then(|source| {
-            checked_path(to, &file.relative)
-                .and_then(|target| move_file(&source, &target, file, false))
+            checked_path(to, &file.relative).and_then(|target| {
+                let source_exists = source.try_exists().map_err(io_error)?;
+                let target_exists = target.try_exists().map_err(io_error)?;
+                match (source_exists, target_exists) {
+                    (false, true) => {
+                        let target_identity = capture_identity(&target, None)?;
+                        let owned_identity = target_identity == receipt.source_identity
+                            || receipt.destination_identity.as_ref() == Some(&target_identity);
+                        if owned_identity && matches_fingerprint(&target, file, None)? {
+                            Ok(())
+                        } else {
+                            Err(checked_error(
+                                None,
+                                &target,
+                                file_check::CONTENT,
+                                INCOMPLETE,
+                            ))
+                        }
+                    }
+                    (true, false) => {
+                        let source_identity = capture_identity(&source, None)?;
+                        if receipt.destination_identity.as_ref() != Some(&source_identity)
+                            || !matches_fingerprint(&source, file, None)?
+                        {
+                            return Err(checked_error(
+                                None,
+                                &target,
+                                file_check::CONTENT,
+                                INCOMPLETE,
+                            ));
+                        }
+                        let mut reverse = MoveReceipt {
+                            file: file.clone(),
+                            source_identity,
+                            destination_identity: None,
+                        };
+                        move_tracked(&source, &target, &mut reverse, false)?;
+                        receipt.destination_identity = reverse.destination_identity;
+                        Ok(())
+                    }
+                    _ => Err(checked_error(
+                        None,
+                        &target,
+                        file_check::CONTENT,
+                        INCOMPLETE,
+                    )),
+                }
+            })
         });
         if let Err(error) = result {
             log::error!(

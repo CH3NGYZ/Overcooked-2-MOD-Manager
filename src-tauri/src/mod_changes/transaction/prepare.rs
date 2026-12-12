@@ -142,6 +142,19 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                     } else {
                         None
                     };
+                    let before_identity = if matches!(change.expected, Fingerprint::File { .. }) {
+                        Some(
+                            super::publication::capture_identity(&target, check::TARGET)?
+                                .ok_or_else(|| {
+                                    file_check::report(check::TARGET, &target, file_check::CONTENT)
+                                })?,
+                        )
+                    } else {
+                        None
+                    };
+                    if before_identity.is_some() {
+                        super::paths::guard_single_link(&target)?;
+                    }
                     let backup = if change.expected == Fingerprint::Missing {
                         None
                     } else {
@@ -156,6 +169,10 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                         )?;
                         Some(relative)
                     };
+                    if let Some(identity) = &before_identity {
+                        super::publication::expect_identity(&target, check::TARGET, identity)?;
+                        super::paths::guard_single_link(&target)?;
+                    }
                     let (payload, after) = if let Some(source) = change.source {
                         if !matches!(source.fingerprint, Fingerprint::File { .. }) {
                             let reason = if source.fingerprint == Fingerprint::Missing {
@@ -167,7 +184,7 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                         }
                         let relative = format!("after/{index}");
                         let stored = private_path(&directory, &relative, check::STAGED)?;
-                        let mut after = copy_verified(
+                        let after = copy_verified(
                             &source.path,
                             &stored,
                             &source.fingerprint,
@@ -175,19 +192,6 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                             check::WRITE,
                             |_| Ok(()),
                         )?;
-                        // Replacement retains the destination's permissions, including its DACL.
-                        let permissions = change
-                            .expected
-                            .permissions()
-                            .or(source.fingerprint.permissions())
-                            .ok_or(UNSAFE)?
-                            .clone();
-                        if let Fingerprint::File {
-                            permissions: value, ..
-                        } = &mut after
-                        {
-                            *value = permissions;
-                        }
                         (Some(relative), after)
                     } else {
                         (None, Fingerprint::Missing)
@@ -220,6 +224,9 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                         payload,
                         temporary,
                         require_single_link: change.require_single_link,
+                        direct_write: true,
+                        before_identity,
+                        held_identity: None,
                     }
                 }
                 Mutation::Move(change) => {
@@ -243,7 +250,7 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                         let stored = private_path(&directory, &relative, check::STAGED)?;
                         // This private recycle snapshot has already been copied,
                         // synced and verified when freezing the install plan.
-                        let mut after = if change.target.root == RootKind::Data
+                        let after = if change.target.root == RootKind::Data
                             && owned_staging
                                 .is_some_and(|staging| source.path.parent() == Some(staging))
                             && super::tree::move_verified_tree(
@@ -255,10 +262,6 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
                         } else {
                             super::tree::copy_tree(&source.path, &stored, &source.fingerprint)?
                         };
-                        if change.expected != Fingerprint::Missing {
-                            super::tree::preserve_replaced_permissions(&target, &stored)?;
-                            after = check::capture(&stored, check::STAGED)?;
-                        }
                         (Some(relative), after)
                     } else {
                         (None, Fingerprint::Missing)

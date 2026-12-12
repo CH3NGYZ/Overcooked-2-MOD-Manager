@@ -81,18 +81,29 @@ tokio = { version = "1", features = ["test-util"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 flate2 = "1.1.10"
 libc = "0.2"
+block2 = "0.6.2"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSResponder", "std"] }
+objc2-foundation = { version = "0.3.2", features = ["NSError", "NSObject", "NSString"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 plist = "1.10.1"
 tar = "0.4.46"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
     "Win32_UI_Controls",
+    "Win32_UI_Notifications",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"

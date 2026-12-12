@@ -40,6 +40,26 @@ pub(super) async fn load_release_tag_maps(
     ctx: &MapSourceContext<'_>,
 ) -> Result<Vec<MapRepositoryConfig>, String> {
     let probe = declaration_request(declaration);
+    let mut previous_tag_times = BTreeMap::new();
+    for previous in ctx.previous.iter().filter(|map| {
+        map.provider == probe.provider
+            && map.username.eq_ignore_ascii_case(&probe.username)
+            && map.repository.eq_ignore_ascii_case(&probe.repository)
+    }) {
+        for (tag, time) in crate::releases::tag_times_from_releases(
+            &previous.cached_releases,
+            super::identity::map_tag(previous),
+        ) {
+            previous_tag_times
+                .entry(tag)
+                .and_modify(|existing: &mut Option<String>| {
+                    if existing.is_none() {
+                        *existing = time.clone();
+                    }
+                })
+                .or_insert(time);
+        }
+    }
     let (releases, expires_at) = crate::releases::cached_releases_with_expiry(
         ctx.cache,
         ctx.client,
@@ -48,6 +68,7 @@ pub(super) async fn load_release_tag_maps(
         ctx.token(&probe.provider),
         ctx.pass_id,
         ctx.force,
+        Some(&previous_tag_times),
     )
     .await
     .inspect_err(|error| {

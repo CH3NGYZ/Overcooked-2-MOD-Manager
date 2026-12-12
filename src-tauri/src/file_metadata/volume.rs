@@ -33,7 +33,7 @@ pub(crate) fn write_transaction_volume(directory: &Path) -> Result<u64, WriteVol
     check_volume(directory, true)
 }
 
-fn check_volume(directory: &Path, allow_exfat: bool) -> Result<u64, WriteVolumeError> {
+fn check_volume(directory: &Path, allow_any_filesystem: bool) -> Result<u64, WriteVolumeError> {
     let entry = directory
         .ancestors()
         .find_map(|path| match fs::symlink_metadata(path) {
@@ -47,13 +47,14 @@ fn check_volume(directory: &Path, allow_exfat: bool) -> Result<u64, WriteVolumeE
         return Err(io::Error::from(ErrorKind::InvalidInput).into());
     }
     let mut flags = 0;
+    let mut volume_serial = 0;
     let mut system = [0; 32];
     let read = unsafe {
         GetVolumeInformationByHandleW(
             entry.as_raw_handle().cast(),
             null_mut(),
             0,
-            null_mut(),
+            &mut volume_serial,
             null_mut(),
             &mut flags,
             system.as_mut_ptr(),
@@ -75,21 +76,27 @@ fn check_volume(directory: &Path, allow_exfat: bool) -> Result<u64, WriteVolumeE
         )
     };
     let filesystem = filesystem();
-    let relaxed = allow_exfat && relaxed_filesystem(&filesystem);
-    if !relaxed && (!filesystem.eq_ignore_ascii_case("NTFS") || flags & FILE_PERSISTENT_ACLS == 0) {
+    if allow_any_filesystem {
+        let serial = stamp_file(&entry)
+            .and_then(|stamp| stamp.volume_serial())
+            .or_else(|error| match map_stamp_error(error, &filesystem) {
+                WriteVolumeError::Unsupported(_) => Ok(u64::from(volume_serial)),
+                error => Err(error),
+            })?;
+        return (serial != 0)
+            .then_some(serial)
+            .ok_or(WriteVolumeError::Unsupported(filesystem));
+    }
+    if !filesystem.eq_ignore_ascii_case("NTFS") || flags & FILE_PERSISTENT_ACLS == 0 {
         return Err(WriteVolumeError::Unsupported(filesystem));
     }
     let stamp = stamp_file(&entry).map_err(|error| map_stamp_error(error, &filesystem))?;
-    if !relaxed && !stamp.has_change_time() {
+    if !stamp.has_change_time() {
         return Err(WriteVolumeError::Unsupported(filesystem));
     }
     stamp
         .checked_volume()
         .map_err(|error| map_stamp_error(error, &filesystem))
-}
-
-fn relaxed_filesystem(filesystem: &str) -> bool {
-    filesystem.eq_ignore_ascii_case("exFAT")
 }
 
 fn map_stamp_error(error: io::Error, filesystem: &str) -> WriteVolumeError {
@@ -104,16 +111,5 @@ fn map_stamp_error(error: io::Error, filesystem: &str) -> WriteVolumeError {
         WriteVolumeError::Unsupported(filesystem.to_owned())
     } else {
         WriteVolumeError::Unverified(error)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn only_exfat_uses_relaxed_transaction_checks() {
-        assert!(super::relaxed_filesystem("exFAT"));
-        for filesystem in ["FAT", "FAT32", "FAT16", "NTFS", "ReFS"] {
-            assert!(!super::relaxed_filesystem(filesystem));
-        }
     }
 }

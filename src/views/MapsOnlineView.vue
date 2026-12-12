@@ -38,6 +38,7 @@ import { matchesOnlineMap } from '../mapSearch'
 import OnlineCard, { type CardAction, type CardDependencyTag } from '../components/OnlineCard.vue'
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
 import SourceDirectory from '../components/SourceDirectory.vue'
+import OnlineGlobalGroups from '../components/OnlineGlobalGroups.vue'
 import {
   useSourceGroupTree,
   type SourceGroupEntry,
@@ -57,6 +58,9 @@ import { demoActive, withDemoConfig, withDemoGame, withDemoLevelSets, withDemoMa
 import { useMapReleaseDetail } from '../composables/useMapReleaseDetail'
 import { cachedInstallRelease } from '../repositoryAssets'
 import { sortMapTreeEntries, type MapSortMode } from '../mapSorting'
+import { mapVersionTime, recentAccentMix } from '../onlineReleaseTime'
+import { sortSourceGroupsByTime } from '../onlineGlobalGroups'
+import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
 
 /**
  * 地图安装页。
@@ -105,6 +109,7 @@ import { sortMapTreeEntries, type MapSortMode } from '../mapSorting'
  *   目标页与锚点：`#/levels` + 对应关卡集卡片的 `focus-flash`。
  */
 const message = useNotify()
+const onlineTime = useOnlineTimeClock()
 import { useMapSources } from '../composables/useMapSources'
 
 const { mods: realMods, game: realGame, config: realConfig, ensureLoaded } = useDashboard()
@@ -207,7 +212,7 @@ const query = computed(() => search.value.trim())
 const mapSortMode = ref<MapSortMode>('name')
 const mapSortOptions = computed(() => [
   { label: t('levelSet.sortByName'), value: 'name' },
-  { label: t('levelSet.sortByUploadTime'), value: 'upload-time' },
+  { label: t('levelSet.sortByTime'), value: 'upload-time' },
 ])
 const filteredMaps = computed(() => query.value
   ? maps.value.filter(map => matchesOnlineMap(map, query.value, mapName(map)))
@@ -238,16 +243,16 @@ const emptyDescription = computed(() =>
  *   源顺序也就只能按条目首次出现的顺序读 —— 那正是源文档的声明顺序。
  * - 没有「社区源」这一层特例，所有源都正常显示分类标题。
  */
-const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() =>
-  sortMapTreeEntries(filteredMaps.value
-    .map((map) => ({
-      sourceId: map.source_id ?? '',
-      sourceLabel: pickI18n(map.source_name_i18n, map.source_name ?? ''),
-      group: map.group ?? '',
-      groupLabel: pickI18n(map.group_i18n, map.group ?? '') || t('common.other'),
-      item: map,
-    })), mapSortMode.value, mapName),
-)
+const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() => {
+  const entries = filteredMaps.value.map(map => ({
+    sourceId: map.source_id ?? '',
+    sourceLabel: pickI18n(map.source_name_i18n, map.source_name ?? ''),
+    group: map.group ?? '',
+    groupLabel: pickI18n(map.group_i18n, map.group ?? '') || t('common.other'),
+    item: map,
+  }))
+  return mapSortMode.value === 'name' ? sortMapTreeEntries(entries, mapName) : entries
+})
 
 const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } = useSourceGroupTree(
   () => treeEntries.value,
@@ -259,6 +264,9 @@ const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } =
   }),
   () => !!query.value,
 )
+
+const timeGroups = computed(() => sortSourceGroupsByTime(tree.value, mapVersionTime))
+
 
 /**
  * 预取 owner 头像 —— 与 MOD 安装页同一条链路、同一份实现。
@@ -576,6 +584,23 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
       → 卡片网格。层级、缩进与刷新按钮的位置都与 MOD 安装页一致 —— 两页在
       用户眼里是同一件事（「把线上这个东西装到本地」），不该是两套长相。
     -->
+    <OnlineGlobalGroups v-else-if="mapSortMode === 'upload-time'" data-tutorial="maps-online-page" :groups="timeGroups" :get-tree="() => tree"
+      :expanded="groupsExpanded" :disabled="anyRefreshing" :source-busy="sourceRefreshing"
+      :group-busy="groupRefreshing" @refresh-source="refreshSource" @refresh-group="refreshGroup"
+      @update:expanded="setOpenGroups" v-slot="{ items }">
+      <div class="repo-grid">
+        <OnlineCard v-for="map in items" :key="map.id" :data-focus-id="map.id"
+          :provider="map.provider" :owner="map.username" :title="mapName(map)" :note="mapNote(map)"
+          :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
+          :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
+          :dependency="dependencyOf(map)" :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')"
+          :refreshing="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
+          :error="map.last_error" :active="detailId === map.id" :focus-flash="highlightId === map.id"
+          :recent-highlight="recentAccentMix(mapVersionTime(map), onlineTime)"
+          @open="openDetail(map.id)" @status-click="openInLevelSets(map)"
+          @dependency-click="jumpToDependency(map)" @action="runAction(map)" />
+      </div>
+    </OnlineGlobalGroups>
     <SourceDirectory v-else data-tutorial="maps-online-page" transparent-root="official-map-index" :nodes="tree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
       :busy="sourceRefreshing" @refresh="refreshSource" @update:expanded="setOpenSources" v-slot="{ node }">
         <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" v-slot="{ node }">
@@ -610,6 +635,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     :downloads="downloadCount(map)"
                     :action="actionOf(map)"
                     :error="map.last_error"
+                    :recent-highlight="recentAccentMix(mapVersionTime(map), onlineTime)"
                     :active="detailId === map.id"
                     :focus-flash="highlightId === map.id"
                     @open="openDetail(map.id)"

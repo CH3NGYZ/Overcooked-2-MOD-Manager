@@ -80,6 +80,31 @@ pub fn repository_release_api_url_page(
     Ok(url.into())
 }
 
+/// Shared paginated Tags endpoint used by Gitee and GitCode enrichment.
+pub fn repository_tags_api_url_page(
+    provider: &Provider,
+    username: &str,
+    repository: &str,
+    page: Option<u32>,
+) -> Result<String, ReleaseError> {
+    let (username, repository) = repository_coordinates(username, repository)?;
+    let base = super::infrastructure(provider).repository_api;
+    let mut url = Url::parse(base).expect("fixed Tags API host is a valid URL");
+    url.path_segments_mut()
+        .expect("fixed Tags API host accepts paths")
+        .pop_if_empty()
+        .push(&username)
+        .push(&repository)
+        .push("tags");
+    url.query_pairs_mut()
+        .append_pair(
+            "per_page",
+            &crate::releases::pagination::RELEASE_PAGE_SIZE.to_string(),
+        )
+        .append_pair("page", &page.unwrap_or(1).max(1).to_string());
+    Ok(url.into())
+}
+
 pub fn repository_file_url(
     provider: &Provider,
     username: &str,

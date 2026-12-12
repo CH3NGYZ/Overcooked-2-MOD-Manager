@@ -16,8 +16,13 @@ import type { MessageApi, MessageOptions, MessageReactive } from 'naive-ui'
 import { messageDuration, messageNeedsCloseButton } from './notifyDuration'
 import { gameOperationNotice } from './composables/useGameOperationGate'
 import { translateBackendMessage } from './locale/backend'
+import { isTauri } from './runtime'
+import { invoke } from './services/invoke'
 
 type Content = Parameters<MessageApi['success']>[0]
+type Submission = 'accepted' | 'unavailable' | 'failed' | 'indeterminate'
+type OrdinaryKind = 'info' | 'success' | 'warning' | 'error'
+type OrdinaryMessage = (content: Content, options?: MessageOptions) => MessageReactive | undefined
 
 /** 把内容与调用方选项合成为最终的 Naive 选项。 */
 function withReadableDuration(content: Content, options?: MessageOptions): MessageOptions {
@@ -34,10 +39,10 @@ function withReadableDuration(content: Content, options?: MessageOptions): Messa
 
 export interface Notify {
   create: (content: Content, options?: MessageOptions) => MessageReactive
-  info: (content: Content, options?: MessageOptions) => MessageReactive
-  success: (content: Content, options?: MessageOptions) => MessageReactive
-  warning: (content: Content, options?: MessageOptions) => MessageReactive
-  error: (content: Content, options?: MessageOptions) => MessageReactive
+  info: OrdinaryMessage
+  success: OrdinaryMessage
+  warning: OrdinaryMessage
+  error: OrdinaryMessage
   loading: (content: Content, options?: MessageOptions) => MessageReactive
   destroyAll: () => void
 }
@@ -50,14 +55,25 @@ export interface Notify {
  */
 export function useNotify(): Notify {
   const message = useMessage()
-  function show(kind: Exclude<keyof Notify, 'destroyAll'>, content: Content, options?: MessageOptions): MessageReactive {
+  function show(kind: 'create' | 'loading', content: Content, options?: MessageOptions): MessageReactive
+  function show(kind: OrdinaryKind, content: Content, options?: MessageOptions): MessageReactive | undefined
+  function show(kind: OrdinaryKind | 'create' | 'loading', content: Content, options?: MessageOptions): MessageReactive | undefined {
     const text = typeof content === 'string' ? translateBackendMessage(content) : content
-    // A process can start after the click check. Keep the backend refusal gate
-    // even when a source or batch owner has prepended a context label.
+    // A process can start after the click check, even in a contextualized error.
     if (kind === 'error' && typeof text === 'string'
       && text.includes(translateBackendMessage('game.running'))) gameOperationNotice.value = true
-    return message[kind](text, kind === 'loading'
+    const showInApp = () => message[kind](text, kind === 'loading'
       ? { duration: 0, ...options } : withReadableDuration(text, options))
+    if (kind === 'create' || kind === 'loading' || options || typeof text !== 'string' || !isTauri()) {
+      return showInApp()
+    }
+    void invoke<Submission>('show_system_notification', { body: text }).then(
+      result => {
+        if (result === 'unavailable' || result === 'failed') showInApp()
+      },
+      // A rejected IPC does not prove the system never accepted the notification.
+      () => console.warn('System notification result unavailable'),
+    )
   }
   /*
    * loading 不按长度算时长：它表示「进行中」，由调用方拿返回的句柄

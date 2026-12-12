@@ -21,15 +21,7 @@ pub(crate) fn copy_tree_with_bytes(
     if !matches!(expected, Fingerprint::Directory { .. }) {
         return Err(file_check::report(check::STAGED, source, file_check::TYPE));
     }
-    check::expect(source, check::STAGED, expected)?;
-    copy_checked_tree(
-        source,
-        target,
-        expected,
-        expected,
-        bytes,
-        &mut |_, _| Ok(()),
-    )
+    copy_checked_tree(source, target, expected, bytes, &mut |_, _| Ok(()))
 }
 
 /// Collect the destination file fingerprints during the copy's readback pass.
@@ -42,31 +34,23 @@ pub(crate) fn copy_tree_with_fingerprints(
     if !matches!(expected, Fingerprint::Directory { .. }) {
         return Err(file_check::report(check::STAGED, source, file_check::TYPE));
     }
-    check::expect(source, check::STAGED, expected)?;
-    copy_checked_tree(source, target, expected, expected, None, visit)?;
+    copy_checked_tree(source, target, expected, None, visit)?;
     Ok(())
 }
 
 fn copy_checked_tree(
     source: &Path,
     target: &Path,
-    verified_source: &Fingerprint,
-    expected_target: &Fingerprint,
+    expected: &Fingerprint,
     mut bytes: Option<&mut dyn FnMut(u64)>,
     visit: &mut impl FnMut(&Path, &Fingerprint) -> Result<(), String>,
 ) -> Result<Fingerprint, String> {
+    check::expect(source, check::STAGED, expected)?;
     copy_directory(source, target, &mut |_, _| Ok(()), &mut bytes)?;
-    if verified_source.permissions() != expected_target.permissions() {
-        expected_target
-            .permissions()
-            .ok_or(paths::INVALID)?
-            .restore(target)
-            .map_err(|error| check::writing(target, &error))?;
-    }
-    check::expect(source, check::STAGED, verified_source)?;
+    check::expect(source, check::STAGED, expected)?;
     let after = Fingerprint::capture_with_files(target, visit)
         .map_err(|error| check::context(check::STAGED, target, &error))?;
-    check::compare(target, check::STAGED, &after, expected_target, false)?;
+    check::compare(target, check::STAGED, &after, expected)?;
     Ok(after)
 }
 
@@ -81,7 +65,7 @@ pub(super) fn move_verified_tree(
         Ok(())
     })
     .map_err(|error| check::context(check::STAGED, source, &error))?;
-    check::compare(source, check::STAGED, &actual, expected, false)?;
+    check::compare(source, check::STAGED, &actual, expected)?;
     if !single_links {
         return Ok(false);
     }
@@ -96,7 +80,7 @@ fn move_private_tree(source: &Path, target: &Path) -> Result<bool, String> {
     }
 }
 
-fn checked_metadata(path: &Path, stage: &str) -> Result<Option<fs::Metadata>, String> {
+pub(super) fn checked_metadata(path: &Path, stage: &str) -> Result<Option<fs::Metadata>, String> {
     paths::validate_absolute(path).map_err(|error| check::context(stage, path, &error))?;
     match fs::symlink_metadata(path) {
         Ok(metadata) if !paths::is_link(&metadata) && (metadata.is_dir() || metadata.is_file()) => {
@@ -125,8 +109,6 @@ pub(super) fn copy_directory(
             ));
         }
     }
-    let permissions = PermissionsSnapshot::capture(source)
-        .map_err(|error| check::context(check::STAGED, source, &error))?;
     paths::validate_absolute(target)?;
     fs::create_dir(target)
         .map_err(|error| durable::diagnostic_io(check::WRITE, target, error, file_check::WRITE))?;
@@ -141,21 +123,14 @@ pub(super) fn copy_directory(
             continue;
         }
         match checked_metadata(&source, check::STAGED)? {
-            Some(metadata) if metadata.is_file() => {
-                let permissions = PermissionsSnapshot::capture(&source)
-                    .map_err(|error| check::context(check::STAGED, &source, &error))?;
-                durable::copy_new_file(
-                    &source,
-                    &target,
-                    check::STAGED,
-                    check::WRITE,
-                    |file| created(&target, Some(file)),
-                    bytes,
-                )?;
-                permissions
-                    .restore(&target)
-                    .map_err(|error| check::writing(&target, &error))?;
-            }
+            Some(metadata) if metadata.is_file() => durable::copy_new_file(
+                &source,
+                &target,
+                check::STAGED,
+                check::WRITE,
+                |file| created(&target, Some(file)),
+                bytes,
+            )?,
             Some(_) => {
                 return Err(file_check::report(check::STAGED, &source, file_check::TYPE));
             }
@@ -168,35 +143,7 @@ pub(super) fn copy_directory(
             }
         }
     }
-    permissions
-        .restore(target)
-        .map_err(|error| check::writing(target, &error))?;
     durable::sync_parent(target).map_err(|error| check::writing(target, &error))
-}
-
-pub(crate) fn preserve_replaced_permissions(before: &Path, staged: &Path) -> Result<(), String> {
-    let Some(original) = checked_metadata(before, check::TARGET)? else {
-        return Ok(());
-    };
-    let Some(replacement) = checked_metadata(staged, check::STAGED)? else {
-        return Ok(());
-    };
-    if original.is_dir() != replacement.is_dir() {
-        return Ok(());
-    }
-    let permissions = PermissionsSnapshot::capture(before)
-        .map_err(|error| check::context(check::TARGET, before, &error))?;
-    if original.is_dir() {
-        let read_error =
-            |error| file_check::report_io(check::STAGED, staged, error, file_check::READ);
-        for entry in fs::read_dir(staged).map_err(read_error)? {
-            let entry = entry.map_err(read_error)?;
-            preserve_replaced_permissions(&before.join(entry.file_name()), &entry.path())?;
-        }
-    }
-    permissions
-        .restore(staged)
-        .map_err(|error| check::writing(staged, &error))
 }
 
 pub(super) fn apply(
@@ -231,6 +178,7 @@ pub(super) fn apply(
             before,
             after,
             payload.as_deref(),
+            &backup_log(directory, &backup)?,
         );
     }
     if let Some(payload) = payload {
@@ -243,8 +191,8 @@ pub(super) fn apply(
             Ok(())
         })
         .map_err(|error| check::context(check::STAGED, &payload, &error))?;
-        check::compare(&payload, check::STAGED, &stored, after, true)?;
-        let moved = if target_is_data && single_links && stored == *after {
+        check::compare(&payload, check::STAGED, &stored, after)?;
+        let moved = if target_is_data && single_links {
             // Data trees are already synced in the journal. Transfer the private
             // payload to the recovery-owned sibling without rewriting its files.
             move_private_tree(&payload, &temporary)?
@@ -252,9 +200,7 @@ pub(super) fn apply(
             false
         };
         if !moved {
-            copy_checked_tree(&payload, &temporary, &stored, after, None, &mut |_, _| {
-                Ok(())
-            })?;
+            copy_tree(&payload, &temporary, after)?;
         }
     } else if *after != Fingerprint::Missing {
         return Err(paths::INVALID.into());
@@ -290,6 +236,9 @@ pub(super) fn revert(
     let backup = check::resolve(backup, roots, check::BACKUP)?;
     let temporary = check::resolve(temporary, roots, check::STAGED)?;
     if *direct_map {
+        let old_log = is_current_tree(before)
+            .then(|| backup_log(directory, &backup))
+            .transpose()?;
         check::expect(&temporary, check::STAGED, &Fingerprint::Missing)?;
         return super::direct_tree::revert(
             directory,
@@ -298,19 +247,25 @@ pub(super) fn revert(
             before,
             after,
             payload.as_deref(),
+            old_log.as_deref(),
         );
     }
-    let actual = check::capture(&target, check::TARGET)?;
-    let original = check::capture(&backup, check::BACKUP)?;
+    let original = check::capture_like(&backup, check::BACKUP, before)?;
+    let expected_target = if original == Fingerprint::Missing {
+        before
+    } else {
+        after
+    };
+    let actual = check::capture_like(&target, check::TARGET, expected_target)?;
     // Already before or interrupted during the initial copy. The UUID sibling is
     // private, but the live tree still must match the exact authorized state.
     if original == Fingerprint::Missing && actual == *before {
         remove_private_tree(&temporary)?;
         return Ok(());
     }
-    check::compare(&backup, check::BACKUP, &original, before, false)?;
+    check::compare(&backup, check::BACKUP, &original, before)?;
     if actual != Fingerprint::Missing {
-        check::compare(&target, check::TARGET, &actual, after, false)?;
+        check::compare(&target, check::TARGET, &actual, after)?;
     }
     remove_private_tree(&temporary)?;
     if actual != Fingerprint::Missing {
@@ -326,6 +281,7 @@ pub(super) fn revert(
 }
 
 pub(super) fn validate_cleanup(
+    directory: &Path,
     operation: &RecordedMutation,
     roots: &TransactionRoots,
 ) -> Result<(), String> {
@@ -333,27 +289,25 @@ pub(super) fn validate_cleanup(
         before,
         backup,
         temporary,
+        direct_map,
         ..
     } = operation
     else {
         return Ok(());
     };
     let backup = backup.resolve(roots)?;
-    let actual = Fingerprint::capture(&backup)?;
+    let actual = check::capture_like(&backup, check::BACKUP, before)?;
     if actual != Fingerprint::Missing && actual != *before {
-        check::log_mismatch(&backup, check::BACKUP, &actual, before, false);
+        check::log_mismatch(&backup, check::BACKUP, &actual, before);
         return Err(paths::MODIFIED.into());
+    }
+    if *direct_map && is_current_tree(before) && actual != Fingerprint::Missing {
+        super::direct_tree::verify_backup(&backup_log(directory, &backup)?, &backup)?;
     }
     let temporary = temporary.resolve(roots)?;
     let actual = Fingerprint::capture(&temporary)?;
     if actual != Fingerprint::Missing {
-        check::log_mismatch(
-            &temporary,
-            check::STAGED,
-            &actual,
-            &Fingerprint::Missing,
-            false,
-        );
+        check::log_mismatch(&temporary, check::STAGED, &actual, &Fingerprint::Missing);
         return Err(paths::MODIFIED.into());
     }
     Ok(())
@@ -382,4 +336,26 @@ pub(super) fn cleanup(
     }
     remove_private_tree(&backup)?;
     remove_private_tree(&temporary.resolve(roots)?)
+}
+
+fn is_current_tree(fingerprint: &Fingerprint) -> bool {
+    matches!(
+        fingerprint,
+        Fingerprint::Directory {
+            content_only: true,
+            ..
+        }
+    )
+}
+
+fn backup_log(directory: &Path, backup: &Path) -> Result<std::path::PathBuf, String> {
+    let name = backup
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(paths::INVALID)?;
+    durable::private_path(
+        directory,
+        &format!("before/{name}.ownership"),
+        check::BACKUP,
+    )
 }

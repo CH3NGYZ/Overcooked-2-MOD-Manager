@@ -14,6 +14,8 @@ pub(crate) async fn fetch_map_release_data(
     map: &MapRepositoryConfig,
 ) -> Result<MapRepositoryConfig, String> {
     let probe = crate::releases::RepositoryRequest::from(map);
+    let previous_tag_times =
+        crate::releases::tag_times_from_releases(&map.cached_releases, map_tag(map));
     let (releases, expires_at) = crate::releases::cached_releases_with_expiry(
         ctx.cache,
         ctx.client,
@@ -22,6 +24,7 @@ pub(crate) async fn fetch_map_release_data(
         ctx.token(&probe.provider),
         ctx.pass_id,
         ctx.force,
+        Some(&previous_tag_times),
     )
     .await?;
     if map.release_derived {

@@ -58,6 +58,12 @@ export interface ReleaseInfo {
   name_i18n?: Record<string, string>
   body: string
   published_at?: string
+  /** Original Git tagger date, distinct from the release record's dates. */
+  tag_created_at?: string | null
+  release_published_at?: string | null
+  release_created_at?: string | null
+  /** Present when several synthetic map versions share one real Release tag. */
+  shared_release_tag?: string | null
   /** Explicit platform verdict; absent/null only for legacy metadata. */
   apiPrerelease?: boolean | null
   prerelease: boolean
@@ -902,6 +908,8 @@ export interface MapInfo {
    * 拿不到 `assets`（下载量）和 `prerelease`（版本标记样式）。
    */
   latest_release?: ReleaseInfo | null
+  /** Latest required ZIP volume upload time in Unix milliseconds. */
+  latest_package_uploaded_at?: number | null
   /**
    * 缓存里的全部 Release（详情抽屉选版本用）。
    *

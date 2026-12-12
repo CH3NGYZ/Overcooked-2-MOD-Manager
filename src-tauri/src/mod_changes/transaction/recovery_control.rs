@@ -40,7 +40,14 @@ fn bind_documents_root(mut journal: Journal, transaction_root: &Path) -> Journal
     let matches_alias = |original: &Path, physical: &Path| {
         journal.roots.data_root.as_os_str() == original.as_os_str()
             && data_root.as_os_str() == physical.as_os_str()
-            && same_file::is_same_file(original, physical).unwrap_or(false)
+            && fs::canonicalize(original)
+                .and_then(|original| {
+                    let original =
+                        crate::file_metadata::FileIdentity::capture_directory(&original)?;
+                    let physical = crate::file_metadata::FileIdentity::capture_directory(physical)?;
+                    Ok(original.is_some() && original == physical)
+                })
+                .unwrap_or(false)
     };
     let verified = crate::user_paths::data_directory_alias()
         .is_some_and(|(original, physical)| matches_alias(original, physical));

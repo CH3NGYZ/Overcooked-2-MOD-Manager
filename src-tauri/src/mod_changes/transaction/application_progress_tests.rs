@@ -201,6 +201,7 @@ fn missing_backup_retains_transaction_and_returns_actionable_recovery_error() {
             || false,
             |event| {
                 if matches!(event, super::RecordProgress::Processed(0)) {
+                    std::fs::remove_file(super::tests::held_path(&journal, 0)).unwrap();
                     std::fs::remove_file(&backup).unwrap();
                     std::fs::remove_file(journal.join("after/1")).unwrap();
                 }

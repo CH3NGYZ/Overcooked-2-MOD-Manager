@@ -3,10 +3,13 @@ import test from 'node:test'
 import { latestMapZipUploadTime, sortMapTreeEntries } from '../src/mapSorting.ts'
 
 function map(name, assets, asset_rules = []) {
+  const latest = { tag_name: 'v1.0.0', assets }
   return {
     name,
     asset_rules,
-    cached_releases: [{ assets }],
+    latest_tag: latest.tag_name,
+    latest_release: latest,
+    cached_releases: [latest],
   }
 }
 
@@ -48,7 +51,7 @@ test('upload-time sorting orders cards and groups by their newest ZIP', () => {
   assert.deepEqual(sorted.map(item => item.item.name), ['Newest map', 'Old map', 'New map'])
 })
 
-test('upload-time sorting orders groups by their newest ZIP and keeps source order', () => {
+test('upload-time sorting orders groups globally across sources by their newest ZIP', () => {
   const entries = [
     entry('alpha', 'Alpha', map('Alpha old', [asset('alpha-old.zip', '2026-12-01T00:00:00Z')]), 'first-source'),
     entry('beta', 'Beta', map('Beta', [asset('beta.zip', '2026-12-04T00:00:00Z')]), 'first-source'),
@@ -58,10 +61,10 @@ test('upload-time sorting orders groups by their newest ZIP and keeps source ord
 
   const sorted = sortMapTreeEntries(entries, 'upload-time', item => item.name)
   assert.deepEqual(sorted.map(item => `${item.sourceId}:${item.item.name}`), [
+    'second-source:Gamma',
     'first-source:Beta',
     'first-source:Alpha new',
     'first-source:Alpha old',
-    'second-source:Gamma',
   ])
 })
 

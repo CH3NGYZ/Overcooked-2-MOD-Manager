@@ -29,6 +29,13 @@ impl FileIdentity {
         stamp_file(file)?.identity()
     }
 
+    pub(crate) fn open_entry(path: &Path) -> io::Result<fs::File> {
+        #[cfg(windows)]
+        return open_native_entry(path);
+        #[cfg(unix)]
+        fs::File::open(path)
+    }
+
     pub(crate) fn capture_directory(path: &Path) -> io::Result<Option<Self>> {
         match Stamp::capture(path)? {
             Stamp::Missing => Ok(None),
@@ -175,6 +182,13 @@ impl NativeStamp {
 
     pub(super) fn checked_volume(&self) -> io::Result<u64> {
         self.identity().map(|identity| identity.volume)
+    }
+
+    pub(super) fn volume_serial(&self) -> io::Result<u64> {
+        if self.volume == 0 {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+        Ok(self.volume)
     }
 }
 

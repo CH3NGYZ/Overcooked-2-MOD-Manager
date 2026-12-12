@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useGameOperationGate } from '../composables/useGameOperationGate'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { NButton, NCollapse, NCollapseItem, NDrawer, NDrawerContent, NFloatButton, NTag } from 'naive-ui'
+import { NButton, NCollapse, NCollapseItem, NDrawer, NDrawerContent, NFloatButton, NSelect, NTag } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import { LinkOutline, RefreshOutline } from '@vicons/ionicons5'
 import { useDashboard } from '../composables/useDashboardStore'
@@ -34,16 +34,22 @@ import OnlineCard, { type CardAction, type CardDependencyTag } from '../componen
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
 import SourceTitle from '../components/SourceTitle.vue'
 import SourceDirectory from '../components/SourceDirectory.vue'
+import OnlineGlobalGroups from '../components/OnlineGlobalGroups.vue'
 import {
   useSourceGroupTree,
   type SourceGroupEntry,
   type SourceGroupLeaf,
   type SourceGroupOrder,
+  type SourceGroupSource,
 } from '../composables/useSourceGroupTree'
 import type { ModRepository, RepositorySource } from '../types'
 import { demoActive, withDemoConfig, withDemoMods, withDemoRepositories, withDemoSources } from '../tutorial/demo'
+import { modVersionTime, recentAccentMix } from '../onlineReleaseTime'
+import { sortSourceGroupsByTime } from '../onlineGlobalGroups'
+import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
 
 const message = useNotify()
+const onlineTime = useOnlineTimeClock()
 const { blockModOperation: gameBlocked } = useGameOperationGate()
 const { ensureLoaded, loading, config: realConfig, mods: realMods } = useDashboard()
 const config = computed(() => withDemoConfig(realConfig.value))
@@ -66,6 +72,12 @@ const { linkToLocalMods } = useLocalModLink()
 const { highlightId, focus: focusRepository } = useFocusHighlight()
 const installing = ref<Record<string, boolean>>({})
 const search = ref('')
+const modSortMode = ref<'name' | 'time'>('name')
+const modSortOptions = computed(() => [
+  { label: t('modsOnline.sortByName'), value: 'name' },
+  { label: t('modsOnline.sortByTime'), value: 'time' },
+])
+const timeGroupsOpen = ref<string[] | null>(null)
 const detailRequest = shallowRef<{ id: string; tab: 'info' | 'install'; tag?: string }>()
 const detailId = computed(() => detailRequest.value?.id)
 const detailReady = shallowRef(false)
@@ -395,6 +407,24 @@ const {
 const normalTree = computed(() => tree.value.filter((node) => !COMMUNITY_IDS.has(node.id)))
 const communityTree = computed(() => tree.value.filter((node) => COMMUNITY_IDS.has(node.id)))
 const hasCommunity = computed(() => communityTree.value.length > 0)
+const timeGroups = computed(() => sortSourceGroupsByTime(tree.value, modVersionTime))
+const timeGroupNames = computed(() => timeGroups.value.map(group => group.key))
+const timeGroupsExpanded = computed(() => query.value || timeGroupsOpen.value === null
+  ? timeGroupNames.value
+  : timeGroupsOpen.value)
+function setTimeGroupsExpanded(names: string[]) {
+  timeGroupsOpen.value = names
+}
+function timeGroupBusy(group: SourceGroupLeaf<ModRepository>) {
+  return group.items.some(isRefreshing)
+}
+function timeSourceBusy(node: SourceGroupSource<ModRepository>) {
+  return !!sourceRefreshing.value[node.id]
+    || node.groups.some(group => group.items.some(isRefreshing))
+}
+function timeSourceBadge(node: SourceGroupSource<ModRepository>) {
+  return COMMUNITY_IDS.has(node.id) ? { text: t('dialogs.unknownOrigin'), tone: 'critical' as const } : null
+}
 
 /** 普通 focus 只定位；依赖修复额外携带精确版本，准备现有详情抽屉。 */
 const { target: installGuide, cancel: cancelInstallGuide } = useDependencyInstallGuide({
@@ -415,7 +445,10 @@ const { target: installGuide, cancel: cancelInstallGuide } = useDependencyInstal
     }
     setOpenSources([...sourceIds])
     const group = node.groups.find(group => group.items.some(item => item.id === repo.id))
-    if (group) setOpenGroups([...new Set([...groupsExpanded.value, group.key])])
+    if (group) {
+      setOpenGroups([...new Set([...groupsExpanded.value, group.key])])
+      if (timeGroupsOpen.value !== null) setTimeGroupsExpanded([...new Set([...timeGroupsOpen.value, group.key])])
+    }
   },
   focus: focusRepository,
   open: id => {
@@ -556,6 +589,8 @@ defineExpose({ refreshAll, visibleCount })
     -->
     <Teleport to="#page-header-actions" defer>
       <span class="header-count muted">{{ t('modsOnline.repositories', { count: visibleCount }) }}</span>
+      <NSelect v-model:value="modSortMode" size="small" :options="modSortOptions"
+        :input-props="{ 'aria-label': t('modsOnline.sortBy') }" style="width: 116px" />
       <HeaderSearch v-model:value="search" data-tutorial="mods-online-search" />
       <HeaderIconAction type="primary" :label="t('tools.installMod')" @click="openInstall">
         <LinkOutline width="16" height="16" aria-hidden="true" />
@@ -567,7 +602,27 @@ defineExpose({ refreshAll, visibleCount })
     <ContentState v-if="!pageLoading && !tree.length" :description="t('tools.noMatchingRepositories')" />
 
     <template v-else>
-      <SourceDirectory transparent-root="official-repository-index" :nodes="normalTree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
+      <OnlineGlobalGroups v-if="modSortMode === 'time'" :groups="timeGroups" :get-tree="() => tree"
+        :expanded="timeGroupsExpanded" :disabled="anyRefreshing" :source-busy="timeSourceBusy"
+        :group-busy="timeGroupBusy" :source-badge="timeSourceBadge"
+        @refresh-source="refreshSource" @refresh-group="refreshGroup" @update:expanded="setTimeGroupsExpanded"
+        v-slot="{ node, items }">
+        <div class="repo-grid" :class="{ 'community-grid': node.flat }">
+          <OnlineCard v-for="repo in items" :key="repo.id" :data-focus-id="repo.id"
+            :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
+            :provider="repo.provider" :owner="repo.username" :title="repoName(repo)"
+            :note="repoNote(repo) || repo.repository" :status-text="statusOf(repo).text"
+            :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
+            :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
+            :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isRefreshing(repo)"
+            :downloads="downloadCount(repo)" :action="cardAction(repo)" :error="repo.last_error"
+            :active="detailId === repo.id" :focus-flash="highlightId === repo.id"
+             :recent-highlight="recentAccentMix(modVersionTime(repo), onlineTime)"
+            @open="openDetail(repo.id)" @status-click="openInLocalMods(repo)"
+            @dependency-click="jumpToRelationRepository(repo)" @action="runCardAction(repo)" />
+        </div>
+      </OnlineGlobalGroups>
+      <SourceDirectory v-else transparent-root="official-repository-index" :nodes="normalTree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
         :busy="node => !!sourceRefreshing[node.id] || node.groups.some(groupRefreshing)"
         @refresh="refreshSource" @update:expanded="setOpenSources" v-slot="{ node }">
           <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" v-slot="{ node }">
@@ -603,6 +658,7 @@ defineExpose({ refreshAll, visibleCount })
                       :action="cardAction(repo)"
                       :error="repo.last_error" :active="detailId === repo.id"
                       :focus-flash="highlightId === repo.id"
+                       :recent-highlight="recentAccentMix(modVersionTime(repo), onlineTime)"
                       @open="openDetail(repo.id)"
                       @status-click="openInLocalMods(repo)"
                       @dependency-click="jumpToRelationRepository(repo)"
@@ -615,7 +671,7 @@ defineExpose({ refreshAll, visibleCount })
       </SourceDirectory>
 
       <!-- 社区仓库：与上方仓库源用分割线隔开，固定在最下方 -->
-      <template v-if="hasCommunity">
+      <template v-if="modSortMode === 'name' && hasCommunity">
         <div class="community-divider">
           <span>{{ t('dialogs.communityRepositories') }}</span>
         </div>
@@ -651,6 +707,7 @@ defineExpose({ refreshAll, visibleCount })
                   :action="cardAction(repo)"
                   :error="repo.last_error" :active="detailId === repo.id"
                   :focus-flash="highlightId === repo.id"
+                   :recent-highlight="recentAccentMix(modVersionTime(repo), onlineTime)"
                   @open="openDetail(repo.id)"
                   @status-click="openInLocalMods(repo)"
                   @dependency-click="jumpToRelationRepository(repo)"

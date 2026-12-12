@@ -48,6 +48,10 @@ fn release(tag: &str, assets: &[&str]) -> ReleaseInfo {
         name: "地图合集".to_string(),
         body: "更新说明".to_string(),
         published_at: Some("2026-01-01T00:00:00Z".to_string()),
+        tag_created_at: None,
+        release_published_at: None,
+        release_created_at: None,
+        shared_release_tag: None,
         api_prerelease: None,
         prerelease: true,
         draft: false,
@@ -77,13 +81,39 @@ fn synthetic_versions_retain_only_their_own_split_companions_primary_first() {
     let map = tag_entry("tag = \"maps\"");
     let api = serde_json::json!({"tag_name":"maps", "assets":[
         {"name":"rw_v1.0.z02", "type":"attach", "digest":"sha256:adc004bf74c98b5dd60d3001c3316c5a732c7df5ea4daad1cbae97c22e017c22", "browser_download_url":"https://atomgit.com/u/r/releases/download/maps/rw_v1.0.z02"},
-        {"name":"rw_v2.0.zip", "type":"attach", "browser_download_url":"https://atomgit.com/u/r/releases/download/maps/rw_v2.0.zip"},
-        {"name":"rw_v1.0.zip", "type":"attach", "digest":"sha256:fb34009065a5e12919e6d0b088e6bf550e6c36d30651a24b04862444b8fe6f18", "browser_download_url":"https://atomgit.com/u/r/releases/download/maps/rw_v1.0.zip"},
+        {"name":"rw_v2.0.zip", "type":"attach", "created_at":"2026-12-02T00:00:00Z", "browser_download_url":"https://atomgit.com/u/r/releases/download/maps/rw_v2.0.zip"},
+        {"name":"rw_v1.0.zip", "type":"attach", "created_at":"2026-12-03T00:00:00Z", "digest":"sha256:fb34009065a5e12919e6d0b088e6bf550e6c36d30651a24b04862444b8fe6f18", "browser_download_url":"https://atomgit.com/u/r/releases/download/maps/rw_v1.0.zip"},
         {"name":"rw_v1.0.z01", "type":"attach", "sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "browser_download_url":"https://atomgit.com/u/r/releases/download/maps/rw_v1.0.z01"}
     ]});
-    let source = crate::releases::parse_release_json(&api, &Provider::Gitcode).unwrap();
+    let mut source = crate::releases::parse_release_json(&api, &Provider::Gitcode).unwrap();
+    source[0].tag_created_at = Some("2026-12-01T00:00:00Z".into());
+    source[0].release_published_at = Some("2026-11-30T00:00:00Z".into());
+    source[0].release_created_at = Some("2026-11-29T00:00:00Z".into());
     let releases = synthesize_releases(&map, "maps", &source).unwrap();
     assert_eq!(tag_names(&releases), ["2.0", "1.0"]);
+    for release in &releases {
+        assert_eq!(release.shared_release_tag.as_deref(), Some("maps"));
+        assert_eq!(
+            release.tag_created_at.as_deref(),
+            Some("2026-12-01T00:00:00Z")
+        );
+        assert_eq!(
+            release.release_published_at.as_deref(),
+            Some("2026-11-30T00:00:00Z")
+        );
+        assert_eq!(
+            release.release_created_at.as_deref(),
+            Some("2026-11-29T00:00:00Z")
+        );
+    }
+    assert_eq!(
+        releases[0].assets[0].created_at.as_deref(),
+        Some("2026-12-02T00:00:00Z")
+    );
+    assert_eq!(
+        releases[1].assets[0].created_at.as_deref(),
+        Some("2026-12-03T00:00:00Z")
+    );
     assert_eq!(releases[0].assets.len(), 1);
     assert!(releases[0].assets[0].digest.is_none());
     assert_eq!(
@@ -108,6 +138,25 @@ fn synthetic_versions_retain_only_their_own_split_companions_primary_first() {
             .name,
         "rw_v1.0.zip"
     );
+}
+
+#[test]
+fn synthetic_single_version_does_not_claim_a_shared_tag() {
+    let map = tag_entry("tag = \"maps\"");
+    let source = crate::releases::parse_release_json(
+        &serde_json::json!({
+            "tag_name": "maps",
+            "assets": [{
+                "name": "rw_v1.0.zip",
+                "browser_download_url": "https://example.invalid/maps/rw_v1.0.zip"
+            }]
+        }),
+        &Provider::Gitee,
+    )
+    .unwrap();
+    let projected = synthesize_releases(&map, "maps", &source).unwrap();
+    assert_eq!(projected.len(), 1);
+    assert_eq!(projected[0].shared_release_tag, None);
 }
 
 #[tokio::test]

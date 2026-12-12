@@ -74,6 +74,14 @@ impl Workspace {
     }
 }
 
+pub(super) fn held_path(directory: &std::path::Path, index: usize) -> PathBuf {
+    let journal = durable::read_journal(directory).unwrap();
+    let types::RecordedMutation::File { temporary, .. } = &journal.records[index].operation else {
+        unreachable!()
+    };
+    temporary.resolve(&journal.roots).unwrap()
+}
+
 pub(super) fn game(relative: &str) -> TransactionPath {
     TransactionPath {
         root: RootKind::Game,
@@ -199,7 +207,7 @@ fn locked_replacement_logs_transaction_record_endpoints_os_code_and_rollback() {
             && message.contains("记录号=2")
             && message.contains("locked-target.dll")
             && (message.contains("OS码=Some(5)") || message.contains("OS码=Some(32)"))
-            && message.contains("允许替换=true")),
+            && message.contains("允许替换=false")),
         "{messages:?}"
     );
     assert!(
@@ -257,7 +265,7 @@ fn cancellation_after_journal_starts_reports_no_live_write() {
 }
 
 #[test]
-fn cancellation_after_first_write_reverses_batch_and_keeps_original_permissions() {
+fn cancellation_after_first_write_reverses_batch_and_keeps_original_bytes() {
     let w = Workspace::new();
     w.write("a.dll", b"old A");
     let mut permissions = fs::metadata(w.roots.game_root.join("a.dll"))

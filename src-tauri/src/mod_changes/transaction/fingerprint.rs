@@ -1,5 +1,5 @@
 use super::paths::{MODIFIED, UNSAFE, io_at, io_error, is_link, validate_absolute};
-use super::types::{Fingerprint, PermissionsSnapshot, StagedFile, StagedTree};
+use super::types::{Fingerprint, StagedFile, StagedTree};
 use crate::file_metadata::Stamp;
 use sha2::{Digest, Sha256};
 use std::{fs, fs::File, io::Read, path::Path};
@@ -26,7 +26,11 @@ impl Fingerprint {
         path: &Path,
         visit: &mut impl FnMut(&Path, &Self) -> Result<(), String>,
     ) -> Result<Self, String> {
-        Self::capture_inner(path, visit, None)
+        Self::capture_inner(path, visit, None, false)
+    }
+
+    pub(super) fn capture_legacy_tree(path: &Path) -> Result<Self, String> {
+        Self::capture_inner(path, &mut |_, _| Ok(()), None, true)
     }
 
     /// Use the existing validation read to collect native stamps for watched endpoints.
@@ -34,13 +38,14 @@ impl Fingerprint {
         path: &Path,
         committed: &mut crate::directory_watch::CommittedPaths,
     ) -> Result<Self, String> {
-        Self::capture_inner(path, &mut |_, _| Ok(()), Some(committed))
+        Self::capture_inner(path, &mut |_, _| Ok(()), Some(committed), false)
     }
 
     fn capture_inner(
         path: &Path,
         visit: &mut impl FnMut(&Path, &Self) -> Result<(), String>,
         mut committed: Option<&mut crate::directory_watch::CommittedPaths>,
+        legacy_tree: bool,
     ) -> Result<Self, String> {
         validate_absolute(path)?;
         let metadata = match fs::symlink_metadata(path) {
@@ -55,7 +60,6 @@ impl Fingerprint {
         // attached to the bytes verified earlier. Unsupported metadata merely
         // opts this path out of deduplication.
         let stamp = committed.as_ref().and_then(|_| Stamp::capture(path).ok());
-        let permissions = PermissionsSnapshot::capture(path)?;
         let fingerprint = if metadata.is_file() {
             let mut input =
                 File::open(path).map_err(|error| io_at(path, "fingerprint_open", error))?;
@@ -72,13 +76,12 @@ impl Fingerprint {
                 digest.update(&buffer[..count]);
                 size += count as u64;
             }
-            if size != metadata.len() || PermissionsSnapshot::capture(path)? != permissions {
+            if size != metadata.len() {
                 return Err(MODIFIED.into());
             }
             Self::File {
                 size,
                 sha256: format!("{:x}", digest.finalize()),
-                permissions,
             }
         } else if metadata.is_dir() {
             let read_error = |error| io_at(path, "fingerprint_list", error);
@@ -93,17 +96,23 @@ impl Fingerprint {
                     .file_name()
                     .into_string()
                     .map_err(|_| UNSAFE.to_string())?;
-                let child = Self::capture_inner(&entry.path(), visit, committed.as_deref_mut())?;
+                let path = entry.path();
+                let child =
+                    Self::capture_inner(&path, visit, committed.as_deref_mut(), legacy_tree)?;
                 if child == Self::Missing {
                     return Err(MODIFIED.into());
                 }
-                let bytes = serde_json::to_vec(&(name, child)).map_err(io_error)?;
+                let bytes = if legacy_tree {
+                    super::legacy_fingerprint::encode_child(name, child, &path)?
+                } else {
+                    serde_json::to_vec(&(name, child)).map_err(io_error)?
+                };
                 digest.update((bytes.len() as u64).to_le_bytes());
                 digest.update(bytes);
             }
             Self::Directory {
                 sha256: format!("{:x}", digest.finalize()),
-                permissions,
+                content_only: !legacy_tree,
             }
         } else {
             return Err(UNSAFE.into());
@@ -117,29 +126,8 @@ impl Fingerprint {
         Ok(fingerprint)
     }
 
-    pub(super) fn permissions(&self) -> Option<&PermissionsSnapshot> {
-        match self {
-            Self::Missing => None,
-            Self::File { permissions, .. } | Self::Directory { permissions, .. } => {
-                Some(permissions)
-            }
-        }
-    }
-
     pub(crate) fn same_content(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Missing, Self::Missing) => true,
-            (
-                Self::File {
-                    size: a, sha256: x, ..
-                },
-                Self::File {
-                    size: b, sha256: y, ..
-                },
-            ) => a == b && x == y,
-            (Self::Directory { sha256: x, .. }, Self::Directory { sha256: y, .. }) => x == y,
-            _ => false,
-        }
+        self == other
     }
 }
 

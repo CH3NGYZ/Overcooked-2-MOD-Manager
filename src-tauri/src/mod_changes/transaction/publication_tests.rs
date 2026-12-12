@@ -46,16 +46,11 @@ fn collision_with_identical_file_preserves_it_and_rolls_back_earlier_writes() {
     let (manifest, target) = new_manifest(&workspace);
     fs::create_dir(target.parent().unwrap()).unwrap();
     let pending = workspace.prepare(vec![workspace.file("prior.dll", Some(b"new")), manifest]);
-    let types::RecordedMutation::File { after, .. } = &pending.journal.records[1].operation else {
-        unreachable!();
-    };
-    let permissions = after.permissions().unwrap().clone();
     let result = pending.apply_with_cancel(
         || false,
         |event| {
             if matches!(event, RecordProgress::Applying(1)) {
                 fs::write(&target, b"proposed manifest").unwrap();
-                permissions.restore(&target).unwrap();
             }
         },
     );
@@ -90,9 +85,9 @@ fn replacing_an_approved_target_with_identical_bytes_aborts_and_rolls_back_earli
         .unwrap();
         let external = workspace.roots.game_root.join("external.toml");
         fs::write(&external, b"old manifest").unwrap();
-        before.permissions().unwrap().restore(&external).unwrap();
         let external_identity = FileIdentity::capture(&external).unwrap().unwrap();
         assert_ne!(original, external_identity);
+        let id = pending.id().to_owned();
         let result = pending.apply_with_cancel(
             || false,
             |event| {
@@ -113,6 +108,16 @@ fn replacing_an_approved_target_with_identical_bytes_aborts_and_rolls_back_earli
         );
         assert_eq!(workspace.read("prior.dll"), b"old");
         assert_eq!(workspace.read("manifest.toml"), b"old manifest");
+        assert_eq!(has_pending(&workspace.journal_root).unwrap(), start_record);
+        if !start_record {
+            continue; // This record never started; it has nothing to recover.
+        }
+        let displaced = target.with_extension("external-preserved");
+        fs::rename(&target, &displaced).unwrap();
+        let recovered = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+        assert_eq!(recovered.recovered, [id]);
+        assert_eq!(workspace.read("manifest.toml"), b"old manifest");
+        assert_eq!(fs::read(displaced).unwrap(), b"old manifest");
         assert!(!has_pending(&workspace.journal_root).unwrap());
     }
 }
@@ -146,7 +151,6 @@ fn guarded_removal_preserves_an_identical_external_file_and_rolls_back_prior_wri
     let before = Fingerprint::capture(&target).unwrap();
     let external = target.with_extension("external");
     fs::write(&external, b"old manifest").unwrap();
-    before.permissions().unwrap().restore(&external).unwrap();
     let external_identity = FileIdentity::capture(&external).unwrap().unwrap();
     assert_ne!(original, external_identity);
 
@@ -169,7 +173,7 @@ fn guarded_removal_preserves_an_identical_external_file_and_rolls_back_prior_wri
     );
     assert_eq!(workspace.read("prior.dll"), b"old");
     assert_eq!(workspace.read("manifest.toml"), b"old manifest");
-    assert!(!has_pending(&workspace.journal_root).unwrap());
+    assert!(has_pending(&workspace.journal_root).unwrap());
 }
 
 #[test]
@@ -222,6 +226,86 @@ fn guarded_removal_preserves_original_until_recovery_can_restore_it() {
     assert_eq!(FileIdentity::capture(&target).unwrap(), Some(original));
     assert_eq!(workspace.read("manifest.toml"), b"old manifest");
     assert_eq!(fs::read(other).unwrap(), occupied);
+    assert!(!has_pending(&workspace.journal_root).unwrap());
+}
+
+#[test]
+fn direct_file_update_holds_the_original_and_restores_its_identity_on_rollback() {
+    let workspace = Workspace::new();
+    workspace.write("manifest.toml", b"old manifest");
+    let target = workspace.roots.game_root.join("manifest.toml");
+    let original = FileIdentity::capture(&target).unwrap().unwrap();
+    let pending = workspace.prepare(vec![workspace.file("manifest.toml", Some(b"new manifest"))]);
+    let types::RecordedMutation::File { temporary, .. } = &pending.journal.records[0].operation
+    else {
+        unreachable!();
+    };
+    let held = temporary.resolve(&workspace.roots).unwrap();
+
+    let result = pending.apply_checked(
+        || false,
+        || Ok(()),
+        || {
+            assert_eq!(fs::read(&target).unwrap(), b"new manifest");
+            assert_eq!(fs::read(&held).unwrap(), b"old manifest");
+            Err("fixture: rollback after direct publication".into())
+        },
+        |_| {},
+    );
+
+    assert_eq!(
+        result.unwrap_err(),
+        "fixture: rollback after direct publication"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"old manifest");
+    assert_eq!(FileIdentity::capture(&target).unwrap(), Some(original));
+    assert!(!held.exists());
+    assert!(!has_pending(&workspace.journal_root).unwrap());
+}
+
+#[test]
+fn direct_file_rollback_preserves_an_identical_external_replacement_until_recovery() {
+    let workspace = Workspace::new();
+    workspace.write("manifest.toml", b"old manifest");
+    let target = workspace.roots.game_root.join("manifest.toml");
+    let original = FileIdentity::capture(&target).unwrap().unwrap();
+    let pending = workspace.prepare(vec![workspace.file("manifest.toml", Some(b"new manifest"))]);
+    let id = pending.id().to_owned();
+    let types::RecordedMutation::File { temporary, .. } = &pending.journal.records[0].operation
+    else {
+        unreachable!();
+    };
+    let held = temporary.resolve(&workspace.roots).unwrap();
+    let external = target.with_extension("external");
+    let result = pending.apply_with_cancel(
+        || false,
+        |event| {
+            if matches!(event, RecordProgress::Processed(0)) {
+                let installed = Fingerprint::capture(&target).unwrap();
+                fs::write(&external, b"new manifest").unwrap();
+                fs::remove_file(&target).unwrap();
+                fs::rename(&external, &target).unwrap();
+                assert_eq!(Fingerprint::capture(&target).unwrap(), installed);
+            }
+        },
+    );
+
+    assert!(result.is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"new manifest");
+    assert_ne!(
+        FileIdentity::capture(&target).unwrap().as_ref(),
+        Some(&original)
+    );
+    assert_eq!(fs::read(&held).unwrap(), b"old manifest");
+    assert!(has_pending(&workspace.journal_root).unwrap());
+
+    let external = target.with_extension("external");
+    fs::rename(&target, &external).unwrap();
+    let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+    assert_eq!(report.recovered, [id]);
+    assert_eq!(fs::read(&target).unwrap(), b"old manifest");
+    assert_eq!(FileIdentity::capture(&target).unwrap(), Some(original));
+    assert_eq!(fs::read(external).unwrap(), b"new manifest");
     assert!(!has_pending(&workspace.journal_root).unwrap());
 }
 
@@ -310,7 +394,6 @@ fn tampering_with_a_guarded_manifest_does_not_leave_partial_game_writes() {
                     let external = target.with_extension("external");
                     let installed = Fingerprint::capture(&target).unwrap();
                     fs::write(&external, b"updated manifest").unwrap();
-                    installed.permissions().unwrap().restore(&external).unwrap();
                     fs::remove_file(&target).unwrap();
                     fs::rename(external, &target).unwrap();
                     assert_eq!(Fingerprint::capture(&target).unwrap(), installed);
@@ -330,6 +413,13 @@ fn tampering_with_a_guarded_manifest_does_not_leave_partial_game_writes() {
         );
         if tamper == "directory before publication" {
             assert!(target.is_dir());
+            assert!(fs::read(workspace.journal_root.join(&id).join("before/2")).is_ok());
+            assert!(has_pending(&workspace.journal_root).unwrap());
+            fs::remove_dir(&target).unwrap();
+            let recovered = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+            assert_eq!(recovered.recovered, [id.clone()]);
+            assert_eq!(fs::read(&target).unwrap(), b"old manifest");
+            assert_eq!(workspace.read("prior.dll"), b"old");
             assert!(!has_pending(&workspace.journal_root).unwrap());
         } else {
             let expected: &[u8] = if tamper == "edited after publication" {
@@ -376,21 +466,18 @@ fn restart_resumes_an_interrupted_guarded_manifest_restore() {
         unreachable!();
     };
     let temporary = temporary.resolve(&workspace.roots).unwrap();
-    let Some(types::FilePublication::Staged(published)) = record.publication.take() else {
-        unreachable!();
-    };
-    fs::write(&temporary, b"partial").unwrap();
-    record.publication = Some(types::FilePublication::Restoring {
-        published,
-        temporary: FileIdentity::capture(&temporary).unwrap().unwrap(),
-    });
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, b"old").unwrap();
+    record.publication = Some(types::FilePublication::RestoringDirect(
+        FileIdentity::capture(&target).unwrap().unwrap(),
+    ));
     record.phase = types::RecordPhase::Reverting;
     pending.journal.state = JournalState::RecoveryRequired;
     pending.persist().unwrap();
     let id = pending.id().to_owned();
     drop(pending);
 
-    assert_eq!(fs::read(&target).unwrap(), b"updated manifest");
+    assert_eq!(fs::read(&target).unwrap(), b"old");
     assert_eq!(workspace.read("prior.dll"), b"new");
     assert_eq!(workspace.read("new.dll"), b"new");
     let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
@@ -419,6 +506,35 @@ fn exclusive_rename_never_replaces_an_existing_target() {
 }
 
 #[test]
+fn restart_keeps_an_unowned_partial_direct_file_and_its_journal() {
+    let workspace = Workspace::new();
+    let mut pending = workspace.prepare(vec![workspace.file("new.dll", Some(b"payload"))]);
+    pending.journal.state = JournalState::Applying;
+    pending.journal.records[0].phase = types::RecordPhase::Applying;
+    pending.persist().unwrap();
+    let id = pending.id().to_owned();
+    let target = workspace.roots.game_root.join("new.dll");
+    let payload = pending.directory.join("after/0");
+    let fingerprint = Fingerprint::capture(&payload).unwrap();
+    assert_eq!(
+        pending
+            .publish_file_direct(0, &payload, &target, &fingerprint, |_, _| {
+                Err("fixture: failed to register file ownership".into())
+            })
+            .unwrap_err(),
+        "fixture: failed to register file ownership"
+    );
+    drop(pending);
+
+    let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+
+    assert_eq!(report.blocked, [id.clone()]);
+    assert_eq!(fs::read(&target).unwrap(), b"");
+    assert!(workspace.journal_root.join(id).join("after/0").is_file());
+    assert!(has_pending(&workspace.journal_root).unwrap());
+}
+
+#[test]
 fn restart_uses_file_identity_to_recover_the_rename_gap() {
     for replace_with_identical_file in [false, true] {
         let workspace = Workspace::new();
@@ -434,11 +550,6 @@ fn restart_uses_file_identity_to_recover_the_rename_gap() {
             let external = workspace.roots.game_root.join("external.dll");
             let permissions = Fingerprint::capture(&target).unwrap();
             fs::write(&external, b"payload").unwrap();
-            permissions
-                .permissions()
-                .unwrap()
-                .restore(&external)
-                .unwrap();
             fs::rename(&target, workspace.roots.game_root.join("away.dll")).unwrap();
             fs::rename(external, &target).unwrap();
             assert_eq!(Fingerprint::capture(&target).unwrap(), permissions);
@@ -458,6 +569,26 @@ fn restart_uses_file_identity_to_recover_the_rename_gap() {
 }
 
 #[test]
+fn completed_file_truncated_to_a_prefix_is_not_removed_by_rollback() {
+    let workspace = Workspace::new();
+    workspace.write("new.dll", b"old");
+    let mut pending = workspace.prepare(vec![workspace.file("new.dll", Some(b"payload"))]);
+    pending.journal.state = JournalState::Applying;
+    pending.persist().unwrap();
+    pending.apply_record(0, || {}).unwrap();
+    let id = pending.id().to_owned();
+    drop(pending);
+    workspace.write("new.dll", b"pay");
+    let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+    assert_eq!(report.blocked, [id.clone()]);
+    assert_eq!(workspace.read("new.dll"), b"pay");
+    assert_eq!(
+        fs::read(workspace.journal_root.join(id).join("before/0")).unwrap(),
+        b"old"
+    );
+}
+
+#[test]
 fn ambiguous_legacy_journal_keeps_live_file_and_recovery_material() {
     let workspace = Workspace::new();
     let mut pending = workspace.prepare(vec![workspace.file("new.dll", Some(b"payload"))]);
@@ -465,6 +596,12 @@ fn ambiguous_legacy_journal_keeps_live_file_and_recovery_material() {
     pending.persist().unwrap();
     pending.apply_record(0, || {}).unwrap();
     pending.journal.version = 1;
+    let types::RecordedMutation::File { direct_write, .. } =
+        &mut pending.journal.records[0].operation
+    else {
+        unreachable!()
+    };
+    *direct_write = false;
     pending.journal.records[0].publication = None;
     pending.persist().unwrap();
     let id = pending.id().to_owned();

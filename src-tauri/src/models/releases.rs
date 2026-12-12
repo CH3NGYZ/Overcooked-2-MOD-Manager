@@ -9,6 +9,18 @@ pub struct ReleaseInfo {
     pub name: String,
     pub body: String,
     pub published_at: Option<String>,
+    /// Raw tagger date from the provider's tag list; never inferred from commit time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_created_at: Option<String>,
+    /// Provider `published_at`, kept separate from the compatibility `published_at` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_published_at: Option<String>,
+    /// Provider Release root `created_at`; not necessarily the release publication time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_created_at: Option<String>,
+    /// Raw tag shared by multiple synthesized map versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_release_tag: Option<String>,
     /// Raw platform verdict; missing in legacy caches. Explicit false is authoritative.
     #[serde(
         default,

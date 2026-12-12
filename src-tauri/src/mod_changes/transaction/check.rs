@@ -53,10 +53,8 @@ pub(super) fn compare(
     stage: &str,
     observed: &Fingerprint,
     expected: &Fingerprint,
-    content_only: bool,
 ) -> Result<(), String> {
-    let same_content = observed.same_content(expected);
-    if observed == expected || content_only && same_content {
+    if observed == expected {
         return Ok(());
     }
     let reason = match (observed, expected) {
@@ -64,10 +62,9 @@ pub(super) fn compare(
         (_, Fingerprint::Missing) => file_check::EXISTS,
         (Fingerprint::Directory { .. }, Fingerprint::File { .. })
         | (Fingerprint::File { .. }, Fingerprint::Directory { .. }) => file_check::TYPE,
-        _ if same_content => file_check::PERMISSIONS,
         _ => file_check::CONTENT,
     };
-    log_mismatch(path, stage, observed, expected, content_only);
+    log_mismatch(path, stage, observed, expected);
     Err(file_check::report(stage, path, reason))
 }
 
@@ -76,17 +73,34 @@ pub(super) fn log_mismatch(
     stage: &str,
     observed: &Fingerprint,
     expected: &Fingerprint,
-    content_only: bool,
 ) {
     log::warn!(
         target: diagnostics::TARGET,
-        "整链事务校验不符：{}步骤={stage}，路径={:?}，期望={}，实测={}，只比较内容={content_only}",
+        "整链事务校验不符：{}步骤={stage}，路径={:?}，期望={}，实测={}",
         diagnostics::Location, diagnostics::path(path), diagnostics::Stamp(expected), diagnostics::Stamp(observed)
     );
 }
 
+pub(super) fn capture_like(
+    path: &Path,
+    stage: &str,
+    expected: &Fingerprint,
+) -> Result<Fingerprint, String> {
+    if matches!(
+        expected,
+        Fingerprint::Directory {
+            content_only: false,
+            ..
+        }
+    ) {
+        return Fingerprint::capture_legacy_tree(path)
+            .map_err(|error| context(stage, path, &error));
+    }
+    capture(path, stage)
+}
+
 pub(super) fn expect(path: &Path, stage: &str, expected: &Fingerprint) -> Result<(), String> {
-    compare(path, stage, &capture(path, stage)?, expected, false)
+    compare(path, stage, &capture_like(path, stage, expected)?, expected)
 }
 
 pub(super) fn writing(path: &Path, error: &str) -> String {

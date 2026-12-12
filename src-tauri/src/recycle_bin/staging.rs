@@ -3,7 +3,8 @@ use super::errors::UNSAFE_PATH;
 use super::errors::io_error;
 use super::errors::{log_failure, log_path};
 use super::file_io::fingerprint;
-use super::file_io::move_file;
+use super::file_io::move_tracked;
+use super::file_io::prepare_move;
 use super::file_io::rollback_moves;
 use super::file_io::write_atomic;
 use super::manifests::set_active_manifest;
@@ -232,9 +233,14 @@ pub(super) fn stage_with_related_manifests(
             let target = checked_path(&payload, &file.relative).inspect_err(|error| {
                 failed("核对移动目标路径", &payload.join(&file.relative), error);
             })?;
-            move_file(&source, &target, file, false)
-                .inspect_err(|error| failed(phase, &source, error))?;
-            moved.push(file.clone());
+            moved.push(prepare_move(&source, file)?);
+            move_tracked(
+                &source,
+                &target,
+                moved.last_mut().expect("just inserted"),
+                false,
+            )
+            .inspect_err(|error| failed(phase, &source, error))?;
             phase = "移动后复核";
             after_move()?;
         }
@@ -264,7 +270,7 @@ pub(super) fn stage_with_related_manifests(
         save_record(&directory, &record)
     })();
     if let Err(error) = result {
-        let files_rolled_back = rollback_moves(&payload, game_root, &moved);
+        let files_rolled_back = rollback_moves(&payload, game_root, &mut moved);
         let mut manifest_rolled_back = !manifest_changed
             || manifest
                 .zip(original_manifest)

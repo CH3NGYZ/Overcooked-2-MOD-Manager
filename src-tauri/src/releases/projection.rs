@@ -30,6 +30,29 @@ pub(crate) fn project_mod_releases(
     }
 }
 
+pub(crate) fn tag_times_from_releases(
+    releases: &[ReleaseInfo],
+    fallback_tag: Option<&str>,
+) -> std::collections::BTreeMap<String, Option<String>> {
+    let mut times = std::collections::BTreeMap::new();
+    for release in releases {
+        let tag = release
+            .shared_release_tag
+            .as_deref()
+            .or(fallback_tag)
+            .unwrap_or(&release.tag_name);
+        times
+            .entry(tag.to_string())
+            .and_modify(|existing: &mut Option<String>| {
+                if existing.is_none() {
+                    *existing = release.tag_created_at.clone();
+                }
+            })
+            .or_insert_with(|| release.tag_created_at.clone());
+    }
+    times
+}
+
 pub fn filter_channel(mut releases: Vec<ReleaseInfo>, channel: &Channel) -> Vec<ReleaseInfo> {
     let before = releases.len();
     for release in &mut releases {
@@ -184,6 +207,17 @@ pub fn parse_release_json(
                 .unwrap_or_default()
                 .to_string(),
             published_at: date,
+            tag_created_at: None,
+            release_published_at: item
+                .get("published_at")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            // GitHub's root created_at is the associated commit time.
+            release_created_at: (*provider != Provider::Github)
+                .then(|| item.get("created_at").and_then(Value::as_str))
+                .flatten()
+                .map(str::to_string),
+            shared_release_tag: None,
             api_prerelease,
             prerelease,
             draft: item.get("draft").and_then(Value::as_bool).unwrap_or(false),

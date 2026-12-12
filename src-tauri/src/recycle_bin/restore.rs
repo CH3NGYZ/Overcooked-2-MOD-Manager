@@ -1,7 +1,8 @@
 use super::delete::remove_entry_directory;
 use super::errors::{VERIFY_FILES, WRITE_RESTORED_FILE, io_error, log_failure, log_path};
 use super::file_io::matches_fingerprint;
-use super::file_io::move_file;
+use super::file_io::move_tracked;
+use super::file_io::prepare_move;
 use super::file_io::rollback_moves;
 use super::file_io::write_atomic;
 use super::manifests::merge_restored_manifest;
@@ -157,14 +158,16 @@ pub fn restore(
     let mut manifests_changed = 0usize;
     let result = (|| {
         for file in &pending {
-            move_file(
-                &checked_path_for(&payload, &file.relative, verify)?,
-                &checked_path_for(game_root, &file.relative, write)?,
-                file,
+            let source = checked_path_for(&payload, &file.relative, verify)?;
+            let target = checked_path_for(game_root, &file.relative, write)?;
+            moved.push(prepare_move(&source, file)?);
+            move_tracked(
+                &source,
+                &target,
+                moved.last_mut().expect("just inserted"),
                 true,
             )
             .inspect_err(|error| failed("移动恢复文件", &game_root.join(&file.relative), error))?;
-            moved.push(file.clone());
         }
         for (manifest, _) in &restore_plans {
             set_active_manifest(manifests_dir, &manifest.repository_id, Some(manifest))
@@ -182,7 +185,7 @@ pub fn restore(
             .inspect_err(|error| failed("提交已恢复记录", &directory.join("record.json"), error))
     })();
     if let Err(error) = result {
-        let files_rolled_back = rollback_moves(game_root, &payload, &moved);
+        let files_rolled_back = rollback_moves(game_root, &payload, &mut moved);
         let mut manifest_rolled_back = true;
         for (manifest, previous) in restore_plans[..manifests_changed].iter().rev() {
             manifest_rolled_back &= match previous {

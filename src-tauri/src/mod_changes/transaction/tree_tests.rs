@@ -76,42 +76,24 @@ fn copying_a_tree_rejects_a_same_length_source_edit_during_copy() {
 }
 
 #[test]
-fn permissions_are_preserved_only_for_matching_tree_entries() {
-    let workspace = Workspace::new();
-    staged(&workspace, "before", "nested/match", b"old");
-    staged(&workspace, "before", "type-change", b"old");
-    staged(&workspace, "after", "nested/match", b"new");
-    staged(&workspace, "after", "type-change/member", b"keep mode");
-    staged(&workspace, "after", "new", b"keep mode");
-    let before = workspace.stage.join("before");
-    let after = workspace.stage.join("after");
-    let changed = before.join("nested/match");
-    let writable = fs::metadata(&changed).unwrap().permissions();
-    let mut readonly = writable.clone();
-    readonly.set_readonly(true);
-    fs::set_permissions(&changed, readonly).unwrap();
-    let before_permissions = types::PermissionsSnapshot::capture(&changed).unwrap();
-    let new_member = after.join("new");
-    let new_member_permissions = types::PermissionsSnapshot::capture(&new_member).unwrap();
-    let type_change = after.join("type-change");
-    let type_change_permissions = types::PermissionsSnapshot::capture(&type_change).unwrap();
-    preserve_replaced_tree_permissions(&before, &after).unwrap();
-    let matched = after.join("nested/match");
-    assert_eq!(fs::read(&matched).unwrap(), b"new");
+fn tree_digests_ignore_file_permissions_but_not_bytes() {
+    let w = Workspace::new();
+    staged(&w, "source", "nested/info", b"same");
+    let source = w.stage.join("source");
+    let file = source.join("nested/info");
+    let before = Fingerprint::capture(&source).unwrap();
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+    assert_eq!(Fingerprint::capture(&source).unwrap(), before);
+    let destination = w.stage.join("destination");
     assert_eq!(
-        types::PermissionsSnapshot::capture(&matched).unwrap(),
-        before_permissions
+        super::tree::copy_tree(&source, &destination, &before).unwrap(),
+        before
     );
-    assert_eq!(
-        types::PermissionsSnapshot::capture(&new_member).unwrap(),
-        new_member_permissions
-    );
-    assert_eq!(
-        types::PermissionsSnapshot::capture(&type_change).unwrap(),
-        type_change_permissions
-    );
-    fs::set_permissions(&changed, writable.clone()).unwrap();
-    fs::set_permissions(&matched, writable).unwrap();
+    fs::write(destination.join("nested/info"), b"edit").unwrap();
+    assert_ne!(Fingerprint::capture(&destination).unwrap(), before);
+    super::permissions::make_writable(&file).unwrap();
 }
 
 #[test]
@@ -150,7 +132,6 @@ fn whole_tree_replacement_and_deletion_commit_as_one_batch() {
     assert_eq!(w.read("maps/one/user.txt"), b"old user");
     prepared.apply().unwrap();
     assert_eq!(w.read("maps/one/info"), b"new");
-    assert!(fs::metadata(&old_info).unwrap().permissions().readonly());
     assert!(!w.roots.game_root.join("maps/one/user.txt").exists());
     assert!(!w.roots.game_root.join("maps/two").exists());
     assert!(!has_pending(&w.journal_root).unwrap());
@@ -396,6 +377,66 @@ fn direct_map_rollback_keeps_same_bytes_foreign_replacement() {
 }
 
 #[test]
+fn v4_tree_journal_recovers_using_the_original_digest_format() {
+    let w = Workspace::new();
+    w.write("map/nested/info", b"old map");
+    staged(&w, "replacement", "info", b"new map");
+    let mut pending = w.prepare(vec![change(&w, "map", Some("replacement"))]);
+    pending.journal.state = JournalState::Applying;
+    pending.persist().unwrap();
+    pending.apply_record(0, || {}).unwrap();
+    let types::RecordedMutation::Tree {
+        target,
+        backup,
+        before,
+        after,
+        ..
+    } = &mut pending.journal.records[0].operation
+    else {
+        unreachable!()
+    };
+    *before = Fingerprint::capture_legacy_tree(&backup.resolve(&w.roots).unwrap()).unwrap();
+    *after = Fingerprint::capture_legacy_tree(&target.resolve(&w.roots).unwrap()).unwrap();
+    pending.journal.version = 4;
+    pending.persist().unwrap();
+    let id = pending.id().to_owned();
+    drop(pending);
+    let report = recover_all(&w.journal_root, &w.roots).unwrap();
+    assert_eq!(report.recovered, [id]);
+    assert_eq!(w.read("map/nested/info"), b"old map");
+}
+
+#[test]
+fn failed_map_rename_copies_verifies_and_records_backup_before_removing_source() {
+    let w = Workspace::new();
+    staged(&w, "source", "nested/info", b"old map");
+    let source = w.stage.join("source");
+    let backup = w.stage.join("backup");
+    let log = w.stage.join("backup.ownership");
+    let before = Fingerprint::capture(&source).unwrap();
+    super::direct_tree::move_or_copy_original_tree(
+        &source,
+        &backup,
+        &before,
+        &log,
+        |_, _, _, _, _| {
+            Err(durable::RenameFailure::Unchanged(
+                "fixture: rename unavailable".into(),
+            ))
+        },
+    )
+    .unwrap();
+    assert!(!source.exists());
+    assert_eq!(Fingerprint::capture(&backup).unwrap(), before);
+    super::direct_tree::verify_backup(&log, &backup).unwrap();
+    let file = backup.join("nested/info");
+    fs::rename(&file, w.stage.join("original-info")).unwrap();
+    fs::write(&file, b"old map").unwrap();
+    assert_eq!(Fingerprint::capture(&backup).unwrap(), before);
+    assert!(super::direct_tree::verify_backup(&log, &backup).is_err());
+}
+
+#[test]
 fn direct_map_partial_copy_recovers_original() {
     let w = Workspace::new();
     w.write(&format!("{MAP_TARGET}/info"), b"old");
@@ -419,6 +460,18 @@ fn direct_map_partial_copy_recovers_original() {
         .directory
         .join(format!("{}.ownership", payload.as_ref().unwrap()));
     fs::rename(&target, &backup).unwrap();
+    let backup_log = pending.directory.join("before").join(format!(
+        "{}.ownership",
+        backup.file_name().unwrap().to_str().unwrap()
+    ));
+    let mut old = fs::File::create(&backup_log).unwrap();
+    super::direct_tree::register(&mut old, &backup_log, &backup, &backup, None).unwrap();
+    let old_info = backup.join("info");
+    let old_file = fs::File::open(&old_info).unwrap();
+    super::direct_tree::register(&mut old, &backup_log, &backup, &old_info, Some(&old_file))
+        .unwrap();
+    std::io::Write::write_all(&mut old, b"null\n").unwrap();
+    drop((old, old_file));
     fs::create_dir(&target).unwrap();
     let mut log = fs::File::create(&ownership).unwrap();
     super::direct_tree::register(&mut log, &ownership, &target, &target, None).unwrap();

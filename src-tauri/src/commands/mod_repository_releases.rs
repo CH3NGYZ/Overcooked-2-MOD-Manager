@@ -101,6 +101,7 @@ pub async fn refresh_mod_repository(
             repo.name,
             repo.provider
         );
+        let previous_tag_times = releases::tag_times_from_releases(&repo.cached_releases, None);
         let fetched = releases::cached_releases_with_expiry(
             &state.release_cache,
             &client,
@@ -109,6 +110,7 @@ pub async fn refresh_mod_repository(
             token.as_deref(),
             None,
             force,
+            Some(&previous_tag_times),
         )
         .await
         .map(|(snapshot, expires_at)| {

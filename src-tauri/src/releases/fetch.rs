@@ -1,9 +1,8 @@
 use super::error::ReleaseError;
 use super::error::release_error_kind;
 use super::transport::api_target_kind;
-use super::transport::fetch_api_with_retries;
-use super::transport::fetch_release_api_with_retries;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
+use super::transport::{fetch_api_with_retries, fetch_release_api_with_retries};
 use crate::api_rate_gate::{ApiRateGate, global_gate};
 use crate::models::Provider;
 use crate::models::ReleaseInfo;
@@ -27,16 +26,100 @@ pub(crate) async fn cached_releases_with_expiry(
     token: Option<&str>,
     pass_id: Option<&str>,
     force: bool,
+    previous_tag_times: Option<&crate::release_cache::TagTimes>,
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     let ResolvedReleaseRoute { route, first, key } =
         resolve_release_route(repo, region, token).map_err(|error| error.to_string())?;
-    cache
+    let (releases, release_expires_at) = cache
         .list_with_expiry(key, pass_id, force, || async {
             fetch_releases_on_route(client, repo, &route, first, token)
                 .await
                 .map_err(|error| error.to_string())
         })
-        .await
+        .await?;
+    // A document integrity check only needs the Release asset digest.
+    let Some(previous_tag_times) = previous_tag_times else {
+        return Ok((releases, release_expires_at));
+    };
+    if repo.provider == Provider::Github || releases.is_empty() {
+        return Ok((releases, release_expires_at));
+    }
+
+    let tags_official = match crate::providers::repository_tags_api_url_page(
+        &repo.provider,
+        &repo.username,
+        &repo.repository,
+        Some(1),
+    ) {
+        Ok(url) => url,
+        Err(_) => {
+            log::warn!(
+                "Tags API URL 无效，Release 列表继续使用：repository_id={} provider={:?}",
+                repo.id,
+                repo.provider
+            );
+            return Ok((
+                enrich_release_tag_times(&releases, previous_tag_times),
+                release_expires_at,
+            ));
+        }
+    };
+    let tag_targets = match route.targets(&tags_official, token) {
+        Ok(targets) => targets,
+        Err(_) => {
+            log::warn!(
+                "Tags API 路线不可用，Release 列表继续使用：repository_id={} provider={:?}",
+                repo.id,
+                repo.provider
+            );
+            return Ok((
+                enrich_release_tag_times(&releases, previous_tag_times),
+                release_expires_at,
+            ));
+        }
+    };
+    let mut tag_repository = repo.clone();
+    tag_repository.source_id = None;
+    let tag_key = format!(
+        "tags:{}",
+        release_route_cache_key(&tag_repository, &tags_official, &tag_targets)
+    );
+    cache.seed_tag_times(tag_key.clone(), previous_tag_times.clone());
+    let (tag_times, tags_expires_at) = cache
+        .tag_times_with_expiry(
+            tag_key,
+            pass_id,
+            force,
+            route.cache_seconds(),
+            || async {
+                fetch_tags_on_route(client, repo, &route, (tags_official, tag_targets), token)
+                    .await
+                    .map_err(|error| {
+                        log::warn!(
+                            "Tags API 获取失败，Release 列表继续使用：repository_id={} provider={:?} error_kind={}",
+                            repo.id,
+                            repo.provider,
+                            release_error_kind(&error)
+                        );
+                        error.to_string()
+                    })
+            },
+        )
+        .await;
+    let mut enriched = releases.as_ref().clone();
+    if let Some(tag_times) = tag_times {
+        merge_tag_created_at(&mut enriched, &tag_times);
+    }
+    Ok((Arc::new(enriched), release_expires_at.min(tags_expires_at)))
+}
+
+fn enrich_release_tag_times(
+    releases: &[ReleaseInfo],
+    tag_times: &std::collections::BTreeMap<String, Option<String>>,
+) -> Arc<Vec<ReleaseInfo>> {
+    let mut enriched = releases.to_vec();
+    merge_tag_created_at(&mut enriched, tag_times);
+    Arc::new(enriched)
 }
 
 #[cfg(test)]
@@ -119,6 +202,136 @@ pub(crate) fn release_cache_key_for_test(
     token: Option<&str>,
 ) -> String {
     resolve_release_route(repo, region, token).unwrap().key
+}
+
+async fn fetch_tags_on_route(
+    client: &Client,
+    repo: &RepositoryRequest,
+    route: &RepositoryApiRoute,
+    first: (String, ApiTargets<'_>),
+    token: Option<&str>,
+) -> Result<(std::collections::BTreeMap<String, Option<String>>, i64), ReleaseError> {
+    let mut first = Some(first);
+    let cache_seconds = route.cache_seconds();
+    let (tags, expires_at) = super::pagination::collect_release_pages_with_expiry(|page| {
+        let target: Result<_, ReleaseError> = first.take().map(Ok).unwrap_or_else(|| {
+            let official = crate::providers::repository_tags_api_url_page(
+                &repo.provider,
+                &repo.username,
+                &repo.repository,
+                Some(page),
+            )?;
+            let targets = route.targets(&official, token)?;
+            Ok((official, targets))
+        });
+        async move {
+            let (official, request_targets) = target?;
+            log::debug!(
+                "开始获取 Tags：repository_id={} provider={:?} per_page={} page={} token_configured={} api_target_count={}",
+                repo.id,
+                repo.provider,
+                super::pagination::RELEASE_PAGE_SIZE,
+                page,
+                token.is_some(),
+                request_targets.len()
+            );
+            fetch_tags_from_targets_with_expiry(
+                client,
+                repo,
+                &official,
+                request_targets,
+                global_gate(),
+                cache_seconds,
+            )
+            .await
+        }
+    })
+    .await?;
+    let mut by_name = std::collections::BTreeMap::new();
+    for (name, created_at) in tags {
+        by_name.entry(name).or_insert(created_at);
+    }
+    Ok((by_name, expires_at))
+}
+
+fn parse_tag_json(value: &Value) -> Result<(Vec<(String, Option<String>)>, usize), ReleaseError> {
+    let tags = value
+        .as_array()
+        .ok_or_else(|| ReleaseError::Json("source.releaseResponseInvalid".into()))?;
+    let received = tags.len();
+    let projected = tags
+        .iter()
+        .filter_map(|tag| {
+            let name = tag.get("name").and_then(Value::as_str)?;
+            if name.trim().is_empty() {
+                return None;
+            }
+            let tagger_date = tag
+                .get("tagger")
+                .and_then(|tagger| tagger.get("date"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            Some((name.to_string(), tagger_date))
+        })
+        .collect();
+    Ok((projected, received))
+}
+
+fn merge_tag_created_at(
+    releases: &mut [ReleaseInfo],
+    tags: &std::collections::BTreeMap<String, Option<String>>,
+) {
+    for release in releases {
+        release.tag_created_at = tags.get(&release.tag_name).cloned().flatten();
+    }
+}
+
+async fn fetch_tags_from_targets_with_expiry(
+    client: &Client,
+    repo: &RepositoryRequest,
+    official: &str,
+    request_targets: ApiTargets<'_>,
+    gate: &ApiRateGate,
+    cache_seconds: u32,
+) -> Result<(Vec<(String, Option<String>)>, usize, i64), ReleaseError> {
+    let mut last_error = None;
+    let mut skip_gitee_official = false;
+    for (index, (url, request_token)) in request_targets.into_iter().enumerate() {
+        if skip_gitee_official && url == official {
+            continue;
+        }
+        let target_kind = api_target_kind(official, &url, request_token);
+        let target =
+            RepositoryApiTarget::new(official, &url, &repo.provider, request_token, Some(gate))
+                .with_cache_seconds(cache_seconds);
+        match fetch_api_with_retries(client, target, parse_tag_json).await {
+            Ok(((tags, received), expires_at)) => {
+                log::debug!(
+                    "Tags API 获取成功：repository_id={} provider={:?} target_kind={} target_index={} tag_count={}",
+                    repo.id,
+                    repo.provider,
+                    target_kind,
+                    index + 1,
+                    tags.len()
+                );
+                return Ok((tags, received, expires_at));
+            }
+            Err(error) => {
+                log::warn!(
+                    "Tags API 目标失败：repository_id={} provider={:?} target_kind={} error_kind={}",
+                    repo.id,
+                    repo.provider,
+                    target_kind,
+                    release_error_kind(&error)
+                );
+                if repo.provider == Provider::Gitee && url == official && error.is_forbidden() {
+                    skip_gitee_official = true;
+                }
+                record_target_error(&mut last_error, &repo.provider, error);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| ReleaseError::Http("proxy.validationFailed".into())))
 }
 
 async fn fetch_releases_on_route(

@@ -13,7 +13,7 @@
 pub(crate) mod freshness;
 
 use crate::models::ReleaseInfo;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,14 +31,27 @@ struct Entry {
     releases: Arc<Vec<ReleaseInfo>>,
 }
 
+struct TagEntry {
+    fetched_at: Instant,
+    fetched_wall_at: i64,
+    expires_at: i64,
+    tags: Option<Arc<BTreeMap<String, Option<String>>>>,
+}
+
 #[derive(Default)]
 pub struct RepoReleaseCache {
     entries: Mutex<HashMap<String, Entry>>,
+    tag_entries: Mutex<HashMap<String, TagEntry>>,
     /// Only callers that overlap with the same pass share an API request.
     inflight: Mutex<HashMap<(String, String), Inflight>>,
+    /// Tags fetches share only while the underlying request is still running.
+    tag_inflight: Mutex<HashMap<(String, Option<String>), TagInflight>>,
 }
 
 type FetchResult = Result<(Arc<Vec<ReleaseInfo>>, i64), String>;
+pub(crate) type TagTimes = BTreeMap<String, Option<String>>;
+pub(crate) type CachedTagTimes = (Option<Arc<TagTimes>>, i64);
+type TagFetchResult = CachedTagTimes;
 
 struct Inflight {
     result: Arc<tokio::sync::OnceCell<FetchResult>>,
@@ -70,6 +83,36 @@ impl Drop for InflightGuard<'_> {
     }
 }
 
+struct TagInflight {
+    result: Arc<tokio::sync::OnceCell<TagFetchResult>>,
+    users: usize,
+}
+
+struct TagInflightGuard<'a> {
+    cache: &'a RepoReleaseCache,
+    key: (String, Option<String>),
+    result: Arc<tokio::sync::OnceCell<TagFetchResult>>,
+}
+
+impl Drop for TagInflightGuard<'_> {
+    fn drop(&mut self) {
+        let mut inflight = self
+            .cache
+            .tag_inflight
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = inflight
+            .get_mut(&self.key)
+            .filter(|entry| Arc::ptr_eq(&entry.result, &self.result))
+        {
+            entry.users -= 1;
+            if entry.users == 0 {
+                inflight.remove(&self.key);
+            }
+        }
+    }
+}
+
 impl RepoReleaseCache {
     #[cfg(test)]
     pub(crate) fn expire_for_test(&self, key: &str) {
@@ -79,6 +122,160 @@ impl RepoReleaseCache {
             .get_mut(key)
             .unwrap()
             .expires_at = freshness::now_millis() - 1;
+    }
+
+    pub(crate) fn seed_tag_times(&self, key: String, tags: TagTimes) {
+        if !tags.values().any(Option::is_some) {
+            return;
+        }
+        let mut entries = self.tag_entries.lock().unwrap_or_else(|error| {
+            log::warn!("Tags 缓存锁中毒，继续使用：{error}");
+            error.into_inner()
+        });
+        let now = freshness::now_millis();
+        let entry = entries.entry(key).or_insert_with(|| TagEntry {
+            fetched_at: Instant::now(),
+            fetched_wall_at: now,
+            expires_at: now.saturating_sub(1),
+            tags: None,
+        });
+        if entry.tags.is_none() {
+            entry.tags = Some(Arc::new(tags));
+            entry.fetched_at = Instant::now();
+            entry.fetched_wall_at = now;
+            entry.expires_at = now.saturating_sub(1);
+        }
+    }
+
+    pub(crate) async fn tag_times_with_expiry<F, Fut>(
+        &self,
+        key: String,
+        pass_id: Option<&str>,
+        force: bool,
+        retry_seconds: u32,
+        fetch: F,
+    ) -> CachedTagTimes
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(TagTimes, i64), String>>,
+    {
+        if let Some(hit) = self.tag_hit(&key, force) {
+            return hit;
+        }
+        let previous = self.tag_snapshot(&key);
+        let retry_at =
+            freshness::now_millis().saturating_add(i64::from(retry_seconds).saturating_mul(1_000));
+        let inflight_key = (key.clone(), pass_id.map(str::to_owned));
+        let result_cell = {
+            let mut inflight = self.tag_inflight.lock().unwrap_or_else(|error| {
+                log::warn!("Tags 缓存锁中毒，继续使用：{error}");
+                error.into_inner()
+            });
+            let entry = inflight
+                .entry(inflight_key.clone())
+                .or_insert_with(|| TagInflight {
+                    result: Arc::new(tokio::sync::OnceCell::new()),
+                    users: 0,
+                });
+            entry.users += 1;
+            entry.result.clone()
+        };
+        let _guard = TagInflightGuard {
+            cache: self,
+            key: inflight_key.clone(),
+            result: result_cell.clone(),
+        };
+        let completion_cell = result_cell.clone();
+        result_cell
+            .get_or_init(|| async {
+                let fetched = self
+                    .fetch_and_store_tags(&key, fetch, previous, retry_at)
+                    .await;
+                self.remove_tag_inflight(&inflight_key, &completion_cell);
+                fetched
+            })
+            .await
+            .clone()
+    }
+
+    fn remove_tag_inflight(
+        &self,
+        key: &(String, Option<String>),
+        result: &Arc<tokio::sync::OnceCell<TagFetchResult>>,
+    ) {
+        let mut inflight = self
+            .tag_inflight
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if inflight
+            .get(key)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.result, result))
+        {
+            inflight.remove(key);
+        }
+    }
+
+    fn tag_hit(&self, key: &str, force: bool) -> Option<CachedTagTimes> {
+        let entries = self.tag_entries.lock().unwrap_or_else(|error| {
+            log::warn!("Tags 缓存锁中毒，继续使用：{error}");
+            error.into_inner()
+        });
+        let entry = entries.get(key)?;
+        let now = freshness::now_millis();
+        (!force && now >= entry.fetched_wall_at && now < entry.expires_at)
+            .then(|| (entry.tags.clone(), entry.expires_at))
+    }
+
+    fn tag_snapshot(&self, key: &str) -> Option<CachedTagTimes> {
+        self.tag_entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(key)
+            .map(|entry| (entry.tags.clone(), entry.expires_at))
+    }
+
+    async fn fetch_and_store_tags<F, Fut>(
+        &self,
+        key: &str,
+        fetch: F,
+        previous: Option<CachedTagTimes>,
+        retry_at: i64,
+    ) -> CachedTagTimes
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(TagTimes, i64), String>>,
+    {
+        let (tags, expires_at) = match fetch().await {
+            Ok((tags, expires_at)) => (Some(Arc::new(tags)), expires_at),
+            Err(_) => previous
+                .map(|(tags, _)| (tags, retry_at))
+                .unwrap_or((None, retry_at)),
+        };
+        self.store_tags(key, tags.clone(), expires_at);
+        (tags, expires_at)
+    }
+
+    fn store_tags(&self, key: &str, tags: Option<Arc<TagTimes>>, expires_at: i64) {
+        let mut entries = self.tag_entries.lock().unwrap_or_else(|error| {
+            log::warn!("Tags 缓存锁中毒，继续使用：{error}");
+            error.into_inner()
+        });
+        entries.retain(|_, entry| {
+            let ttl = entry
+                .expires_at
+                .saturating_sub(entry.fetched_wall_at)
+                .max(0) as u64;
+            entry.fetched_at.elapsed() < Duration::from_millis(ttl) + STALE_RETENTION
+        });
+        entries.insert(
+            key.to_string(),
+            TagEntry {
+                fetched_at: Instant::now(),
+                fetched_wall_at: freshness::now_millis(),
+                expires_at,
+                tags,
+            },
+        );
     }
 
     /// 测试适配器：为列表缓存提供旧版 5 分钟默认期限。

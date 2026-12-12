@@ -43,11 +43,16 @@ fn interrupt(fixture: &Fixture) -> PathBuf {
     )
     .unwrap();
     let directory = transaction_root.join(pending.id());
+    let held = fixture
+        .game
+        .join(TARGET)
+        .with_file_name(format!(".oc2-batch-{}-0.tmp", pending.id()));
     let failure = pending
         .apply_checked(
             || false,
             || Ok(()),
             || {
+                fs::remove_file(&held).unwrap();
                 fs::rename(
                     directory.join("before/0"),
                     directory.join("preserved-original"),

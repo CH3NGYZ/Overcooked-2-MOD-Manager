@@ -78,6 +78,18 @@ fn paged_release_api_url_always_includes_the_page() {
 }
 
 #[test]
+fn repository_tags_urls_use_shared_per_page_pagination() {
+    assert_eq!(
+        repository_tags_api_url_page(&Provider::Gitee, "owner", "repo", None).unwrap(),
+        "https://gitee.com/api/v5/repos/owner/repo/tags?per_page=100&page=1"
+    );
+    assert_eq!(
+        repository_tags_api_url_page(&Provider::Gitcode, "owner", "repo", Some(2)).unwrap(),
+        "https://api.atomgit.com/api/v5/repos/owner/repo/tags?per_page=100&page=2"
+    );
+}
+
+#[test]
 fn repository_file_urls_follow_provider_raw_layout() {
     assert_eq!(
         repository_file_url(

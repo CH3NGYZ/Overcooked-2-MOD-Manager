@@ -63,6 +63,7 @@ mod mod_config;
 mod mod_preview;
 mod models;
 mod mods;
+mod native_notifications;
 mod network_policy;
 mod providers;
 mod recycle_bin;
@@ -447,6 +448,7 @@ pub fn run() {
             commands::paths::open_backup_directory,
             commands::system::open_external_page,
             commands::announcements::get_announcements,
+            commands::system_notifications::show_system_notification,
             commands::update::open_release_page,
             commands::update::get_app_distribution,
             commands::update::open_app_update_website,

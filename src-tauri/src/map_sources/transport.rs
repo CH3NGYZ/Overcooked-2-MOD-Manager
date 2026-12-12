@@ -79,6 +79,7 @@ async fn release_integrity(
         ctx.token(&probe.provider),
         ctx.pass_id,
         ctx.force,
+        None,
     )
     .await
     {

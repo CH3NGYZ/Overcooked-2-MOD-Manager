@@ -29,11 +29,13 @@ pub(super) fn verify_before(record: &Record, roots: &TransactionRoots) -> Result
             before,
             original_identity,
             require_single_link,
+            direct_write,
+            before_identity,
             ..
         } => {
             let target = check::resolve(target, roots, check::TARGET)?;
-            verify_file_before(&target, before, *require_single_link)?;
-            if let Some(identity) = original_identity {
+            verify_file_before(&target, before, *require_single_link || *direct_write)?;
+            if let Some(identity) = original_identity.as_ref().or(before_identity.as_ref()) {
                 publication::expect_identity(&target, check::TARGET, identity)?;
             }
         }
@@ -95,8 +97,10 @@ fn check_after(
         let path = check::resolve(target, roots, check::RESULT)?;
         let observed = capture(&path, target.root, tree)
             .map_err(|error| check::context(check::RESULT, &path, &error))?;
-        check::compare(&path, check::RESULT, &observed, expected, false)?;
-        if let Some(FilePublication::Staged(identity)) = &record.publication {
+        check::compare(&path, check::RESULT, &observed, expected)?;
+        if let Some(FilePublication::Staged(identity) | FilePublication::DirectComplete(identity)) =
+            &record.publication
+        {
             publication::expect_identity(&path, check::RESULT, identity)?;
         }
         if record.operation.guards_original() && !record.operation.guards_removal() {
@@ -364,7 +368,8 @@ impl PreparedTransaction {
             return Err("download.cancelled".into());
         }
         for (index, record) in self.journal.records.iter().enumerate() {
-            if record.operation.guards_original()
+            if record.operation.tracks_publication()
+                || record.operation.guards_removal()
                 || matches!(
                     record.operation,
                     RecordedMutation::Tree {
@@ -448,6 +453,16 @@ impl PreparedTransaction {
         };
         let root = destination.root;
         let relative = paths::key(Path::new(&destination.relative));
+        if matches!(
+            self.journal.records[index].operation,
+            RecordedMutation::File {
+                direct_write: true,
+                before: Fingerprint::File { .. },
+                ..
+            }
+        ) {
+            self.hold_direct_file(index)?;
+        }
         while self.journal.created_directory_count < self.journal.created_directories.len() {
             let path = &self.journal.created_directories[self.journal.created_directory_count];
             // Preparation collects parents in first-use order. Keep that prefix
@@ -478,6 +493,7 @@ impl PreparedTransaction {
                 payload,
                 temporary,
                 require_single_link,
+                direct_write,
                 ..
             } => {
                 let target = target.resolve(&self.journal.roots)?;
@@ -485,7 +501,7 @@ impl PreparedTransaction {
                 if let Some(payload) = payload {
                     let payload = durable::private_path(&self.directory, payload, check::STAGED)?;
                     let payload_fingerprint = check::capture(&payload, check::STAGED)?;
-                    check::compare(&payload, check::STAGED, &payload_fingerprint, after, true)?;
+                    check::compare(&payload, check::STAGED, &payload_fingerprint, after)?;
                     if record.operation.tracks_publication() {
                         self.publish_file(
                             index,
@@ -505,10 +521,12 @@ impl PreparedTransaction {
                         )?;
                         publication::prepare_file(&temporary, after, None)?;
                         verify_file_before(&target, before, *require_single_link)?;
-                        make_writable(&target, before)
+                        super::permissions::make_writable(&target)
                             .map_err(|error| check::writing(&target, &error))?;
                         durable::rename_checked(&temporary, &target, true, check::WRITE)?;
                     }
+                } else if *direct_write {
+                    self.hold_direct_file(index)?;
                 } else if let Some(removal) =
                     publication::HeldRemoval::from_operation(&record.operation)
                 {
@@ -540,36 +558,4 @@ impl PreparedTransaction {
         // Carry Applied into the next write-ahead or final commit journal write.
         Ok(())
     }
-}
-
-pub(super) fn make_writable(path: &Path, expected: &Fingerprint) -> Result<(), String> {
-    if expected == &Fingerprint::Missing {
-        return Ok(());
-    }
-    let permissions = expected.permissions().ok_or(paths::INVALID)?;
-    if !permissions.readonly {
-        return Ok(());
-    }
-    let mut writable = permissions.clone();
-    writable.readonly = false;
-    #[cfg(unix)]
-    {
-        writable.mode |= 0o200;
-    }
-    writable.restore(path)
-}
-
-pub(super) fn matches_writable(actual: &Fingerprint, original: &Fingerprint) -> bool {
-    if actual == original {
-        return true;
-    }
-    let mut writable = original.clone();
-    if let Fingerprint::File { permissions, .. } = &mut writable {
-        permissions.readonly = false;
-        #[cfg(unix)]
-        {
-            permissions.mode |= 0o200;
-        }
-    }
-    actual == &writable
 }

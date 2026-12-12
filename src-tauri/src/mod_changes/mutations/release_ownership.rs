@@ -89,10 +89,10 @@ impl Builder<'_> {
         Ok((physical, fingerprint))
     }
 }
+use crate::file_metadata::FileIdentity;
 use crate::mod_changes::evaluate::same_guid;
 use crate::mod_changes::session::Payload;
 use crate::models::{DllRole, ModRepositoryBinding, ModRepositoryConfig};
-use same_file::Handle;
 use std::io::ErrorKind;
 
 mod claims;
@@ -244,19 +244,21 @@ impl Builder<'_> {
                 return Err(InstallBlock::MapProtected);
             }
         }
-        let target = Handle::from_path(real_path).map_err(|_| InstallBlock::Unreadable)?;
-        if !has_single_link(target.as_file()) {
+        let target = FileIdentity::capture(real_path)
+            .map_err(|_| InstallBlock::Unreadable)?
+            .ok_or(InstallBlock::Unreadable)?;
+        let target_file = fs::File::open(real_path).map_err(|_| InstallBlock::Unreadable)?;
+        if !has_single_link(&target_file) {
             return Err(InstallBlock::AliasesOrLink);
         }
-        // Short names and Unicode aliases can reach the same file. Include
-        // claims with no scanned MOD and check either physical DLL variant.
+        // Short names and Unicode aliases resolve to the same full native file identity.
         let ensure_other_file = |claim: &str, reason: InstallBlock| {
             let path = game(claim)
                 .resolve(&self.roots)
                 .map_err(|_| InstallBlock::Unverified)?;
-            match Handle::from_path(path) {
-                Ok(claim) if target == claim => Err(reason),
-                Ok(_) => Ok(()),
+            match FileIdentity::capture(&path) {
+                Ok(Some(identity)) if target == identity => Err(reason),
+                Ok(Some(_)) | Ok(None) => Ok(()),
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
                 Err(_) => Err(InstallBlock::Unverified),
             }
@@ -468,8 +470,8 @@ impl Builder<'_> {
             let path = game(name).resolve(&self.roots).map_err(|_| unknown)?;
             fs::canonicalize(path).map_err(|_| unknown)
         };
-        let handle = Handle::from_path(&live).map_err(|_| unknown)?;
-        if !has_single_link(handle.as_file()) {
+        let handle = fs::File::open(&live).map_err(|_| unknown)?;
+        if !has_single_link(&handle) {
             return Err(ScopeFailure::at_primary(
                 InstallBlock::AliasesOrLink,
                 physical,

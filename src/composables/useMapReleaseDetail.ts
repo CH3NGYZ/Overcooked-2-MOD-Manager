@@ -45,6 +45,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
   const assets = computed(() => {
     const current = release.value
     if (!current) return []
+    if (map.value?.shared_release_notes) return current.assets.slice(0, 1)
     const matched = matchedReleaseAssets(current, map.value?.asset_rules ?? [])
     return matched.length ? matched : current.assets.filter((asset) => !!asset.download_url)
   })

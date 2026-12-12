@@ -14,6 +14,22 @@ impl PreparedTransaction {
         target: &Path,
         payload_fingerprint: &Fingerprint,
     ) -> Result<(), String> {
+        let direct_write = matches!(
+            &self.journal.records[index].operation,
+            RecordedMutation::File {
+                direct_write: true,
+                ..
+            }
+        );
+        if direct_write {
+            return self.publish_file_direct(
+                index,
+                payload,
+                target,
+                payload_fingerprint,
+                |transaction, file| transaction.record_temporary(index, target, file, None),
+            );
+        }
         durable::copy_verified(
             payload,
             temporary,
@@ -40,7 +56,7 @@ impl PreparedTransaction {
         if let Some(original) = original_identity {
             engine::verify_file_before(target, before, true)?;
             expect_identity(target, check::TARGET, original)?;
-            engine::make_writable(target, before)
+            super::permissions::make_writable(target)
                 .map_err(|error| check::writing(target, &error))?;
             expect_identity(target, check::TARGET, original)?;
         }
@@ -55,6 +71,349 @@ impl PreparedTransaction {
             }
             Err(durable::RenameFailure::Sync(error)) => Err(error),
         }
+    }
+
+    pub(super) fn publish_file_direct(
+        &mut self,
+        index: usize,
+        payload: &Path,
+        target: &Path,
+        payload_fingerprint: &Fingerprint,
+        register: impl FnOnce(&mut Self, &File) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.hold_direct_file(index)?;
+        check::expect(target, check::TARGET, &Fingerprint::Missing)?;
+        self.journal.records[index].publication = Some(FilePublication::Creating);
+        self.persist()?;
+        let mut created = false;
+        if let Err(error) = durable::copy_verified(
+            payload,
+            target,
+            payload_fingerprint,
+            check::STAGED,
+            check::WRITE,
+            |file| {
+                created = true;
+                register(self, file)
+            },
+        ) {
+            if !created
+                && matches!(
+                    self.journal.records[index].publication,
+                    Some(FilePublication::Creating)
+                )
+            {
+                self.journal.records[index].publication = Some(FilePublication::NotStaged);
+                self.persist()?;
+            }
+            return Err(error);
+        }
+        let Record {
+            operation: RecordedMutation::File { after, .. },
+            publication: Some(FilePublication::Staged(identity)),
+            ..
+        } = &self.journal.records[index]
+        else {
+            return Err(paths::INVALID.into());
+        };
+        prepare_file(target, after, Some(identity))?;
+        self.journal.records[index].publication =
+            Some(FilePublication::DirectComplete(identity.clone()));
+        self.persist()
+    }
+
+    pub(super) fn hold_direct_file(&mut self, index: usize) -> Result<(), String> {
+        let Record {
+            operation:
+                RecordedMutation::File {
+                    target,
+                    before,
+                    before_identity,
+                    held_identity,
+                    temporary,
+                    direct_write: true,
+                    ..
+                },
+            ..
+        } = self.journal.records[index].clone()
+        else {
+            return Err(paths::INVALID.into());
+        };
+        if before == Fingerprint::Missing {
+            check::expect(
+                &check::resolve(&temporary, &self.journal.roots, check::STAGED)?,
+                check::STAGED,
+                &Fingerprint::Missing,
+            )?;
+            return Ok(());
+        }
+        let source = check::resolve(&target, &self.journal.roots, check::TARGET)?;
+        let held = check::resolve(&temporary, &self.journal.roots, check::BACKUP)?;
+        let identity = before_identity.as_ref().ok_or(paths::INVALID)?;
+        let held_actual = check::capture(&held, check::BACKUP)?;
+        if held_actual != Fingerprint::Missing {
+            let held_identity = held_identity.as_ref().unwrap_or(identity);
+            check::compare(&held, check::BACKUP, &held_actual, &before)?;
+            return expect_identity(&held, check::BACKUP, held_identity);
+        }
+        check::expect(&source, check::TARGET, &before)?;
+        expect_identity(&source, check::TARGET, identity)?;
+        paths::guard_single_link(&source)?;
+        check::expect(&held, check::BACKUP, &Fingerprint::Missing)?;
+        match rename_owned(&source, &held, identity, false, check::WRITE_BACKUP) {
+            Ok(moved) => {
+                self.register_held_file(index, moved)?;
+                check::expect(&held, check::BACKUP, &before)
+            }
+            Err(durable::RenameFailure::Sync(error)) => Err(error),
+            Err(durable::RenameFailure::Unchanged(_)) => {
+                check::expect(&source, check::TARGET, &before)?;
+                expect_identity(&source, check::TARGET, identity)?;
+                durable::copy_verified(
+                    &source,
+                    &held,
+                    &before,
+                    check::TARGET,
+                    check::WRITE_BACKUP,
+                    |file| {
+                        let copied = FileIdentity::from_file(file)
+                            .map_err(|error| identity_error(&held, check::BACKUP, error))?;
+                        self.register_held_file(index, copied)
+                    },
+                )?;
+                let RecordedMutation::File {
+                    held_identity: Some(copied),
+                    ..
+                } = &self.journal.records[index].operation
+                else {
+                    return Err(paths::INVALID.into());
+                };
+                expect_identity(&held, check::BACKUP, copied)?;
+                paths::guard_single_link(&held)?;
+                check::expect(&source, check::TARGET, &before)?;
+                expect_identity(&source, check::TARGET, identity)?;
+                durable::remove_file_checked(&source, &before, true)?;
+                check::expect(&source, check::TARGET, &Fingerprint::Missing)
+            }
+        }
+    }
+
+    fn register_held_file(&mut self, index: usize, identity: FileIdentity) -> Result<(), String> {
+        let RecordedMutation::File { held_identity, .. } =
+            &mut self.journal.records[index].operation
+        else {
+            return Err(paths::INVALID.into());
+        };
+        *held_identity = Some(identity);
+        self.persist()
+    }
+
+    pub(super) fn revert_direct_file(&mut self, index: usize) -> Result<(), String> {
+        let record = self.journal.records[index].clone();
+        let RecordedMutation::File {
+            target,
+            before,
+            before_identity,
+            held_identity,
+            after,
+            payload,
+            backup,
+            temporary,
+            direct_write: true,
+            ..
+        } = record.operation
+        else {
+            return Err(paths::INVALID.into());
+        };
+        let target = check::resolve(&target, &self.journal.roots, check::TARGET)?;
+        let held = check::resolve(&temporary, &self.journal.roots, check::BACKUP)?;
+        let actual = check::capture(&target, check::TARGET)?;
+        let held_actual = check::capture(&held, check::BACKUP)?;
+        let publication = record.publication.as_ref();
+        let blocked = |path: &Path| file_check::report(check::TARGET, path, file_check::CONTENT);
+        if before == Fingerprint::Missing {
+            return match (actual, publication) {
+                (Fingerprint::Missing, _) | (_, Some(FilePublication::NotStaged)) => Ok(()),
+                (
+                    actual,
+                    Some(
+                        FilePublication::Staged(identity)
+                        | FilePublication::DirectComplete(identity),
+                    ),
+                ) => self.remove_direct_output(
+                    &target,
+                    &actual,
+                    &after,
+                    identity,
+                    partial_payload(publication, payload.as_deref()),
+                ),
+                _ => Err(blocked(&target)),
+            };
+        }
+
+        let original = before_identity.as_ref().ok_or(paths::INVALID)?;
+        let held_owner = held_identity.as_ref().unwrap_or(original);
+        if held_actual != Fingerprint::Missing {
+            expect_identity(&held, check::BACKUP, held_owner)?;
+            paths::guard_single_link(&held)?;
+        }
+        if actual == before && capture_identity(&target, check::TARGET)?.as_ref() == Some(original)
+        {
+            if held_actual != Fingerprint::Missing {
+                if held_identity.is_none()
+                    || !super::direct_tree::copy_matches(&held, &target, true)?
+                {
+                    return Err(blocked(&held));
+                }
+                expect_identity(&held, check::BACKUP, held_owner)?;
+                durable::remove_file_checked(&held, &held_actual, true)?;
+            }
+            return Ok(());
+        }
+        if held_actual != Fingerprint::Missing {
+            check::compare(&held, check::BACKUP, &held_actual, &before)?;
+        }
+        let backup_path = || {
+            durable::private_path(
+                &self.directory,
+                backup.as_deref().ok_or(paths::INVALID)?,
+                check::BACKUP,
+            )
+        };
+        if let Some(FilePublication::RestoringDirect(restored)) = publication
+            && actual != Fingerprint::Missing
+        {
+            expect_identity(&target, check::TARGET, restored)?;
+            paths::guard_single_link(&target)?;
+            if actual == before {
+                if held_actual != Fingerprint::Missing {
+                    expect_identity(&held, check::BACKUP, held_owner)?;
+                    durable::remove_file_checked(&held, &before, true)?;
+                }
+                return Ok(());
+            }
+            let saved = backup_path()?;
+            check::expect(&saved, check::BACKUP, &before)?;
+            if !super::direct_tree::copy_matches(&target, &saved, true)? {
+                return Err(blocked(&target));
+            }
+            expect_identity(&target, check::TARGET, restored)?;
+            durable::remove_file_checked(&target, &actual, true)?;
+        } else if actual != Fingerprint::Missing {
+            let Some(
+                FilePublication::Staged(published) | FilePublication::DirectComplete(published),
+            ) = publication
+            else {
+                return Err(blocked(&target));
+            };
+            expect_identity(&target, check::TARGET, published)?;
+            if held_actual == Fingerprint::Missing {
+                check::compare(&target, check::TARGET, &actual, &after)?;
+                check::expect(&backup_path()?, check::BACKUP, &before)?;
+            }
+            self.remove_direct_output(
+                &target,
+                &actual,
+                &after,
+                published,
+                partial_payload(publication, payload.as_deref()),
+            )?;
+        }
+        check::expect(&target, check::TARGET, &Fingerprint::Missing)?;
+        if held_actual != Fingerprint::Missing {
+            match rename_owned(&held, &target, held_owner, false, check::WRITE_BACKUP) {
+                Ok(restored) => {
+                    self.journal.records[index].publication =
+                        Some(FilePublication::RestoringDirect(restored));
+                    self.persist()?;
+                    return check::expect(&target, check::RESULT, &before);
+                }
+                Err(durable::RenameFailure::Sync(error)) => return Err(error),
+                Err(durable::RenameFailure::Unchanged(_)) => (),
+            }
+        }
+        let saved = backup_path()?;
+        self.journal.records[index].publication = Some(FilePublication::Creating);
+        self.persist()?;
+        durable::copy_verified(
+            &saved,
+            &target,
+            &before,
+            check::BACKUP,
+            check::WRITE_BACKUP,
+            |file| {
+                let identity = FileIdentity::from_file(file)
+                    .map_err(|error| identity_error(&target, check::RESULT, error))?;
+                self.journal.records[index].publication =
+                    Some(FilePublication::RestoringDirect(identity));
+                self.persist()
+            },
+        )?;
+        let Some(FilePublication::RestoringDirect(identity)) =
+            &self.journal.records[index].publication
+        else {
+            return Err(paths::INVALID.into());
+        };
+        expect_identity(&target, check::RESULT, identity)?;
+        paths::guard_single_link(&target)?;
+        if held_actual != Fingerprint::Missing {
+            expect_identity(&held, check::BACKUP, held_owner)?;
+            durable::remove_file_checked(&held, &before, true)?;
+        }
+        Ok(())
+    }
+
+    fn remove_direct_output(
+        &self,
+        target: &Path,
+        actual: &Fingerprint,
+        after: &Fingerprint,
+        owner: &FileIdentity,
+        payload: Option<&str>,
+    ) -> Result<(), String> {
+        expect_identity(target, check::TARGET, owner)?;
+        paths::guard_single_link(target)?;
+        if actual != after {
+            let Some(payload) = payload else {
+                return check::compare(target, check::TARGET, actual, after);
+            };
+            let source = durable::private_path(&self.directory, payload, check::STAGED)?;
+            check::expect(&source, check::STAGED, after)?;
+            if !super::direct_tree::copy_matches(target, &source, true)? {
+                return check::compare(target, check::TARGET, actual, after);
+            }
+            expect_identity(target, check::TARGET, owner)?;
+        }
+        durable::remove_file_checked(target, actual, true)
+    }
+
+    pub(super) fn cleanup_direct_file(&self, operation: &RecordedMutation) -> Result<(), String> {
+        let RecordedMutation::File {
+            before,
+            before_identity,
+            held_identity,
+            temporary,
+            direct_write: true,
+            ..
+        } = operation
+        else {
+            return Ok(());
+        };
+        if before == &Fingerprint::Missing {
+            return Ok(());
+        }
+        let held = check::resolve(temporary, &self.journal.roots, check::BACKUP)?;
+        let actual = check::capture(&held, check::BACKUP)?;
+        if actual == Fingerprint::Missing {
+            return Ok(());
+        }
+        check::compare(&held, check::BACKUP, &actual, before)?;
+        let identity = held_identity
+            .as_ref()
+            .or(before_identity.as_ref())
+            .ok_or(paths::INVALID)?;
+        expect_identity(&held, check::BACKUP, identity)?;
+        durable::remove_file_checked(&held, &actual, true)
     }
 
     pub(super) fn record_temporary(
@@ -132,9 +491,7 @@ impl PreparedTransaction {
                 file_check::CONTENT,
             ));
         };
-        if !engine::matches_writable(&actual, after) {
-            check::compare(&target, check::TARGET, &actual, after, false)?;
-        }
+        check::compare(&target, check::TARGET, &actual, after)?;
         expect_identity(&target, check::TARGET, identity)?;
         durable::remove_file_checked(&target, &actual, true)
     }
@@ -153,11 +510,6 @@ pub(in crate::mod_changes) fn prepare_file(
         Ok::<(), String>(())
     };
     check_identity()?;
-    fingerprint
-        .permissions()
-        .ok_or(paths::INVALID)?
-        .restore(path)
-        .map_err(|error| check::writing(path, &error))?;
     check::expect(path, check::STAGED, fingerprint)?;
     check_identity()
 }
@@ -167,6 +519,7 @@ pub(super) struct HeldRemoval<'a> {
     temporary: &'a TransactionPath,
     before: &'a Fingerprint,
     identity: &'a FileIdentity,
+    held_identity: Option<&'a FileIdentity>,
 }
 
 impl<'a> HeldRemoval<'a> {
@@ -175,7 +528,10 @@ impl<'a> HeldRemoval<'a> {
             target,
             temporary,
             before,
-            original_identity: Some(identity),
+            original_identity,
+            before_identity,
+            held_identity,
+            direct_write,
             payload: None,
             after: Fingerprint::Missing,
             ..
@@ -183,11 +539,17 @@ impl<'a> HeldRemoval<'a> {
         else {
             return None;
         };
+        let identity = original_identity.as_ref().or_else(|| {
+            (*direct_write)
+                .then_some(before_identity.as_ref())
+                .flatten()
+        })?;
         Some(Self {
             target,
             temporary,
             before,
             identity,
+            held_identity: held_identity.as_ref(),
         })
     }
 
@@ -203,9 +565,13 @@ impl<'a> HeldRemoval<'a> {
         self.verify_identity(&held)
     }
 
+    fn held_identity(&self) -> &FileIdentity {
+        self.held_identity.unwrap_or(self.identity)
+    }
+
     fn verify_identity(&self, held: &Path) -> Result<(), String> {
         paths::guard_single_link(held)?;
-        expect_identity(held, check::BACKUP, self.identity)
+        expect_identity(held, check::BACKUP, self.held_identity())
     }
 
     fn held_file(&self, roots: &TransactionRoots) -> Result<Option<PathBuf>, String> {
@@ -214,7 +580,7 @@ impl<'a> HeldRemoval<'a> {
         if actual == Fingerprint::Missing {
             return Ok(None);
         }
-        check::compare(&held, check::BACKUP, &actual, self.before, false)?;
+        check::compare(&held, check::BACKUP, &actual, self.before)?;
         self.verify_identity(&held)?;
         Ok(Some(held))
     }
@@ -224,7 +590,7 @@ impl<'a> HeldRemoval<'a> {
         if let Some(held) = self.held_file(roots)? {
             check::expect(&target, check::TARGET, &Fingerprint::Missing)?;
             durable::rename_checked(&held, &target, false, check::BACKUP)?;
-            expect_identity(&target, check::RESULT, self.identity)?;
+            expect_identity(&target, check::RESULT, self.held_identity())?;
             check::expect(&target, check::RESULT, self.before)?;
         } else if check::capture(&target, check::TARGET)? == Fingerprint::Missing {
             return Err(file_check::report(
@@ -244,34 +610,64 @@ impl<'a> HeldRemoval<'a> {
     }
 }
 
-pub(super) fn restore_unpublished_permissions(
-    target: &TransactionPath,
-    before: &Fingerprint,
-    original: &FileIdentity,
-    roots: &TransactionRoots,
-) -> Result<(), String> {
-    let Some(permissions) = before
-        .permissions()
-        .filter(|permissions| permissions.readonly)
-    else {
-        return Ok(());
+fn partial_payload<'a>(
+    publication: Option<&FilePublication>,
+    payload: Option<&'a str>,
+) -> Option<&'a str> {
+    if matches!(publication, Some(FilePublication::Staged(_))) {
+        payload
+    } else {
+        None
+    }
+}
+
+// A volume can change an ID on rename. Confirm the new name still points
+// to the entry we had open, rather than trusting a matching digest.
+pub(super) fn rename_owned(
+    source: &Path,
+    target: &Path,
+    expected: &FileIdentity,
+    directory: bool,
+    stage: &str,
+) -> Result<FileIdentity, durable::RenameFailure> {
+    use durable::RenameFailure::{Sync, Unchanged};
+    paths::validate_absolute(source)
+        .map_err(|error| Unchanged(check::context(stage, source, &error)))?;
+    let handle = FileIdentity::open_entry(source)
+        .map_err(|error| Unchanged(identity_error(source, stage, error)))?;
+    let current = |path: &Path| {
+        if directory {
+            FileIdentity::capture_directory(path)
+                .map_err(|error| identity_error(path, stage, error))
+        } else {
+            capture_identity(path, stage)
+        }
     };
-    let Ok(path) = check::resolve(target, roots, check::TARGET) else {
-        return Ok(());
+    let identity = |path: &Path| {
+        FileIdentity::from_file(&handle).map_err(|error| identity_error(path, stage, error))
     };
-    if !capture_identity(&path, check::TARGET).is_ok_and(|actual| actual.as_ref() == Some(original))
+    if identity(source).map_err(Unchanged)? != *expected
+        || current(source).map_err(Unchanged)?.as_ref() != Some(expected)
     {
-        return Ok(());
+        return Err(Unchanged(file_check::report(
+            stage,
+            source,
+            file_check::CONTENT,
+        )));
     }
-    let actual = check::capture(&path, check::TARGET)?;
-    if actual != *before && engine::matches_writable(&actual, before) {
-        paths::guard_single_link(&path)?;
-        expect_identity(&path, check::TARGET, original)?;
-        permissions
-            .restore(&path)
-            .map_err(|error| check::writing(&path, &error))?;
+    if !directory && !paths::has_single_link(&handle) {
+        return Err(Unchanged(file_check::report(
+            stage,
+            source,
+            file_check::LINK,
+        )));
     }
-    Ok(())
+    durable::rename_durable(source, target, false, stage)?;
+    let moved = identity(target).map_err(Sync)?;
+    if current(target).map_err(Sync)?.as_ref() != Some(&moved) {
+        return Err(Sync(file_check::report(stage, target, file_check::CONTENT)));
+    }
+    Ok(moved)
 }
 
 pub(super) fn expect_identity(

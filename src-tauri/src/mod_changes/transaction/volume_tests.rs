@@ -1,21 +1,11 @@
 use super::*;
-use crate::{
-    app_state::AppState,
-    config::ConfigService,
-    mod_changes::{
-        planning,
-        session::{MapImport, PlanRequest},
-    },
-};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 const NTFS_GAME: &str = "OC2_VOLUME_TEST_NTFS_GAME";
 const NTFS_DATA: &str = "OC2_VOLUME_TEST_NTFS_DATA";
 const EXFAT: &str = "OC2_VOLUME_TEST_EXFAT";
 const FAT: &str = "OC2_VOLUME_TEST_FAT";
+const REFS: &str = "OC2_VOLUME_TEST_REFS";
 const FIXTURE_ROOT: &str = "OC2ModManager-VolumeFixtures";
 const MARKER: &str = "marker.txt";
 const BEFORE: &[u8] = b"before";
@@ -75,75 +65,6 @@ fn isolated(variable: &str) -> (tempfile::TempDir, PathBuf) {
     (fixture, physical)
 }
 
-fn assert_unsupported_volume_error(error: &str, root: &Path, filesystem: &str) {
-    let expected = crate::locale_tag::with_params(
-        "modChanges.writeVolumeUnsupported",
-        &[
-            ("path", &crate::display_path::display_path(root)),
-            ("filesystem", filesystem),
-        ],
-    );
-    assert_eq!(error, expected);
-}
-
-fn rejected_unsupported_volume(
-    game: &str,
-    data: &str,
-    unsupported_root: RootKind,
-    filesystem: &str,
-) {
-    let volumes = Volumes::new(game, data);
-    let unsupported = match unsupported_root {
-        RootKind::Game => &volumes.roots.game_root,
-        RootKind::Data => &volumes.roots.data_root,
-    };
-    let result = prepare(
-        &volumes.journal(),
-        &volumes.roots,
-        vec![Mutation::File(FileChange {
-            target: TransactionPath {
-                root: unsupported_root,
-                relative: MARKER.into(),
-            },
-            source: None,
-            expected: Fingerprint::Missing,
-            require_single_link: false,
-        })],
-    );
-    let Err(error) = result else {
-        panic!("{filesystem} must be refused before journal or target fingerprint creation");
-    };
-    assert_unsupported_volume_error(&error, unsupported, filesystem);
-    assert!(!volumes.journal().exists());
-    volumes.assert_markers(BEFORE);
-
-    let state = AppState::with_config(ConfigService::for_test(volumes.roots.data_root.clone()));
-    let mut config = crate::config::default_config();
-    config.game.path = volumes.roots.game_root.to_string_lossy().into_owned();
-    state.config.save(&config).unwrap();
-    let request = PlanRequest {
-        map_import: Some(MapImport {
-            zip_path: volumes
-                .roots
-                .data_root
-                .join("not-opened.zip")
-                .to_string_lossy()
-                .into_owned(),
-            download_id: None,
-            selected: vec!["Fixture".into()],
-            origin: None,
-        }),
-        ..Default::default()
-    };
-    let error = planning::create(&state, request).unwrap_err();
-    assert_unsupported_volume_error(&error, unsupported, filesystem);
-    assert!(!volumes.journal().exists());
-    assert!(!volumes.roots.data_root.join("mod-change-staging").exists());
-    volumes.assert_markers(BEFORE);
-    drop(state);
-    volumes.close();
-}
-
 fn accepted_volume_commits_and_rolls_back(game: &str, data: &str) {
     let volumes = Volumes::new(game, data);
     assert_ne!(
@@ -188,10 +109,77 @@ fn accepted_volume_commits_and_rolls_back(game: &str, data: &str) {
     volumes.assert_markers(BEFORE);
     assert!(!has_pending(&volumes.journal()).unwrap());
 
-    prepare().apply().unwrap();
+    let pending = prepare();
+    let private_payload = pending.directory.join("after/0");
+    fs::write(&private_payload, b"alter").unwrap();
+    let error = pending.apply().unwrap_err();
+    assert!(error.contains(check::STAGED), "{error}");
+    volumes.assert_markers(BEFORE);
+    assert!(!has_pending(&volumes.journal()).unwrap());
+
+    let pending = prepare();
+    let target = volumes.roots.game_root.join(MARKER);
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&target, permissions).unwrap();
+    pending.apply().unwrap();
     volumes.assert_markers(AFTER);
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(&target, permissions).unwrap();
     assert!(!has_pending(&volumes.journal()).unwrap());
     volumes.close();
+}
+
+fn map_transaction_on_exfat() {
+    let volumes = Volumes::new(EXFAT, NTFS_DATA);
+    let dir = "BepInEx/plugins/OC2DIYLevel/levels/Selected Map";
+    let game = volumes.roots.game_root.join(dir);
+    fs::create_dir_all(game.join("nested")).unwrap();
+    fs::write(game.join("nested/info"), BEFORE).unwrap();
+    let staged = volumes.roots.data_root.join("map-fixture");
+    fs::create_dir(&staged).unwrap();
+    fs::write(staged.join("info"), AFTER).unwrap();
+    let prepare = |install: bool| {
+        super::prepare(
+            &volumes.journal(),
+            &volumes.roots,
+            vec![Mutation::Tree(TreeChange {
+                target: TransactionPath {
+                    root: RootKind::Game,
+                    relative: dir.into(),
+                },
+                source: install.then(|| StagedTree::capture(staged.clone()).unwrap()),
+                expected: Fingerprint::capture(&game).unwrap(),
+            })],
+        )
+        .unwrap()
+    };
+    let before = Fingerprint::capture(&game).unwrap();
+    let mut pending = prepare(true);
+    pending.journal.state = JournalState::Applying;
+    pending.persist().unwrap();
+    pending.apply_record(0, || {}).unwrap();
+    assert_eq!(fs::read(game.join("info")).unwrap(), AFTER);
+    let id = pending.id().to_owned();
+    drop(pending);
+    let report = recover_all(&volumes.journal(), &volumes.roots).unwrap();
+    assert_eq!(report.recovered, [id], "blocked: {:?}", report.blocked);
+    assert_eq!(Fingerprint::capture(&game).unwrap(), before);
+    prepare(true).apply().unwrap();
+    assert_eq!(fs::read(game.join("info")).unwrap(), AFTER);
+    prepare(false).apply().unwrap();
+    assert!(!game.exists());
+    prepare(true).apply().unwrap();
+    assert_eq!(fs::read(game.join("info")).unwrap(), AFTER);
+    assert!(!has_pending(&volumes.journal()).unwrap());
+    volumes.close();
+}
+
+#[test]
+#[ignore = "requires explicit exFAT and NTFS OC2ModManager-VolumeFixtures roots"]
+fn real_exfat_game_root_commits_and_recovers_map_trees() {
+    map_transaction_on_exfat();
 }
 
 #[test]
@@ -214,14 +202,20 @@ fn real_exfat_remains_rejected_by_strict_volume_policy() {
 
 #[test]
 #[ignore = "requires explicit FAT and NTFS OC2ModManager-VolumeFixtures roots"]
-fn real_fat_game_root_is_refused_before_staging_and_journal() {
-    rejected_unsupported_volume(FAT, NTFS_DATA, RootKind::Game, "FAT");
+fn real_fat_game_root_commits_and_rolls_back() {
+    accepted_volume_commits_and_rolls_back(FAT, NTFS_DATA);
 }
 
 #[test]
 #[ignore = "requires explicit NTFS and exFAT OC2ModManager-VolumeFixtures roots"]
 fn real_exfat_data_root_commits_and_rolls_back() {
     accepted_volume_commits_and_rolls_back(NTFS_GAME, EXFAT);
+}
+
+#[test]
+#[ignore = "requires explicit ReFS and NTFS OC2ModManager-VolumeFixtures roots"]
+fn real_refs_game_root_commits_and_rolls_back() {
+    accepted_volume_commits_and_rolls_back(REFS, NTFS_DATA);
 }
 
 #[test]

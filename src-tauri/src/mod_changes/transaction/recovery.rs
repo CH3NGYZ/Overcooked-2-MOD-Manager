@@ -1,6 +1,4 @@
-use super::{
-    PreparedTransaction, check, diagnostics, durable, engine, paths, recovery_control, types::*,
-};
+use super::{PreparedTransaction, check, diagnostics, durable, paths, recovery_control, types::*};
 use std::{fs, path::Path};
 use uuid::Uuid;
 
@@ -96,6 +94,9 @@ impl PreparedTransaction {
 
     fn revert_record(&mut self, index: usize) -> Result<(), String> {
         let operation = &self.journal.records[index].operation;
+        if operation.direct_file() {
+            return self.revert_direct_file(index);
+        }
         if let Some(removal) = super::publication::HeldRemoval::from_operation(operation) {
             return removal.revert(&self.journal.roots);
         }
@@ -117,12 +118,7 @@ impl PreparedTransaction {
                 ..
             } => {
                 if unpublished {
-                    return super::publication::restore_unpublished_permissions(
-                        target,
-                        before,
-                        original_identity.as_ref().ok_or(paths::INVALID)?,
-                        &self.journal.roots,
-                    );
+                    return Ok(());
                 }
                 let target = check::resolve(target, &self.journal.roots, check::TARGET)?;
                 let temporary = check::resolve(temporary, &self.journal.roots, check::STAGED)?;
@@ -130,14 +126,6 @@ impl PreparedTransaction {
                 let published_identity = match (original_identity, &record.publication) {
                     (Some(_), _) if actual == *before => {
                         return check::expect(&temporary, check::STAGED, &Fingerprint::Missing);
-                    }
-                    (Some(original), _)
-                        if engine::matches_writable(&actual, before)
-                            && super::publication::capture_identity(&target, check::TARGET)?
-                                .as_ref()
-                                == Some(original) =>
-                    {
-                        None
                     }
                     (
                         Some(_),
@@ -155,10 +143,8 @@ impl PreparedTransaction {
                     (Some(_), _) => return Err(paths::INVALID.into()),
                     _ => None,
                 };
-                if !engine::matches_writable(&actual, before)
-                    && !engine::matches_writable(&actual, after)
-                {
-                    check::compare(&target, check::TARGET, &actual, after, false)?;
+                if actual != *before {
+                    check::compare(&target, check::TARGET, &actual, after)?;
                 }
                 // A write-ahead record exclusively owns this UUID temporary. Partial copies
                 // are removable, while live targets always require an exact fingerprint.
@@ -176,21 +162,13 @@ impl PreparedTransaction {
                         paths::guard_single_link(&target)?;
                     }
                 }
-                if published_identity.is_none() && engine::matches_writable(&actual, before) {
-                    if let Some(identity) = original_identity {
-                        super::publication::expect_identity(&target, check::TARGET, identity)?;
-                    }
-                    if let Some(permissions) = before.permissions() {
-                        permissions
-                            .restore(&target)
-                            .map_err(|error| check::writing(&target, &error))?;
-                    }
+                if published_identity.is_none() && actual == *before {
                     return Ok(());
                 }
                 if let Some(backup) = backup {
                     let backup = durable::private_path(&self.directory, backup, check::BACKUP)?;
                     let stored = check::capture(&backup, check::BACKUP)?;
-                    check::compare(&backup, check::BACKUP, &stored, before, true)?;
+                    check::compare(&backup, check::BACKUP, &stored, before)?;
                     durable::copy_verified(
                         &backup,
                         &temporary,
@@ -221,14 +199,7 @@ impl PreparedTransaction {
                         paths::guard_single_link(&temporary)?;
                     }
                     if actual != Fingerprint::Missing {
-                        let mut permissions = actual.permissions().ok_or(paths::INVALID)?.clone();
-                        permissions.readonly = false;
-                        #[cfg(unix)]
-                        {
-                            permissions.mode |= 0o200;
-                        }
-                        permissions
-                            .restore(&target)
+                        super::permissions::make_writable(&target)
                             .map_err(|error| check::writing(&target, &error))?;
                     }
                     if let Some(identity) = published_identity {
@@ -243,13 +214,13 @@ impl PreparedTransaction {
             RecordedMutation::Move { from, to, before } => {
                 let from = check::resolve(from, &self.journal.roots, check::TARGET)?;
                 let to = check::resolve(to, &self.journal.roots, check::TARGET)?;
-                let source = check::capture(&from, check::TARGET)?;
-                let destination = check::capture(&to, check::TARGET)?;
+                let source = check::capture_like(&from, check::TARGET, before)?;
+                let destination = check::capture_like(&to, check::TARGET, before)?;
                 if source == *before && destination == Fingerprint::Missing {
                     return Ok(());
                 }
-                check::compare(&from, check::TARGET, &source, &Fingerprint::Missing, false)?;
-                check::compare(&to, check::TARGET, &destination, before, false)?;
+                check::compare(&from, check::TARGET, &source, &Fingerprint::Missing)?;
+                check::compare(&to, check::TARGET, &destination, before)?;
                 durable::rename(&to, &from, false)?;
                 check::expect(&from, check::RESULT, before)?;
             }
@@ -269,7 +240,19 @@ impl PreparedTransaction {
         }
         for index in 0..self.journal.records.len() {
             let record = &self.journal.records[index];
-            if self.journal.state == JournalState::Committed
+            if self.journal.state == JournalState::Committed && record.operation.direct_file() {
+                let _step = diagnostics::step(index, "clean_direct_file_backup");
+                self.cleanup_direct_file(&record.operation)
+                    .inspect_err(|error| {
+                        diagnostics::record(
+                            &self.journal,
+                            &self.directory,
+                            index,
+                            "clean_direct_file_backup",
+                            error,
+                        );
+                    })?;
+            } else if self.journal.state == JournalState::Committed
                 && let Some(removal) =
                     super::publication::HeldRemoval::from_operation(&record.operation)
             {
@@ -292,6 +275,7 @@ impl PreparedTransaction {
                 }
                 if phase != RecordPhase::Purging {
                     super::tree::validate_cleanup(
+                        &self.directory,
                         &self.journal.records[index].operation,
                         &self.journal.roots,
                     )

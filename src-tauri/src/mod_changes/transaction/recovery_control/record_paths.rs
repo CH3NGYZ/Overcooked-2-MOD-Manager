@@ -8,7 +8,7 @@ pub(super) fn validate_journal(
     transaction_root: &Path,
 ) -> Result<(), String> {
     let journal_path = transaction_root.join(id).join(durable::JOURNAL_FILE);
-    let invalid_field = if !matches!(journal.version, 1 | 2 | 3 | JOURNAL_VERSION)
+    let invalid_field = if !matches!(journal.version, 1 | 2 | 3 | 4 | JOURNAL_VERSION)
         || (journal.version < 4
             && journal.records.iter().any(|record| {
                 matches!(
@@ -33,13 +33,43 @@ pub(super) fn validate_journal(
             .any(|record| record.publication.is_some() != record.operation.tracks_publication())
     {
         Some("file_publication")
+    } else if journal.records.iter().any(|record| {
+        (matches!(
+            record.publication,
+            Some(
+                FilePublication::Creating
+                    | FilePublication::DirectComplete(_)
+                    | FilePublication::RestoringDirect(_)
+            )
+        ) && !record.operation.direct_file())
+            || match &record.operation {
+                RecordedMutation::File {
+                    before,
+                    direct_write,
+                    before_identity,
+                    held_identity,
+                    ..
+                } => {
+                    (*direct_write && journal.version < 5)
+                        || (journal.version >= 5 && !*direct_write)
+                        || (*direct_write
+                            && (matches!(before, Fingerprint::File { .. })
+                                != before_identity.is_some()))
+                        || (!*direct_write
+                            && (before_identity.is_some() || held_identity.is_some()))
+                        || (held_identity.is_some() && before_identity.is_none())
+                }
+                _ => false,
+            }
+    }) {
+        Some("file_identity")
     } else {
         None
     };
     if let Some(field) = invalid_field {
         log::warn!(
             target: diagnostics::TARGET,
-            "整链恢复记录校验失败：{}路径={:?}，字段={field}，实际版本={}，支持版本=1/2/3/{JOURNAL_VERSION}，ID与目录一致={}，父目录已建={}，计划父目录={}",
+            "整链恢复记录校验失败：{}路径={:?}，字段={field}，实际版本={}，支持版本=1/2/3/4/{JOURNAL_VERSION}，ID与目录一致={}，父目录已建={}，计划父目录={}",
             diagnostics::Location, diagnostics::path(&journal_path), journal.version,
             journal.id == id, journal.created_directory_count, journal.created_directories.len(),
         );

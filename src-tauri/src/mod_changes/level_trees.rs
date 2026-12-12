@@ -236,9 +236,6 @@ pub(super) fn compose(
                     items.iter().cloned(),
                 )?;
             }
-            if replacement.is_some() {
-                preserve_replaced_tree_permissions(&roots.game_root.join(previous), &destination)?;
-            }
         }
         let prefix = replacement
             .map(|replacement| replacement.member_prefix.as_str())

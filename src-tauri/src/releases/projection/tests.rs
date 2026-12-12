@@ -49,6 +49,68 @@ fn explicit_api_false_promotes_numeric_beta_and_overrides_legacy_cache() {
 }
 
 #[test]
+fn release_time_fields_keep_api_sources_distinct_and_legacy_unknown() {
+    let parsed = parse_release_json(
+        &serde_json::json!([
+            {
+                "tag_name": "published",
+                "published_at": "2026-12-10T12:00:00Z",
+                "created_at": "2026-12-09T12:00:00Z"
+            },
+            { "tag_name": "created-only", "created_at": "2026-12-08T12:00:00Z" }
+        ]),
+        &Provider::Gitcode,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed[0].published_at.as_deref(),
+        Some("2026-12-10T12:00:00Z")
+    );
+    assert_eq!(
+        parsed[0].release_published_at.as_deref(),
+        Some("2026-12-10T12:00:00Z")
+    );
+    assert_eq!(
+        parsed[0].release_created_at.as_deref(),
+        Some("2026-12-09T12:00:00Z")
+    );
+    assert_eq!(parsed[0].tag_created_at, None);
+    assert_eq!(
+        parsed[1].published_at.as_deref(),
+        Some("2026-12-08T12:00:00Z")
+    );
+    assert_eq!(parsed[1].release_published_at, None);
+    assert_eq!(
+        parsed[1].release_created_at.as_deref(),
+        Some("2026-12-08T12:00:00Z")
+    );
+
+    let github = parse_release_json(
+        &serde_json::json!({ "tag_name": "v1", "created_at": "2026-12-08T12:00:00Z" }),
+        &Provider::Github,
+    )
+    .unwrap();
+    assert!(
+        github[0].published_at.is_some(),
+        "retain legacy display field"
+    );
+    assert_eq!(github[0].release_published_at, None);
+    assert_eq!(github[0].release_created_at, None);
+    assert_eq!(github[0].tag_created_at, None);
+
+    let legacy: ReleaseInfo = serde_json::from_value(serde_json::json!({
+        "tag_name": "legacy", "version": null, "name": "", "body": "",
+        "published_at": "2026-12-07T12:00:00Z", "prerelease": false,
+        "draft": false, "assets": []
+    }))
+    .unwrap();
+    assert_eq!(legacy.tag_created_at, None);
+    assert_eq!(legacy.release_published_at, None);
+    assert_eq!(legacy.release_created_at, None);
+    assert_eq!(legacy.shared_release_tag, None);
+}
+
+#[test]
 fn release_asset_created_at_is_preserved() {
     let releases = parse_release_json(
         &serde_json::json!([{
@@ -104,6 +166,10 @@ fn versions_and_channels_are_supported() {
             name: String::new(),
             body: String::new(),
             published_at: None,
+            tag_created_at: None,
+            release_published_at: None,
+            release_created_at: None,
+            shared_release_tag: None,
             api_prerelease: None,
             prerelease: false,
             draft: false,
@@ -116,6 +182,10 @@ fn versions_and_channels_are_supported() {
             name: String::new(),
             body: String::new(),
             published_at: None,
+            tag_created_at: None,
+            release_published_at: None,
+            release_created_at: None,
+            shared_release_tag: None,
             api_prerelease: None,
             prerelease: true,
             draft: false,

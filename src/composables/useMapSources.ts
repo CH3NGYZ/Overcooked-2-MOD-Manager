@@ -246,6 +246,7 @@ function mapReleaseSpec(passId: string, force = false): ReleaseFetchSpec<MapInfo
       cached_releases: [],
       latest_release: null,
       latest_tag: null,
+      latest_package_uploaded_at: null,
       cached_release_count: 0,
       cached_at: null,
       last_error: message,

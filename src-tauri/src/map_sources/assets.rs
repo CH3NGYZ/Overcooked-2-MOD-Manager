@@ -141,6 +141,7 @@ pub(crate) fn synthesize_releases(
         let entry = versions.remove(index);
         versions.insert(0, entry);
     }
+    let shared_release_tag = (versions.len() > 1).then(|| release.tag_name.clone());
     // tag 模式下这个字段是「最多暴露几个版本」，API 分页不会受此展示上限影响
     versions.truncate(map.max_release_count.clamp(1, 100) as usize);
     versions
@@ -159,6 +160,10 @@ pub(crate) fn synthesize_releases(
                 // 不该跟着 body 一起流到界面上（它是 HTML 注释，但别指望渲染器）
                 body: crate::map_note::strip_note_block(&release.body),
                 published_at: release.published_at.clone(),
+                tag_created_at: release.tag_created_at.clone(),
+                release_published_at: release.release_published_at.clone(),
+                release_created_at: release.release_created_at.clone(),
+                shared_release_tag: shared_release_tag.clone(),
                 api_prerelease: Some(false),
                 // 渠道过滤已按作者声明跳过，这两个标记不能再参与判定
                 prerelease: false,

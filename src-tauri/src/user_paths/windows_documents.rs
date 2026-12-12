@@ -92,7 +92,7 @@ fn resolve_root_with(
                 && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 =>
         {
             if links != 0 {
-                match same_file::is_same_file(raw, &actual) {
+                match same_directory(raw, &actual) {
                     Ok(true) => (),
                     Ok(false) => return Err(Problem::Unsafe),
                     Err(error) => return Err(path_error(error)),
@@ -108,7 +108,7 @@ fn resolve_root_with(
         Ok(_) => return Err(Problem::Unsafe),
         Err(error) if allow_missing_root && error.kind() == io::ErrorKind::NotFound => {
             if links != 0 {
-                match same_file::is_same_file(parent, actual.parent().ok_or(Problem::Unsafe)?) {
+                match same_directory(parent, actual.parent().ok_or(Problem::Unsafe)?) {
                     Ok(true) => (),
                     Ok(false) => return Err(Problem::Unsafe),
                     Err(error) => return Err(path_error(error)),
@@ -128,6 +128,13 @@ fn resolve_root_with(
     } else {
         (actual, true)
     })
+}
+
+fn same_directory(left: &Path, right: &Path) -> io::Result<bool> {
+    use crate::file_metadata::FileIdentity;
+    let left = FileIdentity::capture_directory(&fs::canonicalize(left)?)?;
+    let right = FileIdentity::capture_directory(right)?;
+    Ok(left.is_some() && left == right)
 }
 
 fn check_directory(

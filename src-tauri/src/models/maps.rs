@@ -408,6 +408,9 @@ pub struct MapInfo {
     /// `assets` 算下载量、需要 `prerelease` 决定版本标记样式。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_release: Option<ReleaseInfo>,
+    /// Latest required ZIP volume upload time (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_package_uploaded_at: Option<i64>,
     /// 缓存里的全部 Release，供详情抽屉选版本（装旧版本回滚）。
     ///
     /// 与 `latest_release` 冗余但用途不同：那个回答「最新是哪一版」，这里回答

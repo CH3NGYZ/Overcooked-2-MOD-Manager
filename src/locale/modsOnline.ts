@@ -13,6 +13,9 @@ export const modsOnline: DomainMessages = {
   goToInstall: { 'zh-CN': '前往 MOD 安装', 'zh-TW': '前往 MOD 安裝', en: 'Go to MOD installation', ko: 'MOD 설치로 이동', ja: 'MODのインストールへ', de: "Gehen Sie zur MOD-Installation", fr: "Aller à l'installation du MOD", it: "Vai all'installazione MOD", 'es-ES': "Vaya a la instalación de MOD", ru: "Перейти к установке MOD", pl: "Przejdź do instalacji MOD", 'pt-BR': "Ir para a instalação do MOD" },
   // 共 {count} 个仓库
   repositories: { 'zh-CN': '共 {count} 个仓库', 'zh-TW': '共 {count} 個倉庫', en: '{count} repositories', ko: '저장소 {count}개', ja: 'リポジトリ {count} 件', de: "{count}-Repositorys", fr: "Dépôts de {count}", it: "repository {count}", 'es-ES': "Repositorios {count}", ru: "Репозитории {count}", pl: "{count} repozytoria", 'pt-BR': "Repositórios {count}" },
+  sortBy: { 'zh-CN': '排序方式', 'zh-TW': '排序方式', en: 'Sort by', ko: '정렬 방식', ja: '並べ替え', de: 'Sortieren nach', fr: 'Trier par', it: 'Ordina per', 'es-ES': 'Ordenar por', ru: 'Сортировка', pl: 'Sortuj według', 'pt-BR': 'Ordenar por' },
+  sortByName: { 'zh-CN': '名称', 'zh-TW': '名稱', en: 'Name', ko: '이름', ja: '名前', de: 'Name', fr: 'Nom', it: 'Nome', 'es-ES': 'Nombre', ru: 'Название', pl: 'Nazwa', 'pt-BR': 'Nome' },
+  sortByTime: { 'zh-CN': '按时间', 'zh-TW': '按時間', en: 'Time', ko: '시간순', ja: '時刻順', de: 'Zeit', fr: 'Date', it: 'Data', 'es-ES': 'Fecha', ru: 'По времени', pl: 'Czas', 'pt-BR': 'Tempo' },
   // 正在读取仓库源（整页加载遮罩文案）
   readingRepositorySources: { 'zh-CN': '正在读取仓库源…', 'zh-TW': '正在讀取倉庫來源…', en: 'Reading repository sources…', ko: '저장소 소스를 읽는 중…', ja: 'リポジトリソースを読み込み中…', de: "Repository-Quellen lesen…", fr: "Lecture des sources du dépôt…", it: "Fonti di repository di lettura…", 'es-ES': "Leyendo fuentes de repositorio…", ru: "Чтение репозиторий источников…", pl: "Odczytywanie źródeł repozytorium…", 'pt-BR': "Lendo fontes do repositório…" },
   // 全部刷新

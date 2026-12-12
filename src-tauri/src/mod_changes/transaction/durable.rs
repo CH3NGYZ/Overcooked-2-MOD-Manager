@@ -232,7 +232,7 @@ pub(crate) fn copy_verified(
             check::STAGED
         };
         let actual = check::capture(target, target_stage)?;
-        check::compare(target, target_stage, &actual, expected, true)?;
+        check::compare(target, target_stage, &actual, expected)?;
         check::expect(source, source_stage, expected)?;
         Ok(actual)
     })();

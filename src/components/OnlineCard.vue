@@ -80,6 +80,8 @@ const props = defineProps<{
   active?: boolean
   /** 跨页/页内跳转高亮。 */
   focusFlash?: boolean
+  /** Accent color mix percentage for a recently published version. */
+  recentHighlight?: number
 }>()
 
 const emit = defineEmits<{
@@ -127,7 +129,8 @@ function runAction() {
 </script>
 
 <template>
-  <article class="online-card" :class="{ active, 'focus-flash': focusFlash }" @click="openCard">
+  <article class="online-card" :class="{ active, 'focus-flash': focusFlash, 'recently-updated': recentHighlight }"
+    :style="recentHighlight ? { '--recent-highlight': `${recentHighlight}%` } : undefined" @click="openCard">
     <div class="card-head">
       <ProviderIcon :provider="provider" :owner="owner" :size="30" />
       <!--
@@ -199,13 +202,14 @@ function runAction() {
  * 两页共用一份，不会再各自漂移。
  */
 .online-card {
+  --recent-highlight: 0%;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
   border: 1px solid var(--oc2-row-line);
   border-radius: 12px;
-  background: var(--oc2-card);
+  background: color-mix(in srgb, var(--oc2-accent) var(--recent-highlight), var(--oc2-card));
   cursor: pointer;
   transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
@@ -214,9 +218,15 @@ function runAction() {
   background: var(--oc2-row-hover);
   box-shadow: 0 4px 16px rgba(0, 0, 0, .16);
 }
+.online-card.recently-updated:hover {
+  background: color-mix(in srgb, var(--oc2-accent) 20%, var(--oc2-row-hover));
+}
 .online-card.active {
   border-color: var(--oc2-accent);
   background: color-mix(in srgb, var(--oc2-accent) 8%, var(--oc2-card));
+}
+.online-card.active.recently-updated {
+  background: color-mix(in srgb, var(--oc2-accent) var(--recent-highlight), var(--oc2-card));
 }
 /* 跨页跳转高亮：3 秒后自动褪去（时长由 crossLink.ts 控制） */
 .online-card.focus-flash {

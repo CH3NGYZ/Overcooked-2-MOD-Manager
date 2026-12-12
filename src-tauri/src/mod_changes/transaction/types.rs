@@ -2,7 +2,7 @@ use crate::file_metadata::FileIdentity;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub(super) const JOURNAL_VERSION: u32 = 4;
+pub(super) const JOURNAL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,26 +24,18 @@ pub(crate) struct TransactionPath {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PermissionsSnapshot {
-    pub readonly: bool,
-    #[cfg(unix)]
-    pub mode: u32,
-    #[cfg(windows)]
-    pub security_descriptor: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Fingerprint {
     Missing,
     File {
         size: u64,
         sha256: String,
-        permissions: PermissionsSnapshot,
     },
     Directory {
         sha256: String,
-        permissions: PermissionsSnapshot,
+        // Older journals hash child permission snapshots into the tree digest.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        content_only: bool,
     },
 }
 
@@ -190,12 +182,15 @@ pub(super) struct Record {
 #[serde(rename_all = "snake_case")]
 pub(super) enum FilePublication {
     NotStaged,
+    Creating,
     Staged(FileIdentity),
+    DirectComplete(FileIdentity),
     Unpublished(FileIdentity),
     Restoring {
         published: FileIdentity,
         temporary: FileIdentity,
     },
+    RestoringDirect(FileIdentity),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +218,16 @@ pub(super) enum RecordedMutation {
         temporary: TransactionPath,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         require_single_link: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct_write: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_identity: Option<FileIdentity>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            alias = "before_copy_identity"
+        )]
+        held_identity: Option<FileIdentity>,
     },
     Move {
         from: TransactionPath,
@@ -248,12 +253,18 @@ impl RecordedMutation {
             Self::File {
                 original_identity: Some(_),
                 ..
+            } | Self::File {
+                direct_write: true,
+                before_identity: Some(_),
+                ..
             }
         )
     }
 
     pub(super) fn tracks_publication(&self) -> bool {
-        self.creates_file() || (self.guards_original() && !self.guards_removal())
+        self.direct_file()
+            || self.creates_file()
+            || (self.guards_original() && !self.guards_removal())
     }
 
     pub(super) fn guards_removal(&self) -> bool {
@@ -263,6 +274,22 @@ impl RecordedMutation {
                 original_identity: Some(_),
                 after: Fingerprint::Missing,
                 payload: None,
+                ..
+            } | Self::File {
+                direct_write: true,
+                before_identity: Some(_),
+                after: Fingerprint::Missing,
+                payload: None,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn direct_file(&self) -> bool {
+        matches!(
+            self,
+            Self::File {
+                direct_write: true,
                 ..
             }
         )

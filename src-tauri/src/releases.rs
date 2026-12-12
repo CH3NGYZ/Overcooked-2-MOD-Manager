@@ -23,6 +23,7 @@ pub(crate) use fetch::{cached_releases_with_expiry, fetch_repository_default_bra
 pub(crate) use fetch::{fetch_releases, release_cache_key_for_test};
 pub(crate) use projection::filter_channel;
 pub(crate) use projection::project_mod_releases;
+pub(crate) use projection::tag_times_from_releases;
 pub(crate) use version::resolve_prerelease;
 pub(crate) use version::{
     compare_release_versions, compare_version_segments, is_prerelease_version,

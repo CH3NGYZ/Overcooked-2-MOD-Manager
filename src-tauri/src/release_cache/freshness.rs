@@ -1,9 +1,4 @@
-/// 仓库 Release 列表的缓存有效期。
-///
-/// 一次「刷新全部仓库源」会把整棵仓库树挨个打一遍 API：几十个仓库 × 每个
-/// 若干次请求，光是打开页面就要等几十秒，而且极容易撞上 GitHub/Gitee 的
-/// 速率限制。缓存 5 分钟后，重复刷新、切页再回来、重启管理器都直接读
-/// 已有结果；只有过期或点击在线页右下角整批刷新时才绕过缓存。
+/// Legacy fallback for cache snapshots written before response-derived expiry.
 pub(crate) const RELEASE_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
 
 /// 当前 Unix 毫秒时间戳。
@@ -25,6 +20,18 @@ pub(crate) fn cache_is_fresh(cached_at: Option<i64>, now: i64, ttl_ms: i64) -> b
         // 此时的「新鲜度」不可信。
         Some(at) => now >= at && now - at < ttl_ms,
         None => false,
+    }
+}
+
+pub(crate) fn cache_is_fresh_until(
+    cached_at: Option<i64>,
+    expires_at: Option<i64>,
+    now: i64,
+    fallback_ttl_ms: i64,
+) -> bool {
+    match expires_at {
+        Some(expires_at) => cached_at.is_some_and(|cached_at| now >= cached_at && now < expires_at),
+        None => cache_is_fresh(cached_at, now, fallback_ttl_ms),
     }
 }
 

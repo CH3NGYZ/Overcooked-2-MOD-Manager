@@ -151,6 +151,7 @@ fn set_loopback_route(repository: &mut ModRepositoryConfig) {
             race: Some(false),
             max_parallelism: Some(1),
             download_threads: Some(1),
+            cache_seconds: None,
         }),
         ..Default::default()
     });

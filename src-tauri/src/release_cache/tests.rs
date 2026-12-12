@@ -13,19 +13,13 @@ async fn bundle_cards_share_five_minutes_across_different_refresh_passes() {
         .unwrap()
         .get_mut(key)
         .unwrap()
-        .fetched_at = Instant::now() - Duration::from_secs(299);
+        .expires_at = freshness::now_millis() + 1_000;
     let second = run(&cache, key, Some("card-a"), &calls).await;
     let third = run(&cache, key, Some("card-b"), &calls).await;
     assert!(Arc::ptr_eq(&first, &second));
     assert!(Arc::ptr_eq(&first, &third));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    cache
-        .entries
-        .lock()
-        .unwrap()
-        .get_mut(key)
-        .unwrap()
-        .fetched_at = Instant::now() - Duration::from_secs(300);
+    cache.expire_for_test(key);
     let expired = run(&cache, key, Some("card-c"), &calls).await;
     assert!(!Arc::ptr_eq(&first, &expired));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -54,6 +48,31 @@ async fn second_read_without_pass_reuses_the_ttl_entry() {
     let second = run(&cache, "github:a:b", None, &calls).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(Arc::ptr_eq(&first, &second));
+}
+
+#[tokio::test]
+async fn cache_uses_supplied_expiration_without_renewing_it_on_hits() {
+    let cache = RepoReleaseCache::default();
+    let expires_at = freshness::now_millis() + 30_000;
+    let calls = AtomicUsize::new(0);
+    let fetch = || async {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok((Vec::new(), expires_at))
+    };
+    let (_, cached_expiry) = cache
+        .list_with_expiry("github:a:b".into(), None, false, fetch)
+        .await
+        .unwrap();
+    assert_eq!(cached_expiry, expires_at);
+    let (hit, hit_expiry) = cache
+        .list_with_expiry("github:a:b".into(), None, false, || async {
+            panic!("fresh cache must not call fetch")
+        })
+        .await
+        .unwrap();
+    assert_eq!(hit_expiry, expires_at);
+    assert!(hit.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -107,7 +126,6 @@ async fn failure_is_not_cached() {
     run(&cache, "github:a:b", None, &calls).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2, "失败不能挡住下一次重试");
 }
-
 #[tokio::test]
 async fn failed_force_revokes_old_ttl_and_pass_hits_without_mutating_the_trusted_arc() {
     for retry_pass in [None, Some("old-pass"), Some("failed-pass")] {
@@ -157,6 +175,26 @@ async fn failed_force_revokes_old_ttl_and_pass_hits_without_mutating_the_trusted
     }
 }
 
+#[tokio::test]
+async fn concurrent_forced_reads_with_the_same_pass_share_one_fetch() {
+    let cache = RepoReleaseCache::default();
+    let calls = AtomicUsize::new(0);
+    let read = || {
+        cache.list_with_expiry("github:a:b".into(), Some("force-pass"), true, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok((Vec::new(), freshness::now_millis() + 30_000))
+        })
+    };
+    let (first, second) = tokio::join!(read(), read());
+    let first = first.unwrap().0;
+    assert!(Arc::ptr_eq(&first, &second.unwrap().0));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let refreshed = read().await.unwrap().0;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(!Arc::ptr_eq(&first, &refreshed));
+}
+
 #[test]
 fn repository_cache_key_normalizes_case() {
     assert_eq!(
@@ -188,18 +226,19 @@ async fn forced_refresh_replaces_old_snapshot_and_keeps_same_pass_single_flight(
     let key = "gitcode:a:b".to_string();
     let old = run(&cache, &key, Some("old-pass"), &calls).await;
     let read = || {
-        cache.list(key.clone(), Some("new-pass"), true, || async {
+        cache.list_with_expiry(key.clone(), Some("new-pass"), true, || async {
             calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Vec::new())
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            Ok((Vec::new(), freshness::now_millis() + 30_000))
         })
     };
     let (first, concurrent) = tokio::join!(read(), read());
-    let first = first.unwrap();
+    let first = first.unwrap().0;
     assert!(
         !Arc::ptr_eq(&old, &first),
         "force must discard the previous TTL snapshot"
     );
-    assert!(Arc::ptr_eq(&first, &concurrent.unwrap()));
+    assert!(Arc::ptr_eq(&first, &concurrent.unwrap().0));
     let later = run(&cache, &key, None, &calls).await;
     assert!(
         Arc::ptr_eq(&first, &later),

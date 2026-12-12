@@ -26,6 +26,14 @@ impl ApiTestServer {
         responses: Vec<(&'static str, &'static str)>,
         body_delay: Duration,
     ) -> Self {
+        Self::with_headers(responses, body_delay, "")
+    }
+
+    pub(super) fn with_headers(
+        responses: Vec<(&'static str, &'static str)>,
+        body_delay: Duration,
+        headers: &'static str,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -70,8 +78,8 @@ impl ApiTestServer {
                 index += 1;
                 write!(
                     stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n",
+                    body.len(),
                 )
                 .unwrap();
                 if !body_delay.is_zero() {

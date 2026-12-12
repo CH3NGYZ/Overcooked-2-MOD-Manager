@@ -70,6 +70,8 @@ pub(super) fn merge_results(
     retained.sort_by(|left, right| left.id.cmp(&right.id));
     for repo in &mut retained {
         repo.cached_releases.clear();
+        repo.releases_cached_at = None;
+        repo.releases_cache_expires_at = None;
         repo.last_error = None;
         repo.etag = None;
         // 被官方覆盖的历史社区仓库同样视为隐藏：不刷新，交给官方那份

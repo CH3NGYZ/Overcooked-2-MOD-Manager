@@ -88,12 +88,12 @@ pub struct AppConfig {
     /// 整批刷新清掉仓库前，暂存的 Release 缓存（`repository_id` → 缓存）。
     ///
     /// 刷新流程是「先清空整棵源的仓库 → 再拉源文档 → 按源文档重建仓库」。
-    /// 重建出来的仓库是全新的，`cached_releases` 为空，于是 5 分钟缓存
+    /// 重建出来的仓库是全新的，`cached_releases` 为空，于是有效期缓存
     /// **永远命中不了** —— 每次刷新都把整棵仓库树的 API 重打一遍（实测
     /// 20+ 个仓库、几十个请求，还固定撞速率限制）。
     ///
     /// 清理时挪入，源应用时按原 ID 逐项取回；未认领项仍随配置保存，
-    /// 没有批次末统一清表。新鲜度仍由各仓库的 `releases_cached_at` 判定。
+    /// 没有批次末统一清表。有效期仍由各仓库记录并随快照接回。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub staged_release_cache: BTreeMap<String, StagedReleaseCache>,
     #[serde(skip, default = "crate::github_proxies::bundled_defaults")]

@@ -1,7 +1,7 @@
 use crate::app_state::AppState;
 use crate::models::{ModDownloadMode, ModRepositoryReleaseSnapshot, ReleaseInfo};
 use crate::release_cache::freshness::RELEASE_CACHE_TTL_MS;
-use crate::release_cache::freshness::cache_is_fresh;
+use crate::release_cache::freshness::cache_is_fresh_until;
 use crate::release_cache::freshness::now_millis;
 use crate::releases;
 use tauri::State;
@@ -9,8 +9,7 @@ use tauri::State;
 /// 刷新单个仓库的 Release 列表。
 ///
 /// 普通 MOD 使用 API 的完整分页快照；`max_release_count` 不截断历史。
-/// 仅在线页右下角整批刷新传 `force = true` 跳过 5 分钟缓存；
-/// 卡片、分组、检查更新、启动和切页均传 `false`（或缺省）。
+/// 在线页右下角整批刷新传 `force = true` 重新请求；其他读取复用尚未到期的快照。
 #[tauri::command]
 pub async fn refresh_mod_repository(
     state: State<'_, AppState>,
@@ -74,7 +73,12 @@ pub async fn refresh_mod_repository(
          */
         if !force
             && repo.last_error.is_none()
-            && cache_is_fresh(repo.releases_cached_at, now_millis(), RELEASE_CACHE_TTL_MS)
+            && cache_is_fresh_until(
+                repo.releases_cached_at,
+                repo.releases_cache_expires_at,
+                now_millis(),
+                RELEASE_CACHE_TTL_MS,
+            )
         {
             log::info!(
                 "仓库 Release 命中缓存：仓库={}，数量={}，缓存时间={:?}",
@@ -97,7 +101,7 @@ pub async fn refresh_mod_repository(
             repo.name,
             repo.provider
         );
-        let fetched = releases::cached_releases(
+        let fetched = releases::cached_releases_with_expiry(
             &state.release_cache,
             &client,
             &releases::RepositoryRequest::from(&repo),
@@ -107,7 +111,12 @@ pub async fn refresh_mod_repository(
             force,
         )
         .await
-        .map(|snapshot| releases::project_mod_releases(snapshot.as_ref().clone(), &repo.channel));
+        .map(|(snapshot, expires_at)| {
+            (
+                releases::project_mod_releases(snapshot.as_ref().clone(), &repo.channel),
+                expires_at,
+            )
+        });
 
         let _cache_guard = state.repository_cache.lock().await;
         let _operation_guard = state
@@ -132,13 +141,14 @@ pub async fn refresh_mod_repository(
 
         latest_repo.etag = None;
         match fetched {
-            Ok(snapshot) => {
+            Ok((snapshot, expires_at)) => {
                 latest_repo.cached_releases = snapshot.cached_releases.clone();
                 latest_repo.cached_releases_complete = snapshot.cached_releases_complete;
                 latest_repo.release_prerelease_metadata =
                     snapshot.release_prerelease_metadata.clone();
-                // 只有真正拿到结果才刷新时间戳：失败后必须让下一次请求重新打 API
+                // 只有真正拿到结果才刷新时间戳，失败的刷新不能延长有效期。
                 latest_repo.releases_cached_at = Some(now_millis());
+                latest_repo.releases_cache_expires_at = Some(expires_at);
                 latest_repo.last_error = None;
                 latest_config.staged_release_cache.remove(&repository_id);
                 state
@@ -154,8 +164,8 @@ pub async fn refresh_mod_repository(
             }
             Err(error) => {
                 log::error!("仓库 Release 刷新失败：仓库={}，原因={}", repo.name, error);
-                // Keep the last complete successful snapshot and timestamp.
-                // last_error prevents a failed refresh from becoming a cache hit.
+                // Keep the last complete snapshot; last_error ensures the failed
+                // refresh is visible and the next read retries the API.
                 latest_repo.last_error = Some(error.clone());
                 state
                     .config

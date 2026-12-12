@@ -7,6 +7,6 @@ pub async fn fetch_release_api(
     token: Option<&str>,
 ) -> Result<Vec<ReleaseInfo>, ReleaseError> {
     let target = RepositoryApiTarget::new(url, url, provider, token, None);
-    let value = fetch_api_json(client, &target).await?;
+    let (value, _) = fetch_api_json(client, &target).await?;
     parse_release_json(&value, provider)
 }

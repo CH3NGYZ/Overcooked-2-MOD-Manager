@@ -3,7 +3,6 @@ use crate::map_sources::progress::MapTreeProgress;
 use crate::map_sources::view::map_to_info;
 use crate::models::{MapInfo, Provider};
 use crate::release_cache::freshness::RELEASE_CACHE_TTL_MS;
-use crate::release_cache::freshness::cache_is_fresh;
 use crate::release_cache::freshness::now_millis;
 use crate::releases;
 use tauri::State;
@@ -156,7 +155,7 @@ pub async fn refresh_map_sources(
         .await
 }
 
-/// 刷新一个地图仓库的 Release（5 分钟缓存，与 MOD 仓库同一套 TTL）。
+/// 刷新一个地图仓库的 Release，按 API 响应缓存期限复用。
 #[tauri::command]
 pub async fn refresh_map_releases(
     state: State<'_, AppState>,
@@ -189,8 +188,14 @@ pub async fn refresh_map_releases(
         // 缓存命中直接返回，一个请求都不发（与 MOD 仓库同一条规则）
         let now = now_millis();
         if !map.release_derived
+            && map.last_error.is_none()
             && !force
-            && cache_is_fresh(map.releases_cached_at, now, RELEASE_CACHE_TTL_MS)
+            && crate::release_cache::freshness::cache_is_fresh_until(
+                map.releases_cached_at,
+                map.releases_cache_expires_at,
+                now,
+                RELEASE_CACHE_TTL_MS,
+            )
         {
             log::info!(
                 "地图 Release 命中缓存：地图={}，数量={}",
@@ -247,6 +252,7 @@ pub async fn refresh_map_releases(
                     target.cached_releases = refreshed.cached_releases;
                     target.cached_level_names = refreshed.cached_level_names;
                     target.releases_cached_at = refreshed.releases_cached_at;
+                    target.releases_cache_expires_at = refreshed.releases_cache_expires_at;
                     target.last_error = refreshed.last_error;
                 }
                 let info = map_to_info(target);
@@ -258,8 +264,6 @@ pub async fn refresh_map_releases(
             }
             Err(error) => {
                 log::error!("地图 Release 刷新失败：地图={}，原因={}", map.name, error);
-                target.cached_releases.clear();
-                target.releases_cached_at = None;
                 target.last_error = Some(error.clone());
                 state
                     .config

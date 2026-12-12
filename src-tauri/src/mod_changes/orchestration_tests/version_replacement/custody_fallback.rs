@@ -48,6 +48,7 @@ fn online_assets(repo: &mut ModRepositoryConfig, assets: Vec<ReleaseAsset>) {
             max_parallelism: Some(1),
             race: Some(false),
             download_threads: Some(1),
+            cache_seconds: None,
         }),
         ..Default::default()
     });

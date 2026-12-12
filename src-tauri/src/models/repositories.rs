@@ -62,10 +62,10 @@ pub struct AssetRule {
     pub value: String,
 }
 
-/// 整批刷新期间暂存的 Release 缓存。
+/// 整批刷新期间暂存的 Release 缓存及其到期信息。
 ///
 /// 见 `AppConfig::staged_release_cache` 的说明：清理仓库前把缓存挪到这里，
-/// 按源文档重建仓库时再取回，避免 5 分钟缓存被「重建」这件事本身作废。
+/// 按源文档重建仓库时再取回，避免缓存被「重建」这件事本身作废。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StagedReleaseCache {
     #[serde(default)]
@@ -78,6 +78,8 @@ pub struct StagedReleaseCache {
     pub releases: Vec<ReleaseInfo>,
     #[serde(default)]
     pub cached_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
     #[serde(default)]
     pub last_error: Option<String>,
 }

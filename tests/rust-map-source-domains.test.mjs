@@ -44,7 +44,7 @@ test('map loading shares transport and cache while retaining tag assets and runt
   assert.match(transport, /plan_source_document\(\s*&provider,\s*RepositoryKind::Map,\s*inherited,/)
   assert.doesNotMatch(transport, /plan_remote_download_candidates|legacy_entry/)
   for (const file of ['transport.rs', 'release_tags.rs', 'releases.rs']) {
-    assert.match(read(file), /crate::releases::cached_releases\([\s\S]*?ctx\.pass_id,/)
+    assert.match(read(file), /crate::releases::cached_releases_with_expiry\([\s\S]*?ctx\.pass_id,/)
     assert.doesNotMatch(read(file), /\.cache\s*\.list\(/)
   }
   const tags = read('release_tags.rs')
@@ -55,7 +55,7 @@ test('map loading shares transport and cache while retaining tag assets and runt
   assert.doesNotMatch(tags, /return Ok\(previous\)/)
   assert.match(read('community.rs'), /load_release_tag_maps\(&declaration, &label, false, origin, ctx\)/)
   const state = read('state.rs')
-  for (const field of ['cached_releases', 'releases_cached_at', 'last_error']) {
+  for (const field of ['cached_releases', 'releases_cached_at', 'releases_cache_expires_at', 'last_error']) {
     assert.match(state, new RegExp(`map\\.${field} = old\\.${field}`))
   }
   assert.doesNotMatch(state, /map\.enabled\s*=\s*old\.enabled/)

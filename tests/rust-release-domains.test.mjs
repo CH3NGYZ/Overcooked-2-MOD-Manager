@@ -9,7 +9,7 @@ const owners = {
   assets: ['asset_matches', 'select_install_asset'],
   client: ['build_client', 'build_download_client'],
   error: ['release_error_kind'],
-  fetch: ['cached_releases', 'resolve_release_route', 'fetch_releases_on_route', 'fetch_releases_from_targets', 'fetch_repository_default_branch'],
+  fetch: ['cached_releases_with_expiry', 'resolve_release_route', 'fetch_releases_on_route', 'fetch_releases_from_targets', 'fetch_repository_default_branch'],
   projection: ['parse_release_json', 'filter_channel'],
   transport: ['api_target_kind', 'repository_api_targets', 'fetch_api_with_retries', 'fetch_release_api_with_retries', 'fetch_api_json'],
   version: ['parse_version', 'compare_release_versions', 'is_strict_semver', 'is_prerelease_version', 'suffix_identifiers', 'split_alpha_numeric', 'compare_prerelease_parts'],
@@ -57,14 +57,14 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(transport, /Err\(error\)\s+if error\.is_forbidden\(\)\s+\|\| \*provider == Provider::Gitcode && error\.is_too_many_requests\(\) =>/)
   assert.match(transport, /gate\.record_limit\(self\.provider, kind, status, signal\)/)
   const fetch = read('fetch.rs')
-  assert.match(fetch, /fetch_releases_from_targets\(client, repo, &official, request_targets, global_gate\(\)\)\s*\.await/)
-  assert.match(fetch, /fetch_default_branch_from_targets\(client, repo, &official, targets, global_gate\(\)\)\.await/)
-  assert.match(fetch, /pagination::collect_release_pages/)
+  assert.match(fetch, /fetch_releases_from_targets_with_expiry\(/)
+  assert.match(fetch, /fetch_default_branch_from_targets\([\s\S]*?cache_seconds/)
+  assert.match(fetch, /collect_release_pages_with_expiry/)
   assert.match(fetch, /release_route_cache_key\(repo, &official, &targets\)/)
   assert.match(fetch, /release_route_cache_key\(repo, &cache_url, &route\.targets\(&cache_url, token\)\?\)/)
   const pagination = read('pagination.rs')
   assert.match(pagination, /RELEASE_PAGE_SIZE: u32 = 100/)
-  assert.match(pagination, /let \(items, received\) = fetch\(page\).await\?/)
+  assert.match(pagination, /let \(items, received, page_expires_at\) = fetch\(page\).await\?/)
   assert.match(pagination, /received < RELEASE_PAGE_SIZE as usize/)
   assert.doesNotMatch(fetch, /filter_channel\(/)
   for (const file of ['fetch.rs', 'assets.rs']) {
@@ -79,9 +79,9 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(projection, /release\.version\.as_deref\(\)\.and_then\(SegmentVersion::parse\)/)
   assert.match(read('version.rs'), /Some\(SegmentVersion::parse\(remote\)\?\.cmp\(&SegmentVersion::parse\(local\)\?\)\)/)
   assert.match(read('../mods/status.rs'), /crate::releases::compare_release_versions\(&release\.tag_name, local\)/)
-  assert.match(read('../map_sources/releases.rs'), /crate::releases::cached_releases\(/)
-  assert.match(read('../map_sources/release_tags.rs'), /crate::releases::cached_releases\(/)
-  assert.match(read('../commands/mod_repository_releases.rs'), /releases::cached_releases\(/)
+  assert.match(read('../map_sources/releases.rs'), /crate::releases::cached_releases_with_expiry\(/)
+  assert.match(read('../map_sources/release_tags.rs'), /crate::releases::cached_releases_with_expiry\(/)
+  assert.match(read('../commands/mod_repository_releases.rs'), /releases::cached_releases_with_expiry\(/)
   assert.match(read('../repository_readme.rs'), /releases::fetch_repository_default_branch\(/)
 })
 
@@ -134,6 +134,6 @@ test('MOD and map download commands consume cached versions without Release API 
     assert.doesNotMatch(read(file), /fetch_releases|cached_releases\(|fetch_map_release_data|refresh_(?:map|repository)_releases/)
   }
   assert.match(read('../commands/maps.rs'), /fetch_map_release_data\(/)
-  assert.match(read('../commands/mod_repository_releases.rs'), /releases::cached_releases\(/)
+  assert.match(read('../commands/mod_repository_releases.rs'), /releases::cached_releases_with_expiry\(/)
   assert.match(read('../commands/map_install.rs'), /select_map_stage_asset\(map, release, asset_name\.as_deref\(\)\)/)
 })

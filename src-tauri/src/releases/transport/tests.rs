@@ -1,6 +1,132 @@
 use super::super::test_support::{ApiTestServer, api_test_client};
 use super::*;
 
+#[test]
+fn cache_expiration_uses_the_longest_remaining_network_or_cdn_lifetime() {
+    let now = 1_800_000_000_000;
+    let headers = |value: &str| {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::CACHE_CONTROL, value.parse().unwrap());
+        headers
+    };
+    assert_eq!(
+        response_cache_expires_at(&headers("max-age=300"), 400, now),
+        now + 400_000
+    );
+    assert_eq!(
+        response_cache_expires_at(&headers("max-age=500"), 400, now),
+        now + 500_000
+    );
+    let mut aged = headers("public, s-maxage=500");
+    aged.insert("x-oc2-age", "200".parse().unwrap());
+    assert_eq!(response_cache_expires_at(&aged, 120, now), now + 300_000);
+    aged.insert(
+        reqwest::header::CACHE_CONTROL,
+        "public, max-age=600, s-maxage=180".parse().unwrap(),
+    );
+    aged.insert("x-oc2-age", "0".parse().unwrap());
+    assert_eq!(response_cache_expires_at(&aged, 120, now), now + 180_000);
+}
+
+#[test]
+fn response_date_calibrates_cdn_ttl_without_subtracting_age_twice() {
+    let now = 1_800_000_000_000;
+    let date = chrono::DateTime::from_timestamp_millis(now - 20_000)
+        .unwrap()
+        .to_rfc2822();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::DATE, date.parse().unwrap());
+    headers.insert(
+        reqwest::header::CACHE_CONTROL,
+        "max-age=300".parse().unwrap(),
+    );
+    headers.insert("age", "10".parse().unwrap());
+    assert_eq!(response_cache_expires_at(&headers, 120, now), now + 280_000);
+}
+
+#[test]
+fn future_response_date_is_ignored_when_calculating_apparent_age() {
+    let now = 1_800_000_000_000;
+    let date = chrono::DateTime::from_timestamp_millis(now + 60_000)
+        .unwrap()
+        .to_rfc2822();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::DATE, date.parse().unwrap());
+    headers.insert(
+        reqwest::header::CACHE_CONTROL,
+        "max-age=300".parse().unwrap(),
+    );
+    assert_eq!(response_cache_expires_at(&headers, 120, now), now + 300_000);
+}
+
+#[test]
+fn invalid_or_absent_cache_headers_fall_back_to_the_network_plan() {
+    let now = 1_800_000_000_000;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-oc2-cache-control", "no-store".parse().unwrap());
+    headers.insert("x-oc2-age", "unknown".parse().unwrap());
+    assert_eq!(response_cache_expires_at(&headers, 120, now), now + 120_000);
+    headers.insert("x-oc2-cache-control", "public, max-age=90".parse().unwrap());
+    headers.insert("x-oc2-age", "120".parse().unwrap());
+    assert_eq!(response_cache_expires_at(&headers, 120, now), now + 120_000);
+    headers.insert(
+        "x-oc2-cache-control",
+        "private, max-age=600".parse().unwrap(),
+    );
+    headers.insert("x-oc2-age", "0".parse().unwrap());
+    assert_eq!(response_cache_expires_at(&headers, 120, now), now + 120_000);
+}
+
+#[test]
+fn standard_cache_headers_are_used_when_proxy_headers_are_absent() {
+    let now = 1_800_000_000_000;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::AGE, "30".parse().unwrap());
+    headers.insert(
+        reqwest::header::CACHE_CONTROL,
+        "public, max-age=400".parse().unwrap(),
+    );
+    assert_eq!(response_cache_expires_at(&headers, 120, now), now + 370_000);
+}
+
+#[tokio::test]
+async fn successful_api_response_uses_oc2_age_and_cache_control_headers() {
+    let server = ApiTestServer::with_headers(
+        vec![("200 OK", "[]")],
+        std::time::Duration::ZERO,
+        "X-OC2-Age: 30\r\nX-OC2-Cache-Control: public, max-age=400\r\n",
+    );
+    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None)
+        .with_cache_seconds(120);
+    let (_, expires_at) = fetch_api_with_retries(&api_test_client(), target, |_| Ok(()))
+        .await
+        .unwrap();
+    let remaining = expires_at - crate::release_cache::freshness::now_millis();
+    assert!(
+        (369_000..=400_000).contains(&remaining),
+        "remaining={remaining}ms"
+    );
+}
+
+#[tokio::test]
+async fn successful_api_response_uses_http_age_and_cache_control_headers() {
+    let server = ApiTestServer::with_headers(
+        vec![("200 OK", "[]")],
+        std::time::Duration::ZERO,
+        "Age: 30\r\nCache-Control: public, max-age=400\r\n",
+    );
+    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None)
+        .with_cache_seconds(120);
+    let (_, expires_at) = fetch_api_with_retries(&api_test_client(), target, |_| Ok(()))
+        .await
+        .unwrap();
+    let remaining = expires_at - crate::release_cache::freshness::now_millis();
+    assert!(
+        (369_000..=400_000).contains(&remaining),
+        "remaining={remaining}ms"
+    );
+}
+
 #[tokio::test]
 async fn release_api_uses_the_client_configured_timeout() {
     use std::io::{Read, Write};

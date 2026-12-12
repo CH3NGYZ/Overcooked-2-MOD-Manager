@@ -221,6 +221,7 @@ async fn real_chanmao_zip_publishes_searchable_level_names() {
         false,
         &origin(),
         &[release],
+        i64::MAX,
         None,
     );
     assert_eq!(maps.len(), 1);

@@ -74,6 +74,7 @@ pub(super) fn binding_repository() -> crate::models::ModRepositoryConfig {
         cached_releases_complete: false,
         release_prerelease_metadata: Default::default(),
         releases_cached_at: None,
+        releases_cache_expires_at: None,
         last_error: None,
         source_id: None,
     }

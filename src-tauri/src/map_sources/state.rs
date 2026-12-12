@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 /// 用新加载的地图列表替换配置里的地图，**保留同 ID 条目的 Release 缓存**。
 ///
-/// 每次刷新都是「源文档 → 全新条目」，直接替换会让 5 分钟缓存失效，
+/// 每次刷新都是「源文档 → 全新条目」，直接替换会让缓存失效，
 /// 于是每次刷新都把整批地图的 API 重打一遍（MOD 侧踩过完全相同的坑）。
 ///
 /// 只保留缓存与失败原因，其余字段以源文档为准：
@@ -43,6 +43,7 @@ pub(super) fn merge_maps_keeping_runtime_state(
             map.cached_releases = old.cached_releases.clone();
             map.cached_level_names = old.cached_level_names.clone();
             map.releases_cached_at = old.releases_cached_at;
+            map.releases_cache_expires_at = old.releases_cache_expires_at;
             map.last_error = old.last_error.clone();
         }
         merged.push(map);

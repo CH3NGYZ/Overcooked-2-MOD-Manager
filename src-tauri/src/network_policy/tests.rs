@@ -96,6 +96,15 @@ max_parallelism = 1
 fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
     let snapshot = NetworkPolicy::bundled().unwrap();
     assert_eq!(snapshot.plans.len(), 5);
+    for id in [
+        "github-public",
+        "github-mainland",
+        "gitee-public",
+        "gitcode-public",
+        "qingyuqingxue-map-proxy-only",
+    ] {
+        assert_eq!(snapshot.plans[id].api.cache_seconds, Some(120), "{id}");
+    }
     let groups = snapshot.bundled_proxy_groups().unwrap();
     for (path, entries) in [
         ("proxies/proxies-release.toml", &groups.release_proxies),
@@ -231,6 +240,40 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
                     != Some("maps/maps-qingyuqingxue.toml")
             })
     );
+}
+
+#[test]
+fn api_cache_seconds_can_be_overridden_without_changing_the_base_plan() {
+    let policy = NetworkPolicy::bundled().unwrap();
+    let provider = Provider::Github;
+    let base = policy
+        .resolve(
+            &provider,
+            RepositoryKind::Map,
+            "cn",
+            &NetworkPlanSelection::default(),
+        )
+        .unwrap();
+    assert_eq!(base.api.cache_seconds, Some(120));
+
+    let selection: NetworkPlanSelection =
+        toml::from_str("mainland = { id = 'github-mainland', api = { cache_seconds = 45 } }")
+            .unwrap();
+    let overridden = policy
+        .resolve(&provider, RepositoryKind::Map, "cn", &selection)
+        .unwrap();
+    assert_eq!(overridden.api.cache_seconds, Some(45));
+    assert_eq!(overridden.release.cache_seconds, None);
+}
+
+#[test]
+fn cache_seconds_cannot_be_set_on_non_api_routes() {
+    let (index, documents, plans) = fixture();
+    let invalid = plans.replace(
+        "[request_plans.release]\nroute = [{kind = \"direct\"}]\nmax_parallelism = 1",
+        "[request_plans.release]\nroute = [{kind = \"direct\"}]\nmax_parallelism = 1\ncache_seconds = 45",
+    );
+    assert!(NetworkPolicy::parse(&index, &documents, &invalid).is_err());
 }
 
 #[test]

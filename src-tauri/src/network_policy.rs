@@ -85,6 +85,8 @@ pub(crate) struct Route {
     pub race: bool,
     #[serde(default = "single_thread")]
     pub download_threads: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +215,9 @@ impl Route {
             }
             if let Some(value) = patch.download_threads {
                 self.download_threads = value;
+            }
+            if let Some(value) = patch.cache_seconds {
+                self.cache_seconds = Some(value);
             }
         }
     }

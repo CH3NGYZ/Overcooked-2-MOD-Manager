@@ -63,6 +63,7 @@ fn exact_api_false_promotes_numeric_beta_after_filter_and_reopen() {
             release_prerelease_metadata: repo.release_prerelease_metadata,
             releases: repo.cached_releases,
             cached_at: repo.releases_cached_at,
+            expires_at: repo.releases_cache_expires_at,
             last_error: repo.last_error,
         },
     );

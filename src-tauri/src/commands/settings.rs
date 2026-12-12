@@ -236,6 +236,7 @@ fn reset_ui_in(state: &AppState) -> Result<OperationResult, String> {
         // 时间戳与列表同生共死：只清列表会留下「空列表 + 新鲜时间」，
         // 下次刷新命中缓存却拿到 0 条，等于永久看不到 Release。
         repo.releases_cached_at = None;
+        repo.releases_cache_expires_at = None;
         repo.etag = None;
         repo.last_error = None;
     }

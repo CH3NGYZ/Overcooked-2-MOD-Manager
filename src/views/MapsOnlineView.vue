@@ -8,6 +8,7 @@ import {
   NDrawerContent,
   NFloatButton,
   NSelect,
+  NTable,
 } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import { LinkOutline, RefreshOutline } from '@vicons/ionicons5'
@@ -641,7 +642,25 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         @update:version="(value: string) => { detailSelectedTag = value }"
         @update:asset="(value: string) => { detailSelectedAsset = value }"
         @dependency-jump="openDependencyJump"
-        @install="installFromDetail" @refresh="refreshDetail" @close="closeDetail" />
+        @install="installFromDetail" @refresh="refreshDetail" @close="closeDetail">
+        <template #before-note>
+          <n-table v-if="detailMap.level_names?.length" class="map-level-table" size="small" :single-line="false"
+            :aria-label="t('levelPreview.name')">
+            <thead>
+              <tr>
+                <th scope="col">{{ t('levelPreview.nameEnglish') }}</th>
+                <th scope="col">{{ t('levelPreview.nameChinese') }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(level, index) in detailMap.level_names" :key="index">
+                <td>{{ level.name || '—' }}</td>
+                <td>{{ level.name_zh || '—' }}</td>
+              </tr>
+            </tbody>
+          </n-table>
+        </template>
+      </ReleaseDetailPanel>
     </n-drawer-content>
   </n-drawer>
 
@@ -680,6 +699,11 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
 </template>
 
 <style scoped>
+.map-level-table {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
 /* 页头计数：与 MOD 安装页同一档字号/颜色（`muted` 在全局，这里补不换行） */
 .header-count {
   flex: 0 0 auto;

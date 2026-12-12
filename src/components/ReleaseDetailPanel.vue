@@ -332,6 +332,7 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
       <n-tab-pane name="info" class="info-pane" :tab-props="tabButtonProps('info')">
         <template #tab>{{ t('tools.details') }}</template>
         <h3 class="info-title">{{ title }}</h3>
+        <slot name="before-note" />
         <MarkdownBody v-if="note" class="note" :source="note" />
         <section v-else-if="noteEmptyVisible" class="note muted">{{ emptyNoteText }}</section>
 

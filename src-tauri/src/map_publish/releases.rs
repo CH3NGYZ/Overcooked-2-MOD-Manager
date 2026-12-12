@@ -210,12 +210,16 @@ fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), Strin
         } else {
             crate::config::check_version_spec(&spec.display_range()).map_err(|_| invalid())?;
             if spec
-                .location()
-                .is_some_and(|path| crate::models::normalize_conflict_location(path).is_none())
+                .normalized_location()
+                .is_some_and(|paths| paths.is_empty())
             {
                 return Err(invalid());
             }
         }
+    }
+    for relation in &metadata.relations {
+        crate::config::validate_map_relation(relation, &metadata.level_set_name)
+            .map_err(|_| invalid())?;
     }
     for entry in &metadata.release_relations {
         let range =
@@ -225,16 +229,8 @@ fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), Strin
         }
         crate::config::check_version_spec(&entry.version).map_err(|_| invalid())?;
         for relation in &entry.relations {
-            if relation.guid.trim().is_empty() {
-                return Err(invalid());
-            }
-            crate::config::check_version_spec(&relation.version).map_err(|_| invalid())?;
-            if relation.location.as_deref().is_some_and(|path| {
-                relation.kind != crate::models::RelationKind::Conflicts
-                    || crate::models::normalize_conflict_location(path).is_none()
-            }) {
-                return Err(invalid());
-            }
+            crate::config::validate_map_relation(relation, &metadata.level_set_name)
+                .map_err(|_| invalid())?;
         }
         for rule in &entry.file_conflicts {
             crate::mod_changes::map_file_conflicts::validate_rule(rule).map_err(|_| invalid())?;

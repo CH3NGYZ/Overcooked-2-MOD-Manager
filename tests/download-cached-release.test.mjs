@@ -36,6 +36,7 @@ registerHooks({
         const state = globalThis.__cachedDownload
         state.calls.push([key, ...args])
         if (key === 'stageMapRelease') return state.stage(...args)
+        if (key === 'discardMapSource') return Promise.resolve()
         if (key === 'previewModInstallNote') return Promise.resolve(state.note)
         throw new Error('Unexpected API: ' + key)
       }})`)
@@ -144,6 +145,27 @@ test('map explicit versions and assets are forwarded directly from the cached sn
   assert.deepEqual([command, mapId, tag, assetName], ['stageMapRelease', 'map', 'v1.0', 'chosen.zip'])
   assert.equal(typeof onProgress, 'function')
   assert.deepEqual(state.errors, [])
+})
+
+test('source switch forwards the verified origin and the selected installed directory to shared confirmation', async () => {
+  const state = reset()
+  const origin = { repository_id: 'map', level_set_name: 'Map', level_set_name_zh: '甲图', author: 'Author', mapset_version: 'v2.0' }
+  const installed = { name: 'Map', name_zh: '甲图', author: 'Author', path: 'C:/game/CustomDir', installed_repository_id: 'old' }
+  state.maps = [map(origin)]
+  state.sets = [installed]
+  state.stage = async () => ({ staged: true, path: 'fixture.zip', sets: [{ dir_name: 'DifferentZipDir' }], download_id: 'receipt', origin })
+  assert.equal(await useLevelSetImport().installRelease('map', 'v2.0', 'package.zip', undefined, installed), true)
+  assert.deepEqual(state.plans, [{ roots: [], map_replacement_path: installed.path, map_import: {
+    zip_path: 'fixture.zip', selected: ['DifferentZipDir'], origin, download_id: 'receipt',
+  } }])
+  assert.deepEqual(state.calls.at(-1), ['discardMapSource', 'fixture.zip'])
+
+  state.plans.length = 0
+  state.stage = async () => ({ staged: true, path: 'wrong.zip', sets: [{ dir_name: 'Wrong' }], download_id: 'receipt', origin: { ...origin, level_set_name_zh: '乙图' } })
+  assert.equal(await useLevelSetImport().installRelease('map', 'v2.0', 'package.zip', undefined, installed), false)
+  assert.deepEqual(state.plans, [])
+  assert.match(state.errors.at(-1), /modChanges.targetChanged/)
+  assert.deepEqual(state.calls.at(-1), ['discardMapSource', 'wrong.zip'])
 })
 
 test('map missing explicit version never downloads the cached latest version instead', async () => {

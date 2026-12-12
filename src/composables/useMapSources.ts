@@ -24,7 +24,8 @@ import { prioritizeByIds, runReleaseBatch, runSourceReleaseRefresh, type Release
 import { backendMessageOf } from '../locale/backend'
 import { useNotify, type Notify } from '../useNotify'
 import { useLevelSetScan } from './useLevelSetScan'
-import { mapsForLevelSet, type LevelSetRefreshingHint } from '../levelSetStatus'
+import type { LevelSetRefreshingHint } from '../levelSetStatus'
+import { mapSourcesForInstalledMap } from '../mapVersion'
 import { mapCatalogCount } from '../mapCatalogCount'
 import { demoActive, isDemoId } from '../tutorial/demo'
 import type { MapCatalogIdentity, MapInfo, SourceNode } from '../types'
@@ -296,7 +297,7 @@ async function refreshReleases(
 ): Promise<RefreshOutcome> {
   if (demoActive.value) return { trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
   const priorityIds = options.priorityIds ?? new Set(
-    useLevelSetScan().levelSets.value.flatMap(set => mapsForLevelSet(set, maps.value).map(map => map.id)),
+    useLevelSetScan().levelSets.value.flatMap(set => mapSourcesForInstalledMap(set, maps.value).map(map => map.id)),
   )
   const passId = options.passId ?? newPassId()
   const available = list.filter((map) => !isDemoId(map.id) && !installing.value[map.id])
@@ -429,18 +430,16 @@ async function prepareMapSources(passId: string, options: {
   }
 }
 
-async function refreshBoundMaps(
-  targets: MapInfo[],
-  options: { countUpdated?: () => number } = {},
-): Promise<MapBoundRefreshSummary> {
+async function refreshBoundMaps(options: { countUpdated?: () => number } = {}): Promise<MapBoundRefreshSummary> {
   if (demoActive.value || anyRefreshing.value) return { refreshed: 0, updated: 0, errors: [] }
   const passId = newPassId()
-  const installed = useLevelSetScan().levelSets.value.filter(set => mapsForLevelSet(set, targets).length > 0)
+  // Capture installed identities before refreshing declarations, including maps whose source disappeared.
+  const installed = useLevelSetScan().levelSets.value
   const result = await runSourceReleaseRefresh({
     state,
     trigger: 'bound',
     prepare: () => prepareMapSources(passId),
-    refresh: () => refreshReleases(maps.value.filter(map => installed.some(set => mapsForLevelSet(set, [map]).length > 0)), {
+    refresh: () => refreshReleases(maps.value.filter(map => installed.some(set => mapSourcesForInstalledMap(set, [map]).length > 0)), {
       trigger: 'single', passId, sourcePrepared: true, ...options,
     }),
   })

@@ -180,7 +180,11 @@ impl FailureTraces {
     }
 
     pub(super) fn attach(self, blocker: &mut Diagnostic) {
-        blocker.traces = self.traces;
-        blocker.traces_truncated = self.truncated;
+        blocker.traces.extend(self.traces);
+        blocker.traces_truncated |= self.truncated;
+        if blocker.traces.len() > MAX_TRACES {
+            blocker.traces.truncate(MAX_TRACES);
+            blocker.traces_truncated = true;
+        }
     }
 }

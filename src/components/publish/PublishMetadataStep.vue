@@ -11,7 +11,7 @@ const props = defineProps<{ editor: MapPublishEditor }>()
 const { metadataDirty, busyAny, stepBusy, preparing, saveDocument } = props.editor
 const { draft, setI18nValue } = props.editor.document
 const { metadataSection } = props.editor.validation
-const relationCount = computed(() => RELATION_KINDS.reduce((count, kind) => count + draft[kind].length, 0))
+const relationCount = computed(() => RELATION_KINDS.reduce((count, kind) => count + draft[kind].length, draft.fileConflicts.length))
 const keptLanguages = computed(() => [...new Set(I18N_FIELD_ORDER.flatMap(field => extraLanguages(draft[field.id])))])
 function isRequired(field: I18nFieldId, language: Locale) {
   return REQUIRED_I18N_LANGUAGES.some(required => required === language) && Object.keys(i18nTableOf(draft[field])).length > 0

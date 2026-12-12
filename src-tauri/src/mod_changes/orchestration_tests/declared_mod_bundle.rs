@@ -109,8 +109,13 @@ fn conflict_stops_the_whole_bundle_and_a_member_switch_cannot_bypass_it() {
     let mut conflict = requires(HELPER, "");
     conflict.kind = RelationKind::Conflicts;
     let f = setup(true, true, vec![conflict]);
+    // An implicit conflict only covers the direct plugins directory.
+    let core = "BepInEx/plugins/Loader.dll";
+    let helper = "BepInEx/plugins/debugLog.dll";
+    fs::rename(f.game.join(CORE_DLL), f.game.join(core)).unwrap();
+    fs::rename(f.game.join(HELPER_DLL), f.game.join(helper)).unwrap();
     let mut member_only = request("Web", None, false);
-    member_only.roots[0].intent.member_key = Some(inventory::key(HELPER_DLL));
+    member_only.roots[0].intent.member_key = Some(inventory::key(helper));
     let blocked = planning::create(&f.state, member_only).unwrap();
     assert_eq!(blocked.result.status, SolveStatus::Incomplete);
     assert_eq!(blocked.result.blockers[0].code, "root_ownership_unsafe");
@@ -118,9 +123,9 @@ fn conflict_stops_the_whole_bundle_and_a_member_switch_cannot_bypass_it() {
     let plan = planning::create(&f.state, request("Peer", None, true)).unwrap();
     assert_atomic_action(&plan, ActionKind::Disable);
     let mut session = prepared(&f, &plan);
-    assert!(f.game.join(CORE_DLL).exists() && f.game.join(HELPER_DLL).exists());
+    assert!(f.game.join(core).exists() && f.game.join(helper).exists());
     super::super::execution::commit(&f.state, &mut session, |_| {}).unwrap();
-    for path in [CORE_DLL, HELPER_DLL] {
+    for path in [core, helper] {
         assert!(f.game.join(mods::disabled_dll_file(path)).is_file());
     }
 }
@@ -129,7 +134,7 @@ fn conflict_stops_the_whole_bundle_and_a_member_switch_cannot_bypass_it() {
 fn conflict_location_disables_only_the_matching_member_of_a_trusted_package() {
     let mut conflict = requires(HELPER, "");
     conflict.kind = RelationKind::Conflicts;
-    conflict.location = Some("BepInEx/plugins/Web".into());
+    conflict.location = Some(vec!["BepInEx/plugins/Web".into()]);
     let f = setup(true, true, vec![conflict]);
     assert!(inventory::build(&f.state).unwrap().atomic_mod_package(NODE));
     let plan = planning::create(&f.state, request("Peer", None, true)).unwrap();

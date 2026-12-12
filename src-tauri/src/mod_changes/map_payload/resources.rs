@@ -63,18 +63,18 @@ pub(super) struct ResourceChanges {
 }
 
 pub(super) fn prepare(
-    batch: &MapBatch,
+    batches: &[&MapBatch],
     roots: &TransactionRoots,
     session: &PlanSession,
     records: &InstallRecords,
     targets: &mut BTreeSet<String>,
 ) -> Result<ResourceChanges, String> {
-    let replacements = batch
-        .maps
+    let replacements = batches
         .iter()
+        .flat_map(|batch| &batch.maps)
         .filter(|map| map.old_path.is_some())
         .collect::<Vec<_>>();
-    if replacements.is_empty() && batch.extra_files.is_empty() {
+    if replacements.is_empty() && batches.iter().all(|batch| batch.extra_files.is_empty()) {
         return Ok(ResourceChanges::default());
     }
     let mut ledger = MapResources::read(roots)?;
@@ -102,7 +102,7 @@ pub(super) fn prepare(
     }
 
     prepare_plugins(
-        batch,
+        batches,
         roots,
         session,
         records,
@@ -111,12 +111,15 @@ pub(super) fn prepare(
         &mut changes,
     )?;
 
-    let exclusive = batch
-        .exclusive_resource_owner
-        .as_ref()
-        .zip(batch.maps.first());
     let mut added = Vec::new();
-    for relative in &batch.extra_files {
+    for (batch, relative) in batches
+        .iter()
+        .flat_map(|&batch| batch.extra_files.iter().map(move |file| (batch, file)))
+    {
+        let exclusive = batch
+            .exclusive_resource_owner
+            .as_ref()
+            .zip(batch.maps.first());
         let compared_path = path_key(Path::new(relative));
         let prior = registered
             .get(&compared_path)
@@ -189,7 +192,7 @@ pub(super) fn prepare(
 }
 
 fn prepare_plugins(
-    batch: &MapBatch,
+    batches: &[&MapBatch],
     roots: &TransactionRoots,
     session: &PlanSession,
     records: &InstallRecords,
@@ -197,7 +200,7 @@ fn prepare_plugins(
     targets: &mut BTreeSet<String>,
     changes: &mut ResourceChanges,
 ) -> Result<(), String> {
-    for plugin in &batch.previous_plugins {
+    for plugin in &batches[0].previous_plugins {
         let Some(map) = replacements.iter().find(|map| {
             session
                 .trusted
@@ -209,17 +212,20 @@ fn prepare_plugins(
             continue;
         };
         let target_key = path_key(Path::new(&crate::mods::canonical_dll_name(&plugin.dll)));
-        let replacement = batch.external.iter().find(|external| {
-            session
-                .trusted
-                .files
-                .get(&external.node_id)
-                .and_then(|files| files.summary.bundle_parent_node_id.as_deref())
-                == Some(map.node_id.as_str())
-                && path_key(Path::new(&crate::mods::canonical_dll_name(
-                    &external.target,
-                ))) == target_key
-        });
+        let replacement = batches
+            .iter()
+            .flat_map(|batch| &batch.external)
+            .find(|external| {
+                session
+                    .trusted
+                    .files
+                    .get(&external.node_id)
+                    .and_then(|files| files.summary.bundle_parent_node_id.as_deref())
+                    == Some(map.node_id.as_str())
+                    && path_key(Path::new(&crate::mods::canonical_dll_name(
+                        &external.target,
+                    ))) == target_key
+            });
         let current = match installed_plugin(roots, &plugin.dll)? {
             InstalledPlugin::Missing => None,
             InstalledPlugin::UnsafeLink(path) => {

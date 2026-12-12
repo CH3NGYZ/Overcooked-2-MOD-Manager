@@ -68,8 +68,8 @@ export interface LevelSetGroupContext {
   repairOf(set: LevelSetInfo): RelationStatus | undefined
   repairDependencies(set: LevelSetInfo): void
   authorNamesOf(set: LevelSetInfo): LevelSetAuthorNames
-  bindingOf(set: LevelSetInfo): { map: MapInfo; name: string; tag: string } | undefined
-  updateSourcesOf(set: LevelSetInfo): { mapId: string; name: string; tag: string }[]
+  bindingOf(set: LevelSetInfo): { map?: MapInfo; name: string; tag: string } | undefined
+  otherSourcesOf(set: LevelSetInfo): { mapId: string; name: string; tag: string }[]
   hintOf(set: LevelSetInfo): string
   focusIdOf(set: LevelSetInfo): string | undefined
   removeSet(set: LevelSetInfo): void | Promise<void>

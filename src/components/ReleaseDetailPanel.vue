@@ -80,6 +80,7 @@ const props = withDefaults(
     noAssetText?: string
     /** 主按钮动作。 */
     primaryAction?: 'install' | 'refresh'
+    installLabel?: string
     /** 附加禁用条件（调用方的业务判断）。 */
     actionDisabled?: boolean
     /** 需要展示的「未启用」小标签；留空不渲染。 */
@@ -415,7 +416,7 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
               :loading="actionLoading" :disabled="actionDisabled" @click="runPrimaryAction">
               <DownloadOutline v-if="!actionIsRefresh" width="15" height="15" />{{ actionIsRefresh
                 ? t('common.action.refresh')
-                : t('common.action.install') }}
+                : installLabel || t('common.action.install') }}
             </n-button>
           </div>
 

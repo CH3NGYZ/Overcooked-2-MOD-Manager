@@ -5,7 +5,7 @@ use crate::models::{MapFileConflict, RelationKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 关系值可写成区间字符串、GUID 选项表或普通文件冲突表。
+/// 关系值可写成区间字符串、GUID 选项表或文件冲突表。
 ///
 /// ```toml
 /// requires = { "dev.gua.overcooked.diylevel" = ">=0.10.0,<=0.11.9" }
@@ -35,8 +35,12 @@ pub enum RelationSpec {
         max_version: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prerelease: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        location: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_optional_locations"
+        )]
+        location: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         optional: bool,
     },
@@ -95,7 +99,7 @@ impl RelationSpec {
     ///
     /// 规范化让两种写法落到同一段文本上（`=1.2` → `==1.2`、旧
     /// `min_version = "1.0"` → `>=1.0`），前端与 `oc2-info` 都只需认一种形态。
-    fn spec(&self) -> Option<(String, Option<bool>, bool, Option<String>)> {
+    fn spec(&self) -> Option<(String, Option<bool>, bool, Option<Vec<String>>)> {
         let (raw, prerelease, optional, location) = match self {
             Self::Range(raw) => (raw.trim().to_string(), None, false, None),
             Self::File { .. } => return None,
@@ -119,11 +123,18 @@ impl RelationSpec {
         Some((range.canonical(), prerelease, optional, location))
     }
 
-    pub(crate) fn location(&self) -> Option<&str> {
-        match self {
-            Self::Detailed { location, .. } => location.as_deref(),
-            _ => None,
-        }
+    pub(crate) fn normalized_location(&self) -> Option<Vec<String>> {
+        let Self::Detailed {
+            location: Some(locations),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        locations
+            .iter()
+            .map(|path| crate::models::normalize_conflict_location(path))
+            .collect()
     }
 
     pub(crate) fn file_conflict(&self, filename: &str) -> Option<MapFileConflict> {
@@ -160,8 +171,44 @@ pub struct NoteReleaseRelations {
     pub compatible: BTreeMap<String, RelationSpec>,
     #[serde(default, deserialize_with = "deserialize_relation_table")]
     pub conflicts: BTreeMap<String, RelationSpec>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_relation_rows")]
     pub relations: Vec<RepositoryRelation>,
+    #[serde(default)]
+    pub file_conflicts: Vec<MapFileConflict>,
+}
+
+pub(super) fn deserialize_relation_rows<'de, D>(
+    deserializer: D,
+) -> Result<Vec<RepositoryRelation>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let rows = Vec::<toml::Value>::deserialize(deserializer)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let parsed = crate::models::deserialize_relations(toml::Value::Array(vec![row]))
+                .ok()
+                .and_then(|mut relations| relations.pop())
+                .filter(|relation| {
+                    crate::config::validate_map_relation(relation, "oc2-map").is_ok()
+                });
+            let Some(mut relation) = parsed else {
+                log::warn!("Release note 的 relations 含有无效条目，已跳过");
+                return None;
+            };
+            relation.guid = relation.guid.trim().to_owned();
+            relation.filename = relation.filename.map(|name| name.trim().to_owned());
+            relation.location = relation
+                .location
+                .as_deref()
+                .and_then(crate::models::normalize_conflict_locations);
+            relation.version = crate::version_range::VersionRange::parse(&relation.version)
+                .expect("validated version range")
+                .canonical();
+            Some(relation)
+        })
+        .collect())
 }
 
 impl MapNoteMetadata {
@@ -169,6 +216,7 @@ impl MapNoteMetadata {
         self.conflicts
             .iter()
             .filter_map(|(filename, spec)| spec.file_conflict(filename))
+            .chain(self.file_conflicts.iter().cloned())
             .collect()
     }
 
@@ -181,6 +229,7 @@ impl MapNoteMetadata {
         push_relations(&mut relations, RelationKind::Requires, &self.requires);
         push_relations(&mut relations, RelationKind::Compatible, &self.compatible);
         push_relations(&mut relations, RelationKind::Conflicts, &self.conflicts);
+        relations.extend(self.relations.iter().cloned());
         relations
     }
 
@@ -216,22 +265,12 @@ impl MapNoteMetadata {
             push_relations(&mut relations, RelationKind::Requires, &entry.requires);
             push_relations(&mut relations, RelationKind::Compatible, &entry.compatible);
             push_relations(&mut relations, RelationKind::Conflicts, &entry.conflicts);
-            // 「可选的冲突」没有含义，只有 requires 保留 optional
-            relations.extend(entry.relations.iter().filter_map(|relation| {
-                Some(RepositoryRelation {
-                    optional: relation.optional && relation.kind == RelationKind::Requires,
-                    location: checked_location(
-                        relation.kind,
-                        &relation.guid,
-                        relation.location.as_deref(),
-                    )?,
-                    ..relation.clone()
-                })
-            }));
+            relations.extend(entry.relations.iter().cloned());
             let file_conflicts = entry
                 .conflicts
                 .iter()
                 .filter_map(|(filename, spec)| spec.file_conflict(filename))
+                .chain(entry.file_conflicts.iter().cloned())
                 .collect::<Vec<_>>();
             if relations.is_empty() && file_conflicts.is_empty() {
                 log::warn!("Release note 里的覆盖表没有任何关系，已忽略");
@@ -265,12 +304,28 @@ fn push_relations(
             );
             continue;
         };
-        let Some(location) = checked_location(kind, guid, location.as_deref()) else {
+        if kind == RelationKind::Conflicts && location.is_none() {
+            let location = vec![crate::models::DEFAULT_CONFLICT_LOCATION.to_owned()];
+            relations.push(RepositoryRelation {
+                kind,
+                guid: guid.to_string(),
+                map_id: None,
+                filename: None,
+                version,
+                prerelease,
+                location: Some(location),
+                optional: optional && matches!(kind, RelationKind::Requires),
+            });
+            continue;
+        }
+        let Some(location) = checked_location(kind, guid, location) else {
             continue;
         };
         relations.push(RepositoryRelation {
             kind,
             guid: guid.to_string(),
+            map_id: None,
+            filename: None,
             version,
             // 「可选的冲突」没有含义，只有 requires 保留 optional
             optional: optional && matches!(kind, RelationKind::Requires),
@@ -283,23 +338,39 @@ fn push_relations(
 fn checked_location(
     kind: RelationKind,
     guid: &str,
-    location: Option<&str>,
-) -> Option<Option<String>> {
+    location: Option<Vec<String>>,
+) -> Option<Option<Vec<String>>> {
     let Some(location) = location else {
         return Some(None);
     };
-    if kind == RelationKind::Conflicts
-        && let Some(path) = crate::models::normalize_conflict_location(location)
-    {
-        return Some(Some(path));
+    if kind == RelationKind::Conflicts {
+        return crate::models::normalize_conflict_locations(&location).map(Some);
     }
     log::warn!(
         "Release note 里的关系目录无效，跳过这一条：关系={}，目标={}，目录={}",
         kind.as_str(),
         guid,
-        location
+        format!("{location:?}")
     );
     None
+}
+
+fn deserialize_optional_locations<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Single(String),
+        Multiple(Vec<String>),
+    }
+    Option::<Wire>::deserialize(deserializer).map(|value| {
+        value.map(|wire| match wire {
+            Wire::Single(location) => vec![location],
+            Wire::Multiple(locations) => locations,
+        })
+    })
 }
 
 #[cfg(test)]

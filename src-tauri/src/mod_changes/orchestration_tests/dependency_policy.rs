@@ -285,13 +285,23 @@ async fn local_and_online_map_and_mod_installs_keep_the_old_web_chain() {
         let diy_before = fs::read(&diy).unwrap();
         let web_before = fs::read(&web).unwrap();
 
-        apply(&fixture, map_request(&fixture, online), |plan| {
+        let mut request = map_request(&fixture, online);
+        if let Some(origin) = request
+            .map_import
+            .as_mut()
+            .and_then(|import| import.origin.as_mut())
+        {
+            // Older callers identify the source by the map identity alone.
+            origin.repository_id = None;
+        }
+        apply(&fixture, request, |plan| {
             assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
             let [action] = plan.result.actions.as_slice() else {
                 panic!("{:?}", plan.result.actions)
             };
             assert_eq!(action.kind, ActionKind::Upgrade);
             assert_eq!(action.node_id, format!("map:{MAP}"));
+            assert_eq!(action.to_tag.as_deref(), Some("2.24"));
         })
         .await;
         let new_map = maps.join(MAP_ARCHIVE_STEM);
@@ -357,8 +367,42 @@ async fn disabled_map_update_renames_within_disabled_root_without_requiring_diy_
             &live_game_info::bundle(MAP, AUTHOR, "2.21"),
         );
         write(&map.join("old-scene"), b"old map");
+        let manifests = fixture.state.config.manifests_dir();
+        archive::write_map_relation_snapshots(
+            &manifests,
+            &serde_json::from_value(serde_json::json!({
+                "entries": {"installed:fixture": {
+                    "repository_id": "fixture-map-source", "level_set_name": MAP,
+                    "author": AUTHOR, "installed_mapset_version": "v2.21"
+                }}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
 
-        apply(&fixture, map_request(&fixture, online), |plan| {
+        let mut request = map_request(&fixture, online);
+        if online {
+            use crate::mod_changes::downloaded_source::{DownloadInspection, Source};
+            let import = request.map_import.as_mut().unwrap();
+            let zip = Path::new(&import.zip_path);
+            let receipt = uuid::Uuid::new_v4();
+            fixture
+                .state
+                .downloaded_sources
+                .record_inspection(
+                    receipt,
+                    zip,
+                    Fingerprint::capture(zip).unwrap(),
+                    Source::Map(import.origin.clone()),
+                    DownloadInspection {
+                        file_name: format!("{MAP_ARCHIVE_STEM}.zip"),
+                        maps: Some(crate::level_sets::inspect_zip(zip).unwrap()),
+                    },
+                )
+                .unwrap();
+            import.download_id = Some(receipt);
+        }
+        apply(&fixture, request, |plan| {
             assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
             let [action] = plan.result.actions.as_slice() else {
                 panic!("{:?}", plan.result.actions);
@@ -378,6 +422,15 @@ async fn disabled_map_update_renames_within_disabled_root_without_requiring_diy_
         let new_map = map.with_file_name(MAP_ARCHIVE_STEM);
         assert!(!map.exists());
         assert_eq!(fs::read(new_map.join("scene")).unwrap(), b"new map");
+        let snapshots = archive::read_map_relation_snapshots(&manifests);
+        assert_eq!(
+            crate::level_sets::installed_repository_id(&snapshots, MAP, None, AUTHOR),
+            online.then_some("fixture-map-source")
+        );
+        assert_eq!(
+            crate::level_sets::installed_mapset_version(&snapshots, None, MAP, None, AUTHOR),
+            if online { "v2.24" } else { "" }
+        );
         let bin = fixture.state.config.mod_recycle_bin_dir();
         let recycled = crate::recycle_bin::list(&bin).unwrap();
         let [old] = recycled.as_slice() else {

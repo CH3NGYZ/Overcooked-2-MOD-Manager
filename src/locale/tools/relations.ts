@@ -5,8 +5,7 @@ export const toolsUiRelations: DomainMessages = {
   // 依赖
   dependency: { 'zh-CN': '依赖', 'zh-TW': '相依', en: 'Dependency', ko: '의존성', ja: '依存ファイル', de: "Abhängigkeit", fr: "Dépendance", it: "Dipendenza", 'es-ES': "Dependencia", ru: "зависимость", pl: "Zależność", 'pt-BR': "Dependencia" },
   dependencyTable: { 'zh-CN': '依赖关系', 'zh-TW': '相依關係', en: 'Dependency relations', ko: '의존 관계', ja: '依存関係', de: "Abhängigkeitsverhältnisse", fr: "Relations de dépendance", it: "Relazioni con la dipendenza", 'es-ES': "Relaciones de dependencia", ru: "Отношения зависимости", pl: "Stosunki na zasadzie zależności", 'pt-BR': "Relações de dependência" },
-  // 依赖表：名称列（目标 MOD）
-  modColumn: { 'zh-CN': 'MOD', 'zh-TW': 'MOD', en: 'MOD', ko: 'MOD', ja: 'MOD', de: "MÜD", fr: "MODALITÉ", it: "MODIFICA", 'es-ES': "MOV", ru: "ОД", pl: "WZR", 'pt-BR': "MODE" },
+  relationTarget: { 'zh-CN': '目标', 'zh-TW': '目標', en: 'Target', ko: '대상', ja: '対象', de: 'Ziel', fr: 'Cible', it: 'Destinazione', 'es-ES': 'Objetivo', ru: 'Цель', pl: 'Cel', 'pt-BR': 'Alvo' },
   // 依赖表：关系（requires / conflicts / compatible）
   relation: { 'zh-CN': '关系', 'zh-TW': '關係', en: 'Relation', ko: '관계', ja: '関係', de: "Beziehung", fr: "Relations", it: "Relazione", 'es-ES': "Relación", ru: "Связь", pl: "Związek", 'pt-BR': "Relação" },
   // 依赖表：关系值 requires

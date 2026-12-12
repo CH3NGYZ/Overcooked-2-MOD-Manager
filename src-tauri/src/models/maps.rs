@@ -1,6 +1,8 @@
 use super::NetworkPlanSelection;
 use super::config::default_true;
-use super::relations::{ReleaseRelationOverride, RepositoryRelation, deserialize_relations};
+use super::relations::{
+    ReleaseRelationOverride, RepositoryRelation, deserialize_map_relation_field,
+};
 use super::releases::ReleaseInfo;
 use super::repositories::{
     AssetRule, Channel, Provider, default_download_threads, default_map_release_count,
@@ -16,6 +18,49 @@ pub struct MapFileConflict {
     pub filepath: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+}
+
+pub(super) fn deserialize_file_conflicts<'de, D>(
+    deserializer: D,
+) -> Result<Vec<MapFileConflict>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = toml::Value::deserialize(deserializer)?;
+    let entries: Vec<(String, toml::Value)> = if let Some(table) = values.as_table() {
+        table
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    } else if let Some(rows) = values.as_array() {
+        rows.iter()
+            .filter_map(|value| {
+                let row = value.as_table()?;
+                Some((row.get("filename")?.as_str()?.to_owned(), value.clone()))
+            })
+            .collect()
+    } else {
+        return Err(serde::de::Error::custom("文件冲突必须是数组或旧版映射"));
+    };
+    Ok(entries
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let object = value.as_table()?;
+            let filename = object
+                .get("filename")
+                .map_or(Some(key.as_str()), toml::Value::as_str)?;
+            let filepath = object.get("filepath")?.as_str()?;
+            let hash = match object.get("hash") {
+                Some(value) => Some(value.as_str()?.to_owned()),
+                None => None,
+            };
+            Some(MapFileConflict {
+                filename: filename.to_owned(),
+                filepath: filepath.to_owned(),
+                hash,
+            })
+        })
+        .collect())
 }
 
 /// 版本表里的一项：某一版地图的「资产版本 + info 版本」。
@@ -161,11 +206,15 @@ pub struct MapRepositoryConfig {
     #[serde(
         default,
         alias = "requires",
-        deserialize_with = "deserialize_relations",
+        deserialize_with = "deserialize_map_relation_field",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub relations: Vec<RepositoryRelation>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_file_conflicts"
+    )]
     pub file_conflicts: Vec<MapFileConflict>,
     /// 按地图版本覆盖上面的关系表（与仓库源 `release_relations` 同语义）。
     ///
@@ -230,9 +279,17 @@ pub struct MapRelationSnapshot {
     /// 分组的单语镜像（旧源文档只写 `group` 时用它）。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_map_relation_field"
+    )]
     pub relations: Vec<RepositoryRelation>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_file_conflicts"
+    )]
     pub file_conflicts: Vec<MapFileConflict>,
     /// 按版本覆盖的依赖表：快照必须带上它，否则「已经装了 1.x、线上声明的是
     /// 2.x 的依赖」时，依赖表会显示成 2.x 那一套。
@@ -370,11 +427,15 @@ pub struct MapInfo {
     ///
     /// `required_frameworks` 只投影「依赖」给框架提示用；依赖表要按原样展示，
     /// 所以冲突/兼容、发布线、可选标记也必须给前端。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_map_relation_field"
+    )]
     pub relations: Vec<RepositoryRelation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_conflicts: Vec<MapFileConflict>,
-    /// 按地图版本覆盖 `relations` 和 `file_conflicts`。
+    /// 按地图版本覆盖关系表。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub release_relations: Vec<ReleaseRelationOverride>,
     /// 需要的框架与版本要求（来自 `relations`），供界面提示升级框架。

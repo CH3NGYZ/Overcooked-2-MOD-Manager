@@ -52,8 +52,14 @@ impl RelationKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RepositoryRelation {
     pub kind: RelationKind,
-    /// 目标插件的 GUID（比较时忽略大小写）。
+    /// Exactly one target selector: plugin GUID, stable map identity, or filename.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub guid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "mapid", deserialize_with = "deserialize_map_id")]
+    pub map_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
     /// 版本区间；空字符串表示不限版本。
     ///
     /// 语法见 `version_range`：逗号分隔的多个条件是 AND，支持
@@ -75,14 +81,27 @@ pub struct RepositoryRelation {
     /// 用这个标志直接按「是不是预发布」筛，两边各写一条即可。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prerelease: Option<bool>,
-    /// Game-relative directory for a GUID conflict. The default is BepInEx/plugins.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location: Option<String>,
+    /// Optional game-relative directories; only direct children are considered.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_locations"
+    )]
+    pub location: Option<Vec<String>>,
     /// 仅对 `requires` 有意义：缺失时不提示、不显示按钮。
     ///
     /// 其它种类写 `optional = true` 属于配置错误 —— 「可选的冲突」没有含义。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+}
+
+impl RepositoryRelation {
+    pub fn target_name(&self) -> &str {
+        self.map_id
+            .as_deref()
+            .or(self.filename.as_deref())
+            .unwrap_or(&self.guid)
+    }
 }
 
 /// 反序列化关系表：**未知的 `kind` 跳过而不是报错**。
@@ -94,7 +113,7 @@ pub struct RepositoryRelation {
 ///
 /// 缺少 `kind` 按 `requires` 处理：这是最可能的意图，也让历史写法
 /// （`[[repositories.requires]]` 只写 guid 的表）继续可读。
-pub(super) fn deserialize_relations<'de, D>(
+pub(crate) fn deserialize_relations<'de, D>(
     deserializer: D,
 ) -> Result<Vec<RepositoryRelation>, D::Error>
 where
@@ -105,7 +124,11 @@ where
         #[serde(default)]
         kind: String,
         #[serde(default)]
-        guid: String,
+        guid: Option<String>,
+        #[serde(default, alias = "mapid", deserialize_with = "deserialize_map_id")]
+        map_id: Option<String>,
+        #[serde(default)]
+        filename: Option<String>,
         #[serde(default)]
         version: String,
         /// 旧写法，仍接受：与 `max_version` 一起折成 `version`。
@@ -115,8 +138,8 @@ where
         max_version: String,
         #[serde(default)]
         prerelease: Option<bool>,
-        #[serde(default)]
-        location: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_locations")]
+        location: Option<Vec<String>>,
         #[serde(default)]
         optional: bool,
         /*
@@ -149,43 +172,108 @@ where
                  仓库字段必须写在这些关系之前。"
             )));
         }
+        if entry.extra.contains_key("filepath") || entry.extra.contains_key("hash") {
+            return Err(serde::de::Error::custom(
+                "filepath 和 hash 仅用于旧版文件冲突表",
+            ));
+        }
         let kind = if entry.kind.trim().is_empty() {
             RelationKind::Requires
         } else {
             let Some(kind) = RelationKind::from_token(&entry.kind) else {
                 log::warn!(
-                    "忽略不认识的关系类型：kind={}，guid={}（可能是更新版本的客户端写入）",
-                    entry.kind.trim(),
-                    entry.guid.trim()
+                    "忽略不认识的关系类型：kind={}（可能是更新版本的客户端写入）",
+                    entry.kind.trim()
                 );
                 continue;
             };
             kind
         };
+        let target_count = usize::from(entry.guid.is_some())
+            + usize::from(entry.map_id.is_some())
+            + usize::from(entry.filename.is_some());
+        if target_count != 1 {
+            return Err(serde::de::Error::custom(
+                "关系必须且只能指定 guid、map_id 或 filename 之一",
+            ));
+        }
+        if entry.kind.trim().is_empty() && (entry.map_id.is_some() || entry.filename.is_some()) {
+            return Err(serde::de::Error::custom("新版 relations 条目必须指定 kind"));
+        }
         let version = relation_version(
             entry.version.trim(),
             entry.min_version.trim(),
             entry.max_version.trim(),
-            entry.guid.trim(),
+            entry.guid.as_deref().unwrap_or_default().trim(),
         );
+        let location = entry.location;
         relations.push(RepositoryRelation {
             kind,
-            guid: entry.guid,
+            guid: entry.guid.unwrap_or_default(),
+            map_id: entry.map_id,
+            filename: entry.filename,
             version,
             prerelease: entry.prerelease,
-            location: entry.location,
+            location,
             optional: entry.optional,
         });
     }
     Ok(relations)
 }
 
+fn deserialize_map_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|id| {
+            crate::map_identity::normalize(&id).ok_or_else(|| {
+                serde::de::Error::custom("map_id 必须是 作者|英文集名|中文集名（% 与 | 须转义）")
+            })
+        })
+        .transpose()
+}
+
 pub(crate) const DEFAULT_CONFLICT_LOCATION: &str = "BepInEx/plugins";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ConflictLocations {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+fn deserialize_locations<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<ConflictLocations>::deserialize(deserializer)
+        .map(|value| value.map(ConflictLocations::into_vec))
+}
+
+impl ConflictLocations {
+    pub fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::Single(location) => vec![location],
+            Self::Multiple(locations) => locations,
+        }
+    }
+}
 
 pub(crate) fn normalize_conflict_location(location: &str) -> Option<String> {
     let path = location.trim().replace('\\', "/");
     crate::mod_changes::transaction::validate_relative(&path).ok()?;
     Some(path)
+}
+
+pub(crate) fn normalize_conflict_locations(locations: &[String]) -> Option<Vec<String>> {
+    if locations.is_empty() {
+        return None;
+    }
+    locations
+        .iter()
+        .map(|location| normalize_conflict_location(location))
+        .collect()
 }
 
 /// 关系的版本区间：新字段 `version` 优先，旧 `min_version`/`max_version` 折成它。
@@ -259,9 +347,8 @@ pub struct ReleaseRelationOverride {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub version: String,
     /// 命中的区间内使用的关系表（整体替换，不合并）。
-    #[serde(default, alias = "requires")]
     pub relations: Vec<RepositoryRelation>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub file_conflicts: Vec<super::maps::MapFileConflict>,
 }
 
@@ -282,10 +369,10 @@ impl<'de> Deserialize<'de> for ReleaseRelationOverride {
             #[serde(
                 default,
                 alias = "requires",
-                deserialize_with = "deserialize_relations"
+                deserialize_with = "deserialize_map_relation_field"
             )]
             relations: Vec<RepositoryRelation>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "super::maps::deserialize_file_conflicts")]
             file_conflicts: Vec<super::maps::MapFileConflict>,
         }
         let wire = Wire::deserialize(deserializer)?;
@@ -300,6 +387,36 @@ impl<'de> Deserialize<'de> for ReleaseRelationOverride {
             file_conflicts: wire.file_conflicts,
         })
     }
+}
+
+pub(super) fn deserialize_map_relation_field<'de, D>(
+    deserializer: D,
+) -> Result<Vec<RepositoryRelation>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = match toml::Value::deserialize(deserializer)? {
+        value @ toml::Value::Array(_) => value,
+        toml::Value::Table(entries) => {
+            let rows = entries
+                .into_iter()
+                .map(|(guid, spec)| {
+                    let mut row = match spec {
+                        value @ toml::Value::String(_) => {
+                            toml::Table::from_iter([("version".into(), value)])
+                        }
+                        toml::Value::Table(row) => row,
+                        _ => return Err(serde::de::Error::custom("旧版关系的版本格式无效")),
+                    };
+                    row.entry("guid").or_insert(toml::Value::String(guid));
+                    Ok(toml::Value::Table(row))
+                })
+                .collect::<Result<_, D::Error>>()?;
+            toml::Value::Array(rows)
+        }
+        _ => return Err(serde::de::Error::custom("地图关系必须是数组或旧版映射")),
+    };
+    deserialize_relations(value).map_err(serde::de::Error::custom)
 }
 
 /// `sync_dependency_snapshots` 的结果：本次真正改写了多少份清单。

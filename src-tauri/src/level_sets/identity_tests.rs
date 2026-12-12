@@ -1,6 +1,17 @@
 use crate::level_sets::identity::level_set_identity_matches;
 
 #[test]
+fn map_relation_id_normalizes_and_keeps_escaped_triples_distinct() {
+    use crate::map_identity::{encode, normalize};
+    let id = encode(" GAMÉ|Map ", Some(" 地图%7C "), " A|B ").unwrap();
+    assert_eq!(id, "a%7Cb|gamÉ%7Cmap|地图%257c");
+    assert_eq!(normalize(&id), Some(id.clone()));
+    assert_eq!(normalize("A%7cb | GAMÉ%7cMap | 地图%257C"), Some(id));
+    assert_eq!(normalize("repository-source-id"), None);
+    assert_ne!(encode("c", Some("d"), "a|b"), encode("b|c", Some("d"), "a"));
+}
+
+#[test]
 fn identity_matches_ignore_case_and_surrounding_whitespace() {
     assert!(level_set_identity_matches(
         "RW_LevelSet",

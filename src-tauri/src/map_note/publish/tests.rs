@@ -26,7 +26,7 @@ requires = { "only-this-version" = { version = "*", optional = true } }
     assert!(
         rendered.find("asset_versions").unwrap() < rendered.find("[[release_relations]]").unwrap()
     );
-    assert!(rendered.contains("requires = {"));
+    assert!(rendered.contains("relations = ["));
     let back = parse_release_note(&rendered).unwrap().unwrap();
     let overrides = back.metadata.release_relation_overrides();
     assert_eq!(overrides, metadata.release_relations);
@@ -70,6 +70,44 @@ requires = { "only-this-version" = { version = "*", optional = true } }
         back.metadata.release_relation_overrides(),
         duplicate.release_relations
     );
+}
+
+#[test]
+fn mixed_legacy_and_unified_relations_survive_publish_round_trip() {
+    let text = body(
+        r#"level_set_name = "Primary"
+requires = { preview = { version = ">=2", prerelease = true, optional = true } }
+relations = [
+  { kind = "requires", mapid = " Author | Music Collection | 音乐集 ", version = ">=0.69" },
+  { kind = "requires", filename = "theme", location = "BepInEx/plugins/Media" },
+  { kind = "conflicts", filename = "old.dll", location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"] },
+]
+file_conflicts = [{ filename = "legacy", filepath = "BepInEx/plugins/legacy", hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }]
+
+[[release_relations]]
+version = ">=3,<4"
+relations = [{ kind = "conflicts", map_id = "author|other|" }]
+"#,
+        "News",
+    );
+    let note = parse_release_note(&text).unwrap().unwrap();
+    let draft = publish_metadata_from_note(&note.metadata);
+    assert_eq!(draft.relations.len(), 4);
+    assert_eq!(draft.relations[0].prerelease, Some(true));
+    assert!(draft.relations[0].optional);
+    let rendered = render_release_body(&draft, &note.body);
+    assert!(!rendered.contains("\nrequires ="));
+    let next = parse_release_note(&rendered).unwrap().unwrap();
+    assert_eq!(next.metadata.relations(), note.metadata.relations());
+    assert_eq!(
+        next.metadata.file_conflicts(),
+        note.metadata.file_conflicts()
+    );
+    assert_eq!(
+        next.metadata.release_relation_overrides(),
+        note.metadata.release_relation_overrides()
+    );
+    assert_eq!(next.body, note.body);
 }
 
 #[test]
@@ -140,6 +178,7 @@ fn rendered_metadata_round_trips_through_the_parser() {
         .into_iter()
         .collect(),
         compatible: Default::default(),
+        relations: Vec::new(),
         release_relations: Vec::new(),
         conflicts: [(
             "oc2.oc2diylevelruntimewloader".to_string(),
@@ -148,7 +187,7 @@ fn rendered_metadata_round_trips_through_the_parser() {
                 min_version: String::new(),
                 max_version: String::new(),
                 prerelease: None,
-                location: Some("BepInEx/plugins/Legacy".into()),
+                location: Some(vec!["BepInEx/plugins/Legacy".into()]),
                 optional: false,
             },
         )]
@@ -201,7 +240,7 @@ fn rendered_metadata_round_trips_through_the_parser() {
     assert_eq!(relations[1].version, ">=4.0.0");
     assert_eq!(
         relations[1].location.as_deref(),
-        Some("BepInEx/plugins/Legacy")
+        Some(["BepInEx/plugins/Legacy".to_owned()].as_slice())
     );
     // 块外正文原样保留
     assert_eq!(parsed.body, "## 更新\n\n修了贴图。");
@@ -210,16 +249,7 @@ fn rendered_metadata_round_trips_through_the_parser() {
     assert_eq!(back.asset, "daxue_v${version}.zip");
     assert_eq!(back.asset_versions.len(), 2);
     assert_eq!(back.latest_mapset_version, "3.4.1-fix");
-    assert_eq!(
-        back.conflicts
-            .get("oc2.oc2diylevelruntimewloader")
-            .map(crate::map_note::RelationSpec::display_range),
-        Some(">=4.0.0".into())
-    );
-    assert_eq!(
-        back.conflicts["oc2.oc2diylevelruntimewloader"].location(),
-        Some("BepInEx/plugins/Legacy")
-    );
+    assert_eq!(back.relations, relations);
 }
 
 #[test]

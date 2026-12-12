@@ -47,20 +47,25 @@ test('没有覆盖时复制默认表，各资产独立编辑，恢复继承只�
 })
 
 test('地图资料与版本保存互不夹带草稿，初次提交包含完整块', () => {
+  const file = { filepath: 'BepInEx/plugins/old-data', hash: 'a'.repeat(64) }
   const saved = { asset: 'explicit', name_i18n: { en: 'saved' }, requires: { base: '*' },
+    relations: [{ kind: 'requires', filename: 'runtime.dll' }], conflicts: { 'old-data': file },
     latest_mapset_version: '1', latest_info_version: '0.9', asset_versions: [{ mapset_version: '1', info_version: '0.9' }],
     release_relations: [{ version: '>=1', relations: [relation('saved')] }] }
-  const draft = { ...saved, asset: 'ignored', name_i18n: { en: 'draft' }, requires: { changed: '*' },
+  const draft = { ...saved, asset: 'ignored', name_i18n: { en: 'draft' }, requires: {},
+    relations: [{ kind: 'requires', map_id: 'a|map|地图' }],
     latest_mapset_version: '2', latest_info_version: '2', asset_versions: [{ mapset_version: '2', info_version: '2' }],
     release_relations: [{ version: '==2', relations: [relation('draft')] }] }
   const info = metadataForStep('metadata', saved, draft)
   assert.equal(info.name_i18n.en, 'draft')
-  assert.deepEqual(info.requires, draft.requires)
+  assert.deepEqual(info.relations, draft.relations)
   assert.deepEqual(info.asset_versions, saved.asset_versions)
   assert.deepEqual(info.release_relations, saved.release_relations)
   const versions = metadataForStep('versions', saved, draft)
   assert.equal(versions.name_i18n.en, 'saved')
-  assert.deepEqual(versions.requires, saved.requires)
+  assert.deepEqual(versions.requires, {})
+  assert.deepEqual(versions.relations, [...saved.relations, { kind: 'requires', guid: 'base', version: '*' }])
+  assert.deepEqual(versions.conflicts, saved.conflicts)
   assert.deepEqual(versions.asset_versions, draft.asset_versions)
   assert.deepEqual(versions.release_relations, draft.release_relations)
   assert.equal(versions.asset, 'explicit')

@@ -1,5 +1,5 @@
 use super::maps::AssetVersionEntry;
-use super::relations::ReleaseRelationOverride;
+use super::relations::{ReleaseRelationOverride, RepositoryRelation};
 use crate::map_level_names::LevelName;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -223,6 +223,8 @@ pub struct MapPublishMetadata {
     pub compatible: BTreeMap<String, String>,
     #[serde(default)]
     pub conflicts: BTreeMap<String, crate::map_note::RelationSpec>,
+    #[serde(default)]
+    pub relations: Vec<RepositoryRelation>,
     /// 版本表（末项最新）；空表 = 退回按附件名里的数字段排。
     #[serde(default)]
     pub asset_versions: Vec<AssetVersionEntry>,

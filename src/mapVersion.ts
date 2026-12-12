@@ -1,4 +1,5 @@
 import { compareVersions } from './modStatus.ts'
+import { cachedInstallRelease, matchedReleaseAssets } from './repositoryAssets.ts'
 import type { AssetVersionEntry, LevelSetInfo, MapInfo } from './types'
 
 export type MapVersionOrder = 'latest' | 'update_available' | 'ahead' | 'unknown'
@@ -20,6 +21,46 @@ export interface MapRefreshHint {
   sourceOrder?: readonly string[]
 }
 export type MapIdentity = { name: string; author: string; nameZh?: string | null }
+
+type MapSourceIdentity = Pick<MapInfo, 'level_set_name' | 'level_set_name_zh' | 'author'>
+
+/** Match the backend's installed-map identity, including an empty Chinese name. */
+export function exactMapSourceMatches(
+  set: Pick<LevelSetInfo, 'name' | 'author' | 'name_zh'>,
+  map: MapSourceIdentity,
+): boolean {
+  const normalize = (value?: string | null) => (value ?? '').trim().replace(/[A-Z]/g, ch => ch.toLowerCase())
+  return !!set.name.trim() && normalize(set.name) === normalize(map.level_set_name)
+    && normalize(set.author) === normalize(map.author) && normalize(set.name_zh) === normalize(map.level_set_name_zh)
+}
+
+/** The backend has already region-filtered the catalog. */
+export function exactMapSourcesForLevelSet(set: LevelSetInfo, maps: readonly MapInfo[]): MapInfo[] {
+  return maps.filter(map => !set.error && map.enabled !== false && exactMapSourceMatches(set, map))
+}
+
+export function boundMapSourceId(set: Pick<LevelSetInfo, 'installed_repository_id' | 'map_id'>) {
+  return set.installed_repository_id || set.map_id || undefined
+}
+
+export function isMapSourceSwitch(set: LevelSetInfo, map: Pick<MapInfo, 'id'>): boolean {
+  const bound = boundMapSourceId(set)
+  return bound !== undefined && bound !== map.id
+}
+
+export function mapSourcesForInstalledMap(set: LevelSetInfo, maps: readonly MapInfo[]): MapInfo[] {
+  return mapsForLevelSet(set, maps).filter(map => map.enabled !== false
+    && (!isMapSourceSwitch(set, map) || exactMapSourceMatches(set, map)))
+}
+
+export function mapSourceCanDownload(map: MapInfo, tag = map.latest_tag): boolean {
+  if (map.enabled === false || map.last_error || !tag) return false
+  const release = cachedInstallRelease(map.cached_releases ?? [], tag)
+  if (!release || release.draft) return false
+  return map.shared_release_notes ? !!release.assets[0]?.download_url
+    : matchedReleaseAssets(release, map.asset_rules ?? []).length > 0
+}
+
 export function isSameLevelSet(left: MapIdentity, right: MapIdentity): boolean {
   const norm = (value: string) => value.trim().toLowerCase()
   if (norm(left.name) !== norm(right.name) || norm(left.author) !== norm(right.author)) return false
@@ -143,7 +184,7 @@ export interface LevelSetVersionAggregate {
   failed: boolean
 }
 export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapInfo[], refreshing?: MapRefreshHint): LevelSetVersionAggregate {
-  const matching = mapsForLevelSet(set, maps)
+  const matching = mapSourcesForInstalledMap(set, maps)
   const sourceOrder = new Map((refreshing?.sourceOrder ?? []).map((id, i) => [id, i]))
   const ordered = [...matching].sort((left, right) =>
     (sourceOrder.get(left.source_id ?? '') ?? Number.MAX_SAFE_INTEGER) - (sourceOrder.get(right.source_id ?? '') ?? Number.MAX_SAFE_INTEGER)
@@ -161,7 +202,9 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
     const ref = mapVersionRef(map)
     const table = map.asset_versions ?? []
     const validTarget = !table.length || !!ref.latestMapsetVersion && !!ref.latestInfoVersion
-    const result = !ambiguousIdentity && validTarget && !set.error && ref.tag && !map.last_error && !isPending(map) && !refreshing?.entryStateUnavailable
+    const canSwitch = !isMapSourceSwitch(set, map) || mapSourceCanDownload(map, ref.tag)
+    const result = !ambiguousIdentity && validTarget && canSwitch && !set.error && ref.tag
+      && !map.last_error && !isPending(map) && !refreshing?.entryStateUnavailable
       ? compareEvidence(set.version, set.installed_mapset_version, ref.latestInfoVersion,
         ref.latestMapsetVersion || ref.tag, tables)
       : { order: 'unknown' as const, evidence: 'unknown' as const }

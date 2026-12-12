@@ -9,6 +9,7 @@ pub(crate) mod evaluate;
 pub(crate) mod evidence;
 pub(crate) mod execution;
 mod file_changes;
+mod file_relations;
 mod freshness;
 pub(crate) mod guard;
 pub(crate) mod install_notes;

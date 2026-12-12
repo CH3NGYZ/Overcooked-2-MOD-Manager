@@ -3,6 +3,7 @@ import type { DeepReadonly } from 'vue'
 import { levelSetDisplayName } from '../levelSetStatus.ts'
 import { isPackageAction } from './types.ts'
 import { mapBundleLabel } from '../mapBundleLabel.ts'
+import { relationTarget, relationTargetKey, relationTargetValue } from '../relationTarget.ts'
 
 export const changeStatusKey = (nodeId: string, memberKey?: string | null) => JSON.stringify([nodeId, memberKey ?? null])
 
@@ -107,7 +108,8 @@ interface DiagnosticBranch {
 
 function diagnosticEdgeKey({ owner_id, owner_version, relation, targets, state, reason }: FailureStep) {
   return JSON.stringify([owner_id, owner_version ?? null, state, reason,
-    relation ? [relation.kind, relation.guid, relation.version, relation.prerelease, relation.optional, relation.location] : null,
+    relation ? [relation.kind, relationTarget(relation), relationTargetKey(relation), relation.version,
+      relation.prerelease, relation.optional, relation.location] : null,
     targets.map(({ node_id, version, enabled }) => [node_id, version ?? null, enabled]),
   ])
 }
@@ -150,8 +152,8 @@ function diagnosticDetails(plan: DeepReadonly<ChangePlan>, nodes: ReadonlyMap<st
         diagnosticRows.push({ key, nodeId: step.owner_id, label: labels.get(step.owner_id), category: nodeCategory(nodes.get(step.owner_id)),
           version: versionPair(undefined, step.owner_version), diagnostic })
       } else {
-        const { guid } = step.relation
-        const dependencyLabel = dependency(guid)
+        const target = relationTargetValue(step.relation)
+        const dependencyLabel = relationTarget(step.relation) === 'guid' ? dependency(target) : target
         const providers = step.targets.map(target => ({ label: labels.get(target.node_id) ?? dependencyLabel, version: target.version, enabled: target.enabled }))
         const only = providers.length === 1 ? providers[0] : undefined
         diagnosticRows.push({ key, nodeId: only ? step.targets[0]!.node_id : step.owner_id, label: only?.label ?? dependencyLabel,

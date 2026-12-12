@@ -59,7 +59,7 @@ export function useMapPublishEditor(publish: ReturnType<typeof useMapPublish>, r
   const canSelectStep = (step: PublishStepId) => stepAvailable(step, Boolean(workingRelease.value), pending.accepted)
   watch(() => [document.draft.levelSetName, document.draft.levelSetNameZh, document.draft.author,
     document.draft.nameI18n, document.draft.groupI18n, document.draft.noteI18n,
-    document.draft.requires, document.draft.compatible, document.draft.conflicts], () => {
+    document.draft.requires, document.draft.compatible, document.draft.conflicts, document.draft.fileConflicts], () => {
     if (!applying) metadataDirty.value = true
   }, { deep: true, flush: 'sync' })
   watch(() => [assetRows.value, document.draft.releaseRelations], () => {

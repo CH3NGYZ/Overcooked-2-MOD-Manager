@@ -5,8 +5,9 @@
 // 带 .ts 扩展名：Node 24 直接执行 TS 时靠它解析相对导入；
 // 该文件同时被 Vite 打包，两种加载方式都要能用（与 statusTags 的写法一致）。
 import { compareVersions, isPrereleaseVersion } from './modStatus.ts'
-import { relationsForSubject, repairTarget, sameRelation, targetMod } from './modChanges/evaluationProjection.ts'
-import type { DependencyRepairTarget, EvaluationSubject, RelationEvaluation } from './modChanges/types'
+import { relationsForSubject, repairTarget, sameRelation, targetMap, targetMod } from './modChanges/evaluationProjection.ts'
+import type { ChangeNode, DependencyRepairTarget, EvaluationSubject, RelationEvaluation } from './modChanges/types'
+import { relationTarget } from './relationTarget.ts'
 import { parseVersionSpec, versionMatches } from './versionSpec.ts'
 import type { TagTone } from './theme'
 import type {
@@ -25,6 +26,8 @@ export interface RelationStatus {
   installedVersion: string | null
   /** 命中的本地 MOD。 */
   installedMod?: InstalledMod
+  /** 后端评估命中的地图，用于展示名称。 */
+  targetMap?: Pick<ChangeNode, 'label' | 'name_i18n' | 'map_name_zh'>
   /** 可安装来源：声明了同一 GUID 的仓库（仅 `installable` 有）。 */
   repository?: ModRepository
   /**
@@ -165,6 +168,7 @@ export function relationStatusFromEvaluation(
   const state: RelationState = evaluation.state === 'satisfied' || evaluation.state === 'optional'
     ? 'ok' : evaluation.state
   return { relation: evaluation.relation, state, reason: evaluation.reason, installedMod, installedVersion: installedMod?.version ?? null,
+    targetMap: targetMap(evaluation), matchedPaths: evaluation.paths,
     ...(state !== 'ok' && state !== 'unknown' ? { repair: repairTarget(evaluation.owner_id) } : {}) }
 }
 
@@ -194,7 +198,7 @@ export function relationStatusesForSubject(
   const assessment = subject && relationsForSubject(subject, mods)
   // File conflicts share the conflict action and table, with a separate display identity.
   const fileRow = (file: MapFileConflict, state: RelationState, matchedPaths?: string[]): RelationStatus => ({
-    relation: { guid: '', kind: 'conflicts' }, file, state, matchedPaths, installedVersion: null,
+    relation: { filename: file.filename, kind: 'conflicts' }, file, state, matchedPaths, installedVersion: null,
     repair: state === 'conflict' && assessment ? repairTarget(assessment.ownerId) : undefined,
   })
   if (!assessment) return [
@@ -267,10 +271,12 @@ export function relationTargetRepository(
   repositories: readonly ModRepository[],
   excludeRepositoryId?: string,
 ): ModRepository | undefined {
+  const guid = relation.guid
+  if (!guid || relationTarget(relation) !== 'guid') return undefined
   const candidates = repositories.filter((repo) =>
     repo.id !== excludeRepositoryId
     && !!repo.plugin_guid
-    && sameGuid(repo.plugin_guid, relation.guid))
+    && sameGuid(repo.plugin_guid, guid))
   if (!candidates.length) return undefined
   const want = relation.prerelease
   if (want === undefined) return candidates[0]
@@ -321,20 +327,27 @@ interface RelationStatusView {
   reason?: string
 }
 
+export function filenameRelationReason(state: RelationState | RelationEvaluation['state']): string | undefined {
+  if (state === 'missing' || state === 'installable') return 'modChanges.relation.fileMissing'
+  if (state === 'conflict') return 'modChanges.relation.fileConflict'
+  if (state === 'unknown') return 'modChanges.relation.fileUnconfirmed'
+}
+
 export function relationStatusView(status: RelationStatus): RelationStatusView | undefined {
   const { state, relation } = status
+  const fileReason = relationTarget(relation) === 'filename' ? filenameRelationReason(state) : undefined
   if (state === 'unassessed') return undefined
   if (state === 'unknown') {
-    const reason = status.reason === 'duplicate_enabled_providers' ? 'modChanges.diagnostic.duplicateProviders'
-      : status.reason === 'relation_metadata_unknown' ? 'modChanges.reason.metadata' : undefined
+    const reason = fileReason ?? (status.reason === 'duplicate_enabled_providers' ? 'modChanges.diagnostic.duplicateProviders'
+      : status.reason === 'relation_metadata_unknown' ? 'modChanges.reason.metadata' : undefined)
     return { key: 'relation_unconfirmed', ...RELATION_STATUS.relation_unconfirmed, reason }
   }
   if (state === 'ok') return { key: 'relation_passed', ...RELATION_STATUS.relation_passed }
 
   const issue = state === 'disabled' || state === 'version_mismatch' ? state
     : state === 'installable' && status.installedVersion ? 'version_mismatch' : 'missing'
-  const reason = relation.kind === 'compatible' ? 'tools.incompatible'
-    : state === 'conflict' || relation.kind === 'conflicts' ? 'modsOnline.conflict' : DEPENDENCY_ISSUE_TEXT[issue]
+  const reason = fileReason ?? (relation.kind === 'compatible' ? 'tools.incompatible'
+    : state === 'conflict' || relation.kind === 'conflicts' ? 'modsOnline.conflict' : DEPENDENCY_ISSUE_TEXT[issue])
   return { key: 'relation_needs_action', ...RELATION_STATUS.relation_needs_action, reason }
 }
 

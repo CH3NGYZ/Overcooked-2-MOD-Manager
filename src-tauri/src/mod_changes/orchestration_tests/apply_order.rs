@@ -26,6 +26,7 @@ fn scenario(map: bool) -> Scenario {
         requires(DEP_GUID, ">=2.0.0"),
         RepositoryRelation {
             kind: RelationKind::Conflicts,
+            location: Some(vec![format!("BepInEx/plugins/{CONFLICT}")]),
             ..requires(CONFLICT_GUID, "")
         },
     ];

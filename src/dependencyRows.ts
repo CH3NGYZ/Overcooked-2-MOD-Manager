@@ -37,6 +37,7 @@ import {
 import type { DependencyRepairTarget, EvaluationSubject } from './modChanges/types'
 import { compareVersions, formatVersion, isPrereleaseVersion, localVersion, repositoryForMod } from './modStatus.ts'
 import { levelSetRelationStatuses, mapRelationStatuses } from './levelSetStatus.ts'
+import { PLUGIN_DIRECTORY, relationLocationKey, relationLocations, relationTarget, relationTargetKey, relationTargetValue } from './relationTarget.ts'
 import { formatVersionSpec } from './versionSpec.ts'
 import type { TagTone } from './theme'
 import type {
@@ -112,6 +113,8 @@ export interface DependencyRowOptions {
   mods?: readonly InstalledMod[]
   /** 在线 MOD 仓库（用于取名）。 */
   repositories?: readonly ModRepository[]
+  /** 当前地图目录（用于取名）。 */
+  maps?: readonly MapInfo[]
   /** 声明方仓库：解析关系目标名时排除自己。 */
   ownerRepository?: ModRepository
   /** 文案翻译，缺省原样返回 key（测试/纯计算场景）。 */
@@ -156,12 +159,12 @@ export function dependencyLine(relation: RepositoryRelation): DependencyRow['lin
  * 是对的，判定的满足性由 `resolveRelation` 独立负责。
  */
 function localModForRelation(
-  relation: RepositoryRelation,
+  guid: string,
+  want: boolean | undefined,
   mods: readonly InstalledMod[],
 ): InstalledMod | undefined {
-  const candidates = installedForGuid(mods, relation.guid)
+  const candidates = installedForGuid(mods, guid)
   if (!candidates.length) return undefined
-  const want = relation.prerelease
   if (want === undefined) return candidates[0]
   return candidates.find((mod) => isPrereleaseVersion(mod.version, mod.prerelease) === want)
     ?? candidates[0]
@@ -174,11 +177,23 @@ function localModForRelation(
 export function dependencyTargetName(
   relation: RepositoryRelation,
   options: DependencyRowOptions = {},
+  matchedMap?: RelationStatus['targetMap'],
 ): string {
-  const {
-    repositories = [], mods = [], ownerRepository,
-    pickName = defaultPickName,
-  } = options
+  const { repositories = [], mods = [], ownerRepository, maps = [], pickName = defaultPickName } = options
+  const target = relationTarget(relation)
+  const value = relationTargetValue(relation, target)
+  if (target === 'filename' || !value) return value
+  if (target === 'map_id') {
+    const key = relationTargetKey(relation, target)
+    const online = maps.find(map => map.map_identity && relationTargetKey({ map_id: map.map_identity }) === key)
+    if (online) return pickName(online.name_i18n, online.name).trim() || value
+    if (matchedMap) {
+      const chinese = matchedMap.map_name_zh ?? ''
+      const names = matchedMap.name_i18n ?? { en: matchedMap.label, 'zh-CN': chinese, 'zh-TW': chinese }
+      return pickName(names, matchedMap.label).trim() || value
+    }
+    return value
+  }
 
   const online = relationTargetRepository(relation, repositories, ownerRepository?.id)
   if (online) {
@@ -190,7 +205,7 @@ export function dependencyTargetName(
    * 本地包标题是**安装时从线上固化**的快照，不是 DLL 里的插件名：
    * 作者在仓库里写的名字才是用户认得的那个，插件名常常是英文代号。
    */
-  const local = localModForRelation(relation, mods)
+  const local = localModForRelation(value, relation.prerelease, mods)
   if (local) {
     const packageLabel = pickName(local.package_name_i18n, local.package_name ?? '').trim()
     if (packageLabel) return packageLabel
@@ -200,7 +215,7 @@ export function dependencyTargetName(
     if (name) return name
   }
 
-  return relation.guid
+  return value
 }
 
 /** 一条关系的完整表格行（内部实现，导出便于单测单条）。 */
@@ -216,20 +231,21 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
   const { translate = identityTranslate, jumpToRepository = false } = options
   const relation = status.relation
   const kind = relation.kind ?? 'requires'
-  const line = dependencyLine(relation)
+  const target = relationTarget(relation)
+  const line = target === 'filename' ? undefined : dependencyLine(relation)
+  const version = target === 'filename' ? '' : dependencyRequirement(relation)
+  const locations = relationLocations(relation.location)
+  const paths = status.matchedPaths?.length ? status.matchedPaths.join(', ')
+    : status.file?.filepath ?? (locations.length ? locations.join(' · ') : target === 'filename' ? PLUGIN_DIRECTORY : '')
   const view = relationStatusView(status)
   const row: DependencyRow = {
-    // key 必须带上发布线：同一 GUID 的「与测试版互斥 / 与正式版互斥」是两条
-    // 不同声明，只用 guid:kind 会让 v-for 出现重复 key
-    key: status.file ? JSON.stringify(status.file)
-      : `${relation.guid}:${kind}:${line ?? 'any'}:${relation.version ?? ''}:${relation.location ?? ''}`,
-    name: status.file?.filename ?? dependencyTargetName(relation, options),
+    key: status.file ? JSON.stringify(status.file) : JSON.stringify([
+      target, relationTargetKey(relation, target), kind, line, version, relationLocationKey(kind, target, relation.location),
+    ]),
+    name: status.file?.filename ?? dependencyTargetName(relation, options, status.targetMap),
     kind,
     line,
-    requirement: status.matchedPaths?.length ? status.matchedPaths.join(', ')
-      : status.file?.filepath ?? (relation.location
-        ? [dependencyRequirement(relation), relation.location].filter(Boolean).join(' · ')
-        : dependencyRequirement(relation)),
+    requirement: [version, paths].filter(Boolean).join(' · '),
   }
   if (view) {
     row.status = translate(view.text)
@@ -241,26 +257,26 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
     }
   }
 
-  const target = jumpToRepository ? relationJumpTarget(status) : undefined
-  if (target?.repair) {
-    row.jump = { id: target.id, title: translate('modChanges.reviewSelection'), repair: target.repair }
-  } else if (target?.repository) {
+  const jump = jumpToRepository ? relationJumpTarget(status) : undefined
+  if (jump?.repair) {
+    row.jump = { id: jump.id, title: translate('modChanges.reviewSelection'), repair: jump.repair }
+  } else if (jump?.repository) {
     const targetVersion = status.release?.tag_name || status.release?.version || ''
     const order = status.installedVersion ? compareVersions(status.installedVersion, targetVersion) : null
     const versionChange = (order === 1 || order === -1) && status.installedVersion
       ? { direction: order === 1 ? 'downgrade' as const : 'upgrade' as const,
           installedVersion: status.installedVersion, targetVersion } : undefined
     row.jump = {
-      id: target.id,
+      id: jump.id,
       title: translate('modsOnline.viewDependencyInModInstall'),
       // 空字符串表示 Release 来源异常缺 tag；未提供字段才是普通/RAW 导航。
-      ...(target.repository.download_mode === 'release' ? { targetVersion: status.release?.tag_name ?? '' } : {}),
+      ...(jump.repository.download_mode === 'release' ? { targetVersion: status.release?.tag_name ?? '' } : {}),
       ...(versionChange ? { versionChange } : {}),
     }
   }
   // Two members of the same evaluated node can share a requirement but differ
   // in verdict, reason or repair. Include those facts rather than the member name.
-  row.key = JSON.stringify([row.key, view?.key, view?.reason, status.installedVersion,
+  row.key = JSON.stringify([row.key, view?.key, view?.reason, status.installedVersion, status.matchedPaths,
     row.jump?.id, row.jump?.repair?.candidate_id, row.jump?.targetVersion])
   return row
 }

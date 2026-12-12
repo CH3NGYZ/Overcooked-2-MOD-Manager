@@ -39,6 +39,9 @@ pub struct Candidate {
     pub source_id: Option<String>,
     pub tag: Option<String>,
     pub version: Option<String>,
+    /// The map package itself, independent of any plugins bundled with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_identity: Option<ProvidedPlugin>,
     pub provides: Vec<ProvidedPlugin>,
     /// Already selected by mods::effective_relations/effective_map_relations.
     pub relations: Vec<OwnedRelation>,
@@ -134,6 +137,8 @@ pub struct RelationEvaluation {
     pub scope: RelationScope,
     pub state: EvaluationState,
     pub targets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     pub reason: String,
 }
 

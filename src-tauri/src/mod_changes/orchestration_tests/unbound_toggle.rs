@@ -159,6 +159,7 @@ fn unbound_mod_switch_commits_without_claiming_its_metadata_is_known() {
 fn known_reverse_conflict_disables_only_its_owner_after_approval() {
     let conflicts = RepositoryRelation {
         kind: RelationKind::Conflicts,
+        location: Some(vec!["BepInEx/plugins/Loose".into()]),
         ..requires(LOOSE_GUID, ">=1.0.0")
     };
     let f = fixture(vec![repository(

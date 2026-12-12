@@ -132,6 +132,8 @@ pub(crate) struct TrustedInventory {
     pub(super) declared_bundle_switch_members: BTreeMap<String, BTreeSet<String>>,
     /// Filled only on the plan's private inventory, never in the scan cache.
     pub(super) duplicate_releases: DuplicateReleases,
+    /// Verified dependency ZIPs choose their external map DLLs in the same solver branch.
+    pub(super) map_release_members: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 pub(crate) fn relative(root: &Path, path: &Path) -> Result<String, String> {
@@ -271,6 +273,7 @@ fn current_candidate(
             source_id: repo.map(|r| r.id.clone()),
             tag,
             version,
+            map_identity: None,
             provides,
             relations,
             relations_known,
@@ -573,6 +576,7 @@ pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
         duplicate_release_safe_nodes,
         declared_bundle_switch_members,
         duplicate_releases: DuplicateReleases::default(),
+        map_release_members: BTreeMap::new(),
     })
 }
 
@@ -763,7 +767,7 @@ pub(super) fn affected_nodes<'a>(
     solved: &'a Inventory,
     suppressed: &BTreeSet<&str>,
 ) -> BTreeSet<&'a str> {
-    use super::evaluate::{matches, relation_active, targets};
+    use super::evaluate::{matches, owned_targets, relation_active};
     let mut affected: BTreeSet<_> = request
         .roots
         .iter()
@@ -796,7 +800,7 @@ pub(super) fn affected_nodes<'a>(
                     {
                         continue;
                     }
-                    for (index, plugin) in targets(solved, &owned.relation.guid, true) {
+                    for (index, plugin) in owned_targets(solved, node, owned, true) {
                         if matches(&owned.relation, plugin) != Some(false) {
                             affected.insert(&solved.nodes[index].id);
                         }

@@ -1,4 +1,4 @@
-use crate::config::validation::validate_mod_repository;
+use crate::config::validation::{validate_mod_repository, validate_relation};
 use crate::models::*;
 
 fn base_export(relations: Vec<RepositoryRelation>) -> ModRepositoryExport {
@@ -45,6 +45,8 @@ fn relation(kind: RelationKind, version: &str, optional: bool) -> RepositoryRela
     RepositoryRelation {
         kind,
         guid: "com.example.dep".into(),
+        map_id: None,
+        filename: None,
         version: version.into(),
         prerelease: None,
         location: None,
@@ -137,7 +139,7 @@ fn release_relations_without_any_bound_is_rejected() {
 fn self_conflict_without_prerelease_flag_is_rejected() {
     let mut export = base_export(Vec::new());
     export.plugin_guid = "com.example.owner".into();
-    let mut entry = relation(RelationKind::Conflicts, "", false);
+    let mut entry = relation(RelationKind::Conflicts, "*", false);
     entry.guid = "com.example.owner".into();
     export.relations = vec![entry];
     let error = validate_mod_repository(&export).unwrap_err();
@@ -175,20 +177,20 @@ fn prerelease_is_rejected_for_requires() {
 
 #[test]
 fn conflict_location_must_be_a_game_relative_directory() {
-    let mut entry = relation(RelationKind::Conflicts, "", false);
+    let mut entry = relation(RelationKind::Conflicts, "*", false);
     for good in ["BepInEx/plugins/Legacy", r"BepInEx\plugins\Legacy"] {
-        entry.location = Some(good.into());
-        assert!(validate_mod_repository(&base_export(vec![entry.clone()])).is_ok());
+        entry.location = Some(vec![good.replace('\\', "/")]);
+        assert!(validate_relation(&entry, "fixture", "").is_ok());
     }
     for bad in ["", "/tmp", r"C:\Temp", "../Legacy", "BepInEx//plugins"] {
-        entry.location = Some(bad.into());
-        let error = validate_mod_repository(&base_export(vec![entry.clone()])).unwrap_err();
+        entry.location = Some(vec![bad.into()]);
+        let error = validate_relation(&entry, "fixture", "").unwrap_err();
         assert!(
             error.to_string().contains("relationLocationInvalid"),
             "{error}"
         );
     }
     entry.kind = RelationKind::Compatible;
-    entry.location = Some("BepInEx/plugins".into());
-    assert!(validate_mod_repository(&base_export(vec![entry])).is_err());
+    entry.location = Some(vec!["BepInEx/plugins".into()]);
+    assert!(validate_relation(&entry, "fixture", "").is_err());
 }

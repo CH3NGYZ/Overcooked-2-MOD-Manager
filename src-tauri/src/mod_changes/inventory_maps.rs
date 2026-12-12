@@ -6,6 +6,7 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod map_candidates;
 pub(super) mod runtime_conflict;
 
 pub(crate) fn append(
@@ -106,6 +107,18 @@ pub(crate) fn append_at(
                 source_id: info.map_id.clone(),
                 tag: None,
                 version: Some(info.version.clone()),
+                map_identity: crate::level_sets::map_identity(
+                    &info.name,
+                    info.name_zh.as_deref(),
+                    &info.author,
+                )
+                .map(|guid| ProvidedPlugin {
+                    member_key: Some(path.clone()),
+                    guid,
+                    version: Some(info.version.clone()),
+                    prerelease: None,
+                    enabled: true,
+                }),
                 provides: internal.clone(),
                 relations: relationships,
                 relations_known: known,
@@ -212,6 +225,8 @@ pub(crate) fn require_framework(relations: &mut Vec<RepositoryRelation>) {
         relations.push(RepositoryRelation {
             kind: RelationKind::Requires,
             guid: crate::mods::plugin_target::DIYLEVEL_GUID.into(),
+            map_id: None,
+            filename: None,
             version: String::new(),
             prerelease: None,
             location: None,
@@ -299,6 +314,7 @@ fn append_external(
             source_id: None,
             tag: None,
             version: details.version,
+            map_identity: None,
             provides: vec![member],
             relations,
             relations_known: known != Some(false) && ownership_known,

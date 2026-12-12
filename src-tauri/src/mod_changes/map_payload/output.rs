@@ -10,22 +10,50 @@ pub(in crate::mod_changes) fn mutations(
     session: &PlanSession,
     records: &InstallRecords,
 ) -> Result<Vec<OwnedMutation>, String> {
-    let batch = session
-        .map_payload
-        .as_ref()
-        .ok_or("modChanges.notPrepared")?;
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
+    let batches = session.selected_map_batches(solved).collect::<Vec<_>>();
+    let Some(first) = batches.first() else {
+        return Ok(Vec::new());
+    };
     let package = super::super::mutations::physical_package(session, solved)?;
+    if let Some(expected) = session.wire_request.map_replacement_path.as_deref() {
+        let expected = key(expected);
+        let (map, old) = session
+            .map_payload
+            .as_ref()
+            .and_then(|payload| payload.explicit.as_ref())
+            .and_then(|batch| {
+                batch.maps.iter().find_map(|map| {
+                    let old = map.old_path.as_deref()?;
+                    let directory = crate::display_path::display_path(roots.game_root.join(old));
+                    (key(&directory) == expected).then_some((map, old))
+                })
+            })
+            .ok_or("modChanges.targetChanged")?;
+        let node = selected(solved, &map.node_id, &map.candidate_id)?;
+        let target = super::super::level_trees::map_destination(
+            &roots.game_root,
+            &map.target_dir,
+            node.enabled,
+            package.as_deref(),
+        )?;
+        if node.enabled != map.enabled || key(old) != key(&target) {
+            return Err("modChanges.targetChanged".into());
+        }
+    }
     let mut result = Vec::new();
     let mut targets = BTreeSet::new();
-    let stage_roots = TransactionRoots {
-        game_root: batch.stage_root.clone(),
-        data_root: roots.data_root.clone(),
-    };
-    let replacements = batch
-        .maps
+    let maps = batches
         .iter()
-        .map(|map| {
+        .flat_map(|&batch| batch.maps.iter().map(move |map| (batch, map)))
+        .collect::<Vec<_>>();
+    let replacements = maps
+        .iter()
+        .map(|(batch, map)| {
+            let stage_roots = TransactionRoots {
+                game_root: batch.stage_root.clone(),
+                data_root: roots.data_root.clone(),
+            };
             Ok(crate::mod_changes::level_trees::Replacement {
                 node_id: map.node_id.clone(),
                 source: StagedTree {
@@ -60,7 +88,7 @@ pub(in crate::mod_changes) fn mutations(
             }
         }
     }
-    let resources = resources::prepare(batch, roots, session, records, &mut targets)?;
+    let resources = resources::prepare(&batches, roots, session, records, &mut targets)?;
     for replacement in &replacements {
         let Some((old, expected)) = &replacement.previous else {
             continue;
@@ -79,7 +107,7 @@ pub(in crate::mod_changes) fn mutations(
         )?;
         let target = TransactionPath {
             root: RootKind::Data,
-            relative: format!("{}/{id}", batch.recycle_relative),
+            relative: format!("{}/{id}", first.recycle_relative),
         };
         reserve(&mut targets, &target, &replacement.node_id)?;
         result.push(OwnedMutation::new(
@@ -93,9 +121,12 @@ pub(in crate::mod_changes) fn mutations(
     }
     result.extend(resources.writes);
     let map_paths = crate::mod_changes::level_trees::final_map_paths(session, roots)?;
-    let registry = batch
-        .manifests_root
-        .join(level_sets::LEVEL_SET_PLUGIN_REGISTRY);
+    let manifests = if batches.len() == 1 {
+        first.manifests_root.clone()
+    } else {
+        combine_metadata(roots, session, &batches)?
+    };
+    let registry = manifests.join(level_sets::LEVEL_SET_PLUGIN_REGISTRY);
     let registry_update = crate::mod_changes::level_trees::remapped_registry(
         &registry,
         migration.as_ref().map(|m| m.from.as_str()).unwrap_or(""),
@@ -103,7 +134,7 @@ pub(in crate::mod_changes) fn mutations(
         &map_paths,
         &resources.retired_plugins,
     )?;
-    for (map, replacement) in batch.maps.iter().zip(replacements) {
+    for ((_, map), replacement) in maps.into_iter().zip(replacements) {
         let node = selected(solved, &map.node_id, &map.candidate_id)?;
         if migration
             .as_ref()
@@ -155,7 +186,10 @@ pub(in crate::mod_changes) fn mutations(
     if let Some(migration) = migration {
         result.extend(migration.mutations);
     }
-    for external in &batch.external {
+    for (batch, external) in batches
+        .iter()
+        .flat_map(|&batch| batch.external.iter().map(move |external| (batch, external)))
+    {
         let enabled = external_enabled(solved, external)?;
         let canonical = crate::mods::canonical_dll_name(&external.target);
         let disabled = crate::mods::disabled_dll_file(&canonical);
@@ -262,7 +296,7 @@ pub(in crate::mod_changes) fn mutations(
                 crate::mod_changes::mutations::generated(session, "map-plugin-registry", bytes)?,
             ),
             _ => {
-                let path = batch.manifests_root.join(name);
+                let path = manifests.join(name);
                 path.is_file().then_some(path)
             }
         };
@@ -282,6 +316,74 @@ pub(in crate::mod_changes) fn mutations(
         }
     }
     Ok(result)
+}
+
+fn combine_metadata(
+    roots: &TransactionRoots,
+    session: &PlanSession,
+    batches: &[&MapBatch],
+) -> Result<PathBuf, String> {
+    let target = session
+        .staging
+        .join(format!("map-metadata-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&target).map_err(|error| error.to_string())?;
+    // Each sandbox starts from the same live manifest revision. Apply its delta,
+    // otherwise a later dependency's copy would restore the previous source binding.
+    let manifests = crate::mod_changes::mutations::data("manifests").resolve(roots)?;
+    copy_metadata(&manifests, &target)?;
+    let original = archive::read_map_relation_snapshots(&target);
+    let mut snapshots = original.clone();
+    let by_path = |plugins: Vec<level_sets::RegisteredLevelSetPlugin>| {
+        plugins
+            .into_iter()
+            .map(|plugin| (key(&plugin.dll), plugin))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let original_plugins = by_path(level_sets::checked_registered_plugins(&target, true)?);
+    let mut plugins = original_plugins.clone();
+    for batch in batches {
+        let stage = &batch.manifests_root;
+        overlay(
+            &mut snapshots.entries,
+            &original.entries,
+            &archive::read_map_relation_snapshots(stage).entries,
+        )?;
+        overlay(
+            &mut plugins,
+            &original_plugins,
+            &by_path(level_sets::checked_registered_plugins(stage, true)?),
+        )?;
+    }
+    archive::write_map_relation_snapshots(&target, &snapshots)?;
+    if plugins != original_plugins {
+        level_sets::write_registered_plugins(&target, &plugins.into_values().collect::<Vec<_>>())?;
+    }
+    Ok(target)
+}
+
+fn overlay<T: Clone + PartialEq>(
+    combined: &mut BTreeMap<String, T>,
+    before: &BTreeMap<String, T>,
+    after: &BTreeMap<String, T>,
+) -> Result<(), String> {
+    for name in before
+        .keys()
+        .chain(after.keys().filter(|key| !before.contains_key(*key)))
+    {
+        let (old, new) = (before.get(name), after.get(name));
+        if old == new || combined.get(name) == new {
+            continue;
+        }
+        if combined.get(name) != old {
+            return Err("modChanges.targetChanged".into());
+        }
+        if let Some(new) = new {
+            combined.insert(name.clone(), new.clone());
+        } else {
+            combined.remove(name);
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::mod_changes) fn verify_external_counterparts(
@@ -306,7 +408,10 @@ pub(in crate::mod_changes) fn verify_external_counterparts(
     Ok(())
 }
 
-fn external_enabled(solved: &Inventory, external: &StagedExternal) -> Result<bool, String> {
+pub(super) fn external_enabled(
+    solved: &Inventory,
+    external: &StagedExternal,
+) -> Result<bool, String> {
     let node = selected(solved, &external.node_id, &external.candidate_id)?;
     let current = node.current.as_ref().ok_or("modChanges.targetChanged")?;
     let [member] = current.provides.as_slice() else {

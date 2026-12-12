@@ -1,5 +1,7 @@
 import type { ChangeNode, DependencyRepairTarget, EvaluationSnapshot, EvaluationSubject, RelationEvaluation } from './types'
 import type { InstalledMod, RepositoryRelation } from '../types'
+import { relationLocationKey, relationTarget, relationTargetKey } from '../relationTarget.ts'
+import { formatVersionSpec } from '../versionSpec.ts'
 
 // Pure consumers keep their Node entry point. The app supplies its reactive snapshot.
 let readSnapshot: () => EvaluationSnapshot | null = () => null
@@ -20,11 +22,14 @@ export function repairTarget(ownerId: string): DependencyRepairTarget | undefine
 }
 
 export function sameRelation(left: RepositoryRelation, right: RepositoryRelation) {
-  return left.guid.trim().toLowerCase() === right.guid.trim().toLowerCase()
-    && (left.kind ?? 'requires') === (right.kind ?? 'requires')
-    && (left.version ?? '') === (right.version ?? '')
+  const kind = left.kind ?? 'requires'
+  const target = relationTarget(left)
+  return target === relationTarget(right)
+    && relationTargetKey(left, target) === relationTargetKey(right, target)
+    && kind === (right.kind ?? 'requires')
+    && formatVersionSpec(left.version) === formatVersionSpec(right.version)
     && left.prerelease === right.prerelease && !!left.optional === !!right.optional
-    && (left.location ?? '').replaceAll('\\', '/').toLowerCase() === (right.location ?? '').replaceAll('\\', '/').toLowerCase()
+    && JSON.stringify(relationLocationKey(kind, target, left.location)) === JSON.stringify(relationLocationKey(kind, target, right.location))
 }
 
 function modRuntimeMatchesScan(node: ChangeNode, dll: string, mods: readonly InstalledMod[]) {
@@ -62,11 +67,18 @@ export function relationsForSubject(subject: EvaluationSubject, mods: readonly I
     ? { rows, fileConflicts, ownerId: node.node_id, assessed: !declarationsOnly } : undefined
 }
 
+export function targetMap(evaluation: RelationEvaluation) {
+  if (relationTarget(evaluation.relation) !== 'map_id') return undefined
+  return readSnapshot()?.nodes.find(node => node.kind === 'map' && evaluation.targets.includes(node.node_id))
+}
+
 export function targetMod(evaluation: RelationEvaluation, mods: readonly InstalledMod[]) {
+  if (relationTarget(evaluation.relation) !== 'guid') return undefined
+  const guid = relationTargetKey(evaluation.relation)
+  if (!guid) return undefined
   const inventory = readSnapshot()
   const targets = inventory?.nodes.filter(node => evaluation.targets.includes(node.node_id)) ?? []
-  const guid = evaluation.relation.guid.trim().toLowerCase()
-  const matches = mods.filter(mod => mod.guid?.trim().toLowerCase() === guid
+  const matches = mods.filter(mod => relationTargetKey({ guid: mod.guid ?? undefined }) === guid
     && targets.some(node => node.dll_files.includes(mod.dll_file)))
   if (evaluation.state !== 'conflict' || evaluation.relation.kind !== 'conflicts') return matches[0]
 

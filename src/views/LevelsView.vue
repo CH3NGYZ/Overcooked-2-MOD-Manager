@@ -64,11 +64,12 @@ import {
   levelSetRelationStatuses,
   levelSetAggregateState,
   aggregateLevelSetVersion,
-  mapsForLevelSet,
+  exactMapSourcesForLevelSet,
   mapForLevelSet,
   type LevelSetCardAction,
   type LevelSetCardTag,
 } from '../levelSetStatus.ts'
+import { boundMapSourceId } from '../mapVersion'
 import type { LevelSetInfo, MapInfo, ModRepository } from '../types'
 import { demoActive, withDemoConfig, withDemoGame, withDemoLevelSets, withDemoMaps, withDemoMods } from '../tutorial/demo'
 
@@ -347,11 +348,6 @@ watch(demoActive, active => {
   void loadMaps()
 })
 
-/** 本地关卡集绑定的地图源条目（身份匹配规则与「有更新」标签同源）。 */
-function boundMapOf(set: LevelSetInfo): MapInfo | undefined {
-  return mapForLevelSet(set, maps.value)
-}
-
 function focusIdOf(set: LevelSetInfo): string | undefined {
   const requested = highlightId.value
   if (requested === localMapFocusId(set.dir_name)) return requested
@@ -365,23 +361,26 @@ function focusIdOf(set: LevelSetInfo): string | undefined {
  *
  * 名称按当前语言取；tag 可能还没刷新到 Release（空串表示待检查）。
  */
+function sourceName(map: MapInfo) {
+  return pickI18n(map.source_name_i18n ?? {}, map.source_name ?? '') || `${map.username}/${map.repository}`
+}
+
 function bindingOf(set: LevelSetInfo) {
-  const aggregate = versionsOf(set)
-  const map = aggregate.primaryTarget?.map ?? boundMapOf(set)
-  if (!map) return undefined
+  const id = boundMapSourceId(set)
+  const map = id ? maps.value.find(map => map.id === id && map.enabled !== false)
+    : versionsOf(set).primaryTarget?.map ?? mapForLevelSet(set, maps.value)
+  if (!map && !id) return undefined
   return {
     map,
-    name: pickI18n(map.name_i18n, map.name) || map.id,
-    tag: map.latest_tag ?? '',
+    name: map ? sourceName(map) : id ?? '',
+    tag: (id ? set.installed_mapset_version : map?.latest_tag) ?? '',
   }
 }
 
-function updateSourcesOf(set: LevelSetInfo) {
-  const aggregate = versionsOf(set)
-  const primary = aggregate.primaryTarget
-  return aggregate.updateCandidates.filter(candidate => candidate.mapId !== primary?.mapId).map(candidate => ({
-    mapId: candidate.mapId, tag: candidate.tag,
-    name: pickI18n(candidate.map.source_name_i18n ?? {}, candidate.map.source_name ?? '') || candidate.map.name || candidate.mapId,
+function otherSourcesOf(set: LevelSetInfo) {
+  const current = boundMapSourceId(set) ?? bindingOf(set)?.map?.id
+  return exactMapSourcesForLevelSet(set, maps.value).filter(map => map.id !== current).map(map => ({
+    mapId: map.id, name: sourceName(map), tag: map.last_error ? '' : map.latest_tag ?? '',
   }))
 }
 
@@ -468,7 +467,7 @@ async function runCardAction(set: LevelSetInfo) {
   actionInFlight.value = set.dir_name
   try {
     await installRelease(map.id, targetTag, undefined,
-      () => t('levelSet.installDone', { name: levelSetDisplayName(set, locale.value) }))
+      () => t('levelSet.installDone', { name: levelSetDisplayName(set, locale.value) }), set)
   } finally {
     actionInFlight.value = null
   }
@@ -727,11 +726,7 @@ function onBulkSwitch(value: string | number) {
 async function checkUpdates() {
   // 同一时刻只跑一批：按钮的禁用态与共享单例同步，这里只是防住同一帧内的连点
   if (checkingBound.value) return
-  const targets = new Map<string, MapInfo>()
-  for (const set of sets.value) {
-    for (const map of mapsForLevelSet(set, maps.value)) targets.set(map.id, map)
-  }
-  if (!targets.size) {
+  if (!sets.value.some(set => !set.error && set.name.trim())) {
     message.warning(t('levelSet.noBoundMaps'))
     return
   }
@@ -740,7 +735,7 @@ async function checkUpdates() {
      * `countUpdated` 由页面给：引擎只认识「地图源里的条目」，要判断「我这几张
      * 本地地图里几个有新版本」必须读关卡集，那是本页的数据。
      */
-    const summary = await refreshBoundMaps([...targets.values()], {
+    const summary = await refreshBoundMaps({
       countUpdated: () => sets.value.filter(set => stateOf(set) === 'update_available').length,
     })
     // 逐条弹错：一次刷几十张图时合并成一句会把「哪张失败了」吞掉
@@ -780,7 +775,7 @@ provide(
     onTagClick,
     authorNamesOf,
     bindingOf,
-    updateSourcesOf,
+    otherSourcesOf,
     hintOf,
     focusIdOf,
     actionOf,

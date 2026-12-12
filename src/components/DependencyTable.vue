@@ -29,7 +29,7 @@ export type { DependencyJump, DependencyRow } from '../dependencyRows'
  * 只做版式：`rows` 为空时整块不渲染 —— 没有依赖声明的条目不该留一行
  * 「无依赖」，那会让详情面板多出一条没有信息量的分隔线。
  *
- * 表头就是标题（「MOD / 关系 / 要求 / 状态」），不再在表格上方重复一行
+ * 表头就是标题（「目标 / 关系 / 要求 / 状态」），不再在表格上方重复一行
  * 「依赖」：用户看的是表格内容，标题只占高度。
  *
  * 状态列那枚标签与卡片上的状态标签是**同一档**（`.state-tag`，同一套
@@ -97,7 +97,7 @@ function lineLabel(line: DependencyRow['line']): string {
       <table ref="table" class="dep-table oc2-detail-table">
         <thead>
           <tr>
-            <th scope="col">{{ t('tools.modColumn') }}</th>
+            <th scope="col">{{ t('tools.relationTarget') }}</th>
             <th v-if="showKind" scope="col" class="oc2-table-fit">{{ t('tools.relation') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.requirement') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.status') }}</th>
@@ -112,7 +112,7 @@ function lineLabel(line: DependencyRow['line']): string {
               {{ kindLabel(row) }}
               <span v-if="row.line" class="dep-line">{{ lineLabel(row.line) }}</span>
             </td>
-            <td class="dep-req oc2-table-version mono">{{ row.requirement || '-' }}</td>
+            <td class="dep-req oc2-table-version mono" :title="row.requirement">{{ row.requirement || '-' }}</td>
             <td class="dep-state">
               <div v-if="row.status" class="dep-verdict">
                 <n-tag size="tiny" :bordered="false" class="state-tag"

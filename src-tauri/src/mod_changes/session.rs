@@ -15,6 +15,8 @@ pub(crate) struct PlanRequest {
     pub roots: Vec<RootRequest>,
     pub repair_dependencies_of: Option<String>,
     pub map_import: Option<MapImport>,
+    /// Bind an installed-map action to the directory the user saw in the scan.
+    pub map_replacement_path: Option<String>,
     pub toggle_scope: Option<ToggleScope>,
     #[serde(default)]
     pub bulk_toggle: bool,
@@ -293,7 +295,7 @@ pub(crate) struct PlanSession {
     pub payloads: HashMap<String, Payload>,
     /// Retain every verified asset across failed preparation and graph revisions.
     pub verified_payloads: HashMap<(String, String), Payload>,
-    pub map_payload: Option<super::map_payload::MapBatch>,
+    pub map_payload: Option<super::map_payload::MapPayload>,
     pub staging: PathBuf,
     /// Exact staged bytes, checked again before applying anything to the game.
     pub payload_fingerprints: HashMap<PathBuf, super::transaction::Fingerprint>,
@@ -305,6 +307,15 @@ pub(crate) struct PlanSession {
 }
 
 impl PlanSession {
+    pub(super) fn selected_map_batches<'a>(
+        &'a self,
+        solved: &'a Inventory,
+    ) -> impl Iterator<Item = &'a super::map_payload::MapBatch> {
+        self.map_payload
+            .iter()
+            .flat_map(move |payload| payload.selected(solved))
+    }
+
     pub(super) fn may_replan_inventory(&self) -> bool {
         let request = &self.wire_request;
         request.map_import.is_none()

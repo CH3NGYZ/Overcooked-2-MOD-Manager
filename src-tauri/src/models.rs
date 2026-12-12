@@ -60,7 +60,10 @@ pub use publish::{
     PublishSessionCheck, PublishSessionOutcome, PublishTokens, PublishUploadProgress,
     PublishUploadRequest, PublishZipInspection,
 };
-pub(crate) use relations::{DEFAULT_CONFLICT_LOCATION, normalize_conflict_location};
+pub(crate) use relations::{
+    DEFAULT_CONFLICT_LOCATION, deserialize_relations, normalize_conflict_location,
+    normalize_conflict_locations,
+};
 pub use relations::{
     DependencySyncResult, RelationKind, ReleaseRelationOverride, RepositoryRelation,
 };

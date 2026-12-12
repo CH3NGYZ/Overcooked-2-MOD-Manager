@@ -83,11 +83,15 @@ export interface ModRepositoryReleaseSnapshot {
  */
 export type RelationKind = 'requires' | 'conflicts' | 'compatible'
 
-/** 一条关系声明：对某个 GUID 的版本要求（pip 风格区间表达式）。 */
+/** 一条关系声明只指定一个目标：插件 GUID、地图 ID 或文件名。 */
 export interface RepositoryRelation {
   /** 省略时按 `requires` 处理（历史写法只写 guid）。 */
   kind?: RelationKind
-  guid: string
+  guid?: string
+  map_id?: string
+  /** 只读兼容别名；写入统一用 map_id。 */
+  mapid?: string
+  filename?: string
   /**
    * 版本要求，pip 风格区间表达式：`>=1.8.0,<2.0.0`、`==1.2.3`、`!=1.0`…
    *
@@ -106,7 +110,8 @@ export interface RepositoryRelation {
    * 版本区间无法把 `1.9.8` 和 `1.9.8.1` 分成两类，只能靠这个标志。
    */
   prerelease?: boolean
-  location?: string
+  /** 相对游戏根目录，字符串或目录列表，只匹配各目录的直接子项。 */
+  location?: string | string[]
   /** 仅对 `requires` 有意义：缺失时不提示、不显示按钮。 */
   optional?: boolean
 }
@@ -136,13 +141,15 @@ export interface MapFileConflict {
   hash?: string
 }
 
-export type PublishConflictSpec = string | {
+export type PublishGuidSpec = string | {
   version?: string
   min_version?: string
   max_version?: string
-  location?: string
+  location?: string | string[]
   prerelease?: boolean
-} | Omit<MapFileConflict, 'filename'>
+  optional?: boolean
+}
+export type PublishConflictSpec = PublishGuidSpec | Omit<MapFileConflict, 'filename'>
 
 export interface ModRepository {
   id: string
@@ -390,6 +397,8 @@ export interface LevelSetInfo {
    * 比每个使用点各匹配一次更不容易漂移。未绑定时为空。
    */
   map_id?: string | null
+  /** Actual online install source, including sources absent from the current catalog. */
+  installed_repository_id?: string | null
   /** A matching historical source or online install record exists even without a current download target. */
   has_map_source_snapshot?: boolean
   /**
@@ -1077,9 +1086,11 @@ export interface MapPublishMetadata {
   latest_mapset_version: string
   latest_info_version: string
   asset_versions: AssetVersionEntry[]
+  relations?: RepositoryRelation[]
   release_relations?: ReleaseRelationOverride[]
-  requires: Record<string, string>
-  compatible: Record<string, string>
+  /** 兼容旧 DTO 的 GUID 关系表，以及 conflicts 中的精确路径文件规则。 */
+  requires: Record<string, PublishGuidSpec>
+  compatible: Record<string, PublishGuidSpec>
   conflicts: Record<string, PublishConflictSpec>
 }
 

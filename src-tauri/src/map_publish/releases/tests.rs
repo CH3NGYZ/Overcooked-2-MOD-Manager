@@ -76,10 +76,9 @@ fn release_metadata_survives_the_round_trip_through_the_block() {
     assert_eq!(parsed.level_set_name, "Gaoda");
     assert_eq!(parsed.level_set_name_zh, "高達");
     assert_eq!(parsed.asset, "gaoda-${version}.zip");
-    assert_eq!(
-        parsed.requires.get("dev.gua.diylevel").map(String::as_str),
-        Some(">=4.0.0")
-    );
+    assert_eq!(parsed.relations.len(), 1);
+    assert_eq!(parsed.relations[0].guid, "dev.gua.diylevel");
+    assert_eq!(parsed.relations[0].version, ">=4.0.0");
     assert_eq!(block.body.trim(), "首个版本");
     assert!(body.starts_with(NOTE_BLOCK_OPEN));
 }
@@ -198,7 +197,13 @@ fn publish_payload_contains_pending_version_and_changelog_before_asset_upload() 
             assert_eq!(parsed.author, metadata.author);
             assert_eq!(parsed.asset, metadata.asset);
             assert_eq!(parsed.name_i18n, metadata.name_i18n);
-            assert_eq!(parsed.requires, metadata.requires);
+            assert_eq!(parsed.relations.len(), metadata.requires.len());
+            for relation in &parsed.relations {
+                assert_eq!(
+                    metadata.requires.get(&relation.guid),
+                    Some(&relation.version)
+                );
+            }
             assert_eq!(parsed.latest_mapset_version, "2.0");
             assert_eq!(parsed.latest_info_version, "1.9");
             let versions = parsed

@@ -124,7 +124,12 @@ pub(super) fn prepare(
     if inventory::key(&from) == inventory::key(&to) && !bundled {
         return Ok(None);
     }
-    if builder.session.map_payload.is_some() {
+    if builder
+        .session
+        .selected_map_batches(solved)
+        .next()
+        .is_some()
+    {
         if inventory::key(&from) == inventory::key(&to) {
             // Same-root map imports keep their independent tree edits; their
             // composer adds only absent bundled directories without overlaps.
@@ -292,7 +297,17 @@ pub(super) fn update_registry(
     builder: &mut Builder<'_>,
     migration: Option<&RootMigration>,
 ) -> Result<(), String> {
-    if builder.session.map_payload.is_some() {
+    let solved = builder
+        .session
+        .solved
+        .as_ref()
+        .ok_or("modChanges.notPrepared")?;
+    if builder
+        .session
+        .selected_map_batches(solved)
+        .next()
+        .is_some()
+    {
         return Ok(());
     }
     if migration.is_none() && builder.map_paths.is_empty() {

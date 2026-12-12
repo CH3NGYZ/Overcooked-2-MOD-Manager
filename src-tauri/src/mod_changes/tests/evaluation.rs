@@ -185,6 +185,9 @@ fn exact_owner_member_self_conflict_is_ignored_but_sibling_guid_and_requires_are
     inventory.nodes[0].current.as_mut().unwrap().relations[0]
         .relation
         .kind = RelationKind::Requires;
+    inventory.nodes[0].current.as_mut().unwrap().relations[0]
+        .relation
+        .version = "".into();
     assert_eq!(
         evaluate(&inventory)[0].runtime[0].state,
         EvaluationState::Unknown
@@ -223,25 +226,31 @@ fn sole_guid_owner_self_conflict_is_ignored_without_hiding_a_second_provider() {
 }
 
 #[test]
-fn conflict_location_filters_the_directory_before_testing_the_version() {
+fn conflict_location_matches_only_direct_parent_directories_before_testing_version() {
     let mut declaration = relation(RelationKind::Conflicts, "dep", ">=2");
-    declaration.relation.location = Some(r"BepInEx\plugins\Legacy".into());
+    declaration.relation.location = Some(vec![
+        "BepInEx/plugins/Legacy".into(),
+        "BepInEx/plugins/Other".into(),
+    ]);
     let root = candidate("root", "1.0", vec![declaration]);
     let mut outside = candidate("dep", "3.0", vec![]);
     outside.provides[0].member_key = Some("BepInEx/plugins/LegacyExtra/dep.dll".into());
+    let mut nested = candidate("dep", "3.0", vec![]);
+    nested.provides[0].member_key = Some("BepInEx/plugins/Legacy/nested/dep.dll".into());
     let mut inside = candidate("dep", "2.0", vec![]);
-    inside.provides[0].member_key = Some("BepInEx/plugins/Legacy/nested/dep.dll".into());
+    inside.provides[0].member_key = Some("BepInEx/plugins/Other/renamed.dll".into());
     let mut inventory = Inventory {
         nodes: vec![
             node("root", Some(root), vec![]),
             node("outside", Some(outside), vec![]),
+            node("nested", Some(nested), vec![]),
             node("inside", Some(inside), vec![]),
         ],
     };
     let evaluation = &evaluate(&inventory)[0].runtime[0];
     assert_eq!(evaluation.state, EvaluationState::Conflict);
     assert_eq!(evaluation.targets, ["inside"]);
-    inventory.nodes[2].current.as_mut().unwrap().provides[0].version = Some("1.0".into());
+    inventory.nodes[3].current.as_mut().unwrap().provides[0].version = Some("1.0".into());
     assert_eq!(
         evaluate(&inventory)[0].runtime[0].state,
         EvaluationState::Satisfied
@@ -249,6 +258,11 @@ fn conflict_location_filters_the_directory_before_testing_the_version() {
     inventory.nodes[0].current.as_mut().unwrap().relations[0]
         .relation
         .location = None;
+    inventory.nodes[0].current.as_mut().unwrap().relations[0]
+        .relation
+        .version = ">=2".into();
+    inventory.nodes[1].current.as_mut().unwrap().provides[0].member_key =
+        Some("BepInEx/plugins/dep.dll".into());
     assert_eq!(
         evaluate(&inventory)[0].runtime[0].state,
         EvaluationState::Conflict

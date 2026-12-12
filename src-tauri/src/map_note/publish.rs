@@ -4,16 +4,23 @@ use super::block::block_span;
 use super::metadata::MapNoteMetadata;
 use super::relations::RelationSpec;
 use crate::models::MapPublishMetadata;
-use crate::models::RelationKind;
+use crate::models::RepositoryRelation;
 
 /// 解析模型 → 上传页可编辑形态。
 pub fn publish_metadata_from_note(note: &MapNoteMetadata) -> MapPublishMetadata {
-    let relations = |table: &std::collections::BTreeMap<String, RelationSpec>| {
-        table
-            .iter()
-            .map(|(guid, spec)| (guid.clone(), spec.display_range()))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
+    let conflicts = note
+        .file_conflicts()
+        .into_iter()
+        .map(|rule| {
+            (
+                rule.filename,
+                RelationSpec::File {
+                    filepath: rule.filepath,
+                    hash: rule.hash,
+                },
+            )
+        })
+        .collect();
     MapPublishMetadata {
         level_set_name: note.level_set_name.clone(),
         level_set_name_zh: note.level_set_name_zh.clone(),
@@ -27,9 +34,10 @@ pub fn publish_metadata_from_note(note: &MapNoteMetadata) -> MapPublishMetadata 
         latest_mapset_version: note.derived_mapset_version().unwrap_or_default(),
         latest_info_version: note.derived_info_version().unwrap_or_default(),
         asset_versions: note.asset_versions.clone(),
-        requires: relations(&note.requires),
-        compatible: relations(&note.compatible),
-        conflicts: note.conflicts.clone(),
+        requires: Default::default(),
+        compatible: Default::default(),
+        conflicts,
+        relations: note.relations(),
         release_relations: note.release_relation_overrides(),
     }
 }
@@ -136,6 +144,7 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
     if let Some(names) = crate::map_level_names::render(&metadata.level_names) {
         block.push_str(&format!("level_names = {names}\n"));
     }
+    render_relations(&mut block, &metadata.relations);
     /*
      * 数组排在所有标量键之后（见函数文档）。空值不写：解析端有 default，
      * round-trip 不会因为缺键丢信息；两项都空的条目整条丢掉。
@@ -171,93 +180,73 @@ pub fn render_metadata_block(metadata: &MapPublishMetadata) -> String {
         block.push_str("\n[[release_relations]]\nversion = ");
         block.push_str(&toml_string(&canonical_range(&entry.version)));
         block.push('\n');
-        // 同 GUID 的 stable/beta 声明不能塞进映射（重复 TOML 键）；使用解析器已有的数组形态。
-        let mut keys = std::collections::HashSet::new();
-        if entry
-            .relations
-            .iter()
-            .any(|row| !keys.insert((row.kind.as_str(), row.guid.trim())))
-        {
+        render_relations(&mut block, &entry.relations);
+        if !entry.file_conflicts.is_empty() {
             let rows = entry
-                .relations
-                .iter()
-                .map(|row| {
-                    let mut fields = vec![
-                        format!("kind = {}", toml_string(row.kind.as_str())),
-                        format!("guid = {}", toml_string(row.guid.trim())),
-                        format!(
-                            "version = {}",
-                            toml_string(
-                                &crate::version_range::VersionRange::parse(&row.version)
-                                    .map(|range| range.canonical())
-                                    .unwrap_or_else(|_| row.version.clone())
-                            )
-                        ),
-                    ];
-                    if let Some(prerelease) = row.prerelease {
-                        fields.push(format!("prerelease = {prerelease}"));
-                    }
-                    if let Some(location) = &row.location {
-                        fields.push(format!("location = {}", toml_string(location)));
-                    }
-                    if row.optional {
-                        fields.push("optional = true".to_string());
-                    }
-                    format!("{{ {} }}", fields.join(", "))
-                })
-                .collect::<Vec<_>>();
-            block.push_str(&format!("relations = [{}]\n", rows.join(", ")));
-            let files = entry
                 .file_conflicts
                 .iter()
                 .map(render_file_conflict)
                 .collect::<Vec<_>>();
-            if !files.is_empty() {
-                block.push_str(&format!("conflicts = {{ {} }}\n", files.join(", ")));
-            }
-            continue;
-        }
-        for kind in [
-            RelationKind::Requires,
-            RelationKind::Compatible,
-            RelationKind::Conflicts,
-        ] {
-            let mut rows = entry
-                .relations
-                .iter()
-                .filter(|row| row.kind == kind)
-                .map(|row| {
-                    let range = canonical_range(&row.version);
-                    let value =
-                        if row.prerelease.is_some() || row.optional || row.location.is_some() {
-                            let mut fields = vec![format!("version = {}", toml_string(&range))];
-                            if let Some(prerelease) = row.prerelease {
-                                fields.push(format!("prerelease = {prerelease}"));
-                            }
-                            if let Some(location) = &row.location {
-                                fields.push(format!("location = {}", toml_string(location)));
-                            }
-                            if row.optional {
-                                fields.push("optional = true".to_string());
-                            }
-                            format!("{{ {} }}", fields.join(", "))
-                        } else {
-                            toml_string(&range)
-                        };
-                    format!("{} = {value}", toml_string(row.guid.trim()))
-                })
-                .collect::<Vec<_>>();
-            if kind == RelationKind::Conflicts {
-                rows.extend(entry.file_conflicts.iter().map(render_file_conflict));
-            }
-            if !rows.is_empty() {
-                block.push_str(&format!("{} = {{ {} }}\n", kind.as_str(), rows.join(", ")));
-            }
+            block.push_str(&format!("file_conflicts = [{}]\n", rows.join(", ")));
         }
     }
     block.push_str(NOTE_BLOCK_CLOSE);
     block.push('\n');
     block
+}
+
+fn render_relations(block: &mut String, relations: &[RepositoryRelation]) {
+    if relations.is_empty() {
+        return;
+    }
+    block.push_str("relations = [\n");
+    for relation in relations {
+        let selector = if relation.map_id.is_some() {
+            "map_id"
+        } else if relation.filename.is_some() {
+            "filename"
+        } else {
+            "guid"
+        };
+        let mut fields = vec![
+            format!("kind = {}", toml_string(relation.kind.as_str())),
+            format!(
+                "{selector} = {}",
+                toml_string(relation.target_name().trim())
+            ),
+        ];
+        if !relation.version.trim().is_empty() {
+            fields.push(format!(
+                "version = {}",
+                toml_string(&canonical_range(&relation.version))
+            ));
+        }
+        if let Some(prerelease) = relation.prerelease {
+            fields.push(format!("prerelease = {prerelease}"));
+        }
+        if let Some(locations) = &relation.location {
+            fields.push(format!("location = {}", toml_locations(locations)));
+        }
+        if relation.optional {
+            fields.push("optional = true".to_owned());
+        }
+        block.push_str(&format!("  {{ {} }},\n", fields.join(", ")));
+    }
+    block.push_str("]\n");
+}
+
+fn toml_locations(locations: &[String]) -> String {
+    if locations.len() == 1 {
+        return toml_string(&locations[0]);
+    }
+    format!(
+        "[{}]",
+        locations
+            .iter()
+            .map(|location| toml_string(location))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn render_file_conflict(row: &crate::models::MapFileConflict) -> String {
@@ -266,7 +255,7 @@ fn render_file_conflict(row: &crate::models::MapFileConflict) -> String {
         fields.push(format!("hash = {}", toml_string(hash.trim())));
     }
     format!(
-        "{} = {{ {} }}",
+        "{{ filename = {}, {} }}",
         toml_string(row.filename.trim()),
         fields.join(", ")
     )
@@ -325,14 +314,15 @@ fn render_inline_table(table: &std::collections::BTreeMap<String, String>) -> Op
 fn toml_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
-    for ch in value.chars() {
+    for (index, ch) in value.char_indices() {
         match ch {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            '>' if value[..index].ends_with("--") => out.push_str("\\u003E"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04X}", ch as u32)),
             ch => out.push(ch),
         }
     }

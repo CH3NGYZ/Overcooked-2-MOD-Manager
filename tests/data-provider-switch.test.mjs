@@ -234,7 +234,7 @@ test('source switching rejects new single, group and full refresh work during pa
       mods.refreshBoundRepositories(),
       maps.refreshReleases([map('blocked-map')]),
       maps.refreshSource({ id: 'maps-root' }), maps.refreshAll(),
-      maps.refreshBoundMaps([map('blocked-bound-map')]),
+      maps.refreshBoundMaps(),
     ])
     assert.deepEqual(f.calls, before, 'blocked entrances must not reach either source or Release IPC')
     assert.equal(mods.anyRefreshing.value, true)

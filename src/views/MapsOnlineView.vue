@@ -32,7 +32,7 @@ import {
   levelSetForMap,
   levelSetRelationStatuses,
 } from '../levelSetStatus'
-import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardVersion, type MapCardState } from '../mapCardStatus'
+import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardVersion, mapCardSwitchTarget, type MapCardState } from '../mapCardStatus'
 import { matchesOnlineMap } from '../mapSearch'
 import OnlineCard, { type CardAction, type CardDependencyTag } from '../components/OnlineCard.vue'
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
@@ -350,8 +350,8 @@ function hasLocalMap(map: MapInfo): boolean {
  * 本地卡片可去，标签因此不可点（模板用 `status-clickable` 同步视觉）。
  */
 function openInLevelSets(map: MapInfo) {
-  if (!hasLocalMap(map)) return
-  linkToLevelSets(map.id)
+  const set = levelSetForMap(map, sets.value)
+  if (set) linkToLevelSets(set.dir_name)
 }
 
 const {
@@ -471,7 +471,8 @@ async function install(map: MapInfo, tag?: string, asset?: string) {
   const targetTag = release.tag_name
   setFlag(installing, map.id, true)
   try {
-    await installRelease(map.id, targetTag, asset, () => t('levelSet.installDone', { name: mapName(map) }))
+    await installRelease(map.id, targetTag, asset, () => t('levelSet.installDone', { name: mapName(map) }),
+      mapCardSwitchTarget(map, sets.value))
   } catch (reason) {
     message.error(backendMessageOf(reason))
   } finally {
@@ -635,6 +636,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         :prerelease="detailPrerelease" :release-notes="detailRelease?.body ?? ''"
         :assets="detailAssets" :asset-value="detailAsset?.name ?? null"
         :primary-action="detailPrimaryAction"
+        :install-label="mapCardSwitchTarget(detailMap, sets) ? t('mapVersion.switchSource') : undefined"
         :installing="isInstalling(detailMap)" :refreshing="isRefreshing(detailMap)"
         @update:version="(value: string) => { detailSelectedTag = value }"
         @update:asset="(value: string) => { detailSelectedAsset = value }"

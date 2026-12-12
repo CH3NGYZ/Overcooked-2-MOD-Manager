@@ -15,9 +15,15 @@ const OTHER: &str = "Other";
 const OTHER_GUID: &str = "fixture.other";
 const MAP_RUNTIME: &str = "BepInEx/plugins/ConflictOwnerRuntime/Runtime.dll";
 
-fn conflicts(guid: &str) -> RepositoryRelation {
+fn conflicts(guid: &str, repositories: &[&str]) -> RepositoryRelation {
     RepositoryRelation {
         kind: RelationKind::Conflicts,
+        location: Some(
+            repositories
+                .iter()
+                .map(|name| format!("BepInEx/plugins/{name}"))
+                .collect(),
+        ),
         ..requires(guid, "")
     }
 }
@@ -34,7 +40,7 @@ async fn repair_enabled_mod_keeps_disabled_sibling_and_resolves_declared_conflic
 
 async fn check_conflict_repair(map: bool) {
     let framework = mods::plugin_target::DIYLEVEL_GUID;
-    let declarations = vec![conflicts(OUTBOUND_GUID)];
+    let declarations = vec![conflicts(OUTBOUND_GUID, &[OUTBOUND])];
     let reverse = RepositoryRelation {
         kind: RelationKind::Compatible,
         ..requires(OWNER_GUID, ">=2.0.0")
@@ -53,7 +59,7 @@ async fn check_conflict_repair(map: bool) {
             UNRELATED,
             UNRELATED_GUID,
             &["1.0.0"],
-            vec![conflicts(OTHER_GUID)],
+            vec![conflicts(OTHER_GUID, &[OTHER])],
         ),
         repository(OTHER, OTHER_GUID, &["1.0.0"], vec![]),
     ];
@@ -214,7 +220,7 @@ fn repair_disables_every_matching_active_peer_without_selecting_one_by_guid() {
             OWNER,
             OWNER_GUID,
             &["1.0.0"],
-            vec![conflicts(OUTBOUND_GUID)],
+            vec![conflicts(OUTBOUND_GUID, &[OUTBOUND, duplicate])],
         ),
         repository(OUTBOUND, OUTBOUND_GUID, &["1.0.0"], vec![]),
         repository(duplicate, OUTBOUND_GUID, &["2.0.0"], vec![]),
@@ -242,7 +248,10 @@ fn repair_rejects_conflicts_that_cannot_preserve_a_required_provider() {
             OWNER,
             OWNER_GUID,
             &["1.0.0"],
-            vec![conflicts(OUTBOUND_GUID), requires(OUTBOUND_GUID, ">=1.0.0")],
+            vec![
+                conflicts(OUTBOUND_GUID, &[OUTBOUND]),
+                requires(OUTBOUND_GUID, ">=1.0.0"),
+            ],
         ),
         repository(OUTBOUND, OUTBOUND_GUID, &["1.0.0"], vec![]),
     ]);
@@ -271,7 +280,7 @@ fn conflict_repair_cannot_succeed_with_duplicate_active_copies_of_the_kept_mod()
             OWNER,
             OWNER_GUID,
             &["1.0.0"],
-            vec![conflicts(OUTBOUND_GUID)],
+            vec![conflicts(OUTBOUND_GUID, &[OUTBOUND])],
         ),
         repository(OUTBOUND, OUTBOUND_GUID, &["1.0.0"], vec![]),
         repository(OTHER, OWNER_GUID, &["0.9.0"], vec![]),
@@ -299,7 +308,7 @@ fn conflict_repair_cannot_succeed_with_a_duplicate_of_the_kept_maps_plugin() {
     install(&fixture, "DIYLevel", framework, "0.11.1", true);
     install(&fixture, OUTBOUND, OUTBOUND_GUID, "1.0.0", true);
     install(&fixture, OTHER, OWNER_GUID, "0.9.0", true);
-    install_map(&fixture, vec![conflicts(OUTBOUND_GUID)]);
+    install_map(&fixture, vec![conflicts(OUTBOUND_GUID, &[OUTBOUND])]);
     let before_game = Fingerprint::capture(&fixture.game).unwrap();
     let request = PlanRequest {
         repair_dependencies_of: Some(format!("map:{OWNER}")),

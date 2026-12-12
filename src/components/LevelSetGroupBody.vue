@@ -39,6 +39,7 @@ const sets = computed(
 /** 图标按动作类型取；模板里据此渲染唯一那颗按钮。 */
 const ACTION_ICONS = {
   update: ArrowUpCircleOutline,
+  'switch-source': ArrowUpCircleOutline,
   'resolve-conflict': AlertCircleOutline,
 }
 
@@ -177,26 +178,26 @@ function actionsOf(set: LevelSetInfo) {
               <span class="detail-value" data-level-set-origin="local">{{ t('levelSet.localImport') }}</span>
             </div>
             <div v-if="!set.local_import || ctx.actionOf(set)?.kind === 'update'" class="detail-row detail-row--wide">
-              <span class="detail-label">{{ t(ctx.actionOf(set)?.kind === 'update' ? 'mapVersion.defaultSource' : 'levelSet.boundMap') }}</span>
+              <span class="detail-label">{{ t(set.local_import ? 'mapVersion.defaultSource' : 'levelSet.boundMap') }}</span>
               <span class="detail-value">
                 <template v-if="ctx.bindingOf(set)">
                   {{ ctx.bindingOf(set)?.name }}
                   <span v-if="ctx.bindingOf(set)?.tag" class="mono bound-tag">{{ ctx.bindingOf(set)?.tag }}</span>
                   <!-- 反方向跳转：从管理页看这张图在下载页的样子 -->
-                  <n-button size="tiny" text type="primary" class="bound-link"
-                    @click.stop="ctx.linkToMap(ctx.bindingOf(set)?.map.id)">
+                  <n-button v-if="ctx.bindingOf(set)?.map" size="tiny" text type="primary" class="bound-link"
+                    @click.stop="ctx.linkToMap(ctx.bindingOf(set)?.map?.id)">
                     {{ t('levelSet.viewInMapDownload') }}
                   </n-button>
                 </template>
                 <template v-else>—</template>
               </span>
             </div>
-            <div v-if="ctx.updateSourcesOf(set).length" class="detail-row detail-row--wide">
+            <div v-if="ctx.otherSourcesOf(set).length" class="detail-row detail-row--wide">
               <span class="detail-label">{{ t('mapVersion.otherSources') }}</span>
               <span class="detail-value">
-                <n-button v-for="source in ctx.updateSourcesOf(set)" :key="source.mapId" size="tiny" text type="primary"
+                <n-button v-for="source in ctx.otherSourcesOf(set)" :key="source.mapId" size="tiny" text type="primary"
                   class="bound-link" @click.stop="ctx.linkToMap(source.mapId)">
-                  {{ source.name }} · {{ source.tag }}
+                  {{ source.name }}{{ source.tag ? ` · ${source.tag}` : '' }}
                 </n-button>
               </span>
             </div>
@@ -215,7 +216,7 @@ function actionsOf(set: LevelSetInfo) {
         <div v-if="set.plugins?.length" class="detail-section">
           <div class="plugin-list">
             <LevelSetPluginCard v-for="plugin in set.plugins" :key="plugin.path ?? plugin.file_name"
-              :set="set" :plugin="plugin" :name-i18n="ctx.bindingOf(set)?.map.name_i18n"
+              :set="set" :plugin="plugin" :name-i18n="ctx.bindingOf(set)?.map?.name_i18n"
               :data-plugin-of="set.dir_name"
               :expanded="ctx.expansion.isInnerOpen(set.dir_name, plugin.path ?? plugin.file_name)"
               @activate="(card: HTMLElement) => ctx.togglePlugin(set, plugin, card)" />

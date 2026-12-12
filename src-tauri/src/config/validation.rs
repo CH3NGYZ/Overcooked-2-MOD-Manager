@@ -169,23 +169,34 @@ pub(crate) fn validate_bundled_plugin_guids(
     Ok(())
 }
 
-/// 单条关系声明的校验：GUID 必填，版本边界若填写必须可解析。
-///
-/// `optional` 只对 `requires` 有意义 —— 「可选的冲突」自相矛盾，
-/// 写出来只会让前端不知道该怎么提示，所以在导入阶段就拒绝。
-/// `prerelease` 反过来只对冲突/兼容有意义：依赖要求「必须是测试版」
-/// 不是作者会想表达的事，具体版本要求应写在 `version` 区间里。
-///
-/// **指向自己 GUID 的冲突/兼容必须写 `prerelease`**：那是「正式版与测试版
-/// 互斥」的表达方式（两条发布线同 GUID）。不写标志时它等价于「我不能和
-/// 自己共存」，永远为真 —— 这种配置一定写错了，导入阶段就拒绝。
-fn validate_relation(
+pub(crate) fn validate_map_relation(
+    relation: &RepositoryRelation,
+    map_name: &str,
+) -> Result<(), ConfigError> {
+    validate_relation_for(relation, map_name, None)
+}
+
+pub(super) fn validate_relation(
     relation: &RepositoryRelation,
     repository_name: &str,
     owner_guid: &str,
 ) -> Result<(), ConfigError> {
+    validate_relation_for(relation, repository_name, Some(owner_guid))
+}
+
+/// Maps historically allowed `requires + prerelease`; MOD sources never did.
+/// MOD self-conflicts must distinguish the stable and prerelease channels.
+fn validate_relation_for(
+    relation: &RepositoryRelation,
+    repository_name: &str,
+    owner_guid: Option<&str>,
+) -> Result<(), ConfigError> {
     let kind = relation.kind.as_str();
-    if relation.guid.trim().is_empty() {
+    let target = relation.target_name().trim();
+    let target_count = usize::from(!relation.guid.is_empty())
+        + usize::from(relation.map_id.is_some())
+        + usize::from(relation.filename.is_some());
+    if target_count != 1 || target.is_empty() || target.chars().any(char::is_control) {
         return Err(ConfigError::Invalid(crate::locale_tag::with_params(
             "config.relationMissingGuid",
             &[("repo", repository_name), ("kind", kind)],
@@ -201,29 +212,49 @@ fn validate_relation(
             ],
         )));
     }
-    if relation.prerelease.is_some() && relation.kind == RelationKind::Requires {
+    if owner_guid.is_some()
+        && relation.prerelease.is_some()
+        && relation.kind == RelationKind::Requires
+    {
         return Err(ConfigError::Invalid(crate::locale_tag::with_params(
             "config.relationRequiresPrerelease",
             &[("repo", repository_name), ("guid", relation.guid.trim())],
         )));
     }
-    if let Some(location) = &relation.location
+    if let Some(locations) = &relation.location
+        && relation.filename.is_none()
         && (relation.kind != RelationKind::Conflicts
-            || crate::models::normalize_conflict_location(location).is_none())
+            || crate::models::normalize_conflict_locations(locations).is_none())
     {
         return Err(ConfigError::Invalid(crate::locale_tag::with_params(
             "config.relationLocationInvalid",
             &[
                 ("repo", repository_name),
                 ("guid", relation.guid.trim()),
-                ("value", location),
+                ("value", &locations.join(", ")),
+            ],
+        )));
+    }
+    if relation.filename.is_some()
+        && crate::mod_changes::map_file_conflicts::filename_paths(relation).is_err()
+    {
+        return Err(ConfigError::Invalid(crate::locale_tag::with_params(
+            "config.relationLocationInvalid",
+            &[
+                ("repo", repository_name),
+                ("guid", relation.target_name()),
+                (
+                    "value",
+                    &relation.location.as_deref().unwrap_or_default().join(", "),
+                ),
             ],
         )));
     }
     if relation.kind != RelationKind::Requires
         && relation.prerelease.is_none()
-        && !owner_guid.trim().is_empty()
-        && relation.guid.trim().eq_ignore_ascii_case(owner_guid.trim())
+        && owner_guid.is_some_and(|guid| {
+            !guid.trim().is_empty() && relation.guid.trim().eq_ignore_ascii_case(guid.trim())
+        })
     {
         return Err(ConfigError::Invalid(crate::locale_tag::with_params(
             "config.relationSelfGuid",
@@ -240,7 +271,7 @@ fn validate_relation(
             &[
                 ("repo", repository_name),
                 ("kind", kind),
-                ("guid", relation.guid.trim()),
+                ("guid", relation.target_name()),
                 ("value", relation.version.trim()),
             ],
         )));

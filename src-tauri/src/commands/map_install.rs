@@ -3,6 +3,7 @@ use crate::archive;
 use crate::display_path::display_path;
 use crate::http_diagnostics::redact_text;
 use crate::level_sets::staging::cache_file_to_discard;
+use crate::level_sets::staging::download_map_release;
 use crate::level_sets::staging::validate_map_release_sets;
 use crate::level_sets::staging::zip_level_sets;
 use crate::mod_changes::{
@@ -292,38 +293,16 @@ pub async fn stage_map_release(
             redact_text(&format!("{:?}", asset.name)),
         );
 
-        let assets = archive::release_download::asset_set(asset, &release.assets)?;
-        let display_name = crate::config::localized_map_name(map, locale.as_deref());
-        let client = releases::build_download_client(config.network.first_byte_timeout())
-            .map_err(|error| error.to_string())?;
-        let cache_dir = state.config.cache_dir();
-        let cache_scope =
-            archive::release_download::ReleaseCacheScope::for_map(map, &release.tag_name, asset);
         let temp = archive::channel_download_progress(
             true,
             on_update,
-            archive::release_download::download(
-                &client,
-                assets,
-                &cache_dir,
-                cache_scope
-                    .as_ref()
-                    .map(|scope| (cache_dir.as_path(), scope)),
-                &display_name,
-                Some(&state.download_history),
-                &config.network,
-                |url| {
-                    crate::download::planning::plan_repository_download(
-                        &map.provider,
-                        crate::models::RepositoryKind::Map,
-                        &map.network_plan,
-                        &config.region,
-                        url,
-                        None,
-                        None,
-                        None,
-                    )
-                },
+            download_map_release(
+                state.inner(),
+                &config,
+                map,
+                release,
+                asset,
+                locale.as_deref(),
             ),
         )
         .await?

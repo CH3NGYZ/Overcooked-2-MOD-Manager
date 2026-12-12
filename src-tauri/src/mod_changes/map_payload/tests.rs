@@ -135,7 +135,10 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
                     "relations": [{"kind": "compatible", "guid": format!("fixture-{id}")}],
                     "release_relations": [{
                         "version": "==2.1",
-                        "relations": [{"kind": "compatible", "guid": format!("fixture-{id}")}],
+                        "relations": [
+                            {"kind": "compatible", "guid": format!("fixture-{id}")},
+                            {"kind": "conflicts", "filename": format!("{id}-relation.bundle"), "location": "BepInEx/plugins/Legacy"}
+                        ],
                         "file_conflicts": [{
                             "filename": format!("{id}.bundle"),
                             "filepath": format!("BepInEx/plugins/Legacy/{id}.bundle"),
@@ -168,6 +171,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         source_id: None,
         tag: None,
         version: Some("0.11".into()),
+        map_identity: None,
         provides: vec![ProvidedPlugin {
             member_key: Some(fw_key),
             guid: crate::mods::plugin_target::DIYLEVEL_GUID.into(),
@@ -203,6 +207,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         manual_declaration_notices: Default::default(),
         installed_mods: Default::default(),
         duplicate_releases: Default::default(),
+        map_release_members: Default::default(),
         duplicate_release_safe_nodes: Default::default(),
         declared_bundle_switch_members: Default::default(),
     };
@@ -348,10 +353,14 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         &level_sets::read_registered_plugins(&manifests),
         &[&imported],
         None,
+        None,
     )
     .unwrap();
     batch.extra_files = loose_files(&batch).unwrap();
-    session.map_payload = Some(batch);
+    session.map_payload = Some(MapPayload {
+        explicit: Some(batch),
+        ..Default::default()
+    });
     let (result, solved) =
         super::super::solve_with_inventory(&session.trusted.inventory, &session.request);
     assert_eq!(result.status, SolveStatus::Ready, "{result:?}");
@@ -382,10 +391,24 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
             b"old bundle",
         );
     }
+    write(
+        &fixture.roots.game_root,
+        "BepInEx/plugins/Legacy/selected-relation.bundle",
+        b"relation conflict",
+    );
     let solved = fixture.session.solved.as_ref().unwrap();
     let removals = super::super::map_file_conflicts::collect(&fixture.session, solved).unwrap();
-    assert_eq!(removals.len(), 1);
-    assert_eq!(removals[0].path, "BepInEx/plugins/Legacy/selected.bundle");
+    assert_eq!(removals.len(), 2);
+    assert_eq!(
+        removals
+            .iter()
+            .map(|removal| removal.path.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([
+            "BepInEx/plugins/Legacy/selected-relation.bundle",
+            "BepInEx/plugins/Legacy/selected.bundle",
+        ])
+    );
     let planned = fixture
         .session
         .solved
@@ -427,6 +450,7 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
         .session
         .map_payload
         .as_ref()
+        .and_then(|payload| payload.explicit.as_ref())
         .unwrap()
         .stage_root
         .join(format!(
@@ -460,7 +484,10 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
     assert_eq!(info.version, "2.0");
     assert_eq!(info.relations[0].guid, "fixture-selected");
     assert_eq!(info.file_conflicts.len(), 1);
-    assert_eq!(info.file_conflicts[0].filepath, removals[0].path);
+    assert_eq!(
+        info.file_conflicts[0].filepath,
+        "BepInEx/plugins/Legacy/selected.bundle"
+    );
 }
 
 #[test]
@@ -728,7 +755,14 @@ fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() 
 fn external_map_dll_counterpart_during_apply_rolls_back_without_touching_outside_copy() {
     use super::super::transaction::RecordProgress;
     let fixture = fixture();
-    let batch = fixture.session.map_payload.as_ref().unwrap();
+    let batch = fixture
+        .session
+        .map_payload
+        .as_ref()
+        .unwrap()
+        .explicit
+        .as_ref()
+        .unwrap();
     let solved = fixture.session.solved.as_ref().unwrap();
     let external = &batch.external[0].target;
     let active = fixture.roots.game_root.join(external);
@@ -797,7 +831,15 @@ fn external_map_dll_counterpart_during_apply_rolls_back_without_touching_outside
 #[test]
 fn external_map_dll_collision_during_preparation_reports_path_without_writing_live_files() {
     let mut f = fixture();
-    let external = &f.session.map_payload.as_ref().unwrap().external[0];
+    let external = &f
+        .session
+        .map_payload
+        .as_ref()
+        .unwrap()
+        .explicit
+        .as_ref()
+        .unwrap()
+        .external[0];
     let path = &external.target;
     let active = f.roots.game_root.join(path);
     let disabled = f.roots.game_root.join(crate::mods::disabled_dll_file(path));
@@ -830,6 +872,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
         .session
         .map_payload
         .as_ref()
+        .and_then(|payload| payload.explicit.as_ref())
         .unwrap()
         .manifests_root
         .join(level_sets::LEVEL_SET_PLUGIN_REGISTRY);
@@ -868,6 +911,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
             source_id: None,
             tag: None,
             version: Some("1".into()),
+            map_identity: None,
             provides: vec![ProvidedPlugin {
                 member_key: Some(key(&member)),
                 guid: format!("fixture-{name}"),

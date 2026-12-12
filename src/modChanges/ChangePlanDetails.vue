@@ -3,7 +3,8 @@ import { computed, useTemplateRef, type DeepReadonly } from 'vue'
 import { NTag } from 'naive-ui'
 import { useHorizontalOverflow } from '../composables/useHorizontalOverflow'
 import { locale, t } from '../i18n'
-import { DEPENDENCY_ISSUE_TEXT } from '../modRelations'
+import { DEPENDENCY_ISSUE_TEXT, filenameRelationReason } from '../modRelations'
+import { relationTarget } from '../relationTarget'
 import { formatVersionSpec } from '../versionSpec'
 import ChangeRowStatus from './ChangeRowStatus.vue'
 import { changeReasonText } from './messages'
@@ -43,6 +44,8 @@ function diagnosticReason({ state, reason, relation }: DeepReadonly<DiagnosticSt
   if (reason === 'candidate_relations_unknown') return changeReasonText(reason)
   if (reason === 'duplicate_enabled_providers') return t('modChanges.diagnostic.duplicateProviders')
   if (reason === 'modChanges.multipleInstalledCopies') return t('modChanges.multipleInstalledCopies')
+  const fileReason = relation && relationTarget(relation) === 'filename' ? filenameRelationReason(state) : undefined
+  if (fileReason) return t(fileReason)
   switch (state) {
     case 'missing':
     case 'disabled':

@@ -2,7 +2,7 @@
 use super::{
     application_progress::{ItemKey, OwnedMutation},
     inventory,
-    model::{EvaluationState, FileConflictEvaluation, Inventory, NodeKind},
+    model::{EvaluationState, FileConflictEvaluation, Inventory},
     mutations::{self, InstallBlock, InstallRecords},
     session::PlanSession,
     transaction::*,
@@ -10,7 +10,7 @@ use super::{
 use crate::{
     file_metadata::FileIdentity,
     level_sets::map_resources::MapResources,
-    models::MapFileConflict,
+    models::{MapFileConflict, RepositoryRelation},
     mods::file_state::{PLUGINS_DIR, is_mod_file},
 };
 use serde::Serialize;
@@ -121,7 +121,7 @@ impl Matcher {
         Ok(Vec::new())
     }
 
-    fn fingerprint(&mut self, relative: &str) -> Result<Option<Fingerprint>, String> {
+    pub(super) fn fingerprint(&mut self, relative: &str) -> Result<Option<Fingerprint>, String> {
         self.files
             .entry(relative.to_owned())
             .or_insert_with(|| Self::read(&self.roots, relative))
@@ -193,6 +193,38 @@ impl Matcher {
     }
 }
 
+pub(crate) fn filename_paths(relation: &RepositoryRelation) -> Result<Vec<String>, String> {
+    use crate::models::RelationKind;
+    let invalid = || "recycle.unsafePath".to_owned();
+    let filename = relation.filename.as_deref().ok_or_else(invalid)?.trim();
+    validate_relative(filename)?;
+    if filename.contains(['/', '<', '>', '"', '|', '?', '*'])
+        || !matches!(
+            relation.kind,
+            RelationKind::Requires | RelationKind::Conflicts
+        )
+        || (relation.optional && relation.kind != RelationKind::Requires)
+        || relation.prerelease.is_some()
+        || !crate::version_range::VersionRange::parse(&relation.version)
+            .is_ok_and(|range| range.is_any())
+    {
+        return Err(invalid());
+    }
+    let locations = super::evaluate::conflict_locations(relation).ok_or_else(invalid)?;
+    locations
+        .into_iter()
+        .map(|directory| {
+            let path = format!("{directory}/{filename}");
+            if !mutations::within(&path, PLUGINS_DIR)
+                || Path::new(&path).ancestors().any(is_map_tree_path)
+            {
+                return Err(invalid());
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
 fn matches_hash(fingerprint: &Fingerprint, hash: &str) -> bool {
     matches!(fingerprint, Fingerprint::File { sha256, .. } if sha256.eq_ignore_ascii_case(hash))
 }
@@ -205,48 +237,90 @@ pub(super) fn collect(
     let mut removals = Vec::new();
     let game = &session.trusted.game_root;
     let mut matcher = Matcher::new(game);
-    for node in &solved.nodes {
-        if node.kind != NodeKind::Map || !node.enabled {
-            continue;
-        }
+    let reachable = reachable_nodes(session, solved);
+    let unbound = session.unbound_toggle_roots();
+    for node in solved
+        .nodes
+        .iter()
+        .filter(|node| node.enabled && reachable.contains(&node.id))
+    {
         let Some(candidate) = node.current.as_ref() else {
             continue;
         };
-        if !session
-            .request
-            .roots
-            .iter()
-            .any(|root| root.node_id == node.id)
-            && session.request.repair_dependencies_of.as_ref() != Some(&node.id)
-        {
-            continue;
-        }
         let Some(files) = session.trusted.files.get(&node.id) else {
             continue;
         };
         let rules = session
-            .map_payload
-            .as_ref()
-            .and_then(|batch| batch.file_conflicts.get(&candidate.id))
+            .selected_map_batches(solved)
+            .find_map(|batch| batch.file_conflicts.get(&candidate.id))
             .unwrap_or(&files.file_conflicts);
+        let mut hits = Vec::new();
         for rule in rules {
-            for (path, expected) in matcher.find(rule)? {
-                if !seen.insert(inventory::key(&path)) {
-                    continue;
+            hits.extend(matcher.find(rule)?);
+        }
+        for owned in super::evaluate::scoped_relations(node, false).filter(|owned| {
+            !unbound.contains(node.id.as_str())
+                && owned.relation.kind == crate::models::RelationKind::Conflicts
+                && owned.relation.filename.is_some()
+        }) {
+            for path in filename_paths(&owned.relation)? {
+                if let Some(expected) = matcher.fingerprint(&path)? {
+                    hits.push((path, expected));
                 }
-                let identity = FileIdentity::capture(&game.join(&path))
-                    .map_err(|_| InstallBlock::Unreadable.report(&node.id, &path))?
-                    .ok_or_else(|| InstallBlock::Missing.report(&node.id, &path))?;
-                removals.push(FileConflictRemoval {
-                    node_id: node.id.clone(),
-                    path,
-                    expected,
-                    identity,
-                });
             }
+        }
+        for (path, expected) in hits {
+            if !seen.insert(inventory::key(&path)) {
+                continue;
+            }
+            let identity = FileIdentity::capture(&game.join(&path))
+                .map_err(|_| InstallBlock::Unreadable.report(&node.id, &path))?
+                .ok_or_else(|| InstallBlock::Missing.report(&node.id, &path))?;
+            removals.push(FileConflictRemoval {
+                node_id: node.id.clone(),
+                path,
+                expected,
+                identity,
+            });
         }
     }
     Ok(removals)
+}
+
+pub(super) fn reachable_nodes(session: &PlanSession, solved: &Inventory) -> BTreeSet<String> {
+    let mut reachable = session
+        .request
+        .roots
+        .iter()
+        .map(|root| root.node_id.clone())
+        .collect::<BTreeSet<_>>();
+    reachable.extend(session.request.repair_dependencies_of.iter().cloned());
+    for (before, after) in session.trusted.inventory.nodes.iter().zip(&solved.nodes) {
+        if before.current.as_ref().map(|candidate| &candidate.id)
+            != after.current.as_ref().map(|candidate| &candidate.id)
+            || (!before.enabled && after.enabled)
+        {
+            reachable.insert(after.id.clone());
+        }
+    }
+    let mut pending = reachable.iter().cloned().collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        let Some(owner) = solved.nodes.iter().find(|node| node.id == id) else {
+            continue;
+        };
+        for owned in super::evaluate::scoped_relations(owner, false).filter(|owned| {
+            owned.relation.kind == crate::models::RelationKind::Requires && !owned.relation.optional
+        }) {
+            for (index, provider) in super::evaluate::owned_targets(solved, owner, owned, true) {
+                if super::evaluate::matches(&owned.relation, provider) == Some(true)
+                    && reachable.insert(solved.nodes[index].id.clone())
+                {
+                    pending.push(solved.nodes[index].id.clone());
+                }
+            }
+        }
+    }
+    reachable
 }
 
 pub(super) fn verify(
@@ -260,6 +334,22 @@ pub(super) fn verify(
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
     let protected_maps = mutations::map_roots(session, solved)?;
     let resources = MapResources::read(roots)?;
+    let registered_plugins = if session
+        .plan
+        .file_conflict_removals
+        .iter()
+        .any(|removal| is_mod_file(Path::new(&removal.path)))
+    {
+        let manifests = mutations::data("manifests").resolve(roots)?;
+        crate::level_sets::checked_registered_plugins(&manifests, true).map_err(|_| {
+            InstallBlock::MapRecordsUnreadable.report(
+                "map-file-conflict",
+                crate::level_sets::LEVEL_SET_PLUGIN_REGISTRY,
+            )
+        })?
+    } else {
+        Vec::new()
+    };
     for removal in &session.plan.file_conflict_removals {
         let relative = &removal.path;
         let node = &removal.node_id;
@@ -273,13 +363,19 @@ pub(super) fn verify(
         {
             return Err(InstallBlock::MapProtected.report(node, relative));
         }
-        if records
-            .claimed_files()
-            .any(|(path, _)| mutations::paths_overlap(relative, path))
-            || resources
-                .entries
-                .iter()
-                .any(|entry| mutations::paths_overlap(relative, &entry.path))
+        let canonical = crate::mods::canonical_dll_name(relative);
+        if registered_plugins.iter().any(|plugin| {
+            inventory::key(&crate::mods::canonical_dll_name(&plugin.dll))
+                == inventory::key(&canonical)
+        }) {
+            return Err(InstallBlock::MapProtected.report(node, relative));
+        }
+        if records.claimed_files().any(|(path, _)| {
+            mutations::paths_overlap(&canonical, &crate::mods::canonical_dll_name(path))
+        }) || resources
+            .entries
+            .iter()
+            .any(|entry| mutations::paths_overlap(relative, &entry.path))
         {
             return Err(InstallBlock::PathOwned.report(node, relative));
         }

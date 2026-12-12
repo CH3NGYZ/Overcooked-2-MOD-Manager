@@ -15,12 +15,12 @@ impl MapBundleSwitches {
             .nodes
             .iter()
             .enumerate()
-            .filter(|(_, node)| node.kind == NodeKind::Map && node.current.is_some())
+            .filter(|(_, node)| node.kind == NodeKind::Map)
             .map(|(index, node)| (node.id.as_str(), index))
             .collect();
         let mut links = Self::default();
         for (index, node) in inventory.nodes.iter().enumerate() {
-            if !node.is_registered_map_plugin() || node.current.is_none() {
+            if !node.is_registered_map_plugin() {
                 continue;
             }
             if let Some(owner) = trusted
@@ -44,6 +44,45 @@ impl MapBundleSwitches {
         self.members.get(&owner).map_or(&[], Vec::as_slice)
     }
 
+    pub(super) fn select_release(
+        &self,
+        state: &mut SearchState,
+        owner: usize,
+        selected: &BTreeMap<String, String>,
+        was_enabled: bool,
+        reason: &Arc<ChangeReason>,
+        locked: impl Fn(usize) -> bool,
+    ) -> Option<()> {
+        for &index in self.members(owner) {
+            let node = &mut state.inventory.nodes[index];
+            let before = node.clone();
+            if let Some(id) = selected.get(&node.id) {
+                let mut candidate = node
+                    .candidates
+                    .iter()
+                    .find(|candidate| &candidate.id == id)?
+                    .clone();
+                let [member] = candidate.provides.as_mut_slice() else {
+                    return None;
+                };
+                member.enabled |= !was_enabled;
+                node.enabled = member.enabled;
+                node.current = Some(candidate);
+            } else {
+                node.current = None;
+                node.enabled = false;
+            }
+            if *node != before {
+                if !node.mutable || locked(index) {
+                    return None;
+                }
+                state.reasons.record(index, &before, node, reason);
+                state.decided.insert(index);
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn synchronize(
         &self,
         state: &mut SearchState,
@@ -62,7 +101,10 @@ impl MapBundleSwitches {
         });
         for &index in self.members(owner) {
             let node = &state.inventory.nodes[index];
-            let [member] = node.current.as_ref()?.provides.as_slice() else {
+            let Some(current) = node.current.as_ref() else {
+                continue;
+            };
+            let [member] = current.provides.as_slice() else {
                 return None;
             };
             if !node.mutable {

@@ -291,8 +291,9 @@ fn verified_path<'a>(
 ) -> Option<&'a str> {
     if let Some(path) = session
         .map_payload
-        .as_ref()
-        .and_then(|batch| batch.member_files.get(candidate))
+        .iter()
+        .flat_map(|payload| payload.batches())
+        .find_map(|batch| batch.member_files.get(candidate))
         .and_then(|files| files.get(key))
     {
         return Some(path);

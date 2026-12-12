@@ -27,6 +27,8 @@ fn dependency_snapshot_sync_keeps_manifests_when_an_applying_journal_cannot_reco
     repository.relations = vec![RepositoryRelation {
         kind: RelationKind::Requires,
         guid: "fixture-dependency".into(),
+        map_id: None,
+        filename: None,
         version: ">=2.0.0".into(),
         prerelease: None,
         location: None,

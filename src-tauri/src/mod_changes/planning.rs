@@ -50,6 +50,7 @@ pub(crate) fn evaluate(
                 .collect();
         }
     }
+    super::file_relations::evaluate_live(&mut evaluations, &trusted.game_root);
     Ok(EvaluationSnapshot {
         revision: trusted.revision,
         nodes: trusted.files.values().map(|f| f.summary.clone()).collect(),
@@ -90,6 +91,7 @@ fn add_subject(trusted: &mut TrustedInventory, subject: EvaluationSubject) -> Re
                     source_id: Some(map_id.clone()),
                     tag: tag.clone(),
                     version: tag,
+                    map_identity: None,
                     provides: vec![],
                     relations: owned(relations, None),
                     relations_known: true,
@@ -222,6 +224,14 @@ fn create_inner(
 ) -> Result<ChangePlan, String> {
     let repair = wire_request.repair_dependencies_of.as_deref();
     if wire_request.roots.len() > 1024
+        || (wire_request.map_replacement_path.is_some()
+            && (wire_request
+                .map_import
+                .as_ref()
+                .is_none_or(|map| map.download_id.is_none() || map.origin.is_none())
+                || !wire_request.roots.is_empty()
+                || wire_request.toggle_scope.is_some()
+                || wire_request.bulk_toggle))
         || (repair.is_none() && wire_request.roots.is_empty() && wire_request.map_import.is_none())
         || (repair.is_some()
             && (!wire_request.roots.is_empty()
@@ -362,6 +372,7 @@ fn create_inner(
             && session
                 .map_payload
                 .as_ref()
+                .and_then(|payload| payload.explicit.as_ref())
                 .is_some_and(|batch| batch.keeps_all_maps_disabled())
         {
             DependencyPolicy::MapFilesOnly
@@ -562,6 +573,7 @@ fn attach_preview(
         source_id: None,
         tag: None,
         version: None,
+        map_identity: None,
         provides: vec![],
         relations: vec![],
         relations_known: false,
@@ -807,6 +819,7 @@ fn resolve_inner(
     trace: &OperationTrace<'_>,
     step: &mut &'static str,
 ) -> Result<(), String> {
+    super::inventory_maps::map_candidates::append(&mut session.trusted);
     let original = &session.trusted.inventory;
     let op = trace.op;
     let stage = trace.stage;
@@ -852,6 +865,7 @@ fn resolve_inner(
             session
                 .map_payload
                 .as_ref()
+                .and_then(|payload| payload.explicit.as_ref())
                 .map_or_else(BTreeSet::new, |batch| batch.detached_active_members()),
             Some(trace),
         )?,
@@ -883,8 +897,12 @@ fn resolve_inner(
         duplicate_release::explain_blockers(&session.trusted, &mut result);
         Default::default()
     };
-    if let Some(batch) = &session.map_payload {
-        result.notices.extend(batch.notices.iter().cloned());
+    if let Some(solved) = &solved {
+        result.notices.extend(
+            session
+                .selected_map_batches(solved)
+                .flat_map(|batch| batch.notices.iter().cloned()),
+        );
     }
     result.notices.extend(
         session
@@ -894,6 +912,30 @@ fn resolve_inner(
             .filter_map(|root| session.payloads.get(&root.node_id))
             .flat_map(|payload| payload.notices.iter().cloned()),
     );
+    let mut file_removals = Vec::new();
+    if let Some(final_inventory) = &solved {
+        file_removals = super::map_file_conflicts::collect(session, final_inventory)?;
+        let blockers = super::file_relations::planned_evaluations(
+            session,
+            final_inventory,
+            &mut result.evaluations,
+            &file_removals,
+        );
+        if !blockers.is_empty() {
+            result.status = if blockers.iter().all(|blocker| blocker.incomplete) {
+                SolveStatus::Incomplete
+            } else {
+                SolveStatus::Unsatisfiable
+            };
+            result.blockers.extend(blockers);
+            result.actions.clear();
+            result.impacts.clear();
+            file_removals.clear();
+            solved = None;
+        }
+    } else {
+        super::file_relations::evaluate_live(&mut result.evaluations, &session.trusted.game_root);
+    }
     session.release_target_claims = claims;
     let provider_choices = super::evidence::choices(&session.trusted, &result, solved.as_ref());
     session.plan = presentation(
@@ -935,14 +977,23 @@ fn resolve_inner(
                         &node.id,
                         &candidate.id,
                     );
-                    let staged_roles = session
+                    let staged = session
                         .map_payload
-                        .as_ref()
-                        .and_then(|batch| batch.member_roles.get(&candidate.id));
-                    let staged_files = session
-                        .map_payload
-                        .as_ref()
-                        .and_then(|batch| batch.member_files.get(&candidate.id));
+                        .iter()
+                        .flat_map(|payload| payload.selected(inventory))
+                        .find(|batch| batch.node_ids.contains(&node.id));
+                    let staged_roles =
+                        staged.and_then(|batch| batch.member_roles.get(&candidate.id));
+                    let staged_files =
+                        staged.and_then(|batch| batch.member_files.get(&candidate.id));
+                    if node.kind == NodeKind::Map {
+                        summary.map_id.clone_from(&candidate.source_id);
+                        if let Some(directory) =
+                            staged.and_then(|batch| batch.target_directory(&node.id))
+                        {
+                            summary.map_dir_name = Some(directory.to_owned());
+                        }
+                    }
                     let roles = payload
                         .map(|payload| &payload.member_roles)
                         .or(staged_roles);
@@ -1018,10 +1069,7 @@ fn resolve_inner(
         &session.plan.result.actions,
         solved.as_ref(),
     );
-    if let Some(final_inventory) = &solved {
-        session.plan.file_conflict_removals =
-            super::map_file_conflicts::collect(session, final_inventory)?;
-    }
+    session.plan.file_conflict_removals = file_removals;
     session.solved = solved;
     Ok(())
 }
@@ -1038,7 +1086,11 @@ pub(crate) fn remember_payloads(session: &mut PlanSession) -> Result<(), String>
             )
         })
         .collect::<HashMap<_, _>>();
-    if let Some(payload) = &session.map_payload {
+    for payload in session
+        .map_payload
+        .iter()
+        .flat_map(|payload| payload.batches())
+    {
         for path in [&payload.stage_root, &payload.manifests_root] {
             let expected = match session.payload_fingerprints.get(path) {
                 Some(expected) => expected.clone(),

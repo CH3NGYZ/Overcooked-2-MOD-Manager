@@ -41,7 +41,7 @@ pub(crate) fn common_source_relations<'a>(
 struct ComparableRelation<'a> {
     relation: &'a RepositoryRelation,
     range: Option<VersionRange>,
-    location: Option<String>,
+    location: Option<Vec<String>>,
 }
 
 impl ComparableRelation<'_> {
@@ -72,13 +72,20 @@ fn unique_relations(relations: &[RepositoryRelation]) -> Vec<ComparableRelation<
             relation,
             range: VersionRange::parse(&relation.version).ok(),
             location: (relation.kind == RelationKind::Conflicts).then(|| {
-                let location = relation
+                relation
                     .location
-                    .as_deref()
-                    .unwrap_or(DEFAULT_CONFLICT_LOCATION);
-                let path =
-                    normalize_conflict_location(location).unwrap_or_else(|| location.to_owned());
-                crate::mod_changes::inventory::key(&path)
+                    .clone()
+                    .unwrap_or_else(|| vec![DEFAULT_CONFLICT_LOCATION.to_owned()])
+                    .into_iter()
+                    .map(|location| {
+                        let path = normalize_conflict_location(&location).unwrap_or(location);
+                        crate::mod_changes::inventory::key(&path)
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
             }),
         };
         if !entry.contained_in(&entries) {

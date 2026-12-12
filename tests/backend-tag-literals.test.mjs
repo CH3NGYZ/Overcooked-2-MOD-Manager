@@ -61,7 +61,7 @@ const NON_TAG = new Set([
   'com.ch3ngyz.plugin.diylevel.sorting', 'com.ch3ngyz.plugin.overcooked2.modsettings',
   'fixture.configurationmanager',
   // Changed-GUID and recycle-payload regression fixtures, not backend error tags.
-  'yang.oc2.diylevel.fastinit', 'fixture.other', 'unrecorded.obj',
+  'yang.oc2.diylevel.fastinit', 'fixture.audio', 'fixture.other', 'fixture.preview', 'fixture.rejected', 'unrecorded.obj', 'theme.bank',
   // 测试用的示例文件名
   'bundled.example', 'disabled.example', 'fast.example', 'first.example',
   'invalid.example', 'raw.example', 'release.example', 'remote.example',

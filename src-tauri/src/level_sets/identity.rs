@@ -44,6 +44,8 @@ pub fn level_set_identity_matches(
     }
 }
 
+pub(crate) use crate::map_identity::encode as map_identity;
+
 pub(crate) fn installed_map_identity_matches(
     name: &str,
     name_zh: Option<&str>,

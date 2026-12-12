@@ -29,6 +29,8 @@ pub(super) fn requires(guid: &str, min: &str) -> crate::models::RepositoryRelati
     crate::models::RepositoryRelation {
         kind: crate::models::RelationKind::Requires,
         guid: guid.into(),
+        map_id: None,
+        filename: None,
         version: if min.trim().is_empty() {
             String::new()
         } else {

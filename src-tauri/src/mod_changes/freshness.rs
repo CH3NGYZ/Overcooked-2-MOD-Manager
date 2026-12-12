@@ -57,8 +57,10 @@ pub(super) fn check_revision(
         return Err(TARGET_CHANGED.into());
     }
     let roots = mutations::transaction_roots(state, session)?;
-    if let Some(batch) = &session.map_payload {
-        batch.verify_claims(&roots, session)?;
+    if let Some(solved) = &session.solved {
+        for batch in session.selected_map_batches(solved) {
+            batch.verify_claims(&roots, session)?;
+        }
     }
     if !session.release_target_claims.is_empty() {
         let solved = session.solved.as_ref().ok_or(TARGET_CHANGED)?;

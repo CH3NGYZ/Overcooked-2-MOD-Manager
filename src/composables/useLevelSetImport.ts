@@ -23,11 +23,12 @@ import { useModChanges } from '../modChanges/store'
 import { backendMessageOf } from '../locale/backend'
 import { cachedInstallRelease } from '../repositoryAssets'
 import { mapReleaseNotesReview } from '../packageReleaseNotes'
+import { exactMapSourceMatches, isMapSourceSwitch } from '../mapVersion'
 import { beginDownloadTask, endDownloadTask, failDownloadTask, updateDownloadProgress } from '../downloadTask'
 import { useMapSources } from './useMapSources'
 import { useLevelSetScan } from './useLevelSetScan'
 import { useDropRouting, type InstallSourceEntry } from './useDropRouting'
-import type { InstallSource, LevelSetZipProgress, StagedMapSource } from '../types'
+import type { InstallSource, LevelSetInfo, LevelSetZipProgress, StagedMapSource } from '../types'
 
 export function useLevelSetImport() {
   const message = useNotify()
@@ -86,6 +87,7 @@ export function useLevelSetImport() {
   async function finishStaged(
     staged: StagedMapSource,
     successText?: () => string,
+    replacementPath?: string,
   ): Promise<boolean> {
     if (!staged.sets.length) {
       message.warning(t('levelSet.zipWithoutInfo'))
@@ -95,7 +97,7 @@ export function useLevelSetImport() {
     const result = await changes.run({ roots: [], map_import: {
       zip_path: staged.path, selected: sets.map(set => set.dir_name), origin: staged.origin,
       ...(staged.download_id ? { download_id: staged.download_id } : {}),
-    } })
+    }, ...(replacementPath ? { map_replacement_path: replacementPath } : {}) })
     zipProgress.value = null
     if (!result) return false
     message.success(successText?.() ?? t('levelSet.imported', { count: sets.length }))
@@ -172,12 +174,20 @@ export function useLevelSetImport() {
     tag?: string,
     assetName?: string,
     successText?: () => string,
+    installed?: LevelSetInfo,
   ): Promise<boolean> {
     if (importing.value) return false
     const map = maps.value.find((entry) => entry.id === mapId)
     const release = map && cachedInstallRelease(map.cached_releases, tag ?? map.latest_tag ?? undefined)
     if (!map || !release) {
       message.error(t('mapSource.releaseMissing'))
+      return false
+    }
+    const replacement = installed && isMapSourceSwitch(installed, map) ? installed : undefined
+    if (replacement && (!replacement.path || map.enabled === false || map.last_error || release.draft
+      || !exactMapSourceMatches(replacement, map) || !hasCurrentResult.value
+      || !levelSets.value.some(set => !set.error && set.path === replacement.path && exactMapSourceMatches(set, map)))) {
+      message.error(t('modChanges.targetChanged'))
       return false
     }
     const targetTag = release.tag_name
@@ -190,7 +200,7 @@ export function useLevelSetImport() {
       if (await changes.reviewPackage({ name: label, ...history }) === null) return false
       const downloadToken = token = beginDownloadTask({
         label,
-        retry: () => { void installRelease(mapId, targetTag, assetName, successText) },
+        retry: () => { void installRelease(mapId, targetTag, assetName, successText, installed) },
       })
       zipProgress.value = null
       const staged = await api.stageMapRelease(mapId, targetTag, assetName, progress => updateDownloadProgress(progress, downloadToken))
@@ -198,7 +208,9 @@ export function useLevelSetImport() {
       // 下载 + 识别结束：确认弹窗才是接下来的主角
       zipProgress.value = null
       if (staged.staged) stagedFile = staged.path
-      return await finishStaged(staged, successText)
+      if (replacement && (!staged.download_id || staged.origin?.repository_id !== mapId
+        || !exactMapSourceMatches(replacement, staged.origin))) throw new Error('modChanges.targetChanged')
+      return await finishStaged(staged, successText, replacement?.path)
     } catch (reason) {
       if (token !== null) failDownloadTask(token, reason)
       message.error(backendMessageOf(reason))

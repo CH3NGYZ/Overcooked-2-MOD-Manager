@@ -146,7 +146,39 @@ pub(super) fn merge(
     previous_registry: &[level_sets::RegisteredLevelSetPlugin],
     chosen: &[&level_sets::ImportedLevelSet],
     primary: Option<MapSource<'_, '_>>,
+    dependency: Option<(&str, &Candidate)>,
 ) -> Result<(), String> {
+    let mut replacement_path = if dependency.is_none() {
+        session.wire_request.map_replacement_path.clone()
+    } else {
+        None
+    };
+    let installed_sources = if primary.is_some() {
+        let manifests = super::super::mutations::data("manifests").resolve(roots)?;
+        Some(archive::read_map_relation_snapshots(&manifests))
+    } else {
+        None
+    };
+    let exact_source = primary.is_some_and(|(metadata, source)| {
+        level_sets::installed_map_identity_matches(
+            &metadata.name,
+            metadata.name_zh.as_deref(),
+            &metadata.author,
+            &source.level_set_name,
+            Some(&source.level_set_name_zh),
+            &source.author,
+        )
+    });
+    // A dependency's authority is the verified solver candidate, not the UI directory.
+    if let Some((_, advertised)) = dependency {
+        let (_, source) = primary.ok_or("modChanges.targetChanged")?;
+        if !batch.downloaded
+            || !exact_source
+            || advertised.source_id.as_deref() != Some(source.id.as_str())
+        {
+            return Err("modChanges.targetChanged".into());
+        }
+    }
     let mut taken = session
         .trusted
         .files
@@ -217,10 +249,59 @@ pub(super) fn merge(
         let authored = chosen.iter().any(|set| {
             set.dir_name == original_name && set.layout == crate::models::LevelSetLayout::Bepinex
         });
-        let old_name = matches
-            .first()
-            .and_then(|(_, old)| old.summary.map_dir_name.as_deref());
-        let name = if let Some(old_name) = old_name.filter(|old| key(old) == key(original_name)) {
+        let previous = matches.first().map(|(_, old)| old);
+        let old_name = previous.and_then(|old| old.summary.map_dir_name.as_deref());
+        let source = primary
+            .filter(|(main, _)| level_sets::same_level_set(main, &metadata))
+            .map(|(_, source)| source);
+        let keep_directory = if let Some(source) = source {
+            // The persisted binding still identifies a source after it leaves the catalog.
+            let installed_source = installed_sources.as_ref().and_then(|snapshots| {
+                level_sets::installed_repository_id(
+                    snapshots,
+                    &metadata.name,
+                    metadata.name_zh.as_deref(),
+                    &metadata.author,
+                )
+            });
+            let same_source = installed_source == Some(source.id.as_str());
+            let switching = previous.is_some() && installed_source.is_some() && !same_source;
+            if dependency.is_some() {
+                switching
+            } else if let Some(expected) = replacement_path.take() {
+                let old_path = previous
+                    .and_then(|old| old.map_path.as_deref())
+                    .ok_or("modChanges.targetChanged")?;
+                let directory = crate::display_path::display_path(roots.game_root.join(old_path));
+                if same_source
+                    || !batch.downloaded
+                    || !exact_source
+                    || key(&directory) != key(&expected)
+                {
+                    return Err("modChanges.targetChanged".into());
+                }
+                let repository = format!("{}/{}", source.username, source.repository);
+                let label = if source.source_name.trim().is_empty() {
+                    repository
+                } else {
+                    format!("{} · {repository}", source.source_name)
+                };
+                batch.notices.push(crate::locale_tag::with_params(
+                    "mapVersion.sourceSwitchPlan",
+                    &[("source", &label), ("directory", &directory)],
+                ));
+                true
+            } else if switching {
+                return Err("modChanges.targetChanged".into());
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let name = if let Some(old_name) =
+            old_name.filter(|old| keep_directory || key(old) == key(original_name))
+        {
             old_name.to_owned()
         } else if taken.insert(original_name.to_lowercase()) {
             original_name.to_owned()
@@ -240,12 +321,15 @@ pub(super) fn merge(
             }
             (id.clone(), old.map_path.clone(), old.summary.enabled)
         } else {
-            let mut id = format!("map:{name}");
-            if session.trusted.files.contains_key(&id) {
+            let mut id = dependency.map_or_else(|| format!("map:{name}"), |(id, _)| id.to_owned());
+            if dependency.is_none() && session.trusted.files.contains_key(&id) {
                 id = format!("map-import:{}:{name}", session.plan.plan_id);
             }
             (id, None, true)
         };
+        if dependency.is_some_and(|(expected, _)| id != expected) {
+            return Err("modChanges.targetChanged".into());
+        }
         let package = session
             .trusted
             .level_roots
@@ -260,7 +344,28 @@ pub(super) fn merge(
             Some(&package),
         )?;
         let mut candidate = node.current.take().ok_or("modChanges.targetChanged")?;
-        candidate.id = format!("map-import:{}:{id}", session.plan.plan_id);
+        candidate.id = dependency.map_or_else(
+            || format!("map-import:{}:{id}", session.plan.plan_id),
+            |(_, advertised)| advertised.id.clone(),
+        );
+        // Explicit imports compare info versions. The Release tag is recorded in the snapshot.
+        if let Some((_, advertised)) = dependency {
+            candidate.source_id.clone_from(&advertised.source_id);
+            candidate.tag.clone_from(&advertised.tag);
+        }
+        candidate.version = Some(metadata.version.clone());
+        candidate.map_identity = level_sets::map_identity(
+            &metadata.name,
+            metadata.name_zh.as_deref(),
+            &metadata.author,
+        )
+        .map(|guid| ProvidedPlugin {
+            member_key: Some(target_prefix.clone()),
+            guid,
+            version: Some(metadata.version.clone()),
+            prerelease: None,
+            enabled: true,
+        });
         let mut roles = BTreeMap::new();
         let mut member_files = BTreeMap::new();
         for member in &files.summary.members {
@@ -306,9 +411,7 @@ pub(super) fn merge(
         }
         files.summary.node_id = id.clone();
         files.summary.map_dir_name = Some(name.clone());
-        if let Some((_, map)) =
-            primary.filter(|(main, _)| level_sets::same_level_set(main, &metadata))
-        {
+        if let Some(map) = source {
             // Only the ZIP's verified main map may use the online card title.
             files.summary.label = if map.name.trim().is_empty() {
                 format!("{}/{}", map.username, map.repository)
@@ -364,12 +467,20 @@ pub(super) fn merge(
             candidate.id.clone(),
             std::mem::take(&mut files.file_conflicts),
         );
-        insert_candidate(session, &id, candidate, files, NodeKind::Map, enabled)?;
+        insert_candidate(
+            session,
+            &id,
+            candidate,
+            files,
+            NodeKind::Map,
+            enabled,
+            dependency.is_none(),
+        )?;
         batch.node_ids.insert(id);
         batch.maps.push(staged);
         imported.push(metadata);
     }
-    if imported.len() != chosen.len() {
+    if imported.len() != chosen.len() || replacement_path.is_some() {
         return Err("modChanges.targetChanged".into());
     }
     let registry = level_sets::read_registered_plugins(&batch.manifests_root);
@@ -451,11 +562,17 @@ pub(super) fn merge(
             .collect();
         let mut claimed = None;
         let id = node.id.clone();
+        if session.trusted.files.get(&id).is_some_and(|old| {
+            old.summary.bundle_parent_node_id.as_deref() != Some(map.node_id.as_str())
+        }) {
+            return Err(InstallBlock::MapProtected.report(&id, &canonical));
+        }
         if let Some(owner) = owners
             .first()
             .filter(|owner| !owner.starts_with("map-dll:"))
         {
-            if !batch.downloaded
+            if dependency.is_some()
+                || !batch.downloaded
                 || session
                     .request
                     .roots
@@ -502,7 +619,10 @@ pub(super) fn merge(
             session.trusted.files.insert(id.clone(), prior);
             session.trusted.toggle_unbound_nodes.remove(owner);
         }
-        candidate.id = format!("map-import:{}:{id}", session.plan.plan_id);
+        candidate.id = dependency.map_or_else(
+            || format!("map-import:{}:{id}", session.plan.plan_id),
+            |(_, advertised)| format!("{}:{id}", advertised.id),
+        );
         batch.member_roles.insert(
             candidate.id.clone(),
             files
@@ -548,7 +668,15 @@ pub(super) fn merge(
                 && enabled
                 && candidate.provides.iter().any(|member| member.enabled),
         };
-        insert_candidate(session, &id, candidate, files, NodeKind::Mod, enabled)?;
+        insert_candidate(
+            session,
+            &id,
+            candidate,
+            files,
+            NodeKind::Mod,
+            enabled,
+            dependency.is_none(),
+        )?;
         batch.node_ids.insert(id);
         batch.external.push(external);
     }
@@ -562,6 +690,7 @@ fn insert_candidate(
     mut files: NodeFiles,
     kind: NodeKind,
     enabled: bool,
+    pinned: bool,
 ) -> Result<(), String> {
     if session.request.roots.iter().any(|root| root.node_id == id) {
         return Err("modChanges.targetChanged".into());
@@ -585,7 +714,7 @@ fn insert_candidate(
                 .unwrap_or(id);
             return Err(InstallBlock::Unrecognized.report(id, path));
         }
-        if kind == NodeKind::Map {
+        if pinned && kind == NodeKind::Map {
             let summary = &mut session
                 .trusted
                 .files
@@ -596,6 +725,7 @@ fn insert_candidate(
             summary.name_i18n = files.summary.name_i18n;
             summary.map_name_zh = files.summary.map_name_zh;
         }
+        existing.candidates.retain(|old| old.id != candidate_id);
         existing.candidates.push(candidate);
     } else {
         files.map_path = None;
@@ -613,12 +743,14 @@ fn insert_candidate(
             candidates_complete: true,
         });
     }
-    session.request.roots.push(RootIntent {
-        node_id: id.into(),
-        candidate_id: Some(candidate_id),
-        enabled,
-        member_key: None,
-    });
+    if pinned {
+        session.request.roots.push(RootIntent {
+            node_id: id.into(),
+            candidate_id: Some(candidate_id),
+            enabled,
+            member_key: None,
+        });
+    }
     Ok(())
 }
 

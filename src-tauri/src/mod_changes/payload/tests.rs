@@ -9,6 +9,7 @@ fn candidate(provides: Vec<ProvidedPlugin>) -> Candidate {
         source_id: None,
         tag: None,
         version: None,
+        map_identity: None,
         provides,
         relations: vec![],
         relations_known: true,
@@ -69,6 +70,7 @@ fn trusted(game: &Path, provides: Vec<ProvidedPlugin>) -> TrustedInventory {
         manual_declaration_notices: Default::default(),
         installed_mods: Default::default(),
         duplicate_releases: Default::default(),
+        map_release_members: Default::default(),
         duplicate_release_safe_nodes: Default::default(),
         declared_bundle_switch_members: Default::default(),
     }

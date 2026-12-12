@@ -13,6 +13,8 @@ fn relation(kind: RelationKind, guid: &str, version: &str) -> OwnedRelation {
         relation: RepositoryRelation {
             kind,
             guid: guid.into(),
+            map_id: None,
+            filename: None,
             version: version.into(),
             prerelease: None,
             location: None,
@@ -27,6 +29,7 @@ fn candidate(guid: &str, version: &str, relations: Vec<OwnedRelation>) -> Candid
         source_id: Some(guid.into()),
         tag: Some(format!("v{version}")),
         version: Some(version.into()),
+        map_identity: None,
         provides: vec![ProvidedPlugin {
             member_key: Some(format!("BepInEx/plugins/{guid}.dll")),
             guid: guid.into(),

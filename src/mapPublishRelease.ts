@@ -1,5 +1,6 @@
 import { composeAssetRule, compareMapVersions, latestVersionOf, renderAssetName, versionFromValidAsset } from './mapPublishAsset.ts'
 import { unregisteredVersions, type AssetVersionRow } from './mapPublishFlow.ts'
+import { buildRelationFields, readRelationTables } from './mapPublishRelations.ts'
 import type { MapPublishMetadata, PublishRelease } from './types'
 
 export function latestVersionOfRelease(release: PublishRelease): string {
@@ -64,7 +65,7 @@ export function metadataForStep(
 ): MapPublishMetadata {
   if (!saved) return draft
   const versions = step === 'versions' ? draft : saved
-  const details = step === 'metadata' ? draft : saved
+  const details = step === 'metadata' ? draft : { ...saved, ...buildRelationFields(readRelationTables(saved)) }
   return { ...details, asset: saved.asset,
     asset_versions: versions.asset_versions,
     latest_mapset_version: versions.latest_mapset_version,

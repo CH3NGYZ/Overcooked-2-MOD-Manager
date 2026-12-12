@@ -105,7 +105,7 @@ pub(super) fn compose(
     for node in solved
         .nodes
         .iter()
-        .filter(|node| node.kind == NodeKind::Map)
+        .filter(|node| node.kind == NodeKind::Map && node.current.is_some())
     {
         result.handled_maps.insert(node.id.clone());
         let replacement = replacements
@@ -461,7 +461,7 @@ pub(crate) fn final_map_paths(
     for node in solved
         .nodes
         .iter()
-        .filter(|node| node.kind == NodeKind::Map)
+        .filter(|node| node.kind == NodeKind::Map && node.current.is_some())
     {
         let files = session
             .trusted
@@ -469,9 +469,8 @@ pub(crate) fn final_map_paths(
             .get(&node.id)
             .ok_or("modChanges.targetChanged")?;
         let name = session
-            .map_payload
-            .as_ref()
-            .and_then(|batch| batch.target_directory(&node.id))
+            .selected_map_batches(solved)
+            .find_map(|batch| batch.target_directory(&node.id))
             .or(files.summary.map_dir_name.as_deref())
             .ok_or_else(|| {
                 mutations::report_install_block(
@@ -485,9 +484,11 @@ pub(crate) fn final_map_paths(
             result.push((old.clone(), target.clone()));
         }
         // Imported internal registry paths can still use the private installer's package/name.
-        if let Some(batch) = &session.map_payload {
-            result.extend(batch.registry_paths(&node.id, &target));
-        }
+        result.extend(
+            session
+                .selected_map_batches(solved)
+                .flat_map(|batch| batch.registry_paths(&node.id, &target)),
+        );
     }
     Ok(result)
 }

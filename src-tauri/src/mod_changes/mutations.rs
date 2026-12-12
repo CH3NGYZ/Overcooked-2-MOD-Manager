@@ -119,9 +119,20 @@ pub(super) fn assemble(
             continue;
         }
         if session
-            .map_payload
-            .as_ref()
-            .is_some_and(|batch| batch.node_ids.contains(&node.id))
+            .selected_map_batches(solved)
+            .any(|batch| batch.node_ids.contains(&node.id))
+            || (node.is_registered_map_plugin()
+                && node.current.is_none()
+                && session
+                    .trusted
+                    .files
+                    .get(&node.id)
+                    .and_then(|files| files.summary.bundle_parent_node_id.as_ref())
+                    .is_some_and(|parent| {
+                        session
+                            .selected_map_batches(solved)
+                            .any(|batch| batch.node_ids.contains(parent))
+                    }))
         {
             continue;
         }
@@ -172,7 +183,7 @@ pub(super) fn assemble(
         builder.writes.into_values(),
         &session.plan.retired_mod_copies,
     ));
-    if session.map_payload.is_some() {
+    if session.selected_map_batches(solved).next().is_some() {
         result.extend(super::map_payload::mutations(
             &builder.roots,
             session,

@@ -35,6 +35,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     value: entry.tag_name,
   })))
   const dependencies = computed(() => mapDependencyRows(map.value, {
+    maps: mapList(),
     mods: toValue(options.mods),
     repositories: toValue(options.repositories),
     translate: t,

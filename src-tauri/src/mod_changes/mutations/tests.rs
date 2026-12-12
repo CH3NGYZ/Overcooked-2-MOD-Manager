@@ -38,6 +38,7 @@ fn candidate(id: &str, provides: Vec<ProvidedPlugin>) -> Candidate {
         source_id: None,
         tag: None,
         version: Some("1.0.0".into()),
+        map_identity: None,
         provides,
         relations: vec![],
         relations_known: true,
@@ -70,6 +71,7 @@ fn fixture() -> Fixture {
         manual_declaration_notices: Default::default(),
         installed_mods: Default::default(),
         duplicate_releases: Default::default(),
+        map_release_members: Default::default(),
         duplicate_release_safe_nodes: Default::default(),
         declared_bundle_switch_members: Default::default(),
     };

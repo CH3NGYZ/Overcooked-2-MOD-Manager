@@ -70,6 +70,31 @@ version = ">=0.10.0"
 }
 
 #[test]
+fn a_map_source_validates_unified_targets_and_file_scopes() {
+    let prefix = r#"
+[[maps]]
+username = "u"
+repository = "r"
+level_set_name = "Solo"
+asset_rules = [{ type = "glob", value = "solo_v*.zip" }]
+"#;
+    let parse_row = |row: &str| parse(&format!("{prefix}\nrelations = [{row}]"));
+    let doc = parse_row(
+        r#"{ kind = "requires", mapid = " Author | Other | 另一张图 ", min_version = "1" }"#,
+    )
+    .unwrap();
+    let relation = &doc.maps[0].relations[0];
+    assert_eq!(relation.map_id.as_deref(), Some("author|other|另一张图"));
+    assert_eq!(relation.version, ">=1");
+    assert!(parse_row(r#"{ kind = "requires", guid = "dep", filename = "music" }"#).is_err());
+    assert!(parse_row(r#"{ kind = "requires", mapid = "a-source-id" }"#).is_err());
+    let err = error_tag(parse_row(
+        r#"{ kind = "conflicts", filename = "music", location = "outside" }"#,
+    ));
+    assert!(err.contains("relationLocationInvalid"), "{err}");
+}
+
+#[test]
 fn a_document_source_must_carry_a_url() {
     let tag = error_tag(parse("[[map_sources]]\nid = \"x\"\n"));
     assert!(tag.contains("mapSource.declarationMissingUrl"), "{tag}");

@@ -205,6 +205,29 @@ impl<'a> LooseReleaseSearch<'a> {
         ReleaseTargetClaims::collect(self.session, self.roots.clone(), solved)
     }
 
+    pub(in crate::mod_changes) fn file_blocker(
+        &self,
+        solved: &Inventory,
+    ) -> Result<Option<Diagnostic>, String> {
+        use crate::mod_changes::{evaluate, file_relations, map_file_conflicts};
+        if !solved
+            .nodes
+            .iter()
+            .flat_map(|node| node.current.iter())
+            .flat_map(|candidate| &candidate.relations)
+            .any(|owned| owned.relation.filename.is_some())
+        {
+            return Ok(None);
+        }
+        let mut rows = evaluate(solved);
+        let removals = map_file_conflicts::collect(self.session, solved)?;
+        Ok(
+            file_relations::planned_evaluations(self.session, solved, &mut rows, &removals)
+                .into_iter()
+                .min_by_key(|blocker| blocker.incomplete),
+        )
+    }
+
     pub fn accept(&mut self, solved: &Inventory) -> Result<bool, String> {
         match self.claims(solved) {
             Ok(claims) => {

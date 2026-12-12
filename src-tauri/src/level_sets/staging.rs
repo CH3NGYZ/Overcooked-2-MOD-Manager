@@ -1,9 +1,53 @@
-use crate::models::{AppConfig, LevelSetZipProgress, MapRepositoryConfig, ZipLevelSet};
+use crate::archive::release_download::{self, DownloadedRelease, ReleaseCacheScope};
+use crate::models::{
+    AppConfig, LevelSetZipProgress, MapRepositoryConfig, ReleaseAsset, ReleaseInfo, ZipLevelSet,
+};
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 use tauri::AppHandle;
 use tauri::Emitter;
+
+pub(crate) async fn download_map_release(
+    state: &crate::app_state::AppState,
+    config: &AppConfig,
+    map: &MapRepositoryConfig,
+    release: &ReleaseInfo,
+    asset: &ReleaseAsset,
+    locale: Option<&str>,
+) -> Result<DownloadedRelease, String> {
+    if !crate::map_sources::map_is_available(map, &config.region) {
+        return Err("mapSource.mapMissing".into());
+    }
+    let assets = release_download::asset_set(asset, &release.assets)?;
+    let label = crate::config::localized_map_name(map, locale);
+    let client = crate::releases::build_download_client(config.network.first_byte_timeout())
+        .map_err(|error| error.to_string())?;
+    let cache = state.config.cache_dir();
+    let scope = ReleaseCacheScope::for_map(map, &release.tag_name, asset);
+    release_download::download(
+        &client,
+        assets,
+        &cache,
+        scope.as_ref().map(|scope| (cache.as_path(), scope)),
+        &label,
+        Some(&state.download_history),
+        &config.network,
+        |url| {
+            crate::download::planning::plan_repository_download(
+                &map.provider,
+                crate::models::RepositoryKind::Map,
+                &map.network_plan,
+                &config.region,
+                url,
+                None,
+                None,
+                None,
+            )
+        },
+    )
+    .await
+}
 
 /// ZIP 暂存只识别包内地图；本地归属由整链规划检查。
 pub(crate) fn zip_level_sets(

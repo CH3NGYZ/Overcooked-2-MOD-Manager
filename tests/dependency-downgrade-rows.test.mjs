@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { dependencyRowFromRelation, dependencyRowsFor, installedModDependencyRows,
   mapDependencyRows, levelSetDependencyRows, mergedModDependencyRows } from '../src/dependencyRows.ts'
-import { relationsForSubject } from '../src/modChanges/evaluationProjection.ts'
+import { relationsForSubject, sameRelation } from '../src/modChanges/evaluationProjection.ts'
 import { conflictRepairStatus, relationStatusesForSubject } from '../src/modRelations.ts'
 import { evaluationSnapshot, clearEvaluation } from './helpers/mod-change-evaluations.mjs'
 
@@ -33,6 +33,60 @@ test('a map file conflict displays the matched path and repairs the installed ma
   } finally {
     clearEvaluation()
   }
+})
+
+test('canonical file evaluations show one row and actual paths in MOD, local map and online map tables', () => {
+  const dependency = { kind: 'requires', filename: 'Helper.dll', location: ['BepInEx/plugins/Extra', 'BepInEx/plugins/More', 'BepInEx/plugins/Empty'] }
+  const conflict = { kind: 'conflicts', filename: 'Old.dll' }
+  const missing = { kind: 'requires', filename: 'Absent.dll' }
+  const unknown = { kind: 'requires', filename: 'Unverified.dll' }
+  const paths = ['BepInEx/plugins/Extra/Helper.dll', 'BepInEx/plugins/More/Helper.dll']
+  const rows = [
+    { relation: dependency, state: 'satisfied', paths },
+    { relation: conflict, state: 'conflict', paths: ['BepInEx/plugins/Old.dll'] },
+    { relation: missing, state: 'missing' },
+    { relation: unknown, state: 'unknown' },
+  ]
+  evaluationSnapshot([{ id: 'mod:owner', dlls: ['Owner.dll'], rows }, { id: 'map:Map', kind: 'map', dir: 'Map', rows },
+    { id: 'subject:map:v1', kind: 'map', map: 'map', tag: 'v1', rows }])
+  try {
+    for (const result of [installedModDependencyRows(owner, options), levelSetDependencyRows(localMap, { ...options, maps: [map] }),
+      mapDependencyRows(map, options)]) {
+      assert.deepEqual(result.map(row => [row.name, row.requirement, row.status, row.reason]), [
+        ['Helper.dll', paths.join(', '), 'tools.relationPassed', undefined],
+        ['Old.dll', 'BepInEx/plugins/Old.dll', 'tools.relationNeedsAction', 'modChanges.relation.fileConflict'],
+        ['Absent.dll', 'BepInEx/plugins', 'tools.relationNeedsAction', 'modChanges.relation.fileMissing'],
+        ['Unverified.dll', 'BepInEx/plugins', 'tools.relationUnconfirmed', 'modChanges.relation.fileUnconfirmed'],
+      ])
+      assert.ok(result.every(row => row.line === undefined))
+    }
+    assert.equal(mapDependencyRows(map, options)[1].jump, undefined)
+    assert.deepEqual(installedModDependencyRows(owner, options)[1].jump?.repair, { node_id: 'mod:owner' })
+    assert.equal(dependencyRowFromRelation({ ...dependency, location: [...dependency.location].reverse() },
+      { ...options, subject: { dll_file: owner.dll_file } }).requirement, paths.join(', '))
+  } finally {
+    clearEvaluation()
+  }
+})
+
+test('map IDs resolve to backend or source names and never share a GUID or filename key', () => {
+  const relation = { kind: 'requires', map_id: 'team|new map|新图' }
+  const maps = [{ map_identity: relation.map_id, name: 'Map from source', name_i18n: { 'zh-CN': '来源地图' } }]
+  evaluationSnapshot([{ id: 'mod:owner', dlls: ['Owner.dll'], rows: [{ relation, targets: ['map:other'] }] }],
+    [{ node_id: 'map:other', kind: 'map', dll_files: [], label: 'Map from inventory', map_name_zh: '本地地图' }])
+  try {
+    assert.equal(installedModDependencyRows(owner, options)[0].name, '本地地图')
+    assert.equal(installedModDependencyRows(owner, { ...options, maps })[0].name, '来源地图')
+  } finally {
+    clearEvaluation()
+  }
+  assert.equal(dependencyRowFromRelation(relation).name, relation.map_id)
+  assert.equal(sameRelation(relation, { kind: 'requires', mapid: 'TEAM | New Map | 新图' }), true)
+  assert.equal(sameRelation(relation, { guid: relation.map_id }), false)
+  assert.equal(sameRelation({ map_id: 'a|m|Ä' }, { mapid: 'a|m|ä' }), false)
+  assert.equal(sameRelation({ filename: 'helper.dll' }, { filename: 'Helper.DLL', location: 'BepInEx\\plugins' }), true)
+  const rules = [relation, { guid: relation.map_id }, { filename: relation.map_id }]
+  assert.equal(new Set(dependencyRowsFor(rules).map(row => row.key)).size, 3)
 })
 
 test('absent backend evaluation stays unassessed even when local data appears to satisfy a range', () => {

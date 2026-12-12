@@ -56,7 +56,7 @@ conflicts = { legacy = { location = 'BepInEx\plugins\Legacy' }, bad = { location
 version = ">=2.0"
 conflicts = { legacy = { location = "BepInEx/plugins/V2" } }
 relations = [
-  { kind = "conflicts", guid = "custom", location = 'BepInEx\plugins\Custom' },
+  { kind = "conflicts", guid = "custom", location = ['BepInEx\plugins\Custom'] },
   { kind = "conflicts", guid = "absolute", location = "C:/other" },
   { kind = "compatible", guid = "loader", location = "BepInEx/plugins" },
 ]
@@ -70,17 +70,62 @@ relations = [
     assert_eq!(relations[0].guid, "legacy");
     assert_eq!(
         relations[0].location.as_deref(),
-        Some("BepInEx/plugins/Legacy")
+        Some(["BepInEx/plugins/Legacy".to_owned()].as_slice())
     );
 
     let overrides = block.metadata.release_relation_overrides();
     assert_eq!(overrides.len(), 1);
     let relations = &overrides[0].relations;
     assert_eq!(relations.len(), 2);
-    assert_eq!(relations[0].location.as_deref(), Some("BepInEx/plugins/V2"));
     assert_eq!(
-        relations[1].location.as_deref(),
-        Some("BepInEx/plugins/Custom")
+        relations[0].location.as_deref(),
+        Some(["BepInEx/plugins/V2".to_owned()].as_slice())
+    );
+    assert_eq!(
+        relations
+            .iter()
+            .find(|relation| relation.guid == "custom")
+            .unwrap()
+            .location
+            .as_deref(),
+        Some(["BepInEx/plugins/Custom".to_owned()].as_slice())
+    );
+}
+
+#[test]
+fn conflict_location_accepts_multiple_directories_and_legacy_single_string() {
+    let block = parse_release_note(&body(
+        r#"level_set_name = "A"
+conflicts = { legacy = { location = ["BepInEx/plugins/Legacy", "BepInEx/plugins/Other"] }, old = { location = "BepInEx/plugins/Old" } }
+"#,
+        "",
+    ))
+    .unwrap()
+    .unwrap();
+    let relations = block.metadata.relations();
+    assert_eq!(
+        relations
+            .iter()
+            .find(|relation| relation.guid == "legacy")
+            .unwrap()
+            .location
+            .as_deref(),
+        Some(
+            [
+                "BepInEx/plugins/Legacy".to_owned(),
+                "BepInEx/plugins/Other".to_owned()
+            ]
+            .as_slice()
+        )
+    );
+    assert_eq!(
+        relations
+            .iter()
+            .find(|relation| relation.guid == "old")
+            .unwrap()
+            .location
+            .as_deref(),
+        Some(["BepInEx/plugins/Old".to_owned()].as_slice())
     );
 }
 
@@ -197,4 +242,35 @@ conflicts = { "invalid-location" = { location = 123 }, "invalid-hash.dll" = { fi
     assert_eq!(overrides[0].relations[0].guid, "version-guid");
     assert_eq!(overrides[0].file_conflicts.len(), 1);
     assert_eq!(overrides[0].file_conflicts[0].filename, "version-bundle");
+}
+
+#[test]
+fn unified_relation_rows_accept_map_ids_and_filename_conflicts() {
+    let block = parse_release_note(&body(
+        r#"level_set_name = "A"
+relations = [
+  { kind = "requires", mapid = "Author %7c Team | Second Map | 第二张图", version = ">=1.0" },
+  { kind = "conflicts", filename = "old.dll", location = ["BepInEx/plugins/Legacy"] },
+  { kind = "requires", guid = "fixture.preview", version = ">=2", prerelease = true, optional = true },
+  { kind = "requires", filename = "music", guid = "irrelevant" },
+  { kind = "conflicts", filename = "music", hash = "invalid" },
+]
+"#,
+        "",
+    ))
+    .unwrap()
+    .unwrap();
+    let relations = block.metadata.relations();
+    assert_eq!(relations.len(), 3);
+    assert_eq!(
+        relations[0].map_id.as_deref(),
+        Some("author %7C team|second map|第二张图")
+    );
+    assert_eq!(relations[1].filename.as_deref(), Some("old.dll"));
+    assert_eq!(relations[2].prerelease, Some(true));
+    assert!(relations[2].optional);
+    assert_eq!(
+        relations[1].location.as_deref(),
+        Some(&["BepInEx/plugins/Legacy".to_owned()][..])
+    );
 }

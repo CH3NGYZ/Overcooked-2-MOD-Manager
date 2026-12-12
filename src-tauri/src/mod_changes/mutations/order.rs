@@ -10,6 +10,7 @@ pub(super) fn for_apply(
         if session
             .map_payload
             .as_ref()
+            .and_then(|payload| payload.explicit.as_ref())
             .is_some_and(|batch| batch.has_external_plugin(&root.node_id))
         {
             // The import pins its external DLLs during solving, but they're

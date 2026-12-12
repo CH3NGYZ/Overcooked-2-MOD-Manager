@@ -82,7 +82,7 @@ test('every shared data/refresh entry stays offline in tutorial and leaves real 
     await maps.refreshAll({ force: true })
     await maps.refreshSource({ id: 'real-source' })
     await maps.refreshReleases([{ id: 'real-map' }])
-    await maps.refreshBoundMaps([{ id: 'real-map' }])
+    await maps.refreshBoundMaps()
     await maps.syncDependencySnapshots()
     requestMapSourcesStartupRefresh()
     await repositories.refreshOne({ id: 'real-repo' })

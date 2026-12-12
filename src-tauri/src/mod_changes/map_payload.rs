@@ -4,7 +4,7 @@ use super::{
     inventory::*,
     model::*,
     mutations::{InstallBlock, occupied_target},
-    session::PlanSession,
+    session::{MapImport, PlanSession},
     transaction::*,
 };
 use crate::{
@@ -18,15 +18,47 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod dependency;
 mod output;
 mod projection;
 mod resources;
+pub(super) use dependency::prepare;
 pub(super) use output::{mutations, verify_external_counterparts};
 
 type MapSource<'metadata, 'source> = (
     &'metadata crate::asset_bundle::LevelSetMetadata,
     &'source crate::models::MapRepositoryConfig,
 );
+
+#[derive(Default)]
+pub(crate) struct MapPayload {
+    pub(super) explicit: Option<MapBatch>,
+    dependencies: Vec<MapBatch>,
+}
+
+impl MapPayload {
+    pub(super) fn batches(&self) -> impl Iterator<Item = &MapBatch> {
+        self.explicit.iter().chain(&self.dependencies)
+    }
+
+    pub(super) fn selected<'a>(
+        &'a self,
+        solved: &'a Inventory,
+    ) -> impl Iterator<Item = &'a MapBatch> {
+        self.explicit
+            .iter()
+            .chain(self.dependencies.iter().filter(|batch| {
+                let map = &batch.maps[0];
+                solved.nodes.iter().any(|node| {
+                    node.id == map.node_id
+                        && node
+                            .current
+                            .as_ref()
+                            .is_some_and(|candidate| candidate.id == map.candidate_id)
+                })
+            }))
+    }
+}
 
 pub(crate) struct MapBatch {
     pub stage_root: PathBuf,
@@ -44,11 +76,26 @@ pub(crate) struct MapBatch {
     previous_plugins: Vec<level_sets::RegisteredLevelSetPlugin>,
     maps: Vec<StagedMap>,
     external: Vec<StagedExternal>,
-    extra_files: Vec<String>,
+    pub(super) extra_files: Vec<String>,
     exclusive_resource_owner: Option<level_sets::LevelSetPluginOwner>,
 }
 
 impl MapBatch {
+    pub(super) fn projected_external_paths<'a>(
+        &'a self,
+        solved: &'a Inventory,
+    ) -> impl Iterator<Item = String> + 'a {
+        self.external.iter().filter_map(move |external| {
+            let enabled = output::external_enabled(solved, external).ok()?;
+            let canonical = crate::mods::canonical_dll_name(&external.target);
+            Some(if enabled {
+                canonical
+            } else {
+                crate::mods::disabled_dll_file(&canonical)
+            })
+        })
+    }
+
     pub(super) fn overwrites(
         &self,
     ) -> impl Iterator<Item = super::session::UntrackedOverwrite> + '_ {
@@ -165,11 +212,29 @@ struct StagedExternal {
 }
 
 pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), String> {
-    let mut request = session
+    let request = session
         .wire_request
         .map_import
         .clone()
         .ok_or("modChanges.targetChanged")?;
+    let batch = stage(state, session, request, None)?;
+    session
+        .map_payload
+        .get_or_insert_with(Default::default)
+        .explicit = Some(batch);
+    Ok(())
+}
+
+fn stage(
+    state: &AppState,
+    session: &mut PlanSession,
+    mut request: MapImport,
+    dependency: Option<(
+        &str,
+        &Candidate,
+        super::downloaded_source::DownloadInspection,
+    )>,
+) -> Result<MapBatch, String> {
     let source = PathBuf::from(&request.zip_path);
     log::info!(
         "开始规划地图安装 op={} zip={} selected={} origin={}",
@@ -179,16 +244,21 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         crate::http_diagnostics::redact_text(&format!("{:?}", request.origin)),
     );
     let source_fingerprint = Fingerprint::capture(&source)?;
-    let inspection = if let Some(id) = request.download_id {
-        state.downloaded_sources.verify_inspection(
-            id,
-            &source,
-            &source_fingerprint,
-            &super::downloaded_source::Source::Map(request.origin.clone()),
-            true,
-        )?
+    let (dependency, inspection) = if let Some((id, candidate, inspected)) = dependency {
+        (Some((id, candidate)), Some(inspected))
+    } else if let Some(id) = request.download_id {
+        (
+            None,
+            state.downloaded_sources.verify_inspection(
+                id,
+                &source,
+                &source_fingerprint,
+                &super::downloaded_source::Source::Map(request.origin.clone()),
+                true,
+            )?,
+        )
     } else {
-        None
+        (None, None)
     };
     let downloaded = inspection.is_some();
     match &source_fingerprint {
@@ -244,8 +314,19 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
             crate::http_diagnostics::redact_text(&format!("{:?}", source.file_name())),
         );
     }
-    let stage_root = create_sandbox(state, session, &session.staging.join("map-game"))?;
-    let manifests_root = create_sandbox(state, session, &session.staging.join("map-manifests"))?;
+    let stage = if dependency.is_some() {
+        create_sandbox(
+            state,
+            session,
+            &session
+                .staging
+                .join(format!("map-asset-{}", uuid::Uuid::new_v4())),
+        )?
+    } else {
+        session.staging.clone()
+    };
+    let stage_root = create_sandbox(state, session, &stage.join("map-game"))?;
+    let manifests_root = create_sandbox(state, session, &stage.join("map-manifests"))?;
     copy_metadata(&state.config.manifests_dir(), &manifests_root)?;
     let notices = projection::seed_snapshots(
         config,
@@ -323,27 +404,37 @@ pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), 
         exclusive_resource_owner: None,
     };
     let primary = primary.map(|(metadata, source)| (metadata, source.clone()));
-    projection::merge(
-        session,
-        &transaction_roots,
-        &mut batch,
-        inventory,
-        files,
-        &registered,
-        &chosen,
-        primary
-            .as_ref()
-            .map(|(metadata, source)| (*metadata, source)),
-    )?;
-    batch.extra_files = loose_files(&batch)?;
-    if !batch.extra_files.is_empty() {
-        batch.exclusive_resource_owner = resources::exclusive_owner(&batch.source_path, &sets)?;
+    // A rejected archive must not alter the graph used to try another release.
+    let original = dependency.map(|_| session.trusted.clone());
+    let result = (|| {
+        projection::merge(
+            session,
+            &transaction_roots,
+            &mut batch,
+            inventory,
+            files,
+            &registered,
+            &chosen,
+            primary
+                .as_ref()
+                .map(|(metadata, source)| (*metadata, source)),
+            dependency,
+        )?;
+        batch.extra_files = loose_files(&batch)?;
+        if !batch.extra_files.is_empty() {
+            batch.exclusive_resource_owner = resources::exclusive_owner(&batch.source_path, &sets)?;
+        }
+        if Fingerprint::capture(&batch.source_path)? != batch.source_fingerprint {
+            return Err("modChanges.payloadChanged".into());
+        }
+        Ok(batch)
+    })();
+    if result.is_err()
+        && let Some(original) = original
+    {
+        session.trusted = original;
     }
-    if Fingerprint::capture(&batch.source_path)? != batch.source_fingerprint {
-        return Err("modChanges.payloadChanged".into());
-    }
-    session.map_payload = Some(batch);
-    Ok(())
+    result
 }
 
 fn create_sandbox(state: &AppState, session: &PlanSession, path: &Path) -> Result<PathBuf, String> {
@@ -462,10 +553,10 @@ fn validate_origin<'metadata, 'source>(
     let source = if let Some(id) = origin.repository_id.as_deref() {
         level_sets::map_repository_by_id(&config.map_repositories, id)
     } else {
-        let mut sources = config
-            .map_repositories
-            .iter()
-            .filter(|m| matches(&m.level_set_name, Some(&m.level_set_name_zh), &m.author));
+        let mut sources = config.map_repositories.iter().filter(|m| {
+            crate::map_sources::map_is_available(m, &config.region)
+                && matches(&m.level_set_name, Some(&m.level_set_name_zh), &m.author)
+        });
         sources
             .next()
             .filter(|_| sources.next().is_none())
@@ -482,13 +573,15 @@ fn validate_origin<'metadata, 'source>(
                 &map.author,
             )
         });
-        matches(
-            &map.level_set_name,
-            Some(&map.level_set_name_zh),
-            &map.author,
-        ) && matching
-            .next()
-            .is_some_and(|candidate| std::ptr::eq(candidate, primary))
+        crate::map_sources::map_is_available(map, &config.region)
+            && matches(
+                &map.level_set_name,
+                Some(&map.level_set_name_zh),
+                &map.author,
+            )
+            && matching
+                .next()
+                .is_some_and(|candidate| std::ptr::eq(candidate, primary))
             && matching.next().is_none()
     }) else {
         log::warn!("地图更新拒绝：已选地图源不存在、重复或与 ZIP 主地图身份不一致");

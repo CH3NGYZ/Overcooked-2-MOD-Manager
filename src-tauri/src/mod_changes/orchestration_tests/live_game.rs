@@ -3,8 +3,12 @@ use super::super::{execution, progress::PreparationOutcome};
 use super::*;
 use std::{io::Write, path::PathBuf, sync::atomic::Ordering};
 
+#[path = "live_game/filename_relations.rs"]
+mod filename_relations;
 #[path = "live_game/identity.rs"]
 mod identity;
+#[path = "live_game/map_dependencies.rs"]
+mod map_dependencies;
 #[path = "live_game/map_payload.rs"]
 mod map_payload;
 
@@ -465,6 +469,7 @@ fn running_game_rejects_standalone_mod_and_map_induced_mod_actions() {
             requires(EXTRA_GUID, ">=1.0.0"),
             RepositoryRelation {
                 kind: RelationKind::Conflicts,
+                location: Some(vec!["BepInEx/plugins/Conflict".into()]),
                 ..requires(CONFLICT_GUID, "")
             },
         ],

@@ -50,7 +50,7 @@ export function useLocalModLink() {
  * 地图下载页的状态标签点击后跳到地图管理页，高亮绑定到该地图的本地关卡集。
  *
  * 与 MOD 版共用 `FOCUS_QUERY`、`useFocusHighlight` 和高亮时长，差别只在
- * 目标路由与「高亮谁」的语义：MOD 用仓库 ID 串起两页，地图用地图 ID。
+ * 目标锚点：下载页用地图源 ID，管理页用本地目录名。
  */
 /** 跳到地图下载页并高亮指定地图。 */
 export function useMapLink() {
@@ -63,19 +63,13 @@ export function useMapLink() {
   }
 }
 
-/**
- * 跳到地图管理页并高亮绑定到该地图的本地关卡集。
- *
- * 传递的是**地图 id**：管理页卡片的 `data-focus-id` 就是绑定的地图 id，
- * 这样「一个地图 ↔ 一个本地关卡集」在两侧用的是同一个锚点值，
- * 不需要页面再按身份做第二次查找。
- */
+/** 高亮本地目录，多个镜像共享身份时也始终落到同一张已装卡片。 */
 export function useLevelSetLink() {
   const router = useRouter()
   return {
-    linkToLevelSets(mapId?: string) {
-      if (!mapId) return
-      void router.push({ name: 'levels', query: { [FOCUS_QUERY]: mapId } })
+    linkToLevelSets(dirName: string) {
+      if (!dirName) return
+      void router.push({ name: 'levels', query: { [FOCUS_QUERY]: localMapFocusId(dirName) } })
     },
   }
 }

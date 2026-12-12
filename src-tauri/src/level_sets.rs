@@ -25,6 +25,7 @@ pub(crate) mod view;
 
 pub use flatten::flatten_level_sets;
 pub use identity::level_set_identity_matches;
+pub(crate) use identity::map_identity;
 pub(crate) use identity::{allocate_dir_name, map_repository_by_id};
 pub(crate) use identity::{installed_map_identity_matches, same_level_set};
 pub use info_cache::clear_info_cache;

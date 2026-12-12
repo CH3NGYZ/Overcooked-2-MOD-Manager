@@ -148,10 +148,10 @@ async fn prepare_session(
                 node.current
                     .as_ref()
                     .filter(|c| c.verification_pending)
-                    .map(|c| (node.id.clone(), c.clone()))
+                    .map(|c| (node.id.clone(), node.kind.clone(), c.clone()))
             })
             .next();
-        let Some((node_id, candidate)) = pending else {
+        let Some((node_id, kind, candidate)) = pending else {
             *step = "select_verified_payloads";
             select_payloads(session)?;
             progress.stage(PreparationStage::Finalizing, None);
@@ -192,6 +192,11 @@ async fn prepare_session(
             );
             return Ok(session.plan.clone());
         };
+        if kind == NodeKind::Map {
+            *step = "prepare_map_dependency";
+            super::map_payload::prepare(state, lease, node_id, candidate, progress).await?;
+            continue;
+        }
         *step = "reuse_verified_candidate";
         if let Some(payload) = session
             .verified_payloads
@@ -406,10 +411,9 @@ pub(super) fn select_payloads(session: &mut PlanSession) -> Result<(), String> {
             .get(&(node.id.clone(), current.id.clone()))
         {
             selected.insert(node.id.clone(), payload.clone());
-        } else if session
-            .map_payload
-            .as_ref()
-            .is_none_or(|batch| !batch.node_ids.contains(&node.id))
+        } else if !session
+            .selected_map_batches(solved)
+            .any(|batch| batch.node_ids.contains(&node.id))
         {
             return Err("modChanges.notPrepared".into());
         }
@@ -429,7 +433,8 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
         inventory::validate_solution(state, session, solved, &session.unbound_toggle_roots())?;
     }
     let roots = mutations::transaction_roots(state, session)?;
-    if let Some(batch) = &session.map_payload {
+    let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
+    for batch in session.selected_map_batches(solved) {
         batch.verify_claims(&roots, session)?;
     }
     drop(verify_time);
@@ -437,7 +442,9 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
         let _phase = time_phase(&op, "chain_freeze_assemble_changes");
         let changes = mutations::assemble(session, roots.clone())?;
         let changes = super::map_file_conflicts::stage(state, session, &roots, changes)?;
-        mutations::stage_recycle(state, session, &roots, changes)?
+        let changes = mutations::stage_recycle(state, session, &roots, changes)?;
+        super::file_relations::verify(session, solved, &changes)?;
+        changes
     };
     let _verify_time = time_phase(&op, "chain_freeze_verify_changes");
     // FileChange already keeps the exact file source stamps. Freeze composed map
@@ -468,9 +475,11 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
             session.plan.result.notices.push(notice);
         }
     }
-    if let Some(batch) = &session.map_payload {
-        session.plan.untracked_overwrites.extend(batch.overwrites());
-    }
+    let overwrites = session
+        .selected_map_batches(session.solved.as_ref().ok_or("modChanges.notPrepared")?)
+        .flat_map(|batch| batch.overwrites())
+        .collect::<Vec<_>>();
+    session.plan.untracked_overwrites.extend(overwrites);
     let _operation = state
         .operation
         .lock()

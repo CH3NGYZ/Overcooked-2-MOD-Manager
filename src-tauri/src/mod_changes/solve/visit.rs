@@ -160,7 +160,8 @@ impl Search<'_, '_> {
             let node = &state.inventory.nodes[index];
             for (owned, issue) in scoped_evaluations(node, evaluation, self.readiness(index, node))
             {
-                if issue.state.is_issue()
+                if owned.relation.filename.is_none()
+                    && issue.state.is_issue()
                     && self.relevant(&state, index, owned, &protected, &changed_guids)
                     && !self.preserves_detached_map_issue(&state, index, owned, issue, &protected)
                     && !(protected.contains(&index)
@@ -220,7 +221,11 @@ impl Search<'_, '_> {
                         .current
                         .iter()
                         .chain(&node.candidates)
-                        .any(|candidate| provides(candidate, &issue.relation.guid))
+                        .any(|candidate| {
+                            super::super::evaluate::candidate_targets(candidate, &issue.relation)
+                                .next()
+                                .is_some()
+                        })
                         || node.id == state.inventory.nodes[*owner].id)
             });
             let target_unknown = self.catalog_unknown
@@ -228,7 +233,11 @@ impl Search<'_, '_> {
                     node.current
                         .iter()
                         .chain(&node.candidates)
-                        .any(|candidate| provides(candidate, &issue.relation.guid))
+                        .any(|candidate| {
+                            super::super::evaluate::candidate_targets(candidate, &issue.relation)
+                                .next()
+                                .is_some()
+                        })
                 });
             let metadata_unknown = state.inventory.nodes[*owner]
                 .current
@@ -357,6 +366,15 @@ impl Search<'_, '_> {
     }
 
     fn complete(&mut self, state: SearchState) -> Branch {
+        if let Some(releases) = self.loose_releases.as_deref()
+            && let Some(blocker) = releases
+                .file_blocker(&state.inventory)
+                .map_err(SearchFailure::Ownership)?
+        {
+            let incomplete = blocker.incomplete;
+            self.failure = Some(blocker);
+            return Err(SearchFailure::Blocked(incomplete));
+        }
         if !state.projected_loose_providers.is_empty()
             && let Some(releases) = self.loose_releases.as_deref_mut()
             && !releases

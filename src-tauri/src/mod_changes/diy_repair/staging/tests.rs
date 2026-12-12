@@ -91,6 +91,8 @@ fn requires(guid: &str, version: &str) -> RepositoryRelation {
     RepositoryRelation {
         kind: RelationKind::Requires,
         guid: guid.into(),
+        map_id: None,
+        filename: None,
         version: version.into(),
         prerelease: None,
         location: None,

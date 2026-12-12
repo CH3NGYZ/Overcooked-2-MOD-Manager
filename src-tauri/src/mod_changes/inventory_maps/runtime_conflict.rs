@@ -69,18 +69,22 @@ pub(in crate::mod_changes) fn solve_toggle(
             [_, _] => copies.iter().find(|(index, _)| *index != map_index),
             _ => None,
         };
-        let eligible = only_external.is_some_and(|(index, external)| {
-            let versions = member.version.as_deref().zip(external.version.as_deref());
-            versions.is_some_and(|(inside, outside)| {
-                matches!(
-                    crate::releases::compare_release_versions(inside, outside),
-                    Some(Ordering::Equal | Ordering::Greater)
-                )
-            }) && standalone_switchable(trusted, &roots, *index, external, || {
-                manifests.get_or_init(|| archive::read_manifests(&manifests_dir))
-            })
+        let Some((index, external)) = only_external else {
+            continue;
+        };
+        let versions = member.version.as_deref().zip(external.version.as_deref());
+        let not_older = versions.is_some_and(|(inside, outside)| {
+            matches!(
+                crate::releases::compare_release_versions(inside, outside),
+                Some(Ordering::Equal | Ordering::Greater)
+            )
         });
-        let Some(member_key) = member.member_key.as_ref().filter(|_| eligible) else {
+        let Some(member_key) = member.member_key.as_ref().filter(|_| not_older) else {
+            continue;
+        };
+        let Some(location) = standalone_switch_location(trusted, &roots, *index, external, || {
+            manifests.get_or_init(|| archive::read_manifests(&manifests_dir))
+        }) else {
             continue;
         };
         let conflict = OwnedRelation {
@@ -89,9 +93,12 @@ pub(in crate::mod_changes) fn solve_toggle(
             relation: RepositoryRelation {
                 kind: RelationKind::Conflicts,
                 guid: guid.into(),
+                map_id: None,
+                filename: None,
                 version: String::new(),
                 prerelease: None,
-                location: None,
+                // The inferred conflict follows the verified peer, not the default plugins root.
+                location: Some(vec![location]),
                 optional: false,
             },
         };
@@ -155,39 +162,34 @@ pub(in crate::mod_changes) fn solve_toggle(
     }
     Ok(Some((result, solved)))
 }
-fn standalone_switchable<'a>(
+fn standalone_switch_location<'a>(
     trusted: &TrustedInventory,
     roots: &TransactionRoots,
     index: usize,
     external: &ProvidedPlugin,
     manifests: impl FnOnce() -> &'a Vec<archive::InstallManifest>,
-) -> bool {
+) -> Option<String> {
     let node = &trusted.inventory.nodes[index];
-    let Some(files) = trusted.files.get(&node.id) else {
-        return false;
-    };
+    let files = trusted.files.get(&node.id)?;
     // A registered map payload is not independently owned by the MOD page.
     if !node.enabled
         || !node.mutable
         || node.kind != NodeKind::Mod
         || node.id.starts_with("map-dll:")
     {
-        return false;
+        return None;
     }
-    let Some(member_key) = external.member_key.as_deref() else {
-        return false;
-    };
+    let member_key = external.member_key.as_deref()?;
     let mut paths = files
         .summary
         .members
         .iter()
         .filter(|member| member.key == member_key && member.enabled);
-    let Some(path) = paths.next().map(|member| member.dll_file.as_str()) else {
-        return false;
-    };
-    if paths.next().is_some() || !mutations::within(path, "BepInEx/plugins") {
-        return false;
+    let path = paths.next()?.dll_file.as_str();
+    if paths.next().is_some() || !mutations::within(path, DEFAULT_CONFLICT_LOCATION) {
+        return None;
     }
+    let location = normalize_conflict_location(path.rsplit_once('/')?.0)?;
     let owned_by = |manifest: &archive::InstallManifest| {
         manifest
             .files
@@ -204,15 +206,14 @@ fn standalone_switchable<'a>(
                 .any(|manifest| manifest.repository_id == claim.repository_id)
         })
     {
-        return false;
+        return None;
     }
-    let (Ok(active), Ok(inactive)) = (
-        mutations::game(path).resolve(roots),
-        mutations::game(&crate::mods::disabled_dll_file(path)).resolve(roots),
-    ) else {
-        return false;
-    };
+    let active = mutations::game(path).resolve(roots).ok()?;
+    let inactive = mutations::game(&crate::mods::disabled_dll_file(path))
+        .resolve(roots)
+        .ok()?;
     // Resolve like the eventual transaction; never trial a rename in the live tree.
-    matches!(fs::symlink_metadata(inactive), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        && fs::File::open(active).is_ok_and(|file| has_single_link(&file))
+    (matches!(fs::symlink_metadata(inactive), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        && fs::File::open(active).is_ok_and(|file| has_single_link(&file)))
+    .then_some(location)
 }

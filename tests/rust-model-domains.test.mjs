@@ -40,13 +40,17 @@ test('Shared models have one domain owner and keep the existing root interface',
   for (const [owner, names] of Object.entries(owners)) {
     assert.match(entry, new RegExp(`^(?:pub\\(crate\\) )?mod ${owner};$`, 'm'))
     assert.deepEqual(exports[owner], [...names].sort(), owner)
-    const definitions = [...read(`${owner}.rs`).matchAll(/^pub (?:struct|enum) (\w+)/gm)].map(match => match[1]).sort()
+    const internal = owner === 'relations' ? ['ConflictLocations'] : []
+    const definitions = [...read(`${owner}.rs`).matchAll(/^pub (?:struct|enum) (\w+)/gm)]
+      .map(match => match[1]).filter(name => !internal.includes(name)).sort()
     assert.deepEqual(definitions, [...names].sort(), owner)
-    for (const name of names) {
-      const found = files.filter(([, text]) => new RegExp(`^pub (?:struct|enum) ${name}\\b`, 'm').test(text)).map(([path]) => path)
+    for (const name of [...names, ...internal]) {
+      const declaration = new RegExp(`^(?:pub(?:\\([^)]*\\))? )?(?:struct|enum) ${name}\\b`, 'gm')
+      const found = files.flatMap(([path, text]) => [...text.matchAll(declaration)].map(() => path))
       assert.deepEqual(found, [resolve(root, `${owner}.rs`)], name)
     }
   }
+  assert.doesNotMatch(entry, /^pub(?:\([^)]*\))? use [^;]*\bConflictLocations\b/m)
   assert.match(entry, /^pub\(crate\) use maps::default_snapshot_schema_version;$/m)
   for (const [path, text] of files) {
     assert.ok(text.trimEnd().split('\n').length < 1000, path)
@@ -57,6 +61,9 @@ test('Shared models have one domain owner and keep the existing root interface',
 test('Model serde consumers share relation readers and defaults without changing wire shapes', () => {
   const hooks = {
     deserialize_relations: 'relations',
+    deserialize_locations: 'relations',
+    deserialize_map_relation_field: 'relations',
+    deserialize_file_conflicts: 'maps',
     relation_version: 'relations',
     default_true: 'config',
     default_max_release_count: 'repositories',
@@ -72,21 +79,28 @@ test('Model serde consumers share relation readers and defaults without changing
     assert.deepEqual(found, [resolve(root, `${owner}.rs`)], name)
   }
   const relations = read('relations.rs')
-  assert.match(relations, /pub\(super\) fn deserialize_relations/)
+  assert.match(relations, /pub\(crate\) fn deserialize_relations/)
+  assert.match(relations, /#\[serde\(untagged\)\]\s*(?:pub(?:\([^)]*\))?\s+)?enum ConflictLocations \{\s*Single\(String\),\s*Multiple\(Vec<String>\),/)
+  assert.match(relations, /deserialize_with = "deserialize_locations"\s*\)\]\s*pub location: Option<Vec<String>>/)
+  assert.match(relations, /Option::<ConflictLocations>::deserialize\(deserializer\)\s*\.map\(\|value\| value\.map\(ConflictLocations::into_vec\)\)/)
   assert.match(relations, /fn deserialize<D>\(deserializer: D\)/)
   assert.match(relations, /kind: RelationKind/)
   assert.match(relations, /RelationKind::from_token\(&entry\.kind\)/)
   assert.match(relations, /REPOSITORY_FIELD_NAMES\.contains\(&key\.as_str\(\)\)/)
   assert.match(relations, /crate::version_range::fold_bounds\(min_version, max_version\)/)
-  assert.match(relations, /alias = "requires",\s*deserialize_with = "deserialize_relations"/)
-  for (const [owner, count] of [['mod_repositories', 2], ['maps', 1]]) {
-    const source = read(`${owner}.rs`)
-    assert.match(source, /use super::relations::\{[^}]*\bdeserialize_relations\b[^}]*\};/)
-    assert.equal([...source.matchAll(/deserialize_with = "deserialize_relations"/g)].length, count, owner)
-    assert.match(source, /use super::config::default_true;/)
-  }
+  assert.match(relations, /struct Wire \{[\s\S]*?alias = "requires",\s*deserialize_with = "deserialize_map_relation_field"[\s\S]*?deserialize_with = "super::maps::deserialize_file_conflicts"/)
+  assert.match(relations, /fn deserialize_map_relation_field<[\s\S]*?deserialize_relations\(value\)/)
+  const repositories = read('mod_repositories.rs')
+  assert.match(repositories, /use super::relations::\{[^}]*\bdeserialize_relations\b[^}]*\};/)
+  assert.equal([...repositories.matchAll(/alias = "requires",\s*deserialize_with = "deserialize_relations"/g)].length, 2)
+  assert.match(repositories, /use super::config::default_true;/)
+  const maps = read('maps.rs')
+  assert.match(maps, /use super::relations::\{[^}]*\bdeserialize_map_relation_field\b[^}]*\};/)
+  assert.equal([...maps.matchAll(/deserialize_with = "deserialize_map_relation_field"/g)].length, 3)
+  assert.equal([...maps.matchAll(/deserialize_with = "deserialize_file_conflicts"/g)].length, 2)
+  assert.match(maps, /use super::config::default_true;/)
   assert.match(read('network.rs'), /use super::config::default_true;/)
-  assert.match(read('maps.rs'), /use super::repositories::\{[^}]*default_download_threads[^}]*default_map_release_count[^}]*\};/)
+  assert.match(maps, /use super::repositories::\{[^}]*default_download_threads[^}]*default_map_release_count[^}]*\};/)
   const config = read('config.rs')
   assert.match(config, /serde\(skip, default = "crate::github_proxies::bundled_defaults"\)/)
   assert.match(config, /serde\(default = "crate::config::default_ui_zoom"\)/)

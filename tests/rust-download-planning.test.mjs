@@ -23,13 +23,21 @@ test('download policy has one implementation in the download domain', () => {
 })
 
 test('MOD and map downloads use resolved repository plans; unrecognized URLs remain direct', () => {
-  for (const file of ['mods/repository_download.rs', 'commands/map_install.rs']) {
+  for (const file of ['mods/repository_download.rs', 'level_sets/staging.rs']) {
     const source = read(file)
-    assert.match(source, /crate::download::planning::plan_repository_download\(/, file)
+    assert.match(source, /release_download::download\([\s\S]*?&config\.network,\s*\|url\| \{\s*crate::download::planning::plan_repository_download\(/, file)
     assert.doesNotMatch(source, /(?:repo|map)\.download_threads/, file)
-    assert.match(source, /archive::release_download::download\(/, file)
   }
-  assert.match(read('archive/release_download.rs'), /execution: Some\(planned\.execution\)/)
+  const staging = read('level_sets/staging.rs')
+  assert.match(staging, /plan_repository_download\(\s*&map\.provider,\s*crate::models::RepositoryKind::Map,\s*&map\.network_plan,\s*&config\.region,\s*url,/)
+  const mapInstall = read('commands/map_install.rs')
+  assert.match(mapInstall, /^use crate::level_sets::staging::download_map_release;$/m)
+  assert.match(mapInstall, /archive::channel_download_progress\(\s*true,\s*on_update,\s*download_map_release\(\s*state\.inner\(\),\s*&config,\s*map,\s*release,\s*asset,/)
+  assert.match(read('mod_changes/preparation.rs'), /if kind == NodeKind::Map \{[^}]*map_payload::prepare\(/)
+  assert.match(read('mod_changes/map_payload/dependency.rs'), /level_sets::staging::download_map_release\(\s*state,\s*config,\s*map,\s*release,\s*asset,\s*None\s*\)/)
+  const releaseDownload = read('archive/release_download.rs')
+  assert.match(releaseDownload, /try_download_candidates_with_progress\(\s*planned\.candidates\.clone\(\),/)
+  assert.match(releaseDownload, /execution: Some\(planned\.execution\)/)
   assert.match(read('direct_mod.rs'), /RemoteUrlKind::Other\s*=>\s*\(\s*vec!\[DownloadCandidate \{\s*route: DownloadRoute::Direct,[\s\S]*?generic_download_threads\(/)
 })
 

@@ -115,7 +115,7 @@ test('local maps setup evaluates immediate grouping watchers with tutorial depen
     assert.ok(state.groups.every(group => group.key && group.label && group.sets.length))
     for (const set of state.visibleSets) {
       assert.ok(Array.isArray(state.tagsOf(set)))
-      assert.ok(state.boundMapOf(set), 'each tutorial set is bound through the real identity matcher')
+      assert.ok(state.bindingOf(set)?.map, 'each tutorial set is bound through the real identity matcher')
     }
     assert.ok(state.statusSummary.length > 0)
 

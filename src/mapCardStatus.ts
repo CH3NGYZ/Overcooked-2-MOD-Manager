@@ -1,5 +1,5 @@
 import { levelSetForMap, type LevelSetTone } from './levelSetStatus.ts'
-import { aggregateLevelSetVersion } from './mapVersion.ts'
+import { aggregateLevelSetVersion, exactMapSourceMatches, isMapSourceSwitch } from './mapVersion.ts'
 import { parseVersion, versionDisplay, type VersionDisplay } from './modStatus.ts'
 import type { LevelSetInfo, MapInfo } from './types'
 
@@ -34,6 +34,11 @@ export function mapCardStatus(map: MapInfo, sets: readonly LevelSetInfo[], maps:
   const key = mapCardState(map, sets, maps)
   return { key, text: MAP_CARD_STATE_TAGS[key], tone: MAP_CARD_STATE_TONES[key] }
 }
+export function mapCardSwitchTarget(map: MapInfo, sets: readonly LevelSetInfo[]): LevelSetInfo | undefined {
+  if (map.enabled === false) return undefined
+  return sets.find(set => !set.error && isMapSourceSwitch(set, map) && exactMapSourceMatches(set, map))
+}
+
 export type MapCardAction = 'install' | 'reinstall' | 'update' | 'refresh'
 export function mapCardAction(map: MapInfo, sets: readonly LevelSetInfo[], maps: readonly MapInfo[] = [map]): MapCardAction {
   if (map.last_error || !map.latest_tag) return 'refresh'
@@ -41,6 +46,7 @@ export function mapCardAction(map: MapInfo, sets: readonly LevelSetInfo[], maps:
   return state === 'update_available' ? 'update' : state === 'latest' ? 'reinstall' : 'install'
 }
 export function mapCardActionLabel(map: MapInfo, sets: readonly LevelSetInfo[], maps: readonly MapInfo[] = [map]): string {
+  if (map.latest_tag && !map.last_error && mapCardSwitchTarget(map, sets)) return 'mapVersion.switchSource'
   const state = mapCardState(map, sets, maps)
   if (state === 'ahead') return 'mapVersion.installThisVersion'
   if (state === 'unknown') return 'mapVersion.chooseThisVersion'

@@ -1,7 +1,7 @@
 use super::actions::ActionReasons;
 use super::evaluate::{
-    conflict_location, evaluate, incompatible, matches, matches_location, owned_targets, same_guid,
-    scoped_relations, targets,
+    conflict_locations, evaluate, incompatible, matches, matches_location, owned_targets,
+    relation_targets, same_guid, scoped_relations, targets,
 };
 use super::inventory::TrustedInventory;
 use super::model::*;
@@ -90,9 +90,19 @@ pub(crate) use policy::DependencyPolicy;
 
 fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
     format!(
-        "{owner}|{}|{}|{}|{:?}|{:?}",
+        "{owner}|{}|{}|{}|{}|{}|{:?}|{:?}",
         relation.kind.as_str(),
         relation.guid.to_lowercase(),
+        relation
+            .map_id
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase(),
+        relation
+            .filename
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase(),
         relation.version,
         relation.prerelease,
         relation.location
@@ -114,7 +124,7 @@ fn provides(candidate: &Candidate, guid: &str) -> bool {
 fn required_provider(inventory: &Inventory, relation: &RepositoryRelation) -> Option<usize> {
     if relation.kind == RelationKind::Requires
         && !relation.optional
-        && let [(index, plugin)] = targets(inventory, &relation.guid, true).as_slice()
+        && let [(index, plugin)] = relation_targets(inventory, relation, true).as_slice()
         && matches(relation, plugin) == Some(true)
     {
         Some(*index)
@@ -125,6 +135,11 @@ fn required_provider(inventory: &Inventory, relation: &RepositoryRelation) -> Op
 
 fn preserves_package_identity(current: &Candidate, candidate: &Candidate) -> bool {
     candidate.verification_pending
+        || current
+            .map_identity
+            .as_ref()
+            .zip(candidate.map_identity.as_ref())
+            .is_some_and(|(left, right)| left.guid == right.guid)
         // Historical versions can predate optional bundled plugins. The trusted
         // repository plus a surviving GUID identifies the same replacement unit;
         // required retired members are still checked by the whole-graph solver.
@@ -166,6 +181,26 @@ fn ordered_candidates(
         if prefer_installed && installed_order != Ordering::Equal {
             return installed_order;
         }
+        if node.kind == NodeKind::Map {
+            let bound = node
+                .current
+                .as_ref()
+                .and_then(|candidate| candidate.source_id.as_ref());
+            let compare = crate::releases::compare_release_versions(
+                right.version.as_deref().unwrap_or(""),
+                left.version.as_deref().unwrap_or(""),
+            )
+            .unwrap_or(Ordering::Equal);
+            let source_order =
+                (right.source_id.as_ref() == bound).cmp(&(left.source_id.as_ref() == bound));
+            let order = compare
+                .then(installed_order)
+                .then(source_order)
+                .then(left.source_id.cmp(&right.source_id));
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
         crate::releases::compare_release_versions(
             right
                 .tag
@@ -204,24 +239,36 @@ impl Search<'_, '_> {
                     .current
                     .iter()
                     .flat_map(|candidate| &candidate.relations)
-                    .map(|owned| owned.relation.guid.trim().to_lowercase())
+                    .map(|owned| owned.relation.target_name().trim().to_lowercase())
                     .collect::<BTreeSet<_>>();
                 for (target, node) in state.inventory.nodes.iter().enumerate() {
-                    let forward = node
-                        .current
-                        .iter()
-                        .chain(node.candidates.iter())
-                        .flat_map(|candidate| &candidate.provides)
-                        .any(|plugin| own.contains(&plugin.guid.trim().to_lowercase()));
-                    let reverse =
+                    let forward =
                         node.current
                             .iter()
-                            .flat_map(|candidate| &candidate.relations)
-                            .any(|owned| {
-                                state.inventory.nodes[index].current.as_ref().is_some_and(
-                                    |candidate| provides(candidate, &owned.relation.guid),
-                                )
+                            .chain(node.candidates.iter())
+                            .any(|candidate| {
+                                candidate
+                                    .provides
+                                    .iter()
+                                    .any(|plugin| own.contains(&plugin.guid.trim().to_lowercase()))
+                                    || candidate.map_identity.as_ref().is_some_and(|map| {
+                                        own.contains(&map.guid.trim().to_lowercase())
+                                    })
                             });
+                    let reverse = node
+                        .current
+                        .iter()
+                        .flat_map(|candidate| &candidate.relations)
+                        .any(|owned| {
+                            state.inventory.nodes[index]
+                                .current
+                                .as_ref()
+                                .is_some_and(|candidate| {
+                                    super::evaluate::candidate_targets(candidate, &owned.relation)
+                                        .next()
+                                        .is_some()
+                                })
+                        });
                     if forward || reverse {
                         distances.entry(target).or_insert(distance + 1);
                     }
@@ -263,6 +310,17 @@ impl Search<'_, '_> {
         let providers = |inventory: &Inventory| {
             let mut values = BTreeMap::<String, Vec<_>>::new();
             for node in inventory.nodes.iter().filter(|node| node.enabled) {
+                if let Some(map) = node
+                    .current
+                    .as_ref()
+                    .and_then(|candidate| candidate.map_identity.as_ref())
+                    .filter(|map| map.enabled && !map.guid.trim().is_empty())
+                {
+                    values
+                        .entry(map.guid.trim().to_lowercase())
+                        .or_default()
+                        .push((map.version.clone(), map.prerelease, map.member_key.clone()));
+                }
                 for plugin in node
                     .current
                     .iter()
@@ -346,7 +404,7 @@ impl Search<'_, '_> {
         let relation = &owned.relation;
         protected.contains(&index)
             || changed(self.original, &state.inventory, index)
-            || changed_guids.contains(&relation.guid.trim().to_lowercase())
+            || changed_guids.contains(&relation.target_name().trim().to_lowercase())
             || !self
                 .baseline
                 .contains(&relation_key(&state.inventory.nodes[index].id, relation))
@@ -386,7 +444,7 @@ impl Search<'_, '_> {
         code: &str,
     ) {
         let mut blocker = diagnostic(code, Some(&owner.id), incomplete);
-        blocker.target_guid = relation.map(|relation| relation.guid.clone());
+        blocker.target_guid = relation.map(|relation| relation.target_name().to_owned());
         self.failure = Some(blocker);
     }
 
@@ -479,8 +537,40 @@ impl Search<'_, '_> {
                 .current
                 .as_ref()
                 .is_some_and(|original| original.id == candidate.id);
+        if node.kind == NodeKind::Map {
+            if let Some(members) = self
+                .trusted
+                .and_then(|trusted| trusted.map_release_members.get(&candidate.id))
+            {
+                let related = Arc::new(ChangeReason {
+                    kind: ReasonKind::RequiredBy,
+                    related_node_ids: vec![node.id.clone()],
+                    target_guid: None,
+                    requirement: None,
+                    prerelease: None,
+                    condition_on_related: false,
+                });
+                self.map_bundles.select_release(
+                    &mut next,
+                    index,
+                    members,
+                    node.enabled,
+                    &related,
+                    |member| self.fixed.contains(&member) || state.decided.contains(&member),
+                )?;
+            }
+        }
+        let enables_installed_map = node.kind == NodeKind::Map
+            && !node.enabled
+            && installed.is_some_and(|old| old.id == candidate.id);
         next.inventory.nodes[index].current = Some(candidate);
         next.inventory.nodes[index].enabled = true;
+        if enables_installed_map {
+            self.map_bundles
+                .synchronize(&mut next, index, DisableSource::Immediate, |member| {
+                    self.fixed.contains(&member) || state.decided.contains(&member)
+                })?;
+        }
         if !keeps_runtime {
             next.decided.insert(index);
         }
@@ -502,11 +592,7 @@ impl Search<'_, '_> {
         reason: &Arc<ChangeReason>,
     ) -> Vec<SearchState> {
         let node = &state.inventory.nodes[index];
-        if self.fixed.contains(&index)
-            || state.decided.contains(&index)
-            || !node.mutable
-            || node.kind == NodeKind::Map
-        {
+        if self.fixed.contains(&index) || state.decided.contains(&index) || !node.mutable {
             return Vec::new();
         }
         let trusted = self.trusted;
@@ -571,20 +657,22 @@ impl Search<'_, '_> {
         let target = &mut next.inventory.nodes[index];
         let candidate = target.current.as_mut()?;
         let mut switched = false;
+        let whole = matched.is_none_or(|(relation, _)| relation.map_id.is_some());
         for plugin in &mut candidate.provides {
             if plugin.enabled
-                && matched.is_none_or(|(relation, provider)| {
-                    same_guid(&plugin.guid, &provider.guid)
-                        && (relation.kind != RelationKind::Conflicts
-                            || plugin.member_key == provider.member_key)
-                })
+                && (whole
+                    || matched.is_some_and(|(relation, provider)| {
+                        same_guid(&plugin.guid, &provider.guid)
+                            && (relation.kind != RelationKind::Conflicts
+                                || plugin.member_key == provider.member_key)
+                    }))
             {
                 disable_guids.insert(plugin.guid.trim().to_lowercase());
                 plugin.enabled = false;
                 switched = true;
             }
         }
-        if matched.is_none() || candidate.provides.iter().all(|plugin| !plugin.enabled) {
+        if whole || candidate.provides.iter().all(|plugin| !plugin.enabled) {
             switched |= target.enabled;
             target.enabled = false;
         }
@@ -605,10 +693,10 @@ impl Search<'_, '_> {
                     if owned.relation.kind != RelationKind::Requires || owned.relation.optional {
                         continue;
                     }
-                    let before = targets(&state.inventory, &owned.relation.guid, true)
+                    let before = relation_targets(&state.inventory, &owned.relation, true)
                         .iter()
                         .any(|(_, plugin)| matches(&owned.relation, plugin) == Some(true));
-                    let after = targets(&next.inventory, &owned.relation.guid, true)
+                    let after = relation_targets(&next.inventory, &owned.relation, true)
                         .iter()
                         .any(|(_, plugin)| matches(&owned.relation, plugin) == Some(true));
                     if before && !after {
@@ -647,12 +735,20 @@ impl Search<'_, '_> {
         });
         let target = target
             .and_then(|repo| crate::models::normalize_conflict_location(&repo.install_target));
-        // Repository DLLs and extracted ZIP members stay under install_target.
-        // When it already lies within the conflict, downloading the candidate
-        // cannot move a provision of the same GUID out of that directory.
+        // A ZIP may put the DLL in a child directory, so the repository target
+        // can only rule out an escape for a direct DLL asset.
+        if !candidate.raw && !candidate.installable {
+            return true;
+        }
         target
-            .zip(conflict_location(relation))
-            .is_none_or(|(target, location)| !super::mutations::within(&target, &location))
+            .zip(conflict_locations(relation))
+            .is_none_or(|(target, locations)| {
+                !locations.iter().any(|location| {
+                    let target = crate::mod_changes::inventory::key(&target);
+                    let location = crate::mod_changes::inventory::key(location);
+                    target == location
+                })
+            })
     }
 
     fn repair(
@@ -669,8 +765,8 @@ impl Search<'_, '_> {
             RelationKind::Conflicts | RelationKind::Compatible
         );
         let mut incompatible_nodes = Vec::new();
+        let owner_node = &state.inventory.nodes[owner];
         if is_conflict_edge {
-            let owner_node = &state.inventory.nodes[owner];
             let active_targets = scoped_relations(owner_node, self.readiness(owner, owner_node))
                 .filter(|owned| owned.relation == *relation)
                 .flat_map(|owned| owned_targets(&state.inventory, owner_node, owned, true));
@@ -724,9 +820,13 @@ impl Search<'_, '_> {
             state.inventory.nodes[*index]
                 .current
                 .as_ref()
-                .is_some_and(|candidate| provides(candidate, &relation.guid))
+                .is_some_and(|candidate| {
+                    super::evaluate::candidate_targets(candidate, relation)
+                        .next()
+                        .is_some()
+                })
         });
-        if fixed_target && owner_change_known {
+        if fixed_target && owner_change_known && owner_node.kind != NodeKind::Map {
             branches.extend(self.replacements(state, owner, &owner_reason))
         }
         let mut indices = (0..state.inventory.nodes.len()).collect::<Vec<_>>();
@@ -738,16 +838,17 @@ impl Search<'_, '_> {
                 && self.original.nodes[*index]
                     .current
                     .iter()
-                    .flat_map(|candidate| &candidate.provides)
-                    .any(|plugin| {
-                        same_guid(&plugin.guid, &relation.guid)
-                            && matches(relation, plugin) == Some(true)
-                    });
+                    .flat_map(|candidate| super::evaluate::candidate_targets(candidate, relation))
+                    .any(|plugin| matches(relation, plugin) == Some(true));
             (!installed_match, self.node_order(state, &distances, *index))
         });
         for index in indices {
             let node = &state.inventory.nodes[index];
-            if node.is_registered_map_plugin() {
+            if node.is_registered_map_plugin()
+                || node.kind == NodeKind::Map
+                    && (relation.map_id.is_none()
+                        || (relation.kind != RelationKind::Requires && !node.enabled))
+            {
                 continue;
             }
             // Deciding a package fixes its version, not every sibling's switch.
@@ -773,11 +874,7 @@ impl Search<'_, '_> {
                 }
                 continue;
             }
-            if self.fixed.contains(&index)
-                || state.decided.contains(&index)
-                || !node.mutable
-                || node.kind == NodeKind::Map
-            {
+            if self.fixed.contains(&index) || state.decided.contains(&index) || !node.mutable {
                 if self.trace.observing()
                     && node
                         .current
@@ -864,20 +961,19 @@ impl Search<'_, '_> {
                     continue;
                 }
                 if !retires_conflicting_provider
-                    && !candidate.provides.iter().any(|plugin| {
-                        same_guid(&plugin.guid, &relation.guid)
-                            && match relation.kind {
-                                RelationKind::Conflicts => {
-                                    matches(relation, plugin) == Some(false)
-                                        || (candidate.verification_pending
-                                            && plugin.member_key.is_none()
-                                            && matches_location(relation, plugin).is_none()
-                                            && self.may_install_outside_conflict_location(
-                                                &candidate, relation,
-                                            ))
-                                }
-                                _ => matches(relation, plugin) == Some(true),
+                    && !super::evaluate::candidate_targets(&candidate, relation).any(|plugin| {
+                        match relation.kind {
+                            RelationKind::Conflicts => {
+                                matches(relation, plugin) == Some(false)
+                                    || (candidate.verification_pending
+                                        && plugin.member_key.is_none()
+                                        && matches_location(relation, plugin).is_none()
+                                        && self.may_install_outside_conflict_location(
+                                            &candidate, relation,
+                                        ))
                             }
+                            _ => matches(relation, plugin) == Some(true),
+                        }
                     })
                 {
                     if provides(&candidate, &relation.guid)

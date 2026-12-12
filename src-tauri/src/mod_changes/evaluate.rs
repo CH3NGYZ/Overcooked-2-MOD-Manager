@@ -11,23 +11,27 @@ pub(super) fn matches_location(
     relation: &crate::models::RepositoryRelation,
     plugin: &ProvidedPlugin,
 ) -> Option<bool> {
-    if relation.kind != RelationKind::Conflicts {
+    if relation.location.is_none()
+        && (relation.kind != RelationKind::Conflicts || relation.map_id.is_some())
+    {
         return Some(true);
     }
-    let location = conflict_location(relation)?;
+    let locations = conflict_locations(relation)?;
     let path = plugin.member_key.as_deref()?;
     // A DLL whose path equals the directory itself is outside that directory.
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    Some(super::mutations::within(parent, &location))
+    Some(locations.iter().any(|location| {
+        crate::mod_changes::inventory::key(parent) == crate::mod_changes::inventory::key(location)
+    }))
 }
 
-pub(super) fn conflict_location(relation: &crate::models::RepositoryRelation) -> Option<String> {
-    crate::models::normalize_conflict_location(
-        relation
-            .location
-            .as_deref()
-            .unwrap_or(crate::models::DEFAULT_CONFLICT_LOCATION),
-    )
+pub(super) fn conflict_locations(
+    relation: &crate::models::RepositoryRelation,
+) -> Option<Vec<String>> {
+    match &relation.location {
+        Some(locations) => crate::models::normalize_conflict_locations(locations),
+        None => Some(vec![crate::models::DEFAULT_CONFLICT_LOCATION.to_owned()]),
+    }
 }
 
 /// None is unknown metadata/syntax; never turn it into a known incompatibility.
@@ -119,10 +123,29 @@ pub(crate) fn targets<'a>(
         .collect()
 }
 
+pub(crate) fn relation_targets<'a>(
+    inventory: &'a Inventory,
+    relation: &'a crate::models::RepositoryRelation,
+    enabled_only: bool,
+) -> Vec<(usize, &'a ProvidedPlugin)> {
+    inventory
+        .nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(index, node)| {
+            node.current.iter().flat_map(move |candidate| {
+                candidate_targets(candidate, relation).filter_map(move |plugin| {
+                    (!enabled_only || (node.enabled && plugin.enabled)).then_some((index, plugin))
+                })
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn owned_targets<'a>(
     inventory: &'a Inventory,
     owner: &ChangeNode,
-    owned: &OwnedRelation,
+    owned: &'a OwnedRelation,
     enabled_only: bool,
 ) -> Vec<(usize, &'a ProvidedPlugin)> {
     let relation = &owned.relation;
@@ -152,13 +175,43 @@ pub(crate) fn owned_targets<'a>(
             .collect::<Vec<_>>();
         emitters.len() == 1 && std::ptr::eq(emitters[0], plugin)
     };
-    targets(inventory, &relation.guid, enabled_only)
-        .into_iter()
-        .filter(|(index, plugin)| {
-            matches_location(relation, plugin) != Some(false)
-                && !conflicts_with_self(*index, plugin)
+    let mut targets = Vec::new();
+    for (index, node) in inventory.nodes.iter().enumerate() {
+        if let Some(candidate) = &node.current {
+            for plugin in candidate_targets(candidate, relation) {
+                if (relation.map_id.is_none() || !std::ptr::eq(node, owner))
+                    && (!enabled_only || (node.enabled && plugin.enabled))
+                    && (relation.location.is_none()
+                        || matches_location(relation, plugin) != Some(false))
+                    && !conflicts_with_self(index, plugin)
+                {
+                    targets.push((index, plugin));
+                }
+            }
+        }
+    }
+    targets
+}
+
+pub(super) fn candidate_targets<'a>(
+    candidate: &'a Candidate,
+    relation: &'a crate::models::RepositoryRelation,
+) -> impl Iterator<Item = &'a ProvidedPlugin> {
+    candidate
+        .map_identity
+        .iter()
+        .filter(|map| {
+            relation
+                .map_id
+                .as_deref()
+                .is_some_and(|id| same_guid(id, &map.guid))
         })
-        .collect()
+        .chain(candidate.provides.iter().filter(|plugin| {
+            relation.map_id.is_none()
+                && relation.filename.is_none()
+                && !relation.guid.is_empty()
+                && same_guid(&plugin.guid, &relation.guid)
+        }))
 }
 
 /// See whether deactivating one physical DLL would remove a required provider.
@@ -218,6 +271,17 @@ pub(super) fn evaluate_relation(
     scope: RelationScope,
 ) -> RelationEvaluation {
     let relation = &owned.relation;
+    if relation.filename.is_some() {
+        return RelationEvaluation {
+            owner_id: owner.id.clone(),
+            relation: relation.clone(),
+            scope,
+            state: EvaluationState::Unknown,
+            targets: Vec::new(),
+            paths: Vec::new(),
+            reason: "relation_metadata_unknown".into(),
+        };
+    }
     let installed = owned_targets(inventory, owner, owned, false);
     let enabled = owned_targets(inventory, owner, owned, true);
     let mut target_ids = installed
@@ -298,6 +362,7 @@ pub(super) fn evaluate_relation(
         scope,
         state,
         targets: target_ids,
+        paths: Vec::new(),
         reason: reason.into(),
     }
 }

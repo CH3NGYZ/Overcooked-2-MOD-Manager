@@ -187,7 +187,7 @@ fn commit_inner(
     *step = "verify_map_claims";
     let roots = mutations::transaction_roots(state, session)?;
     super::map_file_conflicts::verify_current(&roots, session)?;
-    if let Some(batch) = &session.map_payload {
+    for batch in session.selected_map_batches(solved) {
         batch.verify_claims(&roots, session)?;
     }
     session.release_target_claims.verify_orphan_game_writes(
@@ -335,9 +335,8 @@ fn commit_inner(
             verify_recovery(session, &changes, Some(&transaction_id))?;
             super::map_file_conflicts::verify_current(&roots, session)?;
             if (session
-                .map_payload
-                .as_ref()
-                .is_some_and(|batch| batch.has_claims())
+                .selected_map_batches(solved)
+                .any(|batch| batch.has_claims())
                 || !session.release_target_claims.is_empty())
                 && inventory::revision(
                     state,
@@ -350,7 +349,7 @@ fn commit_inner(
             {
                 return Err("modChanges.targetChanged".into());
             }
-            if let Some(batch) = &session.map_payload {
+            for batch in session.selected_map_batches(solved) {
                 batch.verify_claims(&roots, session)?;
             }
             if !session.release_target_claims.is_empty() {
@@ -359,6 +358,7 @@ fn commit_inner(
                     .verify(state, session, solved)?;
             }
             super::map_file_conflicts::verify_matches(session, solved)?;
+            super::file_relations::verify(session, solved, &changes)?;
             log::info!(
                 "整链写入前复核 op={op} txn={transaction_id} claims_ms={}",
                 claims_started.elapsed().as_millis(),
@@ -376,12 +376,13 @@ fn commit_inner(
                 transaction_stage.set("verify_domain_before_commit");
                 let verification_started = Instant::now();
                 let _phase = time_phase(op, "chain_verify_commit_claims");
-                if let Some(batch) = &session.map_payload {
+                for batch in session.selected_map_batches(solved) {
                     super::map_payload::verify_external_counterparts(batch, &roots, solved)?;
                 }
                 session
                     .release_target_claims
                     .verify_reinstalled_paths(state, &roots, &written, &changes)?;
+                super::file_relations::verify(session, solved, &[])?;
                 if session.release_target_claims.switches_source() {
                     let (current_root, config) = freshness::current_target(state)?;
                     freshness::check_scope(state, session, &current_root, &config)?;
@@ -429,6 +430,7 @@ fn commit_inner(
         }
     } else {
         super::map_file_conflicts::verify_matches(session, solved)?;
+        super::file_relations::verify(session, solved, &[])?;
     }
     // A durable Committed journal is final. A later cache/UI failure must not report
     // installation failure or cause users to replay a successfully committed batch.

@@ -629,7 +629,13 @@ async fn map_update_preserves_a_disabled_inner_dll_without_changing_the_verified
     assert_eq!(bundled.parent_node_id, MAP_ID);
     assert_eq!(snapshot(&f), live_before);
     let mut session = take(&f, &prepared);
-    let batch = session.map_payload.as_ref().unwrap();
+    let batch = session
+        .map_payload
+        .as_ref()
+        .unwrap()
+        .explicit
+        .as_ref()
+        .unwrap();
     let staged_map = batch.stage_root.join(format!(
         "{}/levels/{MAP_NAME}",
         crate::framework::DIYLEVEL_DIR
@@ -705,7 +711,13 @@ async fn changes_to_a_map_zip_or_its_verified_stage_stop_preparation() {
         assert_map_only(&plan);
         let forked_path = {
             let manager = f.state.mod_changes.lock().unwrap();
-            let batch = manager.plans[&plan.plan_id].map_payload.as_ref().unwrap();
+            let batch = manager.plans[&plan.plan_id]
+                .map_payload
+                .as_ref()
+                .unwrap()
+                .explicit
+                .as_ref()
+                .unwrap();
             match input {
                 "zip" => batch.source_path.clone(),
                 "map" => batch.stage_root.join(format!(
@@ -739,7 +751,13 @@ async fn changing_the_prepared_map_tree_prevents_commit() {
     let plan = planning::create(&f.state, request).unwrap();
     let prepared = ready(prepare(&f, &plan).await);
     let mut session = take(&f, &prepared);
-    let batch = session.map_payload.as_ref().unwrap();
+    let batch = session
+        .map_payload
+        .as_ref()
+        .unwrap()
+        .explicit
+        .as_ref()
+        .unwrap();
     let output = session
         .payload_fingerprints
         .keys()

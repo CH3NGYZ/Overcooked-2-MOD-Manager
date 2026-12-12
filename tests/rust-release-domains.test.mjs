@@ -114,11 +114,13 @@ test('API and download clients use configured durations without a total asset ti
   assert.match(download, /\.read_timeout\(std::time::Duration::from_secs\(120\)\)/)
   assert.doesNotMatch(client, /REQUEST_START_TIMEOUT|connection_timeout/)
   assert.doesNotMatch(read('transport.rs'), /API_REQUEST_TIMEOUT|\.timeout\(/)
-  for (const path of ['../mods/repository_download.rs', '../commands/map_install.rs']) {
-    assert.match(read(path), /releases::build_download_client\(config\.network\.first_byte_timeout\(\)\)/)
-    assert.match(read(path), /archive::release_download::download\(/)
-    assert.doesNotMatch(read(path), /config\.network\.timeout_seconds/)
+  for (const path of ['../mods/repository_download.rs', '../level_sets/staging.rs']) {
+    const source = read(path)
+    assert.match(source, /releases::build_download_client\(config\.network\.first_byte_timeout\(\)\)/, path)
+    assert.match(source, /release_download::download\(\s*&client,/, path)
+    assert.doesNotMatch(source, /config\.network\.timeout_seconds/, path)
   }
+  assert.match(read('../archive/release_download.rs'), /download_to_temp_with_threads_and_first_byte_timeout\([^)]*Some\(network\.first_byte_timeout\(\)\),/)
   for (const path of ['../repository_readme.rs', '../app_update/manifest.rs']) {
     assert.match(read(path), /releases::build_client\(config\.network\.api_timeout\(\)\)/)
   }

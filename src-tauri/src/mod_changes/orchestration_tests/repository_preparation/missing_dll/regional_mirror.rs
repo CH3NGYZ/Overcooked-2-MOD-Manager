@@ -126,6 +126,8 @@ fn conflicts_with(prerelease: bool) -> RepositoryRelation {
     RepositoryRelation {
         kind: RelationKind::Conflicts,
         guid: GUID.into(),
+        map_id: None,
+        filename: None,
         version: String::new(),
         prerelease: Some(prerelease),
         location: None,

@@ -45,6 +45,7 @@ pub(crate) fn level_set_to_info(set: crate::level_sets::LevelSetOnDisk) -> Level
         // 绑定、依赖快照与资产版本都由 `bind_map_relation_snapshot` 补：它需要
         // 配置与快照，这里只负责把磁盘扫描结果转成模型
         map_id: None,
+        installed_repository_id: None,
         has_map_source_snapshot: false,
         local_import: false,
         installed_mapset_version: String::new(),
@@ -174,6 +175,7 @@ pub(crate) fn bind_map_relation_snapshot(
         || installed_repository_id.is_some_and(|id| !id.trim().is_empty())
         || !info.installed_mapset_version.is_empty();
     info.map_id = bound.map(|map| map.id.clone());
+    info.installed_repository_id = installed_repository_id.map(str::to_owned);
     if installed_repository_id.is_none() {
         let resolution = super::source_relations::resolve(
             super::source_relations::matching_maps(config, name, name_zh, author),

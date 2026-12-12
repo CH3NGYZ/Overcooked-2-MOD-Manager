@@ -138,8 +138,30 @@ test('map engine honors cache on cards/checks, forces only full refresh, and upd
   await engine.refreshReleases([singleMap], { trigger: 'single' })
   assert.deepEqual(requests.map(r => r.slice(0, 2)), [['fast', false]])
   requests.length = 0
-  await engine.refreshBoundMaps([singleMap])
+  await engine.refreshBoundMaps()
   assert.deepEqual(requests.map(r => r.slice(0, 2)), [['source', false], ['fast', false]])
+})
+
+test('checking updates discovers exact mirrors even when no source is currently bound', async () => {
+  const engine = useMapSources()
+  const local = { name: 'Missing', name_zh: '关卡甲', author: 'Author', installed_repository_id: 'missing-cn' }
+  globalThis.__loadingApi.levelSets = async () => [local]
+  await useLevelSetScan().scanLevelSets()
+  const calls = []
+  const mirror = { id: 'mirror-global', level_set_name: 'Missing', level_set_name_zh: '关卡甲', author: 'Author' }
+  globalThis.__loadingApi = {
+    refreshMapSources: async () => ({ nodes: [], maps: [mirror,
+      { ...mirror, id: 'disabled', enabled: false },
+      { ...mirror, id: 'other-map', level_set_name_zh: '关卡乙' },
+      { ...mirror, id: 'legacy-no-zh', level_set_name_zh: '' },
+    ], excluded_map_identities: [] }),
+    refreshMapReleases: async id => { calls.push(id); return mapSnapshot(mirror, 'v2') },
+    syncDependencySnapshots: async () => {},
+  }
+  await engine.refreshBoundMaps()
+  assert.deepEqual(calls, ['mirror-global'])
+  assert.equal(engine.maps.value.find(map => map.id === mirror.id).latest_tag, 'v2')
+  assert.equal(local.installed_repository_id, 'missing-cn', 'refresh only supplies candidates for manual review')
 })
 
 test('a late initial map snapshot cannot overwrite a newer source/Release result', async () => {
@@ -207,7 +229,7 @@ test('release-tags source results are already update evidence and do not fan out
   assert.deepEqual(requests,[['source',true],['ordinary',true]])
   assert.equal(engine.maps.value.find(m=>m.id==='derived').latest_tag,'2.0')
   requests.length=0
-  await engine.refreshBoundMaps([derived])
+  await engine.refreshBoundMaps()
   assert.deepEqual(requests,[['source',false]])
   requests.length=0
   await engine.refreshReleases([derived],{trigger:'single'})

@@ -1,7 +1,7 @@
 import type { RelationSubject } from './modRelations'
-import { aggregateLevelSetVersion, isSameLevelSet, mapsForLevelSet, mapVersionRef,
-  type MapRefreshHint, type MapVersionRef } from './mapVersion.ts'
-export { aggregateLevelSetVersion, isSameLevelSet, mapsForLevelSet, mapUpdateState, type MapVersionRef, type MapVersionOrder } from './mapVersion.ts'
+import { aggregateLevelSetVersion, boundMapSourceId, exactMapSourceMatches, isMapSourceSwitch, isSameLevelSet,
+  mapSourceCanDownload, mapsForLevelSet, mapVersionRef, type MapRefreshHint, type MapVersionRef } from './mapVersion.ts'
+export { aggregateLevelSetVersion, exactMapSourcesForLevelSet, isSameLevelSet, mapsForLevelSet, mapUpdateState, type MapVersionRef, type MapVersionOrder } from './mapVersion.ts'
 import {
   conflictRepairStatus, dependencyTagFor, pickReleaseRelationOverride, relationsForMapRelease, relationStatusesForSubject, unmetRelations,
   type RelationStatus,
@@ -184,7 +184,7 @@ export function levelSetForMap(
   sets: readonly LevelSetInfo[],
 ): LevelSetInfo | undefined {
   if (!map.level_set_name.trim()) return undefined
-  return sets.find((set) =>
+  return sets.find(set => exactMapSourceMatches(set, map)) ?? sets.find((set) =>
     isSameLevelSet(
       { name: map.level_set_name, author: map.author, nameZh: map.level_set_name_zh },
       { name: set.name, author: set.author, nameZh: set.name_zh },
@@ -283,12 +283,9 @@ export function frameworkStates(
   mods: readonly InstalledMod[],
   repositories: readonly ModRepository[] = [],
 ): FrameworkState[] {
-  return mapRelationStatuses(map, mods, repositories).filter(status => !status.file).map((status) => ({
-    guid: status.relation.guid,
-    version: status.relation.version?.trim() ?? '',
-    installedVersion: status.installedVersion,
-    satisfied: status.state === 'ok',
-  }))
+  return mapRelationStatuses(map, mods, repositories).flatMap(({ relation, state, installedVersion, file }) =>
+    relation.guid && !file ? [{ guid: relation.guid, version: relation.version?.trim() ?? '',
+      installedVersion, satisfied: state === 'ok' }] : [])
 }
 
 /**
@@ -393,7 +390,7 @@ export function levelSetCardTags(
 }
 
 export type LevelSetCardAction =
-  | { kind: 'update'; label: string; tone: LevelSetTone; mapId: string; tag: string }
+  | { kind: 'update' | 'switch-source'; label: string; tone: LevelSetTone; mapId: string; tag: string }
   | (typeof RESOLVE_CONFLICT_ACTION & { conflict: RelationStatus })
 export type LevelSetCardActionKind = LevelSetCardAction['kind']
 
@@ -408,26 +405,29 @@ export function levelSetCardAction(
   repositories: readonly ModRepository[] = [],
   refreshing?: LevelSetRefreshingHint,
 ): LevelSetCardAction | undefined {
-  if (set.error || levelSetIsRefreshing(set, maps, refreshing)) return undefined
+  const aggregate = aggregateLevelSetVersion(set, maps, refreshing)
+  if (set.error || aggregate.order === 'refreshing') return undefined
   const statuses = gameProbed && set.enabled
     ? levelSetRelationStatuses(set, maps, mods, repositories)
     : []
   const conflict = conflictRepairStatus(statuses)
   if (conflict) return { ...RESOLVE_CONFLICT_ACTION, conflict }
 
-  const aggregate = aggregateLevelSetVersion(set, maps, refreshing)
-  const target = aggregate.primaryTarget
-  if (target) {
-    return {
-      kind: 'update',
-      label: 'common.action.update',
-      tone: 'moderate',
-      mapId: target.mapId,
-      tag: target.tag,
-    }
+  const bound = boundMapSourceId(set)
+  const boundAvailable = aggregate.candidates.some(candidate => candidate.mapId === bound && mapSourceCanDownload(candidate.map))
+  const fallback = bound && !boundAvailable ? aggregate.candidates.find(candidate =>
+    candidate.order === 'latest' && candidate.mapId !== bound
+    && (candidate.evidence === 'table' || candidate.targetVersion === set.installed_mapset_version)) : undefined
+  const target = aggregate.primaryTarget ?? fallback
+  if (!target) return undefined
+  const switching = isMapSourceSwitch(set, target.map)
+  return {
+    kind: switching ? 'switch-source' : 'update',
+    label: switching ? 'mapVersion.switchSource' : 'common.action.update',
+    tone: 'moderate',
+    mapId: target.mapId,
+    tag: target.tag,
   }
-
-  return undefined
 }
 
 /**

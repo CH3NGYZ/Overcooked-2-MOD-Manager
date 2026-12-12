@@ -14,6 +14,8 @@ export type ChangeRequest = { manifestOverwrite?: ManifestOverwriteIntent; manif
   roots: RootIntent[]
   repair_dependencies_of?: never
   map_import?: { zip_path: string; selected: string[]; origin?: MapInstallOrigin | null; download_id?: string }
+  /** Installed directory selected for a verified online source switch. */
+  map_replacement_path?: string
   /** Local scan seen at click and trusted inventory used to resolve its root. */
   toggle_scope?: { generation: number; revision: string }
   bulk_toggle?: boolean
@@ -21,6 +23,7 @@ export type ChangeRequest = { manifestOverwrite?: ManifestOverwriteIntent; manif
   repair_dependencies_of: string
   roots?: never
   map_import?: never
+  map_replacement_path?: never
   toggle_scope?: never
   bulk_toggle?: never
 })
@@ -54,6 +57,8 @@ export interface RelationEvaluation {
   scope: 'runtime' | 'readiness'
   state: 'satisfied' | 'missing' | 'disabled' | 'version_mismatch' | 'conflict' | 'unknown' | 'optional'
   targets: string[]
+  /** Matched game-relative paths supplied by the backend for filename relations. */
+  paths?: string[]
   reason: string
 }
 export interface NodeEvaluation {

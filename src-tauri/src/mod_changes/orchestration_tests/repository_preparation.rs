@@ -335,7 +335,7 @@ async fn prepared_release_rechecks_reverse_conflict_against_the_actual_dll_direc
         repo.cached_releases[0].assets = vec![served(&server, 0, asset, &bytes)];
         let conflict = RepositoryRelation {
             kind: RelationKind::Conflicts,
-            location: Some(scope.into()),
+            location: Some(vec![scope.into()]),
             ..requires(GUID, "")
         };
         let f = fixture(vec![

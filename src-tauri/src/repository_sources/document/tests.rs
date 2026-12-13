@@ -2,7 +2,8 @@ use super::*;
 
 #[test]
 fn official_channels_resolve_children_in_the_selected_remote_repository() {
-    let text = "[[repository_sources]]\nid = \"mods\"\nnickname = \"MODs\"\nurl = \"mods/mods-gua.toml\"\n";
+    let text =
+        "[[mod_sources]]\nid = \"mods\"\nnickname = \"MODs\"\nurl = \"mods/mods-gua.toml\"\n";
     for (region, expected) in [
         (
             crate::config::REGION_CHINESE_MAINLAND,
@@ -25,12 +26,12 @@ fn official_channels_resolve_children_in_the_selected_remote_repository() {
 #[test]
 fn source_declarations_keep_order_and_resolve_relative_urls() {
     let text = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "second"
 nickname = "Second"
 url = "second.toml"
 builtin = "false"
-[[repository_sources]]
+[[mod_sources]]
 id = "first"
 nickname = "First"
 url = "first.toml"
@@ -69,7 +70,7 @@ fn repositories_require_chinese_translations_and_ignore_raw_metadata() {
     let location = SourceLocation::parse("index.toml").unwrap();
     let document_for = |metadata: &str| {
         format!(
-            "[[repositories]]\n{metadata}\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{ type = \"exact\", value = \"mod.dll\" }}]\n"
+            "[[mods]]\n{metadata}\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{ type = \"exact\", value = \"mod.dll\" }}]\n"
         )
     };
     let valid = document_for(
@@ -120,7 +121,7 @@ fn source_nickname_uses_i18n_table_with_zh_cn_fallback() {
 
     // 只有旧的单语字段：折叠进 zh-CN，镜像值同步
     let legacy = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "mods"
 nickname = "Fallback name"
 url = "mods.toml"
@@ -132,11 +133,11 @@ url = "mods.toml"
 
     // 多语言表齐全：镜像值取 zh-CN，不取单语字段
     let translated = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "mods"
 nickname = "Ignored fallback"
 url = "mods.toml"
-[repository_sources.nickname_i18n]
+[mod_sources.nickname_i18n]
 zh-CN = "中文昵称"
 zh-TW = "繁體暱稱"
 en = "Translated name"
@@ -150,7 +151,7 @@ ko = "번역 이름"
 
     // 完全没有昵称 → 拒绝
     let missing = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "mods"
 url = "mods.toml"
 "#;
@@ -176,10 +177,10 @@ url = "mods.toml"
 fn blank_nickname_translations_are_dropped() {
     let location = SourceLocation::parse("index.toml").unwrap();
     let text = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "mods"
 url = "mods.toml"
-[repository_sources.nickname_i18n]
+[mod_sources.nickname_i18n]
 zh-CN = "中文昵称"
 en = "   "
 "#;
@@ -191,21 +192,21 @@ en = "   "
 #[test]
 fn same_source_url_can_have_distinct_regional_names() {
     let text = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "china"
 nickname = "China"
 url = "mods.toml"
 region = "cn"
-[repository_sources.nickname_i18n]
+[mod_sources.nickname_i18n]
 en = "China Mods"
-[[repository_sources]]
+[[mod_sources]]
 id = "global"
 nickname = "International"
 url = "mods.toml"
 region = "global"
-[repository_sources.nickname_i18n]
+[mod_sources.nickname_i18n]
 en = "International Mods"
-[[repository_sources]]
+[[mod_sources]]
 id = "china-duplicate"
 nickname = "Duplicate"
 url = "mods.toml"
@@ -229,7 +230,7 @@ fn document_kind_and_network_plan_defaults_survive_entry_and_child_projection() 
 type = "mod"
 network_plan.mainland = "github-public"
 network_plan.international = "github-public"
-[[repositories]]
+[[mods]]
 name_i18n.zh-CN = "plan test"
 group_i18n.zh-CN = ""
 note_i18n.zh-CN = ""
@@ -242,7 +243,7 @@ asset_rules = [{type = "exact", value = "mod.dll"}]
 network_plan.mainland.release.download_threads = 4
 network_plan.mainland.release.race = false
 network_plan.mainland.release.max_parallelism = 1
-[[repository_sources]]
+[[mod_sources]]
 id = "child"
 nickname = "child"
 url = "mods/child.toml"
@@ -283,7 +284,7 @@ fn sparse_child_override_is_validated_after_inheriting_the_parent_plan() {
     .unwrap();
     let text = r#"type = "mod"
 network_plan.mainland.release.download_threads = 4
-[[repositories]]
+[[mods]]
 name_i18n.zh-CN = "child"
 group_i18n.zh-CN = ""
 note_i18n.zh-CN = ""

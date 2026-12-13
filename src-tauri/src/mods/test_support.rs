@@ -138,8 +138,8 @@ pub(super) fn override_entry(
     }
 }
 
-/// 用源文档造一张地图条目：顺手覆盖 `[[maps.release_relations]]` 的解析。
-pub(super) fn map_entry(release_relations: &str) -> crate::models::MapRepositoryConfig {
+/// 用源文档造一张地图条目：顺手覆盖 `[[maps.relations.by_version]]` 的解析。
+pub(super) fn map_entry(by_version: &str) -> crate::models::MapRepositoryConfig {
     let text = format!(
         r#"
 [[maps]]
@@ -150,8 +150,11 @@ repository = "r"
 level_set_name = "Map_Set"
 author = "A"
 asset_rules = [{{ type = "glob", value = "map_v*.zip" }}]
-relations = [{{ kind = "requires", guid = "base.guid", version = ">=0.10.0" }}]
-{release_relations}
+[[maps.relations.default.rules]]
+kind = "requires"
+guid = "base.guid"
+version = ">=0.10.0"
+{by_version}
 "#
     );
     crate::map_sources::parse_document(

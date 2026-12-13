@@ -30,8 +30,9 @@ async fn refresh(state: &AppState, source_id: &str) {
 
 #[tokio::test]
 async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historical_github_id() {
+    let location = SourceLocation::parse("mods/mods-guojia99.toml").unwrap();
     let document =
-        toml::from_str::<crate::repository_sources::RepositorySourceDocument>(TEXT).unwrap();
+        crate::repository_sources::parse_document(TEXT, &location, &Default::default()).unwrap();
     let endpoints = document
         .repositories
         .into_iter()

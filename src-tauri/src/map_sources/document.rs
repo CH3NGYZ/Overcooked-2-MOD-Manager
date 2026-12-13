@@ -7,6 +7,7 @@ use super::state::SourceLabel;
 use crate::config::ConfigError;
 use crate::models::MapRepositoryConfig;
 use crate::models::Provider;
+use crate::relation_tables;
 use crate::repository_sources::SourceLocation;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -122,6 +123,64 @@ pub struct MapSourceDeclaration {
     pub builtin: Option<bool>,
 }
 
+fn check_map_relation_tables(document: &toml_edit::Table) -> Result<(), String> {
+    relation_tables::check_source_root(document, relation_tables::MAP)?;
+    if let Some(maps) = document.get("maps") {
+        let maps = maps
+            .as_array_of_tables()
+            .ok_or_else(|| "maps 必须使用数组表".to_string())?;
+        for map in maps {
+            relation_tables::check_namespace(map, relation_tables::MAP)?;
+        }
+    }
+    if let Some(sources) = document.get("map_sources") {
+        let sources = sources
+            .as_array_of_tables()
+            .ok_or_else(|| "map_sources 必须使用数组表".to_string())?;
+        for source in sources {
+            if let Some(map) = source.get("map") {
+                let map = map
+                    .as_table()
+                    .ok_or_else(|| "map_sources.map 必须是表".to_string())?;
+                relation_tables::check_namespace(map, relation_tables::MAP)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_map_relation_tables(document: &mut toml::Table) -> Result<(), String> {
+    fn map_entry(value: &mut toml::Value) -> Result<(), String> {
+        let toml::Value::Table(entry) = value else {
+            return Err("maps / map_sources 必须是表数组".into());
+        };
+        relation_tables::unpack(entry, relation_tables::MAP)?;
+        Ok(())
+    }
+    if let Some(maps) = document.get_mut("maps") {
+        let toml::Value::Array(maps) = maps else {
+            return Err("maps 必须是表数组".into());
+        };
+        for map in maps {
+            map_entry(map)?;
+        }
+    }
+    if let Some(sources) = document.get_mut("map_sources") {
+        let toml::Value::Array(sources) = sources else {
+            return Err("map_sources 必须是表数组".into());
+        };
+        for source in sources {
+            let toml::Value::Table(source) = source else {
+                return Err("map_sources 必须是表数组".into());
+            };
+            if let Some(map) = source.get_mut("map") {
+                map_entry(map)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 文档是否托管在 Release 资产里（`.../releases/download/<tag>/<asset>`）。
 ///
 /// 资产地址没有分支结构，`SourceLocation::resolve` 拿它当基底只会拼出一个
@@ -142,12 +201,22 @@ pub fn parse_document(
     origin: &SourceLocation,
     inherited: &crate::models::NetworkPlanSelection,
 ) -> Result<MapSourceDocument, ConfigError> {
-    let document: MapSourceDocument = toml::from_str(text).map_err(|error| {
+    let parse_document = |error: String| {
         ConfigError::Invalid(crate::locale_tag::with_params(
             "source.tomlInvalid",
-            &[("reason", &error.to_string())],
+            &[("reason", &error)],
         ))
-    })?;
+    };
+    let syntax: toml_edit::Document = text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| parse_document(error.to_string()))?;
+    check_map_relation_tables(syntax.as_table()).map_err(parse_document)?;
+    let mut table: toml::Table =
+        toml_edit::de::from_document(syntax).map_err(|error| parse_document(error.to_string()))?;
+    normalize_map_relation_tables(&mut table).map_err(parse_document)?;
+    let document: MapSourceDocument = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| parse_document(error.to_string()))?;
 
     let mut document = document;
     document.network_plan = document.network_plan.inherit(inherited);

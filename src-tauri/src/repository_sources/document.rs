@@ -5,10 +5,11 @@ use crate::config::ConfigError;
 use crate::config::validate_mod_repository;
 use crate::config::validate_repository_source_region;
 use crate::models::ModRepositoryExport;
+use crate::relation_tables;
 use serde::Deserialize;
 use serde::Deserializer;
 
-/// 源文档里的 `[[repository_sources]]` 声明。
+/// 源文档里的 `[[mod_sources]]` 声明。
 ///
 /// 解析后统一补齐 `nickname_i18n` 的 zh-CN 与单语镜像，调用方不必再
 /// 分别处理旧单语声明、只有其他语言的声明和完整多语言声明。
@@ -99,9 +100,9 @@ pub struct RepositorySourceDocument {
     pub kind: Option<crate::models::RepositoryKind>,
     #[serde(default)]
     pub network_plan: crate::models::NetworkPlanSelection,
-    #[serde(default)]
+    #[serde(default, rename = "mods")]
     pub repositories: Vec<ModRepositoryExport>,
-    #[serde(default)]
+    #[serde(default, rename = "mod_sources")]
     pub repository_sources: Vec<RepositorySourceDeclaration>,
 }
 
@@ -110,6 +111,32 @@ pub(crate) fn source_address_key(url: &str, region: Option<&str>) -> (String, St
         url.trim().to_ascii_lowercase(),
         crate::config::normalize_repository_region(region),
     )
+}
+
+/// Both the catalog and the bundled mirror digest reader consume the same MOD tables.
+pub(super) fn decode_mod_source<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    let syntax: toml_edit::Document = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let root = syntax.as_table();
+    relation_tables::check_source_root(root, relation_tables::MOD)?;
+    if let Some(mods) = root.get("mods") {
+        for entry in mods.as_array_of_tables().ok_or("mods 必须使用数组表")? {
+            relation_tables::check_namespace(entry, relation_tables::MOD)?;
+        }
+    }
+    let mut table: toml::Table = toml_edit::de::from_document(syntax).map_err(|e| e.to_string())?;
+    if let Some(toml::Value::Array(mods)) = table.get_mut("mods") {
+        for entry in mods {
+            let toml::Value::Table(entry) = entry else {
+                return Err("mods 必须使用数组表".into());
+            };
+            relation_tables::unpack(entry, relation_tables::MOD)?;
+        }
+    }
+    toml::Value::Table(table)
+        .try_into()
+        .map_err(|e: toml::de::Error| e.to_string())
 }
 
 pub(crate) fn parse_document(
@@ -130,10 +157,10 @@ pub(crate) fn parse_document(
         );
         return Err(ConfigError::Invalid("source.tooLarge".into()));
     }
-    let mut document: RepositorySourceDocument = toml::from_str(text).map_err(|error| {
+    let mut document: RepositorySourceDocument = decode_mod_source(text).map_err(|error| {
         ConfigError::Invalid(crate::locale_tag::with_params(
             "source.tomlInvalid",
-            &[("reason", &error.to_string())],
+            &[("reason", &error)],
         ))
     })?;
     document.network_plan = document.network_plan.inherit(inherited);

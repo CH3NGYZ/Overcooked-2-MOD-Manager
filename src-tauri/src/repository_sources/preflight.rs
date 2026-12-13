@@ -183,7 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn probe_uses_real_source_validation_and_classifies_failures() {
-        let valid = b"[[repository_sources]]\nid = \"test\"\nnickname_i18n.zh-CN = \"Test\"\nurl = \"child.toml\"\n".to_vec();
+        let valid = b"[[mod_sources]]\nid = \"test\"\nnickname_i18n.zh-CN = \"Test\"\nurl = \"child.toml\"\n".to_vec();
         for (status, body, expected) in [
             ("200 OK", valid, None),
             ("403 Forbidden", Vec::new(), Some("http")),

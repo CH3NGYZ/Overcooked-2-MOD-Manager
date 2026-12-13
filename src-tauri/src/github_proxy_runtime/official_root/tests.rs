@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-const ROOT: &str = "[[repository_sources]]\nid='child'\nnickname='Child'\nurl='./child.toml'\n";
-const CHILD: &str = "[[repository_sources]]\nid='leaf'\nnickname='Leaf'\nurl='./leaf.toml'\n";
+const ROOT: &str = "[[mod_sources]]\nid='child'\nnickname='Child'\nurl='./child.toml'\n";
+const CHILD: &str = "[[mod_sources]]\nid='leaf'\nnickname='Leaf'\nurl='./leaf.toml'\n";
 
 #[derive(Clone)]
 struct Reply {

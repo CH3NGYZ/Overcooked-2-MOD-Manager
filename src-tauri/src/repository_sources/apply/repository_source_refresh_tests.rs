@@ -212,7 +212,7 @@ async fn pending_or_unreadable_transaction_state_does_not_prevent_source_refresh
     let state = AppState::with_config(ConfigService::for_test(temp.path().join("data")));
     let repository = |name: &str| {
         format!(
-            "[[repositories]]\nname_i18n.zh-CN = \"{name}\"\ngroup_i18n.zh-CN = \"Tools\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{type = \"glob\", value = \"*.dll\"}}]\n"
+            "[[mods]]\nname_i18n.zh-CN = \"{name}\"\ngroup_i18n.zh-CN = \"Tools\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{type = \"glob\", value = \"*.dll\"}}]\n"
         )
     };
     let (address, server) = serve_documents(
@@ -295,12 +295,12 @@ async fn pending_or_unreadable_transaction_state_does_not_prevent_source_refresh
 async fn live_index_changes_replace_children_and_failure_keeps_trusted_snapshots() {
     let declaration = |id, nickname: &str| {
         format!(
-            "[[repository_sources]]\nid = \"{id}\"\nnickname = \"{nickname}\"\nurl = \"{id}.toml\"\n[repository_sources.nickname_i18n]\nzh-CN = \"{nickname}\"\n"
+            "[[mod_sources]]\nid = \"{id}\"\nnickname = \"{nickname}\"\nurl = \"{id}.toml\"\n[mod_sources.nickname_i18n]\nzh-CN = \"{nickname}\"\n"
         )
     };
     let repository = |name| {
         format!(
-            "[[repositories]]\nname = \"{name}\"\nname_i18n.zh-CN = \"{name}\"\ngroup_i18n.zh-CN = \"\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{type = \"glob\", value = \"*.dll\"}}]\n"
+            "[[mods]]\nname = \"{name}\"\nname_i18n.zh-CN = \"{name}\"\ngroup_i18n.zh-CN = \"\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{type = \"glob\", value = \"*.dll\"}}]\n"
         )
     };
     let (address, server) = serve_documents(vec![

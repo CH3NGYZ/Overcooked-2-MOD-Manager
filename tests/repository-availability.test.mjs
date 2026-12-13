@@ -317,8 +317,8 @@ test('内置仓库源每项都声明 platform，且只允许 macOS 限定', asyn
   const macOnly = []
   for (const file of files) {
     const text = readFileSync(new URL(file, dir), 'utf8').replace(/\r\n/g, '\n')
-    // 按 [[repositories]] 切块，逐块检查
-    const blocks = text.split(/^\[\[repositories\]\]$/m).slice(1)
+    // 按 [[mods]] 切块，逐块检查
+    const blocks = text.split(/^\[\[mods\]\]$/m).slice(1)
     for (const block of blocks) {
       totalRepos += 1
       const platform = block.match(/^platform = "(.*)"$/m)

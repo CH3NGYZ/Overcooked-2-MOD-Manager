@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Cursor, Write};
 
 const TARGET: &str = r#"
-[[repositories]]
+[[mods]]
 name_i18n.zh-CN = "Skip Loading"
 group_i18n.zh-CN = "Tools"
 note_i18n.zh-CN = ""
@@ -23,7 +23,7 @@ replaces = [{provider = "gitee", username = "OldPublisher", repository = "SkipLo
 "#;
 
 const ROOT: &str = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "child"
 nickname = "Child"
 url = "./child.toml"
@@ -209,7 +209,7 @@ async fn external_source_cannot_authorize_replacements_even_under_official_root(
 #[tokio::test]
 async fn replacement_requires_complete_package_tree_even_when_other_documents_are_not_applied() {
     let root_document = format!(
-        "{ROOT}\n[[repository_sources]]\nid = 'other'\nnickname = 'Other'\nurl = './other.toml'\nregion = 'cn'\n"
+        "{ROOT}\n[[mod_sources]]\nid = 'other'\nnickname = 'Other'\nurl = './other.toml'\nregion = 'cn'\n"
     );
     let old = original_release_document();
     for other in [Some(old.as_str()), None] {
@@ -267,7 +267,9 @@ async fn same_name_catalogue_import_cannot_hide_another_configured_original() {
     apply(&state, &root).await;
     worker.join().unwrap();
 
-    let original = original_release_document().replace("channel = \"all\"", "channel = \"stable\"");
+    let original = original_release_document()
+        .replace("[[mods]]", "[[repositories]]")
+        .replace("channel = \"all\"", "channel = \"stable\"");
     let bundle = state
         .config
         .validate_bundle(&format!(

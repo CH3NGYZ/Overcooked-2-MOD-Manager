@@ -18,21 +18,21 @@ use super::REGION_REPOSITORY;
 #[test]
 fn config_reads_preserve_remote_children_and_load_later_disk_changes() {
     let text = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "china"
 nickname = "China"
 url = "mods.toml"
 region = "cn"
-[repository_sources.nickname_i18n]
+[mod_sources.nickname_i18n]
 en = "China Mods"
-[[repository_sources]]
+[[mod_sources]]
 id = "global"
 nickname = "International"
 url = "mods.toml"
 region = "global"
-[repository_sources.nickname_i18n]
+[mod_sources.nickname_i18n]
 en = "International Mods"
-[[repository_sources]]
+[[mod_sources]]
 id = "shared"
 nickname = "Shared"
 url = "shared.toml"

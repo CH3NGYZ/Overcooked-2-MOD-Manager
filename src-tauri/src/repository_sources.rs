@@ -1,6 +1,8 @@
 //! 仓库源的位置、声明、传输与缓存各归唯一职责；地图源复用同一读取链。
 
 pub(crate) mod apply;
+#[cfg(test)]
+mod authoring_tests;
 mod cache;
 mod diagnostics;
 mod document;

@@ -124,7 +124,7 @@ fn japanese_repository_metadata_survives_import_export_and_config_reload() {
     );
     let location = crate::repository_sources::SourceLocation::parse("fixture.toml").unwrap();
     let text = r#"
-[[repositories]]
+[[mods]]
 name = "日本語名"
 name_i18n.zh-CN = "中文名称"
 name_i18n.ja = "日本語名"
@@ -139,7 +139,7 @@ channel = "stable"
 install_target = "BepInEx/plugins"
 plugin_guid = "com.example.ja"
 enabled = true
-[[repositories.asset_rules]]
+[[mods.asset_rules]]
 type = "exact"
 value = "Japan.dll"
 "#;

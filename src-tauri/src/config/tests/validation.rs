@@ -4,7 +4,7 @@ use crate::models::*;
 #[test]
 fn repository_source_does_not_require_bundle_metadata() {
     let text = r#"
-[[repositories]]
+[[mods]]
 name = "Example"
 name_i18n.zh-CN = "Example"
 group_i18n.zh-CN = ""
@@ -21,7 +21,7 @@ plugin_guid = "com.example.plugin"
 download_threads = 1
 enabled = true
 
-[[repositories.asset_rules]]
+[[mods.asset_rules]]
 type = "exact"
 value = "Example.dll"
 "#;
@@ -75,7 +75,7 @@ fn source_rejects_invalid_bundled_plugin_guids() {
 #[test]
 fn repository_source_can_declare_child_sources() {
     let text = r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "azhe-Others"
 nickname = "Azhe的其他MOD仓库源"
 url = "https://example.com/others.oc2repo.toml"

@@ -1,4 +1,3 @@
-use super::super::document::normalize_source_nickname;
 use super::super::transport::{load_document, package_document_path};
 use super::*;
 
@@ -201,17 +200,12 @@ async fn builtin_index_loads_only_declared_sources_and_relative_repository_docum
         let child_location = SourceLocation::resolve(&declared.url, Some(&location)).unwrap();
         assert!(matches!(&child_location, SourceLocation::Bundled(_)));
         assert_eq!(source.url, child_location.address());
-        let mut declared_child: RepositorySourceDocument =
-            toml::from_str(child_location.bundled_text().unwrap()).unwrap();
-        for repository in &mut declared_child.repositories {
-            crate::config::normalize_repository_i18n(repository).unwrap();
-        }
-        for source in &mut declared_child.repository_sources {
-            normalize_source_nickname(source).unwrap();
-            source.url = SourceLocation::resolve(&source.url, Some(&child_location))
-                .unwrap()
-                .address();
-        }
+        let declared_child = parse_document(
+            child_location.bundled_text().unwrap(),
+            &child_location,
+            &Default::default(),
+        )
+        .unwrap_or_else(|error| panic!("{}: {error}", source.url));
         let child = load_document(
             &child_location,
             &Default::default(),

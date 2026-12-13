@@ -2,9 +2,7 @@ use super::repository_source_refresh_tests::{refresh, serve_documents, test_stat
 use super::*;
 
 fn declaration(id: &str, url: &str, region: &str) -> String {
-    format!(
-        "[[repository_sources]]\nid = {id:?}\nnickname = {id:?}\nurl = {url:?}\nregion = {region:?}\n"
-    )
+    format!("[[mod_sources]]\nid = {id:?}\nnickname = {id:?}\nurl = {url:?}\nregion = {region:?}\n")
 }
 
 fn document(ids: &[&str]) -> String {

@@ -31,11 +31,11 @@ function sourceBody() {
  */
 test('内置索引只声明子源、自身没有仓库', () => {
   assert.ok(
-    resources.includes('[[repository_sources]]'),
+    resources.includes('[[mod_sources]]'),
     '内置索引应当声明子源',
   )
   assert.ok(
-    !/^\[\[repositories\]\]/m.test(resources),
+    !/^\[\[mods\]\]/m.test(resources),
     '内置索引不应直接包含仓库（仓库在子源文件里）',
   )
 })

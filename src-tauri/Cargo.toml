@@ -43,6 +43,7 @@ http-body = "1"
 icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 tokio = { version = "1", features = ["macros", "sync", "time", "fs", "io-util"] }
 toml = "0.8"
+toml_edit = { version = "0.20", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"

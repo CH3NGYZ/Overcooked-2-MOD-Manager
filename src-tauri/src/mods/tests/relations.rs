@@ -116,13 +116,19 @@ fn effective_relations_honours_open_ended_intervals() {
 fn effective_map_relations_uses_the_map_override_table() {
     let map = map_entry(
         r#"
-[[maps.release_relations]]
+[[maps.relations.by_version]]
 version = ">=2.0.0"
-relations = [{ kind = "requires", guid = "new.guid", version = ">=0.20.0" }]
+[[maps.relations.by_version.rules]]
+kind = "requires"
+guid = "new.guid"
+version = ">=0.20.0"
 
-[[maps.release_relations]]
+[[maps.relations.by_version]]
 version = ">=1.0.0,<2.0.0"
-relations = [{ kind = "requires", guid = "old.guid", version = ">=0.15.0" }]
+[[maps.relations.by_version.rules]]
+kind = "requires"
+guid = "old.guid"
+version = ">=0.15.0"
 "#,
     );
     assert_eq!(

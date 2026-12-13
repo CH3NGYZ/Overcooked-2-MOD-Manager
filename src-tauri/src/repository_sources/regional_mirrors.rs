@@ -121,16 +121,16 @@ struct BundledEndpoint {
 fn bundled_wloader() -> Result<&'static [BundledEndpoint], String> {
     #[derive(Deserialize)]
     struct Document {
-        repositories: Vec<BundledEndpoint>,
+        mods: Vec<BundledEndpoint>,
     }
 
     static WLOADER: OnceLock<Result<Vec<BundledEndpoint>, String>> = OnceLock::new();
     WLOADER
         .get_or_init(|| {
             let text = include_str!("../../resources/mods/mods-guojia99.toml");
-            let document = toml::from_str::<Document>(text).map_err(|error| error.to_string())?;
+            let document: Document = super::document::decode_mod_source(text)?;
             let endpoints = document
-                .repositories
+                .mods
                 .into_iter()
                 .filter(|endpoint| {
                     same_guid(

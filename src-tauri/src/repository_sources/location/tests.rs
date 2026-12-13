@@ -102,7 +102,7 @@ fn raw_file_paths_cannot_escape_the_repository_ref() {
 fn absolute_child_source_switches_the_repository_for_its_descendants() {
     let gitee = SourceLocation::parse("https://gitee.com/owner/repo/raw/main/index.toml").unwrap();
     let parent_document = parse_document(r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "github"
 nickname = "GitHub"
 url = "https://github.com/kfyangc/Overcooked2-DIYLevelFastInit/raw/refs/heads/master/config/index.toml"
@@ -110,7 +110,7 @@ url = "https://github.com/kfyangc/Overcooked2-DIYLevelFastInit/raw/refs/heads/ma
     let github = SourceLocation::parse(&parent_document.repository_sources[0].url).unwrap();
     let child_document = parse_document(
         r#"
-[[repository_sources]]
+[[mod_sources]]
 id = "mods"
 nickname = "Mods"
 url = "mods/child.toml"

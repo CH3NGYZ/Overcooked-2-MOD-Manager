@@ -154,8 +154,7 @@ pub struct ModRepositoryConfig {
     /// 缺失依赖或出现冲突时，MOD 安装页与 MOD 管理页都会在卡片上提示；
     /// 能匹配到线上仓库且版本满足时给出快捷安装入口。
     ///
-    /// `requires` 是早期只有依赖时的字段名，保留为别名：已经照那个名字
-    /// 写下的源文档不需要改写。
+    /// `requires` 别名用于本地配置和备份。数据源由 `relation_tables` 先校验并展开。
     #[serde(
         default,
         alias = "requires",
@@ -280,8 +279,7 @@ pub struct ModRepositoryExport {
     pub local_original_filename: String,
     /// 与其它插件的关系（依赖 / 排斥 / 兼容）；与 `ModRepositoryConfig` 同名字段对应。
     ///
-    /// `requires` 是早期只有依赖时的字段名，保留为别名：已经照那个名字
-    /// 写下的源文档不需要改写。
+    /// `requires` 别名用于本地配置和备份。数据源由 `relation_tables` 先校验并展开。
     #[serde(
         default,
         alias = "requires",

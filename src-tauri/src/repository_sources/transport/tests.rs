@@ -56,7 +56,7 @@ fn serve_fresh_responses(
 async fn remote_source_reloads_changed_content_and_rejects_not_modified() {
     let document = |name| {
         format!(
-            "[[repositories]]\nname = \"{name}\"\nname_i18n.zh-CN = \"{name}\"\ngroup_i18n.zh-CN = \"\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{ type = \"glob\", value = \"*.dll\" }}]\n"
+            "[[mods]]\nname = \"{name}\"\nname_i18n.zh-CN = \"{name}\"\ngroup_i18n.zh-CN = \"\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{{ type = \"glob\", value = \"*.dll\" }}]\n"
         )
     };
     let (url, server) = serve_fresh_responses(
@@ -106,7 +106,7 @@ async fn remote_source_reloads_changed_content_and_rejects_not_modified() {
 
 #[tokio::test]
 async fn source_document_uses_the_api_budget_instead_of_the_legacy_setting() {
-    let body = "[[repositories]]\nname_i18n.zh-CN = \"Slow\"\ngroup_i18n.zh-CN = \"\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{ type = \"glob\", value = \"*.dll\" }]\n";
+    let body = "[[mods]]\nname_i18n.zh-CN = \"Slow\"\ngroup_i18n.zh-CN = \"\"\nnote_i18n.zh-CN = \"\"\nprovider = \"github\"\nusername = \"example\"\nrepository = \"mod\"\ninstall_target = \"BepInEx/plugins\"\nenabled = true\nasset_rules = [{ type = \"glob\", value = \"*.dll\" }]\n";
     let (url, server) = serve_delayed_response("/slow.toml", body, 1500);
     let location = SourceLocation::parse(&url).unwrap();
     let network = crate::models::NetworkConfig {
@@ -367,7 +367,8 @@ async fn remote_source_resolves_children_from_its_redirect_destination() {
                 "HTTP/1.1 302 Found\r\nLocation: /nested/index.toml\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
             } else {
                 assert!(request.starts_with("GET /nested/index.toml "));
-                let body = "[[repository_sources]]\nid = \"mods\"\nnickname = \"Mods\"\nurl = \"../mods.toml\"\n";
+                let body =
+                    "[[mod_sources]]\nid = \"mods\"\nnickname = \"Mods\"\nurl = \"../mods.toml\"\n";
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()

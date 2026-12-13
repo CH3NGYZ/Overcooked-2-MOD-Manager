@@ -1,5 +1,5 @@
 const REGION_REPOSITORY: &str = r#"
-[[repositories]]
+[[mods]]
 name = "Regional MOD"
 name_i18n.zh-CN = "Regional MOD"
 group_i18n.zh-CN = ""
@@ -11,7 +11,7 @@ channel = "stable"
 install_target = "BepInEx/plugins"
 plugin_guid = "com.example.regional-mod"
 enabled = true
-[[repositories.asset_rules]]
+[[mods.asset_rules]]
 type = "exact"
 value = "RegionalMod.dll"
 "#;

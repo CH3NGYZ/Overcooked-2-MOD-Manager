@@ -78,7 +78,7 @@ pub fn effective_relations(
     }
 }
 
-/// 地图源对指定地图版本**生效**的关系表（`[[maps.release_relations]]`）。
+/// 地图源对指定地图版本**生效**的关系表（`[[maps.relations.by_version]]`）。
 ///
 /// 与 MOD 仓库同一条规则：同一个地图集的大版本可能依赖不同版本的 DIYLevel
 /// 或 Web Runtime，一张固定表表达不了，命中的那张整体替换 `map.relations`。

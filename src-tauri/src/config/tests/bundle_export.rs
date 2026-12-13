@@ -340,10 +340,11 @@ fn repository_bundle_export_follows_editor_order_and_roundtrips() {
             .as_str(),
         Some("https://example.com/source.toml")
     );
-    let parsed =
-        crate::repository_sources::parse_document(&text, &location, &Default::default()).unwrap();
-    assert_eq!(parsed.repositories.len(), 2);
-    assert_eq!(parsed.repositories[0].note, release.note);
+    assert_eq!(restored.repositories.len(), 2);
+    assert_eq!(restored.repositories[0].note, release.note);
+    assert!(
+        crate::repository_sources::parse_document(&text, &location, &Default::default()).is_err()
+    );
     service.import_bundle(&mut config, &restored, "overwrite");
     assert_eq!(
         config
@@ -360,7 +361,7 @@ fn source_notes_survive_parsing_bundle_storage_import_and_public_projection() {
     let service =
         ConfigService::for_test(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
     let location = crate::repository_sources::SourceLocation::parse("index.toml").unwrap();
-    let document=crate::repository_sources::parse_document("[[repository_sources]]\nid='custom-note'\nnickname='Custom'\nurl='https://example.com/source.toml'\nregion='chinese_mainland'\n[repository_sources.note_i18n]\nen='English source note'\nzh-CN='源说明'\n",&location,&Default::default()).unwrap();
+    let document=crate::repository_sources::parse_document("[[mod_sources]]\nid='custom-note'\nnickname='Custom'\nurl='https://example.com/source.toml'\nregion='chinese_mainland'\n[mod_sources.note_i18n]\nen='English source note'\nzh-CN='源说明'\n",&location,&Default::default()).unwrap();
     let declaration = &document.repository_sources[0];
     let mut config = default_config();
     let source = RepositorySource {

@@ -30,11 +30,18 @@ pub(crate) async fn cached_releases_with_expiry(
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     let ResolvedReleaseRoute { route, first, key } =
         resolve_release_route(repo, region, token).map_err(|error| error.to_string())?;
+    let attach_times = repo.provider == Provider::Gitcode && previous_tag_times.is_some();
+    let key = attachment_cache_key(key, attach_times);
     let (releases, release_expires_at) = cache
         .list_with_expiry(key, pass_id, force, || async {
-            fetch_releases_on_route(client, repo, &route, first, token)
-                .await
-                .map_err(|error| error.to_string())
+            let (mut releases, expires_at) =
+                fetch_releases_on_route(client, repo, &route, first, token)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            if attach_times {
+                super::gitcode_attachment_times::enrich(repo, &mut releases).await;
+            }
+            Ok((releases, expires_at))
         })
         .await?;
     // A document integrity check only needs the Release asset digest.
@@ -195,13 +202,24 @@ fn release_route_cache_key(
     format!("{repo}:{:x}", hash.finalize())
 }
 
+fn attachment_cache_key(key: String, include_attachment_times: bool) -> String {
+    if include_attachment_times {
+        format!("attachment-times:{key}")
+    } else {
+        key
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn release_cache_key_for_test(
     repo: &RepositoryRequest,
     region: &str,
     token: Option<&str>,
 ) -> String {
-    resolve_release_route(repo, region, token).unwrap().key
+    attachment_cache_key(
+        resolve_release_route(repo, region, token).unwrap().key,
+        repo.provider == Provider::Gitcode,
+    )
 }
 
 async fn fetch_tags_on_route(

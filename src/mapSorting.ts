@@ -1,7 +1,5 @@
 import type { MapInfo } from './types'
 
-export type MapSortMode = 'name' | 'upload-time'
-
 export function sortMapTreeEntries<T extends { sourceId: string; group: string; groupLabel: string; item: MapInfo }>(
   entries: readonly T[],
   mapName: (map: MapInfo) => string,

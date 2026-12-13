@@ -1,4 +1,5 @@
 import type { MapInfo, ModRepository } from './types'
+import { cachedInstallRelease, matchedReleaseAssets } from './repositoryAssets.ts'
 
 export const RECENT_RELEASE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_HIGHLIGHT_MIX = 16
@@ -15,9 +16,17 @@ function parseTimestamp(value: string | null | undefined): number | null {
   return Number.isFinite(timestamp) ? timestamp : null
 }
 
+export function onlineModRelease(repo: ModRepository) {
+  if (repo.download_mode === 'repository_file') return undefined
+  return cachedInstallRelease(repo.cached_releases, undefined, repo.pinned_version)
+}
+
 export function modVersionTime(repo: ModRepository): OnlineVersionTime | null {
-  const release = repo.cached_releases[0]
+  const release = onlineModRelease(repo)
   if (!release) return null
+  const asset = matchedReleaseAssets(release, repo.asset_rules)[0]
+  const uploadedAt = parseTimestamp(asset?.created_at)
+  if (uploadedAt !== null) return { timestamp: uploadedAt, source: 'asset-uploaded', highlight: true }
   const tagTime = parseTimestamp(release.tag_created_at)
   if (tagTime !== null) return { timestamp: tagTime, source: 'tag-created', highlight: true }
 
@@ -29,6 +38,12 @@ export function modVersionTime(repo: ModRepository): OnlineVersionTime | null {
   return null
 }
 
+export function sortOnlineModsByTime(repositories: readonly ModRepository[]) {
+  return repositories.map(repo => ({ repo, time: modVersionTime(repo) })).sort((left, right) =>
+    Number(left.repo.download_mode === 'repository_file') - Number(right.repo.download_mode === 'repository_file')
+      || compareVersionTimes(left.time, right.time),
+  )
+}
 export function mapVersionTime(map: Pick<MapInfo, 'latest_package_uploaded_at' | 'latest_release' | 'cached_releases' | 'latest_tag'>): OnlineVersionTime | null {
   const uploadedAt = map.latest_package_uploaded_at
   if (typeof uploadedAt === 'number' && Number.isFinite(uploadedAt)) {
@@ -39,7 +54,14 @@ export function mapVersionTime(map: Pick<MapInfo, 'latest_package_uploaded_at' |
   const tagTime = parseTimestamp(release?.tag_created_at)
   if (tagTime === null) return null
   const shared = !!release?.shared_release_tag
-  return { timestamp: tagTime, source: shared ? 'mapset-tag' : 'tag-created', highlight: !shared }
+  return { timestamp: tagTime, source: shared ? 'mapset-tag' : 'tag-created', highlight: false }
+}
+
+export function compareMapVersionTimes(left: OnlineVersionTime | null, right: OnlineVersionTime | null): number {
+  const leftHasUpload = left?.source === 'asset-uploaded'
+  const rightHasUpload = right?.source === 'asset-uploaded'
+  if (leftHasUpload !== rightHasUpload) return leftHasUpload ? -1 : 1
+  return compareVersionTimes(left, right)
 }
 
 export function recentAccentMix(value: OnlineVersionTime | null, now: number): number {

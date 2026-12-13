@@ -34,19 +34,18 @@ import OnlineCard, { type CardAction, type CardDependencyTag } from '../componen
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
 import SourceTitle from '../components/SourceTitle.vue'
 import SourceDirectory from '../components/SourceDirectory.vue'
-import OnlineGlobalGroups from '../components/OnlineGlobalGroups.vue'
+import OnlineSourceFeedback from '../components/OnlineSourceFeedback.vue'
 import {
   useSourceGroupTree,
   type SourceGroupEntry,
   type SourceGroupLeaf,
   type SourceGroupOrder,
-  type SourceGroupSource,
 } from '../composables/useSourceGroupTree'
 import type { ModRepository, RepositorySource } from '../types'
 import { demoActive, withDemoConfig, withDemoMods, withDemoRepositories, withDemoSources } from '../tutorial/demo'
-import { modVersionTime, recentAccentMix } from '../onlineReleaseTime'
-import { sortSourceGroupsByTime } from '../onlineGlobalGroups'
+import { modVersionTime, onlineModRelease, recentAccentMix, sortOnlineModsByTime } from '../onlineReleaseTime'
 import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
+import { useOnlineSortMode } from '../composables/useOnlineSortMode'
 
 const message = useNotify()
 const onlineTime = useOnlineTimeClock()
@@ -72,12 +71,11 @@ const { linkToLocalMods } = useLocalModLink()
 const { highlightId, focus: focusRepository } = useFocusHighlight()
 const installing = ref<Record<string, boolean>>({})
 const search = ref('')
-const modSortMode = ref<'name' | 'time'>('name')
+const modSortMode = useOnlineSortMode('mods')
 const modSortOptions = computed(() => [
   { label: t('modsOnline.sortByName'), value: 'name' },
   { label: t('modsOnline.sortByTime'), value: 'time' },
 ])
-const timeGroupsOpen = ref<string[] | null>(null)
 const detailRequest = shallowRef<{ id: string; tab: 'info' | 'install'; tag?: string }>()
 const detailId = computed(() => detailRequest.value?.id)
 const detailReady = shallowRef(false)
@@ -232,21 +230,8 @@ const repositories = computed<ModRepository[]>(() =>
 )
 const detailRepo = computed(() => repositories.value.find((repo) => repo.id === detailId.value) ?? null)
 
-/*
- * 预取 owner 头像。
- *
- * 放在这里而不是每个卡片自己请求：一次刷新会同时刷出几十个仓库，很多属于
- * 同一个 owner（所有 BepInEx 插件都是 BepInEx）。`prefetchAvatars` 按
- * `provider:owner` 去重，后端再按 owner 单飞 + 磁盘缓存，所以同一 owner
- * 只会真正下载一次。地图安装页用的是**同一个** `prefetchAvatars`（入参只要
- * `{ provider, username }`，两个模型都满足），不要在那边再写一份预取。
- *
- * `immediate` + `onMounted` 双触发是有意的：首次进入页面时 `repositories`
- * 可能还没数据（Dashboard 还在读），watch 不会触发；等数据到了再触发一次。
- * 两次都调用没有副作用 —— 已有在途请求时会复用。
- */
+// 两种排序共用卡片图标，按仓库列表批量预取并去重。
 watch(repositories, (list) => { void prefetchAvatars(list) }, { immediate: true })
-onMounted(() => { void prefetchAvatars(repositories.value) })
 
 /** 社区仓库（github-community / gitee-community）不展示分组标题，全部按未分组处理。 */
 function isCommunityRepo(repo: ModRepository) {
@@ -342,7 +327,9 @@ function matches(repo: ModRepository) {
   return haystack.includes(query.value)
 }
 
-const visibleCount = computed(() => repositories.value.filter(matches).length)
+const visibleRepositories = computed(() => repositories.value.filter(repo => matches(repo) && !isDuplicateOfOfficial(repo)))
+const visibleCount = computed(() => visibleRepositories.value.length)
+const timeCards = computed(() => modSortMode.value === 'time' ? sortOnlineModsByTime(visibleRepositories.value) : [])
 
 /* ===== 分组树 ===== */
 
@@ -357,17 +344,14 @@ const visibleCount = computed(() => repositories.value.filter(matches).length)
  * （地图页的源名挂在条目上），社区源不分类。
  */
 const treeEntries = computed<SourceGroupEntry<ModRepository>[]>(() =>
-  repositories.value
-    // 搜索过滤与「官方源已收录的不在社区源里重复展示」都在进树前完成
-    .filter((repo) => matches(repo) && !isDuplicateOfOfficial(repo))
-    .map((repo) => ({
-      sourceId: repo.source_id ?? '',
-      // 源名在源列表上，交给下面的 order；条目这一级不重复翻译
-      sourceLabel: '',
-      group: repo.group ?? '',
-      groupLabel: repoGroup(repo),
-      item: repo,
-    })),
+  visibleRepositories.value.map((repo) => ({
+    sourceId: repo.source_id ?? '',
+    // 源名在源列表上，交给下面的 order；条目这一级不重复翻译
+    sourceLabel: '',
+    group: repo.group ?? '',
+    groupLabel: repoGroup(repo),
+    item: repo,
+  })),
 )
 
 /** 源顺序 = `config.repository_sources` 的持久化顺序（读取顺序 = 展示顺序）。 */
@@ -407,24 +391,6 @@ const {
 const normalTree = computed(() => tree.value.filter((node) => !COMMUNITY_IDS.has(node.id)))
 const communityTree = computed(() => tree.value.filter((node) => COMMUNITY_IDS.has(node.id)))
 const hasCommunity = computed(() => communityTree.value.length > 0)
-const timeGroups = computed(() => sortSourceGroupsByTime(tree.value, modVersionTime))
-const timeGroupNames = computed(() => timeGroups.value.map(group => group.key))
-const timeGroupsExpanded = computed(() => query.value || timeGroupsOpen.value === null
-  ? timeGroupNames.value
-  : timeGroupsOpen.value)
-function setTimeGroupsExpanded(names: string[]) {
-  timeGroupsOpen.value = names
-}
-function timeGroupBusy(group: SourceGroupLeaf<ModRepository>) {
-  return group.items.some(isRefreshing)
-}
-function timeSourceBusy(node: SourceGroupSource<ModRepository>) {
-  return !!sourceRefreshing.value[node.id]
-    || node.groups.some(group => group.items.some(isRefreshing))
-}
-function timeSourceBadge(node: SourceGroupSource<ModRepository>) {
-  return COMMUNITY_IDS.has(node.id) ? { text: t('dialogs.unknownOrigin'), tone: 'critical' as const } : null
-}
 
 /** 普通 focus 只定位；依赖修复额外携带精确版本，准备现有详情抽屉。 */
 const { target: installGuide, cancel: cancelInstallGuide } = useDependencyInstallGuide({
@@ -432,6 +398,7 @@ const { target: installGuide, cancel: cancelInstallGuide } = useDependencyInstal
   loading: () => loading.value || repositoriesLoading.value,
   reveal: repo => {
     search.value = ''
+    if (modSortMode.value === 'time') return
     const node = tree.value.find(source => source.groups.some(group => group.items.some(item => item.id === repo.id)))
     if (!node) return
     const sourceIds = new Set(sourcesExpanded.value)
@@ -445,10 +412,7 @@ const { target: installGuide, cancel: cancelInstallGuide } = useDependencyInstal
     }
     setOpenSources([...sourceIds])
     const group = node.groups.find(group => group.items.some(item => item.id === repo.id))
-    if (group) {
-      setOpenGroups([...new Set([...groupsExpanded.value, group.key])])
-      if (timeGroupsOpen.value !== null) setTimeGroupsExpanded([...new Set([...timeGroupsOpen.value, group.key])])
-    }
+    if (group) setOpenGroups([...new Set([...groupsExpanded.value, group.key])])
   },
   focus: focusRepository,
   open: id => {
@@ -462,18 +426,12 @@ function closeDetail() {
   detailRequest.value = undefined
 }
 
-/*
- * 内置教程要指「第一张仓库卡」，但卡片是按分组 v-for 出来的，不能给每张都
- * 加同名的 `data-tutorial`：重复 key 时 `querySelector` 落到哪一张取决于
- * DOM 顺序，教程就变成了随机指一张。只认整棵树里的第一个单条。
- */
-const tutorialCardId = computed(() => tree.value.flatMap(node => node.groups.flatMap(group => group.items))[0]?.id ?? null)
+// Each mode marks only the first visible card for the tutorial.
+const tutorialCardId = computed(() => modSortMode.value === 'time'
+  ? timeCards.value[0]?.repo.id
+  : tree.value.flatMap(node => node.groups.flatMap(group => group.items))[0]?.id)
 
 /* ===== 动作 ===== */
-
-function latest(repo: ModRepository) {
-  return repo.cached_releases[0]
-}
 
 function releaseHasPrereleaseBadge(release: { prerelease: boolean; apiPrerelease?: boolean | null; version?: string | null; tag_name?: string }) {
   if (release.apiPrerelease != null) return release.apiPrerelease
@@ -487,7 +445,7 @@ function releaseHasPrereleaseBadge(release: { prerelease: boolean; apiPrerelease
  * 标记的兼容兜底；有 `apiPrerelease` 时它是唯一权威。
  */
 function versionParts(repo: ModRepository) {
-  const release = latest(repo)
+  const release = onlineModRelease(repo)
   if (!release) return { base: '—', marker: null as string | null, showPrereleaseBadge: false }
   const version = release.tag_name || release.version
   return versionDisplay(version, release.prerelease, releaseHasPrereleaseBadge(release))
@@ -495,7 +453,7 @@ function versionParts(repo: ModRepository) {
 
 /** 下载量：优先最新 Release 首个匹配资产的 download_count。 */
 function downloadCount(repo: ModRepository) {
-  const release = latest(repo)
+  const release = onlineModRelease(repo)
   if (!release) return null
   const total = release.assets.reduce((sum, asset) => sum + (asset.download_count ?? 0), 0)
   return total || null
@@ -602,26 +560,23 @@ defineExpose({ refreshAll, visibleCount })
     <ContentState v-if="!pageLoading && !tree.length" :description="t('tools.noMatchingRepositories')" />
 
     <template v-else>
-      <OnlineGlobalGroups v-if="modSortMode === 'time'" :groups="timeGroups" :get-tree="() => tree"
-        :expanded="timeGroupsExpanded" :disabled="anyRefreshing" :source-busy="timeSourceBusy"
-        :group-busy="timeGroupBusy" :source-badge="timeSourceBadge"
-        @refresh-source="refreshSource" @refresh-group="refreshGroup" @update:expanded="setTimeGroupsExpanded"
-        v-slot="{ node, items }">
-        <div class="repo-grid" :class="{ 'community-grid': node.flat }">
-          <OnlineCard v-for="repo in items" :key="repo.id" :data-focus-id="repo.id"
+      <div v-if="modSortMode === 'time'" class="online-time-list">
+        <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
+        <div class="online-card-grid">
+          <OnlineCard v-for="{ repo, time } in timeCards" :key="repo.id" :data-focus-id="repo.id"
             :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
-            :provider="repo.provider" :owner="repo.username" :title="repoName(repo)"
+            :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :unverified-source="isCommunityRepo(repo)"
             :note="repoNote(repo) || repo.repository" :status-text="statusOf(repo).text"
             :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
             :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
             :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isRefreshing(repo)"
             :downloads="downloadCount(repo)" :action="cardAction(repo)" :error="repo.last_error"
             :active="detailId === repo.id" :focus-flash="highlightId === repo.id"
-             :recent-highlight="recentAccentMix(modVersionTime(repo), onlineTime)"
+            :recent-highlight="recentAccentMix(time, onlineTime)"
             @open="openDetail(repo.id)" @status-click="openInLocalMods(repo)"
             @dependency-click="jumpToRelationRepository(repo)" @action="runCardAction(repo)" />
         </div>
-      </OnlineGlobalGroups>
+      </div>
       <SourceDirectory v-else transparent-root="official-repository-index" :nodes="normalTree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
         :busy="node => !!sourceRefreshing[node.id] || node.groups.some(groupRefreshing)"
         @refresh="refreshSource" @update:expanded="setOpenSources" v-slot="{ node }">
@@ -644,7 +599,7 @@ defineExpose({ refreshAll, visibleCount })
                   </SourceGroupSlot>
                 </template>
                 <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" :group-key="group.key" v-slot="{ group }">
-                  <div class="repo-grid">
+                  <div class="online-card-grid">
                     <OnlineCard v-for="repo in group.items" :key="repo.id" :data-focus-id="repo.id"
                       :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
                       :provider="repo.provider" :owner="repo.username" :title="repoName(repo)"
@@ -692,7 +647,7 @@ defineExpose({ refreshAll, visibleCount })
             </template>
             <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" v-slot="{ node }">
               <!-- 社区仓库不分组：直接平铺卡片，没有分类标题 -->
-              <div class="repo-grid community-grid">
+              <div class="online-card-grid">
                 <OnlineCard v-for="repo in node.groups[0]?.items ?? []" :key="repo.id"
                   :data-focus-id="repo.id"
                   :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
@@ -786,24 +741,7 @@ defineExpose({ refreshAll, visibleCount })
   color: var(--oc2-text-3);
 }
 .group-refresh:hover { color: var(--oc2-accent); }
-/*
- * 仓库卡片网格。
- *
- * minmax(0, 1fr) 而不是 minmax(310px, 1fr)：后者在容器窄于 310px 时
- * 会让整列撑破容器。
- */
-.repo-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
-  gap: 12px;
-  margin: 2px 28px 6px 28px;
-}
-
-/*
- * 卡片、状态标签、版本号与主按钮的样式全部搬进 `OnlineCard.vue`：
- * 地图下载页用同一个组件，两份样式从这里开始会各自漂移。
- * 本页只保留网格容器与页内专属的浮动按钮转圈。
- */
+/* 页内浮动刷新按钮转圈。 */
 .spin-icon { flex: 0 0 auto; color: var(--oc2-accent); animation: oc2-spin .8s linear infinite; }
 @keyframes oc2-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

@@ -5,6 +5,7 @@ mod client;
 mod error;
 pub(crate) use error::ReleaseError;
 mod fetch;
+mod gitcode_attachment_times;
 pub(crate) mod pagination;
 mod projection;
 mod request;

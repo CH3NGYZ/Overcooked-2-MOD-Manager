@@ -481,6 +481,15 @@ body {
   margin: 0;
 }
 
+/* Online MOD and map cards use the same responsive grid in both sort modes. */
+.online-time-list { width: 100%; }
+.online-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  gap: 12px;
+  margin: 2px 28px 6px 28px;
+}
+
 /*
  * 页头批量开关：二选一分段控件（MOD 管理 / 地图管理共用）。
  *

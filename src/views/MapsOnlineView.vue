@@ -38,7 +38,7 @@ import { matchesOnlineMap } from '../mapSearch'
 import OnlineCard, { type CardAction, type CardDependencyTag } from '../components/OnlineCard.vue'
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
 import SourceDirectory from '../components/SourceDirectory.vue'
-import OnlineGlobalGroups from '../components/OnlineGlobalGroups.vue'
+import OnlineSourceFeedback from '../components/OnlineSourceFeedback.vue'
 import {
   useSourceGroupTree,
   type SourceGroupEntry,
@@ -57,9 +57,9 @@ import type { MapInfo, ModRepository } from '../types'
 import { demoActive, withDemoConfig, withDemoGame, withDemoLevelSets, withDemoMaps, withDemoMapSourceNodes, withDemoMods } from '../tutorial/demo'
 import { useMapReleaseDetail } from '../composables/useMapReleaseDetail'
 import { cachedInstallRelease } from '../repositoryAssets'
-import { sortMapTreeEntries, type MapSortMode } from '../mapSorting'
-import { mapVersionTime, recentAccentMix } from '../onlineReleaseTime'
-import { sortSourceGroupsByTime } from '../onlineGlobalGroups'
+import { sortMapTreeEntries } from '../mapSorting'
+import { useOnlineSortMode } from '../composables/useOnlineSortMode'
+import { compareMapVersionTimes, mapVersionTime, recentAccentMix } from '../onlineReleaseTime'
 import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
 
 /**
@@ -209,10 +209,10 @@ const repositories = computed<ModRepository[]>(() =>
  */
 const search = ref('')
 const query = computed(() => search.value.trim())
-const mapSortMode = ref<MapSortMode>('name')
+const mapSortMode = useOnlineSortMode('maps')
 const mapSortOptions = computed(() => [
   { label: t('levelSet.sortByName'), value: 'name' },
-  { label: t('levelSet.sortByTime'), value: 'upload-time' },
+  { label: t('levelSet.sortByTime'), value: 'time' },
 ])
 const filteredMaps = computed(() => query.value
   ? maps.value.filter(map => matchesOnlineMap(map, query.value, mapName(map)))
@@ -265,7 +265,10 @@ const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } =
   () => !!query.value,
 )
 
-const timeGroups = computed(() => sortSourceGroupsByTime(tree.value, mapVersionTime))
+const timeCards = computed(() => filteredMaps.value.map(map => ({
+  map,
+  time: mapVersionTime(map),
+})).sort((left, right) => compareMapVersionTimes(left.time, right.time)))
 
 
 /**
@@ -579,28 +582,21 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     <template #status>{{ t('levelSet.readingMapSources') }}</template>
     <ContentState v-if="!pageLoading && !tree.length" :description="emptyDescription" data-tutorial="maps-online-page" />
 
-    <!--
-      三层折叠树，与 MOD 安装页同形：源（计数 + 刷新）→ 分类（计数 + 刷新）
-      → 卡片网格。层级、缩进与刷新按钮的位置都与 MOD 安装页一致 —— 两页在
-      用户眼里是同一件事（「把线上这个东西装到本地」），不该是两套长相。
-    -->
-    <OnlineGlobalGroups v-else-if="mapSortMode === 'upload-time'" data-tutorial="maps-online-page" :groups="timeGroups" :get-tree="() => tree"
-      :expanded="groupsExpanded" :disabled="anyRefreshing" :source-busy="sourceRefreshing"
-      :group-busy="groupRefreshing" @refresh-source="refreshSource" @refresh-group="refreshGroup"
-      @update:expanded="setOpenGroups" v-slot="{ items }">
-      <div class="repo-grid">
-        <OnlineCard v-for="map in items" :key="map.id" :data-focus-id="map.id"
+    <div v-else-if="mapSortMode === 'time'" class="online-time-list" data-tutorial="maps-online-page">
+      <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
+      <div class="online-card-grid">
+        <OnlineCard v-for="{ map, time } in timeCards" :key="map.id" :data-focus-id="map.id"
           :provider="map.provider" :owner="map.username" :title="mapName(map)" :note="mapNote(map)"
           :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
           :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
           :dependency="dependencyOf(map)" :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')"
           :refreshing="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
           :error="map.last_error" :active="detailId === map.id" :focus-flash="highlightId === map.id"
-          :recent-highlight="recentAccentMix(mapVersionTime(map), onlineTime)"
+          :recent-highlight="recentAccentMix(time, onlineTime)"
           @open="openDetail(map.id)" @status-click="openInLevelSets(map)"
           @dependency-click="jumpToDependency(map)" @action="runAction(map)" />
       </div>
-    </OnlineGlobalGroups>
+    </div>
     <SourceDirectory v-else data-tutorial="maps-online-page" transparent-root="official-map-index" :nodes="tree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
       :busy="sourceRefreshing" @refresh="refreshSource" @update:expanded="setOpenSources" v-slot="{ node }">
         <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" v-slot="{ node }">
@@ -622,7 +618,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                 </SourceGroupSlot>
               </template>
               <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" :group-key="group.key" v-slot="{ group }">
-                <div class="repo-grid">
+                <div class="online-card-grid">
                   <!-- 卡片就是 MOD 安装页那张：只把数据换成地图的 -->
                   <OnlineCard v-for="map in group.items" :key="map.id" :data-focus-id="map.id"
                     :provider="map.provider" :owner="map.username" :title="mapName(map)"
@@ -755,7 +751,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
 
 /*
  * 与 `ModsOnlineView.vue` 的 `.source-collapse` / `.source-head` /
- * `.group-head` / `.group-refresh` / `.repo-grid` 保持
+ * `.group-head` / `.group-refresh` 保持
  * 同一份数值 —— 两页列表要看起来是同一个东西。卡片内部样式全在
  * `OnlineCard.vue`，这里只管列表骨架。
  */
@@ -792,12 +788,4 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
 .group-refresh:hover {
   color: var(--oc2-accent);
 }
-
-.repo-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
-  gap: 12px;
-  margin: 2px 28px 6px 28px;
-}
-
 </style>

@@ -54,6 +54,8 @@ const props = defineProps<{
   title: string
   /** 简介（调用方已做 markdown 摘要与长度处理）。 */
   note: string
+  /** Ungrouped cards can still identify an unverified community source. */
+  unverifiedSource?: boolean
   /** 状态标签文案与色调（由调用方按各自领域算出）。 */
   statusText: string
   statusTone: string
@@ -155,7 +157,10 @@ function runAction() {
       </span>
     </div>
 
-    <p class="card-desc">{{ note }}</p>
+    <div class="card-desc">
+      <n-tag v-if="unverifiedSource" size="tiny" :bordered="false" :color="tagColorFor('critical')">{{ t('dialogs.unknownOrigin') }}</n-tag>
+      {{ note }}
+    </div>
 
     <div class="card-foot">
       <span class="stat stat-version">
@@ -219,7 +224,7 @@ function runAction() {
   box-shadow: 0 4px 16px rgba(0, 0, 0, .16);
 }
 .online-card.recently-updated:hover {
-  background: color-mix(in srgb, var(--oc2-accent) 20%, var(--oc2-row-hover));
+  background: color-mix(in srgb, var(--oc2-accent) var(--recent-highlight), var(--oc2-row-hover));
 }
 .online-card.active {
   border-color: var(--oc2-accent);

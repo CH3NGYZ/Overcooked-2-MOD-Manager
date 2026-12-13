@@ -205,6 +205,8 @@ pub struct MapPublishMetadata {
     pub(crate) level_names: Vec<LevelName>,
     #[serde(default)]
     pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapid: Option<String>,
     #[serde(default)]
     pub name_i18n: BTreeMap<String, String>,
     #[serde(default)]
@@ -213,10 +215,6 @@ pub struct MapPublishMetadata {
     pub note_i18n: BTreeMap<String, String>,
     #[serde(default)]
     pub asset: String,
-    #[serde(default)]
-    pub latest_mapset_version: String,
-    #[serde(default)]
-    pub latest_info_version: String,
     #[serde(default)]
     pub requires: BTreeMap<String, String>,
     #[serde(default)]

@@ -33,13 +33,8 @@
 //! 2. **展示名与分组名**（`name_i18n.*` / `group_i18n.*`）—— 展示名默认取
 //!    info 里的中英名，分组名默认取作者名（同一作者的多张图在管理器里收进
 //!    同一组），作者想改才用参数覆盖；
-//! 3. **asset / latest_mapset_version / 关系** —— info 里根本没有（资产名是发布
-//!    时定的，依赖是打包要求），只能由 CI 或作者给；地图包版本在块里叫
-//!    `latest_mapset_version`，旧名 `latest_version` 只用于读已发布的 note；
-//! 4. **`latest_info_version`** —— info 里自报的版本号，读完文件顺手写进来：
-//!    作者不用给参数、也抄不错。`latest_mapset_version` 是作者显式定义的地图包版本，两者
-//!    平时一起升；包升了而 info 忘改时，管理器据 `latest_info_version` 认出
-//!    「装的已经是这个 Release 的 info」，不会一直催更新。
+//! 3. **asset / mapid / 关系** 由作者明确指定。
+//! 4. **asset_versions** 由作者按发布顺序逐项给出包版本和 info 版本，末项最新。
 //!
 //! 命令行为主、环境变量为辅：人手动跑一张图时命令行更直接；CI 里环境变量
 //! 更好放（`env:` 段一次配好，命令只变 `--info`）。两者同名项以命令行为准。
@@ -72,9 +67,6 @@ mod asset_bundle;
 #[path = "../../../src-tauri/src/version_range.rs"]
 mod version_range;
 
-#[path = "../../../src-tauri/src/map_identity.rs"]
-mod map_identity;
-
 #[path = "../../../src-tauri/src/map_level_names.rs"]
 mod map_level_names;
 
@@ -99,6 +91,9 @@ mod convert;
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
+
+#[path = "../../../src-tauri/src/relation_tables.rs"]
+mod relation_tables;
 
 use asset_bundle::{LevelSetMetadata, ParseError};
 use version_range::{VersionRange, fold_bounds};
@@ -146,29 +141,33 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   --asset <模板>       资产名模板，必须含 ${version} 占位符
                        例：--asset "daxue_v${version}.zip"
                        不给则不写 asset 行（管理器退回源文档条目的 asset_rules）
-  --latest <版本>      作者指定的地图包版本号
-                       不给则不写，管理器按版本号数字段取最大
-  --latest 定义的是地图包版本，块里写成 latest_mapset_version（旧名 latest_version
-  继续能读，重排后输出新名）；块里总会写 latest_info_version（info 自报的版本，
-  不需要参数）。两者平时相同；不同时（包升了、info 忘改）管理器用
-  latest_info_version 判「装的就是最新版」，不再一直催更新。
+  --asset-version <地图包版本> <info版本>   向 asset_versions 追加一项，可重复
+                       例：--asset-version 0.3.1 0.3.1 --asset-version 0.3.2 0.3.1
+                       按输入顺序从旧到新，末项最新。未指定则不生成版本表。
 
-关系参数可以重复。地图 ID 和版本区间务必加引号。
-  --requires   <GUID 或地图 ID> [区间]         必须存在且版本符合要求
-  --compatible <GUID 或地图 ID> [区间]         已安装时版本必须符合要求
-  --conflicts  <GUID 或地图 ID> [区间 [目录...]]  已安装且版本命中时冲突
-  --requires   filename:<文件名> [目录...] [--hash SHA-256]  依赖指定文件
-  --conflicts  filename:<文件名> [目录...] [--hash SHA-256]  与指定文件冲突
+关系参数必须明确写目标参数，可重复。地图 ID 和版本区间务必加引号。
+  --mapid <本地图 ID>                         在声明块中登记本地图的显式稳定 ID
+  --relations-for <本地图版本区间>             开始一组按本地图版本选择的关系覆盖
+  --requires   --guid <GUID> [--version <区间>] 必须存在且版本符合要求
+  --compatible --guid <GUID> [--version <区间>] 已安装时版本必须符合要求
+  --conflicts  --guid <GUID> [--version <区间>] [--location <目录>] 已安装且命中时冲突
+  --requires   --mapid <地图 ID> [--version <区间>] 必须安装指定地图
+  --compatible --mapid <地图 ID> [--version <区间>] 地图已安装时版本必须符合要求
+  --conflicts  --mapid <地图 ID> [--version <区间>] [--location <目录>] 与指定地图冲突
+  --requires   --filename <文件名> [--location <目录>] [--hash <SHA-256>] 依赖指定文件
+  --conflicts  --filename <文件名> [--location <目录>] [--hash <SHA-256>] 与指定文件冲突
 
-  地图 ID 来自目标地图 info 的 --json 输出（mapid），格式为 作者|英文集名|中文集名。
-  --conflicts "gaoda|gaoda|胡闹达学" ">=0.3.0,<0.4.0"
-  --conflicts com.example.oldloader "*" "BepInEx/plugins/Legacy"
-  --conflicts filename:common-old "BepInEx/plugins/Legacy"
+  先用目标数据源明确声明的 mapid，不从作者、地图名或 uid 推导。
+  --conflicts --mapid "example.maps.breakfast" --version ">=0.3.0,<0.4.0"
+  --conflicts --guid com.example.oldloader --location "BepInEx/plugins/Legacy"
+  --conflicts --filename common-old --location "BepInEx/plugins/Legacy"
 
-  省略区间表示任意版本。只限定冲突目录时，用 "*" 占据区间位置。
-  目录为游戏相对路径，只匹配直接父目录。文件目标省略目录时检查 BepInEx/plugins 本层。
-  每条关系输出为一个 [[relations]] 段，地图目标写作 mapid。
-  version 限定的是目标版本；不同地图 Release 的关系分别写在各自的说明里。
+  --relations-for 选择本地图包版本，关系上的 --version 选择目标版本。端点按比较符处理。
+  --relations-for "<=1.9.9" 后的规则属于该版本组；未命中任何版本组时使用 default。
+  命中 by_version 后整组替换 default，不合并。没有 --location 表示不限制目录，
+  文件目标省略 --location 时检查 BepInEx/plugins 本层。目录只匹配直接父目录。
+  每条关系写入 [[relations.default.rules]] 或 [[relations.by_version.rules]]。
+  本地图的 --mapid 必须放在所有关系之前，省略时不推导。
 
   区间写法（version 表达式，逗号 = 同时满足，参数务必加引号）：
     >=1.0          只有下限（含）        >1.0    只有下限（不含）
@@ -188,9 +187,9 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
                        按内容识别 UnityFS，LZMA 转为 LZ4HC3 并安全替换源文件，
                        跳过非 Bundle、LZ4、LZ4HC 与未压缩文件；不再读取 info
                        或输出 JSON / 声明块。进度和汇总写 stderr，失败退出 1
-  --json               输出地图身份（含可用于关系的 mapid）、关卡、路径与外部引用（一行 JSON）
-  --print <note 文件>  回读 <!-- oc2-map --> 块的 [[relations]]，校验后重新输出；
-                       不读取内联 relations 数组或按版本覆盖表；
+  --json               输出地图身份、关卡、路径与外部引用，仅显式指定时含 mapid
+  --print <note 文件>  校验并输出 <!-- oc2-map --> 块，保留版本表顺序及关系覆盖组，
+                       版本表使用 asset_versions，关系只接受 relations.default / relations.by_version。
                        只读文件、不修改。与 --info / --json 互斥
   --help, -h           显示这段说明
 
@@ -200,14 +199,13 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   OC2_MAP_NOTE / OC2_MAP_NOTE_I18N_ZH_CN / _ZH_TW / _EN / _KO / _JA
      卡片说明（单语言与五语，可选）
   OC2_MAP_ASSET                                        资产名模板（含 ${version}）
-  OC2_MAP_LATEST_VERSION                               最新版本号
   OC2_MAP_REQUIRES / OC2_MAP_COMPATIBLE / OC2_MAP_CONFLICTS
       JSON 对象，例如 {"dev.gua.overcooked.diylevel":">=0.10.0,<0.12.0"}
       对象值支持 version / prerelease / optional / location。旧 min_version 和 max_version 折成 version。
       OC2_MAP_CONFLICTS 也接受 {"common-old":{"filepath":"BepInEx/plugins/Legacy/common-old"}}。
   OC2_MAP_RELATIONS
       统一关系 JSON 数组，每项填写 kind，并从 guid、mapid、filename 中选择一个目标字段。
-      例：[{"kind":"requires","mapid":"GAODA|GAODA|胡闹达学","version":">=0.3.1"},
+      例：[{"kind":"requires","mapid":"community.daxue","version":">=0.3.1"},
            {"kind":"conflicts","filename":"old.dll","location":["BepInEx/plugins/Legacy"]}]
       GUID 与地图 ID 可省略 version。目录范围用于 conflicts 和 requires + filename。
       location 可写单个目录或目录数组，只匹配直接父目录。filename 支持 DLL 等精确文件名，
@@ -296,25 +294,21 @@ impl RelationKind {
     }
 }
 
-/// 旧 CLI、环境变量和关系表使用的值。渲染时转换为统一条目。
+/// CLI 和 CI 按名提供的关系值。渲染时转换为统一条目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RelationValue {
     /// version 表达式原文：`>=1.0` / `<=2.0` / `>=1.0,<2.0` / `==1.2.3` / `*`。
     Range(String),
     /// 带高级字段的写法；命令行表达不了，只能从环境变量 JSON 或回读块来。
     Detailed(RelationDetails),
-    /// 普通文件冲突；仅允许出现在 conflicts 表中。
+    /// 普通文件路径冲突，来自 OC2_MAP_CONFLICTS 或 file_conflicts。
     FileConflict {
         filepath: String,
         hash: Option<String>,
     },
 }
 
-/// 与应用侧 `RepositoryRelation` 的字段同名，方便对照源文档。
-///
-/// `version` 是 version 表达式（`>=1.0,<2.0`），空串表示不限版本。旧的两端写法
-/// （`min_version` / `max_version`）只在环境变量的 JSON 与手写块里继续接受，读进来
-/// 就折成 `version`，输出永远只有新形态 —— 块里同时留两种写法会让解析方两套都维护。
+/// `version` 为空表示不限版本。仅 CI JSON 接受分开的上下限，读取时合并为 version。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RelationDetails {
     version: String,
@@ -323,7 +317,7 @@ struct RelationDetails {
     optional: bool,
 }
 
-/// 按名索引的旧声明和统一关系条目在输出时合并。
+/// 输出时合并按名索引的 CLI / CI 声明和逐条提供的规则。
 #[derive(Debug, Default)]
 struct Relations {
     requires: BTreeMap<String, RelationValue>,
@@ -402,6 +396,37 @@ impl Relations {
     }
 }
 
+/// 当前地图某个版本区间的完整关系表。
+struct VersionedMapRelations {
+    version: String,
+    relations: Relations,
+}
+
+impl VersionedMapRelations {
+    fn new(version: &str, previous: &[Self]) -> Result<Self, String> {
+        let version = canonical_spec(version)?;
+        if version == "*" {
+            return Err(
+                "地图版本区间不能是不限版本（空串或 *）；请写成 >=1.0,<=2.0 等明确区间".into(),
+            );
+        }
+        if previous.iter().any(|group| group.version == version) {
+            return Err(format!("地图版本区间写了两次：{version}"));
+        }
+        Ok(Self {
+            version,
+            relations: Relations::default(),
+        })
+    }
+
+    fn require_rules(&self) -> Result<(), String> {
+        if self.relations.is_empty() {
+            return Err(format!("地图版本区间 {} 至少需要一条关系", self.version));
+        }
+        Ok(())
+    }
+}
+
 /// 从命令行读到的「覆盖项」。
 ///
 /// 先收集、再叠加到环境变量那份上：`--json` 模式完全不碰环境变量，所以不能
@@ -413,12 +438,17 @@ struct Overrides {
     notes: Vec<(&'static str, String)>,
     note: Option<String>,
     asset: Option<String>,
-    latest_version: Option<String>,
+    asset_versions: Vec<toml::Value>,
+    mapid: Option<String>,
     relations: Relations,
+    version_groups: Vec<VersionedMapRelations>,
 }
 
 #[path = "../../../src-tauri/src/file_relation_hash.rs"]
 mod file_relation_hash;
+#[allow(dead_code)] // 本地安装身份编码仅供管理器使用。
+#[path = "../../../src-tauri/src/map_identity.rs"]
+mod map_identity;
 mod paths;
 mod relations_wire;
 
@@ -511,11 +541,44 @@ fn main() -> ExitCode {
                 };
                 overrides.asset = Some(value);
             }
-            "--latest" => {
-                let Some(value) = arguments.next() else {
-                    return usage_error("--latest 后面缺少版本号");
+            "--asset-version" => {
+                let mut next_version = || arguments.next_if(|s| !s.starts_with("--") && s != "-h");
+                let (Some(package), Some(info)) = (next_version(), next_version()) else {
+                    return usage_error("--asset-version 需要 <地图包版本> <info版本>");
                 };
-                overrides.latest_version = Some(value);
+                let (package, info) = (package.trim(), info.trim());
+                if package.is_empty() || info.is_empty() {
+                    return content_error("--asset-version 的两个版本号都不能为空");
+                }
+                overrides.asset_versions.push(asset_version(package, info));
+            }
+            "--mapid" => {
+                if !overrides.relations.is_empty() || !overrides.version_groups.is_empty() {
+                    return usage_error("当前地图的 --mapid 必须放在所有关系之前");
+                }
+                if overrides.mapid.is_some() {
+                    return usage_error("当前地图只能指定一次 --mapid");
+                }
+                let Some(value) = arguments.next_if(|s| !s.starts_with("--") && s != "-h") else {
+                    return usage_error("--mapid 后面缺少这张地图的显式 ID");
+                };
+                let Some(value) = map_identity::normalize(&value) else {
+                    return content_error(map_identity::INVALID_MAP_ID);
+                };
+                overrides.mapid = Some(value);
+            }
+            "--relations-for" => {
+                let Some(version) =
+                    arguments.next_if(|next| !next.starts_with("--") && next != "-h")
+                else {
+                    return usage_error(
+                        "--relations-for 后面缺少地图版本区间，例如 \">=1.0,<=2.0\"",
+                    );
+                };
+                match VersionedMapRelations::new(&version, &overrides.version_groups) {
+                    Ok(group) => overrides.version_groups.push(group),
+                    Err(message) => return content_error(&message),
+                }
             }
             "--requires" | "--compatible" | "--conflicts" => {
                 let kind = match argument.as_str() {
@@ -523,28 +586,106 @@ fn main() -> ExitCode {
                     "--compatible" => RelationKind::Compatible,
                     _ => RelationKind::Conflicts,
                 };
-                let operand = |next: &String| !next.starts_with("--") && next != "-h";
-                let Some(target) = arguments.next_if(|next| operand(next) || next.contains('|'))
-                else {
-                    return usage_error(&format!("{argument} 后面缺少关系目标"));
-                };
-                let mut values = Vec::new();
-                while let Some(value) = arguments.next_if(operand) {
-                    values.push(value);
+                let mut target = None;
+                let mut version = None;
+                let mut locations = Vec::new();
+                let mut hash = None;
+                while arguments.peek().is_some_and(|next| {
+                    matches!(
+                        next.as_str(),
+                        "--guid" | "--mapid" | "--filename" | "--version" | "--location" | "--hash"
+                    )
+                }) {
+                    let option = arguments.next().unwrap();
+                    match option.as_str() {
+                        "--guid" | "--mapid" | "--filename" => {
+                            if target.is_some() {
+                                return usage_error(
+                                    "每条关系只能指定一次 --guid、--mapid 或 --filename",
+                                );
+                            }
+                            let Some(name) =
+                                arguments.next_if(|next| !next.starts_with("--") && next != "-h")
+                            else {
+                                return usage_error(&format!("{option} 后面缺少目标"));
+                            };
+                            target = Some((option.trim_start_matches("--").to_string(), name));
+                        }
+                        "--version" => {
+                            if version.is_some() {
+                                return usage_error("每条关系只能指定一次 --version");
+                            }
+                            version =
+                                arguments.next_if(|next| !next.starts_with("--") && next != "-h");
+                            if version.is_none() {
+                                return usage_error("--version 后面缺少目标版本区间");
+                            }
+                        }
+                        "--location" => {
+                            let Some(location) =
+                                arguments.next_if(|next| !next.starts_with("--") && next != "-h")
+                            else {
+                                return usage_error("--location 后面缺少目录");
+                            };
+                            locations.push(location);
+                        }
+                        "--hash" => {
+                            if hash.is_some() {
+                                return usage_error("每条关系只能指定一次 --hash");
+                            }
+                            hash =
+                                arguments.next_if(|next| !next.starts_with("--") && next != "-h");
+                            if hash.is_none() {
+                                return usage_error("--hash 后面缺少 SHA-256");
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
                 }
-                let hash = if arguments.next_if(|next| next == "--hash").is_some() {
-                    let Some(hash) = arguments.next_if(operand) else {
-                        return usage_error("--hash 后面缺少 SHA-256");
-                    };
-                    Some(hash)
-                } else {
-                    None
+                let Some((target, name)) = target else {
+                    return usage_error(&format!(
+                        "{argument} 需要明确的目标选项 --guid / --mapid / --filename"
+                    ));
                 };
-                if let Err(message) = overrides.relations.insert_cli(kind, &target, values, hash) {
+                if target == "filename" && version.is_some() {
+                    return usage_error("--filename 关系不接受 --version");
+                }
+                if target != "filename" && hash.is_some() {
+                    return usage_error("--hash 只用于 --filename");
+                }
+                if target != "filename" && !locations.is_empty() && kind != RelationKind::Conflicts
+                {
+                    return usage_error(
+                        "--location 只用于 conflicts，或 filename 的 requires/conflicts",
+                    );
+                }
+                let relations = match overrides.version_groups.last_mut() {
+                    Some(group) => &mut group.relations,
+                    None => &mut overrides.relations,
+                };
+                if let Err(message) =
+                    relations.insert_cli(kind, &target, &name, version, locations, hash)
+                {
                     return content_error(&message);
                 }
             }
             other => return usage_error(&format!("未知参数：{other}")),
+        }
+    }
+    if !overrides.asset_versions.is_empty() && (print_path.is_some() || json_only) {
+        return usage_error("--asset-version 只用于 --info 生成 Release note");
+    }
+    if !overrides.version_groups.is_empty() && (print_path.is_some() || json_only) {
+        return usage_error(
+            "--relations-for 只用于 --info 生成 Release note，不能与 --print / --json 同时使用",
+        );
+    }
+    if overrides.mapid.is_some() && print_path.is_some() {
+        return usage_error("--mapid 不能与 --print 同时使用");
+    }
+    for group in &overrides.version_groups {
+        if let Err(message) = group.require_rules() {
+            return usage_error(&message);
         }
     }
     if let Some(path) = print_path {
@@ -581,7 +722,7 @@ fn run(path: &str, json_only: bool, overrides: Overrides) -> ExitCode {
             Ok(resources) => resources,
             Err(error) => return content_error(&error),
         };
-        return print_json(&metadata, resources, path);
+        return print_json(&metadata, resources, path, overrides.mapid);
     }
     let Some(metadata) = documents.find_map(|(_, file)| asset_bundle::collect_level_set(&file))
     else {
@@ -611,14 +752,19 @@ struct Declarations {
     notes: Vec<(&'static str, String)>,
     note: Option<String>,
     asset: Option<String>,
-    latest_version: Option<String>,
+    asset_versions: Vec<toml::Value>,
+    mapid: Option<String>,
     relations: Relations,
+    version_groups: Vec<VersionedMapRelations>,
 }
 
 impl Declarations {
     fn from_env() -> Result<Self, String> {
         if env_value("OC2_MAP_RELEASE_RELATIONS").is_some() {
-            return Err("不再支持 OC2_MAP_RELEASE_RELATIONS；请为每个 Release 单独用 OC2_MAP_RELATIONS 或命令行声明关系".into());
+            return Err(
+                "不支持 OC2_MAP_RELEASE_RELATIONS；请用 --relations-for 声明地图版本区间的关系"
+                    .into(),
+            );
         }
         let mut names = Vec::new();
         for (env_key, locale) in NAME_ENV_KEYS {
@@ -653,8 +799,10 @@ impl Declarations {
             notes,
             note: env_value("OC2_MAP_NOTE"),
             asset: env_value("OC2_MAP_ASSET"),
-            latest_version: env_value("OC2_MAP_LATEST_VERSION"),
+            asset_versions: Vec::new(),
+            mapid: None,
             relations,
+            version_groups: Vec::new(),
         })
     }
 
@@ -684,10 +832,10 @@ impl Declarations {
         if let Some(asset) = overrides.asset {
             self.asset = Some(asset);
         }
-        if let Some(latest) = overrides.latest_version {
-            self.latest_version = Some(latest);
-        }
+        self.asset_versions = overrides.asset_versions;
+        self.mapid = overrides.mapid;
         self.relations.merge_overrides(overrides.relations);
+        self.version_groups = overrides.version_groups;
     }
 
     /// 没写展示名时用 info 里的名字兜底；显式写了就尊重作者（可能就是想改个更好读的）。
@@ -845,9 +993,6 @@ fn json_bool(
 }
 
 /// 读一个环境变量；未设置或只有空白时当作没写。
-///
-/// CI 里常出现 `env: { OC2_MAP_LATEST_VERSION: ${{ vars.X }} }` 而变量没配，
-/// 于是值变成空串 —— 这种「定义了但没值」不该被当成「作者指定了空版本号」。
 fn env_value(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
@@ -990,10 +1135,16 @@ fn check_relative_path(path: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn asset_version(package: &str, info: &str) -> toml::Value {
+    let mut row = toml::Table::new();
+    row.insert("mapset_version".into(), toml::Value::String(package.into()));
+    if !info.is_empty() {
+        row.insert("info_version".into(), toml::Value::String(info.into()));
+    }
+    toml::Value::Table(row)
+}
+
 /// 输出声明块。
-///
-/// `latest_info_version` 无条件写进块里（作者没给 `--latest` 时也写）：它是
-/// 这份 info 自己报的版本，管理器据此判断「本地装的就是这个 Release 的 info」。
 fn render_block(
     metadata: &LevelSetMetadata,
     declarations: &Declarations,
@@ -1018,19 +1169,6 @@ fn render_block(
     if declarations.asset.is_none() {
         eprintln!(
             "提示：没有给资产名模板，块里不会写 asset 行（管理器会退回源文档条目的 asset_rules）"
-        );
-    }
-    if let Some(latest) = declarations.latest_version.as_deref()
-        && latest != metadata.version
-    {
-        /*
-         * 实测踩过：某个 tag 的资产名写 v0.3.2，info 里的版本号却是 0.3.1。
-         * 两个号都来自作者、都对不上，装完就会一直显示「可更新」。这里只警告
-         * 不失败：块本身是合法的，取哪个号是作者的判断。
-         */
-        eprintln!(
-            "警告：info 里的版本号是 {}，--latest 是 {latest}；两者不一致时以资产名为准",
-            metadata.version
         );
     }
 
@@ -1123,20 +1261,30 @@ fn render_block(
     if let Some(asset) = declarations.asset.as_deref() {
         lines.push(("asset".to_string(), toml_string(asset)));
     }
-    if let Some(latest) = declarations.latest_version.as_deref() {
-        lines.push((MAPSET_VERSION_KEY.to_string(), toml_string(latest)));
+    if let Some(mapid) = declarations.mapid.as_deref() {
+        lines.push(("mapid".into(), toml_string(mapid)));
     }
-    // 无条件写：info 自报的版本与作者显式给的包版本是两回事，别拿一个顶另一个
-    lines.push((
-        "latest_info_version".to_string(),
-        toml_string(metadata.version.trim()),
-    ));
-    Ok(render_fields(lines, &declarations.relations))
+    if !declarations.asset_versions.is_empty() {
+        lines.push((
+            "asset_versions".into(),
+            render_array(&declarations.asset_versions),
+        ));
+    }
+    Ok(render_fields(
+        lines,
+        &declarations.relations,
+        &declarations.version_groups,
+    ))
 }
 
 // TOML table headers scope later fields, so all top-level values must go first.
-fn render_fields(mut lines: Vec<(String, String)>, relations: &Relations) -> String {
-    let rows = relations.render(&mut lines);
+fn render_fields(
+    lines: Vec<(String, String)>,
+    relations: &Relations,
+    version_groups: &[VersionedMapRelations],
+) -> String {
+    let mut default_relations = String::new();
+    relations.render(&mut default_relations, "relations.default");
     let width = lines
         .iter()
         .map(|(key, _)| key.chars().count())
@@ -1147,13 +1295,25 @@ fn render_fields(mut lines: Vec<(String, String)>, relations: &Relations) -> Str
         let padding = " ".repeat(width - key.chars().count() + 1);
         block.push_str(&format!("{key}{padding}= {value}\n"));
     }
-    for row in rows {
-        block.push_str("\n[[relations]]\n");
-        block.push_str(&row);
-        block.push('\n');
+    block.push_str(&default_relations);
+    for group in version_groups {
+        block.push_str(&format!(
+            "\n[[relations.by_version]]\nversion = {}\n",
+            toml_string(&group.version)
+        ));
+        group.relations.render(&mut block, "relations.by_version");
     }
     block.push_str("-->\n");
     block
+}
+
+fn render_array(rows: &[toml::Value]) -> String {
+    let rows = rows
+        .iter()
+        .map(render_field_value)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{rows}]")
 }
 
 fn render_relation_details(details: &RelationDetails) -> Vec<String> {
@@ -1189,26 +1349,14 @@ struct ParsedBlock {
     /// 字段按原顺序保存，渲染时统一格式化。
     fields: Vec<(String, toml::Value)>,
     relations: Relations,
+    version_groups: Vec<VersionedMapRelations>,
 }
-
-/// 块里地图包版本字段的名字（作者用 `--latest` / `OC2_MAP_LATEST_VERSION` 定义）。
-const MAPSET_VERSION_KEY: &str = "latest_mapset_version";
-
-/// 旧名：已发布的 Release note 里写的是它，回读时接受、重排时改写成新名。
-const LEGACY_MAPSET_VERSION_KEY: &str = "latest_version";
 
 /// 块里允许出现的标量字段。
 fn is_block_string_key(key: &str) -> bool {
     matches!(
         key,
-        "level_set_name"
-            | "level_set_name_zh"
-            | "author"
-            | "note"
-            | "asset"
-            | MAPSET_VERSION_KEY
-            | LEGACY_MAPSET_VERSION_KEY
-            | "latest_info_version"
+        "level_set_name" | "level_set_name_zh" | "author" | "note" | "asset" | "mapid"
     )
 }
 
@@ -1252,24 +1400,15 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
     let mut block = ParsedBlock {
         fields: Vec::new(),
         relations: Relations::default(),
+        version_groups: Vec::new(),
     };
     let document: toml_edit::Document = body
         .parse()
         .map_err(|error: toml_edit::TomlError| error.to_string())?;
-    if document.as_table().contains_key("release_relations") {
-        return Err(
-            "不再支持 release_relations；请把关系写在对应 Release 的 [[relations]] 段中".into(),
-        );
-    }
-    if document
-        .as_table()
-        .get("relations")
-        .is_some_and(|item| !item.is_array_of_tables())
-    {
-        return Err("relations 必须逐条写成 [[relations]]，不再读取内联数组".into());
-    }
-    let table: toml::Table =
+    relation_tables::check_note_tables(document.as_table())?;
+    let mut table: toml::Table =
         toml_edit::de::from_document(document).map_err(|error| error.to_string())?;
+    relation_tables::unpack(&mut table, relation_tables::MAP)?;
     if table
         .get("level_set_name")
         .and_then(toml::Value::as_str)
@@ -1278,22 +1417,10 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
         return Err("oc2-map 块缺少 level_set_name".to_string());
     }
     for (key, value) in table {
-        if let Some(kind) = kind_from_key(&key) {
-            let table = value
-                .as_table()
-                .ok_or_else(|| format!("{key} 必须是关系表"))?;
-            for (target, value) in table {
-                let value = serde_json::to_value(value).map_err(|error| error.to_string())?;
-                let relation = relation_from_json(&key, target, &value)?;
-                block.relations.insert(kind, target, relation)?;
-            }
-        } else if key == "relations" {
-            let rows = serde_json::to_value(value).map_err(|error| error.to_string())?;
-            block.relations.rows = relations_wire::parse_rows(&key, rows)?;
-        } else if key == "file_conflicts" {
-            let files = serde_json::to_value(value).map_err(|error| error.to_string())?;
-            block.relations.file_conflicts =
-                relations_wire::parse_file_conflicts("oc2-map", files)?;
+        if key == "release_relations" {
+            block.version_groups = relations_wire::parse_version_groups(value)?;
+        } else if block.relations.read_note_field(&key, &value)? {
+            continue;
         } else if matches!(key.as_str(), "name_i18n" | "group_i18n" | "note_i18n") {
             let entries = value
                 .as_table()
@@ -1317,15 +1444,15 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
                 ));
             }
         } else if is_block_string_key(&key) && value.is_str() {
-            let field = if key == LEGACY_MAPSET_VERSION_KEY {
-                MAPSET_VERSION_KEY.to_owned()
+            let value = if key == "mapid" {
+                toml::Value::String(
+                    map_identity::normalize(value.as_str().unwrap())
+                        .ok_or(map_identity::INVALID_MAP_ID)?,
+                )
             } else {
-                key
+                value
             };
-            if block.fields.iter().any(|(existing, _)| existing == &field) {
-                return Err(format!("字段 `{field}` 写了两次"));
-            }
-            block.fields.push((field, value));
+            block.fields.push((key, value));
         } else if matches!(key.as_str(), "level_names" | "asset_versions") && value.is_array() {
             let allowed: &[&str] = if key == "level_names" {
                 &["name", "name_zh"]
@@ -1356,14 +1483,7 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
 fn render_field_value(value: &toml::Value) -> String {
     match value {
         toml::Value::String(text) => toml_string(text),
-        toml::Value::Array(rows) => {
-            let rows = rows
-                .iter()
-                .map(render_field_value)
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{rows}]")
-        }
+        toml::Value::Array(rows) => render_array(rows),
         toml::Value::Table(fields) => {
             let fields = fields
                 .iter()
@@ -1383,7 +1503,7 @@ fn render_parsed(block: &ParsedBlock) -> String {
         .iter()
         .map(|(key, value)| (key.clone(), render_field_value(value)))
         .collect();
-    render_fields(lines, &block.relations)
+    render_fields(lines, &block.relations, &block.version_groups)
 }
 
 /// JSON facts retain original identity keys and add metadata/resource declarations.
@@ -1391,16 +1511,16 @@ fn print_json(
     metadata: &LevelSetMetadata,
     resources: paths::ResourcePaths,
     path: &str,
+    mapid: Option<String>,
 ) -> ExitCode {
     let mut payload = match serde_json::to_value(metadata) {
         Ok(value) => value,
         Err(error) => return content_error(&error.to_string()),
     };
     let object = payload.as_object_mut().unwrap();
-    object.insert(
-        "mapid".into(),
-        serde_json::json!(relations_wire::map_id(metadata)),
-    );
+    if let Some(mapid) = mapid {
+        object.insert("mapid".into(), serde_json::json!(mapid));
+    }
     let level_names = map_level_names::from_levels(&metadata.levels);
     match serde_json::to_value(&level_names) {
         Ok(value) => {
@@ -1515,8 +1635,10 @@ mod tests {
             notes: Vec::new(),
             note: None,
             asset: None,
-            latest_version: None,
+            asset_versions: Vec::new(),
+            mapid: None,
             relations: Relations::default(),
+            version_groups: Vec::new(),
         }
     }
 
@@ -1534,7 +1656,7 @@ mod tests {
             .and_then(|rest| rest.strip_suffix("-->\n"))
             .expect("块应以 <!-- oc2-map 开头、--> 结尾")
             .lines()
-            .take_while(|line| !line.starts_with("[[relations]]"))
+            .take_while(|line| !line.starts_with("[["))
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
                 let (key, value) = line.split_once(" = ").expect(line);
@@ -1621,19 +1743,21 @@ mod tests {
             .unwrap();
 
         let block = render_block(&metadata(), &declarations).unwrap();
-        let (_, tables) = block.split_once("\n\n[[relations]]\n").unwrap();
+        let (_, tables) = block
+            .split_once("\n\n[[relations.default.rules]]\n")
+            .unwrap();
         assert_eq!(
             tables,
             r#"kind = "requires"
 guid = "dev.gua.overcooked.diylevel"
 version = ">=0.10.0"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "compatible"
 guid = "dev.gua.overcooked.diylevel"
 version = ">=0.10.0,<=0.11.9"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 guid = "com.ch3ngyz.plugin.HostUtilities"
 version = "*"
@@ -1669,14 +1793,16 @@ version = "*"
             )
             .unwrap();
         let block = render_block(&metadata(), &declarations).unwrap();
-        let (_, tables) = block.split_once("\n\n[[relations]]\n").unwrap();
+        let (_, tables) = block
+            .split_once("\n\n[[relations.default.rules]]\n")
+            .unwrap();
         assert_eq!(
             tables,
             r#"kind = "requires"
 guid = "com.bepis.bepinex.configurationmanager"
 optional = true
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 guid = "com.ch3ngyz.plugin.HostUtilities"
 prerelease = true
@@ -1686,10 +1812,12 @@ prerelease = true
     }
 
     #[test]
-    fn empty_legacy_details_render_as_unversioned_row() {
-        let note = "<!-- oc2-map\nlevel_set_name = \"X\"\nrequires = { \"a.b\" = {} }\n-->\n";
+    fn rule_without_version_remains_unversioned() {
+        let note = "<!-- oc2-map\nlevel_set_name = 'X'\n[[relations.default.rules]]\nkind = 'requires'\nguid = 'a.b'\n-->\n";
         let rendered = render_parsed(&parse_block(note).unwrap());
-        let (_, tables) = rendered.split_once("\n\n[[relations]]\n").unwrap();
+        let (_, tables) = rendered
+            .split_once("\n\n[[relations.default.rules]]\n")
+            .unwrap();
         assert_eq!(
             tables,
             r#"kind = "requires"
@@ -1827,7 +1955,9 @@ guid = "a.b"
     fn block_fields_are_known_and_well_formed() {
         let mut declarations = declarations();
         declarations.asset = Some("daxue_v${version}.zip".to_string());
-        declarations.latest_version = Some("0.3.2".to_string());
+        declarations
+            .asset_versions
+            .push(asset_version("0.3.2", "0.3.1"));
         declarations
             .relations
             .insert(
@@ -1848,9 +1978,7 @@ guid = "a.b"
                     "group_i18n.zh-CN",
                     "group_i18n.en",
                     "asset",
-                    "latest_mapset_version",
-                    "latest_info_version",
-                    "relations",
+                    "asset_versions",
                 ]
                 .contains(&key.as_str()),
                 "未知字段：{key}"
@@ -1956,14 +2084,11 @@ guid = "a.b"
     fn file_conflicts_and_guid_locations_match_manager_toml() {
         let note = include_str!("../../../src-tauri/resources/examples/map-release-note.md");
         let parsed = parse_block(note).expect("管理器示例声明应可回读");
-        let files = parsed.relations.get(RelationKind::Conflicts);
-        assert!(matches!(
-            files.get("common-legacy"),
-            Some(RelationValue::FileConflict { filepath, hash: Some(hash) })
-                if filepath == "BepInEx/plugins/Legacy/common-legacy"
-                    && hash.len() == 64
-        ));
         let rendered = render_parsed(&parsed);
+        assert!(rendered.contains(
+            r#"filepath = "BepInEx/plugins/Legacy/common-legacy"
+hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef""#
+        ));
         assert!(rendered.contains(
             r#"guid = "com.example.legacyloader"
 version = "<2.0"
@@ -1984,7 +2109,7 @@ location = ["BepInEx/plugins/Legacy"]"#
         assert!(parsed.fields.iter().any(|(key, _)| key == "asset_versions"));
 
         assert!(
-            rendered.contains("\"common-legacy\" = { filepath ="),
+            rendered.contains("[[relations.default.file_conflicts]]\nfilename = \"common-legacy\""),
             "{rendered}"
         );
         let again = parse_block(&rendered).expect("重排后的管理器格式应可再次读取");
@@ -1997,12 +2122,23 @@ location = ["BepInEx/plugins/Legacy"]"#
         let note = format!(
             r#"<!-- oc2-map
 level_set_name = "X"
-conflicts = {{ "file?.json" = {{ filepath = "BepInEx/plugins/file?.json" }} }}
-file_conflicts = [
-  {{ filename = "plain.json", filepath = "BepInEx/plugins/plain.json" }},
-  {{ filename = "moved.json", filepath = "BepInEx/plugins/One/layout.json", hash = "{hash}" }},
-  {{ filename = "moved.json", filepath = "BepInEx/plugins/Two/layout.json", hash = "{hash}" }},
-]
+[[relations.default.file_conflicts]]
+filename = "file?.json"
+filepath = "BepInEx/plugins/file?.json"
+
+[[relations.default.file_conflicts]]
+filename = "plain.json"
+filepath = "BepInEx/plugins/plain.json"
+
+[[relations.default.file_conflicts]]
+filename = "moved.json"
+filepath = "BepInEx/plugins/One/layout.json"
+hash = "{hash}"
+
+[[relations.default.file_conflicts]]
+filename = "moved.json"
+filepath = "BepInEx/plugins/Two/layout.json"
+hash = "{hash}"
 
 -->
 "#
@@ -2013,10 +2149,13 @@ file_conflicts = [
 filename = "plain.json"
 location = ["BepInEx/plugins"]"#
         ));
-        assert!(rendered.contains(r#""file?.json" = { filepath = "BepInEx/plugins/file?.json" }"#));
+        assert!(
+            rendered
+                .contains("filename = \"file?.json\"\nfilepath = \"BepInEx/plugins/file?.json\"")
+        );
         assert_eq!(rendered.matches(&hash).count(), 2);
         let parsed = parse_block(&rendered).unwrap();
-        assert_eq!(parsed.relations.file_conflicts.len(), 2);
+        assert_eq!(parsed.relations.file_conflicts.len(), 3);
         assert_eq!(render_parsed(&parsed), rendered);
     }
 
@@ -2081,17 +2220,22 @@ location = ["BepInEx/plugins"]"#
         assert_eq!(render_parsed(&again), rendered);
     }
 
-    /// 手写块里的旧两端写法折成 version，输出不再出现 min_version。
     #[test]
-    fn print_folds_legacy_min_max() {
-        let note = "<!-- oc2-map\nlevel_set_name = \"X\"\nauthor = \"Y\"\nrequires = { \"a.b\" = { min_version = \"4.0.0\", max_version = \"4.9.0\" } }\n-->\n";
-        let parsed = parse_block(note).unwrap();
-        let rendered = render_parsed(&parsed);
-        assert!(
-            rendered.contains("version = \">=4.0.0,<=4.9.0\""),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("min_version"), "{rendered}");
+    fn print_requires_kind_and_rejects_separate_bounds_in_both_scopes() {
+        for scope in [
+            "[[relations.default.rules]]",
+            "[[relations.by_version]]\nversion = '>=1'\n[[relations.by_version.rules]]",
+        ] {
+            for rule in [
+                "guid = 'a.b'",
+                "kind = 'requires'\nguid = 'a.b'\nmin_version = '1'",
+                "kind = 'compatible'\nguid = 'a.b'\nversion = '<2'\nmax_version = '1'",
+                "kind = 'conflicts'\nguid = 'a.b'\nversion = '~=1.0'",
+            ] {
+                let note = format!("<!-- oc2-map\nlevel_set_name = 'X'\n{scope}\n{rule}\n-->");
+                assert!(parse_block(&note).is_err(), "{note}");
+            }
+        }
     }
 
     /// 坏块要在回读阶段就报出来，而不是发出去等管理器解析失败。
@@ -2114,176 +2258,119 @@ location = ["BepInEx/plugins"]"#
     }
 
     #[test]
-    fn print_requires_tables_for_unified_relations() {
-        for (input, expected) in [
-            (
-                r#"relations = [{ kind = "requires", guid = "a.b" }]"#,
-                "[[relations]]",
-            ),
-            ("relations = []", "[[relations]]"),
-            (
-                "[[release_relations]]\nversion = \">=1.0\"",
-                "不再支持 release_relations",
-            ),
+    fn print_rejects_legacy_fields_and_inline_rules() {
+        for input in [
+            "latest_mapset_version = '1'",
+            "latest_info_version = '1'",
+            "latest_version = '1'",
+            "requires = { 'a.b' = '>=1' }",
+            "compatible = { 'a.b' = '>=1' }",
+            "conflicts = { 'a.b' = '<1' }",
+            "[[file_conflicts]]\nfilename = 'old'\nfilepath = 'BepInEx/plugins/old'",
+            "[[map_relations.default.rules]]\nkind = 'requires'\nguid = 'a.b'",
+            "[[mod_relations.default.rules]]\nkind = 'requires'\nguid = 'a.b'",
+            "[[release_relations]]\nversion = '>=1'\n[[release_relations.relations]]\nkind = 'requires'\nguid = 'a.b'",
+            "[[relations]]\nkind = 'requires'\nguid = 'a.b'",
+            "relations = [{ kind = 'requires', guid = 'a.b' }]",
+            "relations.default.rules = [{ kind = 'requires', guid = 'a.b' }]",
+            "relations.default.rules = []",
+            "[[relations.by_version]]\nversion = '>=1'",
         ] {
-            let note = format!("<!-- oc2-map\nlevel_set_name = \"X\"\n{input}\n-->");
-            assert!(
-                matches!(parse_block(&note), Err(error) if error.contains(expected)),
-                "{input}"
-            );
+            let note = format!("<!-- oc2-map\nlevel_set_name = 'X'\n{input}\n-->");
+            assert!(parse_block(&note).is_err(), "{input}");
         }
     }
-    /// 块里的 `latest_info_version` 就是 info 自报的版本号，且紧跟
-    /// `latest_mapset_version`；作者没给 `--latest` 时照样写（自动字段，不受参数影响）。
-    #[test]
-    fn block_carries_latest_info_version() {
-        let mut with_latest = declarations();
-        with_latest.latest_version = Some("0.7".to_string());
-        let block = render_block(&metadata(), &with_latest).unwrap();
-        let fields = block_fields(&block);
-        assert_eq!(field(&fields, "latest_mapset_version"), "\"0.7\"");
-        assert_eq!(field(&fields, "latest_info_version"), "\"0.3.1\"");
-        let latest = fields
-            .iter()
-            .position(|(key, _)| key == "latest_mapset_version")
-            .unwrap();
-        let info = fields
-            .iter()
-            .position(|(key, _)| key == "latest_info_version")
-            .unwrap();
-        assert_eq!(info, latest + 1, "{block}");
 
-        // 没有地图包版本：info 版本仍写，位置仍在三张关系表之前（块里最后一个标量）
-        let block = render_block(&metadata(), &declarations()).unwrap();
-        let fields = block_fields(&block);
-        assert_eq!(field(&fields, "latest_info_version"), "\"0.3.1\"");
+    #[test]
+    fn info_alone_never_invents_a_package() {
+        let note = "<!-- oc2-map\nlevel_set_name = 'X'\n-->";
+        for block in [
+            render_block(&metadata(), &declarations()).unwrap(),
+            render_parsed(&parse_block(note).unwrap()),
+        ] {
+            assert!(!block.contains("asset_versions"));
+            assert!(!block.contains("latest_"));
+        }
+    }
+
+    #[test]
+    fn print_keeps_author_order_and_incomplete_last_row() {
+        let note = r#"<!-- oc2-map
+level_set_name = "X"
+asset_versions = [{ mapset_version = "5", info_version = "4" }, { mapset_version = "1" }]
+-->"#;
+        let rendered = render_parsed(&parse_block(note).unwrap());
+        assert!(!rendered.contains("latest_"));
         assert_eq!(
-            fields.last().unwrap().0.as_str(),
-            "latest_info_version",
-            "{block}"
+            field(&block_fields(&rendered), "asset_versions"),
+            r#"[{ mapset_version = "5", info_version = "4" }, { mapset_version = "1" }]"#
         );
+        assert_eq!(render_parsed(&parse_block(&rendered).unwrap()), rendered);
     }
 
-    /// 包版本与 info 版本不一致（包升了、info 忘改）时两行都在：管理器看的是
-    /// `latest_info_version`，`latest_mapset_version` 只描述包，两者谁都不许顶替对方。
     #[test]
-    fn package_version_and_info_version_are_independent() {
-        let mut declarations = declarations();
-        declarations.latest_version = Some("0.7".to_string());
-        let block = render_block(&metadata(), &declarations).unwrap();
-        let fields = block_fields(&block);
-        assert_eq!(field(&fields, "latest_mapset_version"), "\"0.7\"");
-        assert_eq!(field(&fields, "latest_info_version"), "\"0.3.1\"");
-        assert_ne!(
-            field(&fields, "latest_mapset_version"),
-            field(&fields, "latest_info_version"),
-            "{block}"
-        );
+    fn print_round_trips_scoped_rules_and_file_conflicts_without_default() {
+        let note = r#"<!-- oc2-map
+level_set_name = "GAODA"
+
+[[relations.by_version]]
+version = ">=1"
+
+[[relations.by_version.rules]]
+kind = "requires"
+mapid = "community.base"
+
+[[relations.by_version.file_conflicts]]
+filename = "old.json"
+filepath = "BepInEx/plugins/Legacy/old.json"
+hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+-->
+"#;
+        assert_eq!(render_parsed(&parse_block(note).unwrap()), note);
     }
-
-    /// 回读：`latest_info_version` 是已知字段，重排后逐字节稳定（以前会报未知字段）。
-    #[test]
-    fn print_round_trip_keeps_latest_info_version() {
-        let note = "<!-- oc2-map\nlevel_set_name = \"GAODA\"\nauthor = \"GAODA\"\nlatest_mapset_version = \"0.7\"\nlatest_info_version = \"0.69\"\n-->\n";
-        let parsed = parse_block(note).expect("latest_info_version 应当能回读");
-        // 对齐宽度由最长键决定，所以按字段值断言，不写死中间的空白数
-        assert!(
-            parsed
-                .fields
-                .iter()
-                .any(|(key, value)| key == "latest_info_version" && value.as_str() == Some("0.69")),
-            "{note}"
-        );
-        let rendered = render_parsed(&parsed);
-        assert!(rendered.contains("latest_info_version"), "{rendered}");
-        let again = parse_block(&rendered).expect("自己输出的块也要能读");
-        assert_eq!(render_parsed(&again), rendered);
-    }
-
-    /// 旧名 `latest_version` 只读不写：老 Release note 回读不报未知字段，重排后
-    /// 统一写成 `latest_mapset_version`；两个名字同时出现算作者写重。
-    #[test]
-    fn print_accepts_legacy_latest_version_and_renames() {
-        let note = "<!-- oc2-map\nlevel_set_name = \"GAODA\"\nlatest_version = \"0.7\"\n-->\n";
-        let parsed = parse_block(note).expect("旧名 latest_version 应当能回读");
-        assert!(
-            parsed
-                .fields
-                .iter()
-                .any(|(key, value)| key == "latest_mapset_version" && value.as_str() == Some("0.7")),
-            "{note}"
-        );
-        let rendered = render_parsed(&parsed);
-        assert!(rendered.contains("latest_mapset_version"), "{rendered}");
-        assert!(!rendered.contains("latest_version = "), "{rendered}");
-        // 幂等：重排出来的块再读一遍，逐字节相同
-        let again = parse_block(&rendered).expect("重排后的块要能再读");
-        assert_eq!(render_parsed(&again), rendered);
-
-        assert!(
-            parse_block(
-                "<!-- oc2-map\nlevel_set_name = \"GAODA\"\nlatest_mapset_version = \"0.7\"\nlatest_version = \"0.7\"\n-->\n"
-            )
-            .is_err()
-        );
-    }
-
-    /// 用旧版工具的实际输出验证既有声明块的迁移。
-    const LEGACY_DAXUE_BLOCK: &str = concat!(
-        r#"<!-- oc2-map
-level_set_name        = "GAODA"
-level_set_name_zh     = "胡闹达学"
-author                = "GAODA"
-name_i18n.zh-CN       = "胡闹达学"
-name_i18n.en          = "GAODA"
-group_i18n.zh-CN      = "GAODA"
-group_i18n.en         = "GAODA"
-asset                 = "daxue_v${version}.zip"
-latest_mapset_version = "0.3.2"
-latest_info_version   = "0.3.1"
-requires              = { "dev.gua.overcooked.diylevel" = ">=0.10.0" }
--->"#,
-        "\n"
-    );
 
     #[test]
     fn mixed_relation_tables_round_trip() {
         let note = r#"<!-- oc2-map
 level_set_name = "X"
-requires = { "example.base" = ">=1.0" }
 
-[[relations]]
+[[relations.default.rules]]
+kind = "requires"
+guid = "example.base"
+version = ">=1.0"
+
+[[relations.default.rules]]
 kind = "requires"
 mapid = " GAODA | GAODA | 胡闹达学 "
 
-[[relations]]
+[[relations.default.rules]]
 kind = "requires"
 filename = "music.bundle"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 filename = "old.dll"
 location = ['BepInEx\plugins', "BepInEx/plugins/Legacy"]
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 mapid = "author|map%7cname|"
 version = "<2.0"
 location = "BepInEx/plugins/Legacy/levels"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "compatible"
 mapid = "author|Map 100%25|"
 version = "=2.0"
 
 
-[[relations]]
+[[relations.default.rules]]
 kind = "requires"
 filename = "music.bundle"
 optional = true
 location = ["BepInEx/plugins/Music"]
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 mapid = "|other map|"
 -->
@@ -2294,7 +2381,7 @@ mapid = "|other map|"
 guid = "example.base"
 version = ">=1.0""#,
             r#"kind = "requires"
-mapid = "GAODA|GAODA|胡闹达学""#,
+mapid = "GAODA | GAODA | 胡闹达学""#,
             r#"kind = "requires"
 filename = "music.bundle"
 location = ["BepInEx/plugins"]"#,
@@ -2302,7 +2389,7 @@ location = ["BepInEx/plugins"]"#,
 filename = "old.dll"
 location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"]"#,
             r#"kind = "conflicts"
-mapid = "author|map%7Cname|"
+mapid = "author|map%7cname|"
 version = "<2.0"
 location = ["BepInEx/plugins/Legacy/levels"]"#,
             r#"kind = "compatible"
@@ -2326,23 +2413,23 @@ mapid = "|other map|""#,
 level_set_name = "X"
 
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 guid = "Example.DLL"
 prerelease = false
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 guid = "example.dll"
 prerelease = true
 location = "BepInEx/plugins/Legacy"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 filename = "old.dll"
 location = "BepInEx/plugins/One"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 filename = "old.dll"
 location = "BepInEx/plugins/Two"
@@ -2370,7 +2457,7 @@ prerelease = true"#
                 "只能指定",
             ),
             (r#"{"kind":"requires","map_id":"author|map|"}"#, "只能指定"),
-            (r#"{"kind":"requires","mapid":"author||中文名"}"#, "mapid"),
+            (r#"{"kind":"requires","mapid":"  "}"#, "mapid"),
             (
                 r#"{"kind":"requires","guid":"example.base","location":"BepInEx/plugins"}"#,
                 "目录范围",
@@ -2428,32 +2515,25 @@ prerelease = true"#
     }
 
     #[test]
-    fn map_id_uses_info_identity_and_escapes_separator() {
-        let mut map = metadata();
-        map.author = "  Äuthor|Team  ".into();
-        map.name = "  Map 100%7C ".into();
-        map.name_zh = Some("  中文|图  ".into());
-        let id = relations_wire::map_id(&map).unwrap();
-        assert_eq!(id, "Äuthor%7CTeam|Map 100%257C|中文%7C图");
-        let note = format!(
-            "<!-- oc2-map\nlevel_set_name = \"X\"\n[[relations]]\nkind = \"requires\"\nmapid = \"{id}\"\n-->"
-        );
-        let rendered = render_parsed(&parse_block(&note).unwrap());
-        assert!(rendered.contains(&format!("mapid = \"{id}\"")));
-        map.name_zh = None;
+    fn map_id_is_explicit_and_independent_of_info_identity() {
+        let mut decl = declarations();
+        assert!(!render_block(&metadata(), &decl).unwrap().contains("mapid"));
+        decl.mapid = Some("Community.Example".into());
+        let block = render_block(&metadata(), &decl).unwrap();
         assert_eq!(
-            relations_wire::map_id(&map).as_deref(),
-            Some("Äuthor%7CTeam|Map 100%257C|")
+            field(&block_fields(&block), "mapid"),
+            r#""Community.Example""#
         );
-        map.name = " ".into();
-        assert_eq!(relations_wire::map_id(&map), None);
+        assert_eq!(render_parsed(&parse_block(&block).unwrap()), block);
     }
 
     #[test]
-    fn legacy_block_canonicalizes_to_the_same_output_as_generation() {
+    fn generated_asset_versions_and_default_rule_round_trip() {
         let mut declarations = declarations();
         declarations.asset = Some("daxue_v${version}.zip".to_string());
-        declarations.latest_version = Some("0.3.2".to_string());
+        declarations
+            .asset_versions
+            .push(asset_version("0.3.2", "0.3.1"));
         declarations
             .relations
             .insert(
@@ -2463,8 +2543,8 @@ prerelease = true"#
             )
             .unwrap();
         let block = render_block(&metadata(), &declarations).unwrap();
-        let old = parse_block(LEGACY_DAXUE_BLOCK).expect("旧声明应可回读");
-        assert_eq!(render_parsed(&old), block);
+        assert!(block.contains("[[relations.default.rules]]"));
+        assert!(block.contains("asset_versions"));
         let new = parse_block(&block).expect("新声明应可回读");
         assert_eq!(render_parsed(&new), block);
     }

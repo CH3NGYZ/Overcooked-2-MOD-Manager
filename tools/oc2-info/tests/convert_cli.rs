@@ -132,7 +132,7 @@ mod writable {
             "bad",
             "--convert",
             path.to_str().unwrap(),
-            "--latest",
+            "--asset-version",
         ]);
         assert!(
             output.status.success(),

@@ -9,14 +9,36 @@ fn published_version_relations_round_trip_without_changing_asset_order() {
         r#"level_set_name = "Map"
 author = "Author"
 asset_versions = [{ mapset_version = "0.9", info_version = "0.0.9" }, { mapset_version = "0.1", info_version = "0.0.10" }]
-requires = { "global" = ">=1" }
-[[release_relations]]
+[[relations.default.rules]]
+kind = "requires"
+guid = "global"
+version = ">=1"
+[[relations.by_version]]
 version = ">=0.9"
-requires = { "dev.gua.overcooked.diylevel" = ">=0.10.0", "oc2.diylevel.fastinit" = ">=1.7.0", "oc2.oc2diylevelruntimewloader" = ">=3.10.2" }
-compatible = { "compat" = { version = "*", prerelease = false } }
-[[release_relations]]
+[[relations.by_version.rules]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0"
+[[relations.by_version.rules]]
+kind = "requires"
+guid = "oc2.diylevel.fastinit"
+version = ">=1.7.0"
+[[relations.by_version.rules]]
+kind = "requires"
+guid = "oc2.oc2diylevelruntimewloader"
+version = ">=3.10.2"
+[[relations.by_version.rules]]
+kind = "compatible"
+guid = "compat"
+version = "*"
+prerelease = false
+[[relations.by_version]]
 version = "==0.1"
-requires = { "only-this-version" = { version = "*", optional = true } }
+[[relations.by_version.rules]]
+kind = "requires"
+guid = "only-this-version"
+version = "*"
+optional = true
 "#,
         "release note",
     );
@@ -24,20 +46,18 @@ requires = { "only-this-version" = { version = "*", optional = true } }
     let metadata = publish_metadata_from_note(&parsed.metadata);
     let rendered = render_release_body(&metadata, &parsed.body);
     assert!(
-        rendered.find("asset_versions").unwrap() < rendered.find("[[release_relations]]").unwrap()
+        rendered.find("asset_versions").unwrap()
+            < rendered.find("[[relations.by_version]]").unwrap()
     );
-    assert!(rendered.contains("relations = ["));
+    assert!(rendered.contains("[[relations.default.rules]]"));
+    assert!(rendered.contains("[[relations.by_version.rules]]"));
+    assert!(!rendered.contains("release_relations"));
     let back = parse_release_note(&rendered).unwrap().unwrap();
     let overrides = back.metadata.release_relation_overrides();
     assert_eq!(overrides, metadata.release_relations);
-    assert_eq!(
-        back.metadata.derived_mapset_version().as_deref(),
-        Some("0.1")
-    );
-    assert_eq!(
-        back.metadata.derived_info_version().as_deref(),
-        Some("0.0.10")
-    );
+    let latest = back.metadata.asset_versions.last().unwrap();
+    assert_eq!(latest.mapset_version, "0.1");
+    assert_eq!(latest.info_version, "0.0.10");
     assert_eq!(back.metadata.relations()[0].guid, "global");
     assert_eq!(back.body, "release note");
     assert_eq!(
@@ -64,7 +84,9 @@ requires = { "only-this-version" = { version = "*", optional = true } }
             ..relation
         });
     let rendered = render_metadata_block(&duplicate);
-    assert!(rendered.contains("relations = ["));
+    assert!(rendered.contains("[[relations.default.rules]]"));
+    assert!(rendered.contains("[[relations.by_version.rules]]"));
+    assert!(!rendered.contains("release_relations"));
     let back = parse_release_note(&rendered).unwrap().unwrap();
     assert_eq!(
         back.metadata.release_relation_overrides(),
@@ -73,20 +95,42 @@ requires = { "only-this-version" = { version = "*", optional = true } }
 }
 
 #[test]
-fn mixed_legacy_and_unified_relations_survive_publish_round_trip() {
+fn rules_and_path_conflicts_survive_publish_round_trip() {
     let text = body(
         r#"level_set_name = "Primary"
-requires = { preview = { version = ">=2", prerelease = true, optional = true } }
-relations = [
-  { kind = "requires", mapid = " Author | Music Collection | 音乐集 ", version = ">=0.69" },
-  { kind = "requires", filename = "theme", location = "BepInEx/plugins/Media" },
-  { kind = "conflicts", filename = "old.dll", location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"] },
-]
-file_conflicts = [{ filename = "legacy", filepath = "BepInEx/plugins/legacy", hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }]
+mapid = "community-maps-Primary"
+[[relations.default.rules]]
+kind = "requires"
+guid = "preview"
+version = ">=2"
+prerelease = true
+optional = true
+[[relations.default.rules]]
+kind = "requires"
+mapid = " community-maps-Music "
+version = ">=0.69"
+[[relations.default.rules]]
+kind = "requires"
+filename = "theme"
+location = "BepInEx/plugins/Media"
+[[relations.default.rules]]
+kind = "conflicts"
+filename = "old.dll"
+location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"]
+[[relations.default.file_conflicts]]
+filename = "legacy"
+filepath = "BepInEx/plugins/legacy"
+hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-[[release_relations]]
+[[relations.by_version]]
 version = ">=3,<4"
-relations = [{ kind = "conflicts", mapid = "author|other|" }]
+[[relations.by_version.rules]]
+kind = "conflicts"
+mapid = "author|other|"
+[[relations.by_version.file_conflicts]]
+filename = "other"
+filepath = "BepInEx/plugins/other"
+hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 "#,
         "News",
     );
@@ -97,10 +141,15 @@ relations = [{ kind = "conflicts", mapid = "author|other|" }]
     assert!(draft.relations[0].optional);
     let rendered = render_release_body(&draft, &note.body);
     assert!(!rendered.contains("\nrequires ="));
-    assert!(rendered.contains(r#"mapid = "Author|Music Collection|音乐集""#));
+    assert_eq!(draft.mapid.as_deref(), Some("community-maps-Primary"));
+    assert!(rendered.contains(r#"mapid = "community-maps-Music""#));
+    assert!(rendered.contains("[[relations.default.file_conflicts]]"));
+    assert!(rendered.contains("[[relations.by_version.file_conflicts]]"));
+    assert_eq!(rendered.matches("kind = ").count(), 5);
     assert!(rendered.contains(r#"mapid = "author|other|""#));
     assert!(!rendered.contains("map_id ="));
     let next = parse_release_note(&rendered).unwrap().unwrap();
+    assert_eq!(next.metadata.mapid, draft.mapid);
     assert_eq!(next.metadata.relations(), note.metadata.relations());
     assert_eq!(
         next.metadata.file_conflicts(),
@@ -114,6 +163,28 @@ relations = [{ kind = "conflicts", mapid = "author|other|" }]
 }
 
 #[test]
+#[ignore = "requires an oc2-info generated declaration at OC2_INFO_NOTE"]
+fn cli_declaration_survives_the_upload_editor() {
+    let text = std::fs::read_to_string(std::env::var("OC2_INFO_NOTE").unwrap()).unwrap();
+    let note = parse_release_note(&text).unwrap().unwrap();
+    let draft = publish_metadata_from_note(&note.metadata);
+    assert!(draft.mapid.is_some());
+    assert!(!draft.asset_versions.is_empty());
+    assert!(!draft.relations.is_empty());
+    assert!(!draft.release_relations.is_empty());
+    let rendered = render_release_body(&draft, "Release notes");
+    let next = parse_release_note(&rendered).unwrap().unwrap();
+    assert_eq!(next.metadata.mapid, draft.mapid);
+    assert_eq!(next.metadata.asset_versions, draft.asset_versions);
+    assert_eq!(next.metadata.relations(), draft.relations);
+    assert_eq!(
+        next.metadata.release_relation_overrides(),
+        draft.release_relations
+    );
+    assert_eq!(next.body, "Release notes");
+}
+
+#[test]
 fn replacing_the_body_keeps_the_existing_block() {
     let metadata = MapPublishMetadata {
         level_set_name: "Gaoda".to_string(),
@@ -124,7 +195,7 @@ fn replacing_the_body_keeps_the_existing_block() {
         ..MapPublishMetadata::default()
     };
     let remote = render_release_body(&metadata, "旧说明");
-    let updated = replace_body_keeping_block(&remote, "新说明");
+    let updated = replace_body_keeping_block(&remote, "新说明").unwrap();
     let parsed = parse_release_note(&updated).unwrap().expect("block kept");
     assert_eq!(parsed.metadata.level_set_name, "Gaoda");
     assert_eq!(parsed.metadata.level_names, metadata.level_names);
@@ -135,14 +206,37 @@ fn replacing_the_body_keeps_the_existing_block() {
     assert_eq!(parsed.body, "新说明");
     assert!(!updated.contains("旧说明"));
     // 清空说明也不能把块带走
-    let emptied = replace_body_keeping_block(&remote, "  ");
+    let emptied = replace_body_keeping_block(&remote, "  ").unwrap();
     assert!(parse_release_note(&emptied).unwrap().is_some());
     assert_eq!(strip_note_block(&emptied), "");
 }
 
 #[test]
+fn replacing_the_body_preserves_valid_tables_verbatim() {
+    let text = r#"level_set_name = "Map"
+asset_versions = [{ mapset_version = "0.7", info_version = "0.69" }]
+[[relations.default.rules]]
+kind = 'requires' # untouched
+guid = 'core'"#;
+    let updated = replace_body_keeping_block(&body(text, "old"), "new").unwrap();
+    assert_eq!(updated, format!("<!-- oc2-map\n{text}\n-->\n\nnew\n"));
+}
+
+#[test]
+fn replacing_the_body_rejects_invalid_blocks_without_rewriting_them() {
+    for invalid in [
+        "latest_version = '1'",
+        "requires = { dep = '*' }",
+        "bad = [",
+    ] {
+        let remote = body(&format!("level_set_name = 'A'\n{invalid}"), "old");
+        assert!(replace_body_keeping_block(&remote, "new").is_err());
+    }
+}
+
+#[test]
 fn replacing_the_body_without_a_block_is_just_the_new_text() {
-    assert_eq!(replace_body_keeping_block("old", " new "), "new");
+    assert_eq!(replace_body_keeping_block("old", " new ").unwrap(), "new");
 }
 
 #[test]
@@ -152,6 +246,7 @@ fn rendered_metadata_round_trips_through_the_parser() {
         level_set_name_zh: "胡闹达学".into(),
         level_names: vec![],
         author: "GAODA".into(),
+        mapid: Some("example-maps-University".into()),
         name_i18n: [("zh-CN".to_string(), "胡闹达学".to_string())]
             .into_iter()
             .collect(),
@@ -162,8 +257,6 @@ fn rendered_metadata_round_trips_through_the_parser() {
             .into_iter()
             .collect(),
         asset: "daxue_v${version}.zip".into(),
-        latest_mapset_version: "0.3.2".into(),
-        latest_info_version: "0.3.2".into(),
         asset_versions: vec![
             AssetVersionEntry {
                 mapset_version: "3.4.1".to_string(),
@@ -213,18 +306,10 @@ fn rendered_metadata_round_trips_through_the_parser() {
         "3.4.1-fix"
     );
     assert_eq!(parsed.metadata.asset_versions[1].info_version, "3.4.1");
-    assert_eq!(
-        parsed.metadata.derived_mapset_version().as_deref(),
-        Some("3.4.1-fix")
-    );
-    assert_eq!(
-        parsed.metadata.derived_info_version().as_deref(),
-        Some("3.4.1")
-    );
     // 新块不再写 latest_* 标量：最新版只来自表尾，写了反而会与表打架
     assert!(!body.contains("latest_mapset_version"), "{body}");
     assert!(!body.contains("latest_info_version"), "{body}");
-    assert_eq!(parsed.metadata.latest_mapset_version, None);
+    assert!(!body.contains("latest_version"), "{body}");
     assert_eq!(
         parsed.metadata.name_i18n.get("zh-CN").map(String::as_str),
         Some("胡闹达学")
@@ -249,9 +334,10 @@ fn rendered_metadata_round_trips_through_the_parser() {
     assert_eq!(parsed.body, "## 更新\n\n修了贴图。");
     // 再折回上传页形态，字段不丢
     let back = publish_metadata_from_note(&parsed.metadata);
+    assert_eq!(back.mapid, metadata.mapid);
     assert_eq!(back.asset, "daxue_v${version}.zip");
     assert_eq!(back.asset_versions.len(), 2);
-    assert_eq!(back.latest_mapset_version, "3.4.1-fix");
+    assert_eq!(back.asset_versions[1].mapset_version, "3.4.1-fix");
     assert_eq!(back.relations, relations);
 }
 
@@ -266,7 +352,7 @@ fn a_rendered_block_without_optional_fields_stays_parseable() {
     let parsed = parse_release_note(&body).unwrap().unwrap();
     assert_eq!(parsed.metadata.level_set_name, "GAODA");
     assert!(parsed.metadata.name_i18n.is_empty());
-    assert!(parsed.metadata.requires.is_empty());
+    assert!(parsed.metadata.relations.is_empty());
     assert_eq!(parsed.body, "");
 }
 
@@ -276,7 +362,6 @@ fn a_rendered_table_comes_after_every_scalar_key() {
         level_set_name: "GAODA".into(),
         author: "GAODA".into(),
         asset: "gaoda_v${version}.zip".into(),
-        latest_mapset_version: "3.4.1-fix".into(),
         requires: [(
             "dev.gua.overcooked.diylevel".to_string(),
             ">=0.10.0".to_string(),
@@ -316,10 +401,8 @@ fn a_rendered_table_comes_after_every_scalar_key() {
         parsed.metadata.asset_versions[0].mapset_version,
         "0.7".to_string()
     );
-    assert_eq!(
-        parsed.metadata.derived_mapset_version().as_deref(),
-        Some("3.4.1-fix")
-    );
+    let latest = parsed.metadata.asset_versions.last().unwrap();
+    assert_eq!(latest.mapset_version, "3.4.1-fix");
 }
 
 /// 去掉块的起止标记，只留 TOML 正文（`body()` 会自己再套一层）。

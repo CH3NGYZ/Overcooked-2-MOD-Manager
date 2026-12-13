@@ -23,30 +23,20 @@ rem    --zh / --zh-tw / --en /    display names (zh-CN / zh-TW / en / ko / ja).
 rem      --ko / --ja              omitted values fall back to the names inside `info`
 rem    --asset <template>         asset name template, must contain ${version}
 rem                               e.g. --asset "daxue_v${version}.zip"
-rem    --latest <version>         version of the map PACKAGE (the Release), declared
-rem                               by the author; the block stores it as
-rem                               latest_mapset_version (old key latest_version is
-rem                               still read). omit it and the manager picks the
-rem                               max from the asset names
-rem    --requires / --compatible <GUID or map ID> [range]
-rem    --conflicts <GUID or map ID> [range [directory...]]
-rem    --requires / --conflicts filename:<file> [directory...] [--hash SHA-256]
-rem    Map IDs have the form author, English name, Chinese name joined by pipes.
-rem    Quote map IDs and ranges. Use "*" before directories to match any version.
-rem    Directories match only the direct parent; repeat to accept several.
-rem    Each rule is a separate [[relations]] table in this Release note.
-rem    --print <note file>        read back an existing <!-- oc2-map --> block,
-rem                               validate [[relations]] and print again (read-only)
+rem    --asset-version <package version> <info version>  repeat oldest to newest
+rem    --mapid <ID>               current map ID, before any rules
+rem    --requires / --compatible / --conflicts start one rule. Choose one target:
+rem      --guid <GUID> or --mapid <ID> [--version <range>]
+rem      --filename <file> [--location <directory>] [--hash <SHA-256>]
+rem    Quote map IDs and ranges. Repeat --location for several directories.
+rem    Default rules use [[relations.default.rules]].
+rem    --relations-for <range>    start a [[relations.by_version]] group for the
+rem                               package, with [[relations.by_version.rules]]
+rem    --print <note file>        validate and print the oc2-map block (read-only)
 rem    --json                     print info metadata and paths (one JSON line)
 rem    --convert <path>           convert one file or recursively scan a folder;
 rem                               LZMA to LZ4HC3, ignoring all other operations
 rem    --help                     full help
-rem
-rem  Besides latest_mapset_version every block carries latest_info_version: the
-rem  version stored inside the `info` file, written by the tool itself (no flag,
-rem  no env var). The two normally match; when the pack version was bumped but the
-rem  author forgot to edit `info`, the manager compares the installed info version
-rem  against latest_info_version and stops offering a phantom update.
 rem
 rem  Range syntax is a pip-style version spec (ALWAYS quote it, otherwise
 rem  cmd treats > as a redirect); a comma means AND:
@@ -63,17 +53,17 @@ rem
 rem  Example (one tag = one command; paste the block into that Release note):
 rem
 rem    oc2-info.bat --info "D:\daxue\info" ^
-rem        --asset "daxue_v${version}.zip" --latest 0.3.2 ^
-rem        --requires dev.gua.overcooked.diylevel ">=0.10.0"
+rem        --asset "daxue_v${version}.zip" --asset-version 0.3.2 0.3.1 ^
+rem        --requires --guid dev.gua.overcooked.diylevel --version ">=0.10.0"
 rem
 rem  Mix relation kinds and target types (run these commands in cmd.exe):
 rem
 rem    oc2-info.bat --info "D:\x\info" --asset "x_v${version}.zip" ^
-rem        --requires   dev.gua.overcooked.diylevel ">=0.10.0" ^
-rem        --compatible dev.gua.overcooked.diylevel ">=0.10.0,<=0.11.9" ^
-rem        --conflicts  com.example.oldloader      ">=4.0.0" ^
-rem        --conflicts  "author|old map|" "*" ^
-rem        --conflicts  filename:common-old "BepInEx/plugins/Legacy"
+rem        --requires   --guid dev.gua.overcooked.diylevel --version ">=0.10.0" ^
+rem        --compatible --guid dev.gua.overcooked.diylevel --version ">=0.10.0,<=0.11.9" ^
+rem        --conflicts  --guid com.example.oldloader --version ">=4.0.0" ^
+rem        --conflicts  --mapid community.old ^
+rem        --conflicts  --filename common-old --location "BepInEx/plugins/Legacy"
 rem
 rem  When dependencies change, generate the new Release note with its own
 rem  rules. A version field constrains the dependency or conflict target.
@@ -90,7 +80,6 @@ rem
 rem  Environment variables (all optional, empty string = not set):
 rem    OC2_MAP_NAME_I18N_ZH_CN / _ZH_TW / _EN / _KO / _JA
 rem    OC2_MAP_ASSET
-rem    OC2_MAP_LATEST_VERSION        (same as --latest: the mapset version)
 rem    OC2_MAP_REQUIRES / OC2_MAP_COMPATIBLE / OC2_MAP_CONFLICTS (legacy)
 rem    OC2_MAP_RELATIONS             unified relationship rows (JSON array)
 rem  A flag always wins over the same-named environment value.

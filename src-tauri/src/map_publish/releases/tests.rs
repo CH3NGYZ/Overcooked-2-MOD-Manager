@@ -84,36 +84,6 @@ fn release_metadata_survives_the_round_trip_through_the_block() {
 }
 
 #[test]
-fn the_table_tail_overrides_the_stale_latest_versions() {
-    let mut metadata = MapPublishMetadata {
-        latest_mapset_version: "0.7".to_string(),
-        latest_info_version: "0.7".to_string(),
-        asset_versions: vec![
-            AssetVersionEntry {
-                mapset_version: "0.7".to_string(),
-                info_version: "0.7".to_string(),
-            },
-            AssetVersionEntry {
-                mapset_version: " 0.69 ".to_string(),
-                info_version: "0.69".to_string(),
-            },
-        ],
-        ..MapPublishMetadata::default()
-    };
-    apply_table_tail(&mut metadata);
-    assert_eq!(metadata.latest_mapset_version, "0.69");
-    assert_eq!(metadata.latest_info_version, "0.69");
-    // 表尾那一格的版本号空着时不能把已有值抹成空
-    metadata.asset_versions.push(AssetVersionEntry::default());
-    apply_table_tail(&mut metadata);
-    assert_eq!(metadata.latest_mapset_version, "0.69");
-    // 空表完全不动：老源的 latest_* 仍然只有一个来源
-    metadata.asset_versions.clear();
-    apply_table_tail(&mut metadata);
-    assert_eq!(metadata.latest_mapset_version, "0.69");
-}
-
-#[test]
 fn gitcode_releases_keep_tag_identity_and_only_attachment_assets() {
     let remote: ApiRelease =
         serde_json::from_value(json!({"tag_name":"map/测试", "name":"Map", "assets":[
@@ -167,7 +137,6 @@ fn metadata_with_pending_version(existing_release: bool) -> MapPublishMetadata {
         mapset_version: "2.0".to_string(),
         info_version: "1.9".to_string(),
     });
-    apply_table_tail(&mut metadata);
     metadata
 }
 
@@ -204,8 +173,7 @@ fn publish_payload_contains_pending_version_and_changelog_before_asset_upload() 
                     Some(&relation.version)
                 );
             }
-            assert_eq!(parsed.latest_mapset_version, "2.0");
-            assert_eq!(parsed.latest_info_version, "1.9");
+            assert_eq!(parsed.asset_versions, metadata.asset_versions);
             let versions = parsed
                 .asset_versions
                 .iter()
@@ -238,18 +206,14 @@ fn publish_payload_with_empty_changelog_still_has_nonempty_map_body() {
                 .unwrap()
                 .expect("empty changelog cannot remove the map declaration");
             assert!(note.body.is_empty());
-            assert_eq!(
-                note.metadata.derived_mapset_version().as_deref(),
-                Some("2.0")
-            );
-            assert_eq!(note.metadata.derived_info_version().as_deref(), Some("1.9"));
+            assert_eq!(note.metadata.asset_versions, metadata.asset_versions);
         }
     }
 }
 
 #[test]
-fn updating_a_legacy_note_canonicalizes_identity_and_preserves_its_release_data() {
-    // This is a hand-written old note: the parser must retain its raw identity,
+fn updating_a_handwritten_note_canonicalizes_identity_and_preserves_its_release_data() {
+    // The parser must retain the raw identity in a hand-written note,
     // while the save lock accepts the canonical identity used by the renderer.
     let old_body = r#"<!-- oc2-map
 level_set_name = " \tGaoda\u3000 "
@@ -258,7 +222,10 @@ author = " \tMap Author\u3000"
 asset = "Gaoda_v${version}.zip"
 name_i18n = { en = "Gaoda Maps" }
 asset_versions = [{ mapset_version = "1.0", info_version = "1.0" }]
-requires = { "dev.gua.diylevel" = ">=4.0.0" }
+[[relations.default.rules]]
+kind = "requires"
+guid = "dev.gua.diylevel"
+version = ">=4.0.0"
 -->
 ## 1.0
 旧更新说明"#;
@@ -281,7 +248,6 @@ requires = { "dev.gua.diylevel" = ">=4.0.0" }
             mapset_version: "2.0".into(),
             info_version: "1.9".into(),
         });
-        apply_table_tail(&mut metadata);
         let body = render_release_body(&metadata, changelog);
         let payload = release_payload(provider, "Gaoda", &body);
         let updated = crate::map_note::parse_release_note(payload["body"].as_str().unwrap())
@@ -293,14 +259,9 @@ requires = { "dev.gua.diylevel" = ">=4.0.0" }
         assert_eq!(updated.metadata.asset, old_note.metadata.asset);
         assert_eq!(updated.metadata.name_i18n, old_note.metadata.name_i18n);
         assert_eq!(updated.metadata.asset_versions, metadata.asset_versions);
-        assert_eq!(
-            updated.metadata.derived_mapset_version().as_deref(),
-            Some("2.0")
-        );
-        assert_eq!(
-            updated.metadata.derived_info_version().as_deref(),
-            Some("1.9")
-        );
+        let latest = updated.metadata.asset_versions.last().unwrap();
+        assert_eq!(latest.mapset_version, "2.0");
+        assert_eq!(latest.info_version, "1.9");
         assert_eq!(updated.body, changelog);
         assert_eq!(body.matches(NOTE_BLOCK_OPEN).count(), 1);
     }
@@ -315,7 +276,7 @@ fn save_identity_lock_compares_all_three_trimmed_fields_strictly_before_renderin
         .split_once("let locked = &note.metadata;")
         .unwrap()
         .1
-        .split_once("apply_table_tail(&mut metadata);")
+        .split_once("render_release_body(&metadata, &request.body)")
         .unwrap()
         .0;
     for field in ["level_set_name", "level_set_name_zh", "author"] {

@@ -312,9 +312,8 @@ pub(super) fn note_block_map(
         "note_i18n": note_i18n,
         "asset_rules": [rule],
         // 表非空时它才是最新版：块里的标量是旧块的历史残留
-        "latest_mapset_version": metadata.derived_mapset_version(),
-        "latest_info_version": metadata.normalized_info_version(),
         "asset_versions": metadata.asset_versions,
+        "mapid": metadata.mapid,
         "relations": metadata.relations(),
         "file_conflicts": metadata.file_conflicts(),
         "release_relations": metadata.release_relation_overrides(),

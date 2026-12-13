@@ -175,24 +175,15 @@ pub async fn list_publish_releases(
     Ok(result)
 }
 
-/// 将表尾非空值同步到发布 DTO 的兼容标量，空值保留原标量。
-/// 写块与消费端仍以 asset_versions 为准，不能据此回退非空表的未知版本。
-fn apply_table_tail(metadata: &mut MapPublishMetadata) {
-    let Some(last) = metadata.asset_versions.last() else {
-        return;
-    };
-    let mapset_version = last.mapset_version.trim();
-    if !mapset_version.is_empty() {
-        metadata.latest_mapset_version = mapset_version.to_string();
-    }
-    let info_version = last.info_version.trim();
-    if !info_version.is_empty() {
-        metadata.latest_info_version = info_version.to_string();
-    }
-}
-
 fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), String> {
     let invalid = || "mapPublish.invalidRelations".to_string();
+    if metadata
+        .mapid
+        .as_deref()
+        .is_some_and(|mapid| crate::map_identity::normalize(mapid).is_none())
+    {
+        return Err(invalid());
+    }
     for table in [&metadata.requires, &metadata.compatible] {
         for (guid, range) in table {
             if guid.trim().is_empty() {
@@ -289,7 +280,6 @@ pub async fn save_publish_release(
                     }
                 }
             }
-            apply_table_tail(&mut metadata);
             render_release_body(&metadata, &request.body)
         }
         None => match request.release_id.as_deref() {
@@ -303,7 +293,7 @@ pub async fn save_publish_release(
                     "read-release",
                 )
                 .await?;
-                replace_body_keeping_block(&remote.body, &request.body)
+                replace_body_keeping_block(&remote.body, &request.body)?
             }
             None => request.body.clone(),
         },

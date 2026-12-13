@@ -16,9 +16,12 @@
 //! name_i18n.zh-CN       = "胡闹达学"
 //! name_i18n.en          = "GAODA"
 //! asset                 = "daxue_v${version}.zip"
-//! latest_mapset_version = "0.3.2"
-//! latest_info_version   = "0.3.2"
-//! requires              = { "dev.gua.overcooked.diylevel" = ">=0.10.0" }
+//! asset_versions        = [{ mapset_version = "0.3.2", info_version = "0.3.2" }]
+//!
+//! [[relations.default.rules]]
+//! kind = "requires"
+//! guid = "dev.gua.overcooked.diylevel"
+//! version = ">=0.10.0"
 //! -->
 //! ```
 //!
@@ -28,8 +31,8 @@
 //!
 //! ## 与 `[[maps]]` 条目字段的对应
 //!
-//! 块里的字段就是同名字段的一个子集，`requires` / `compatible` / `conflicts`
-//! 三张表按 `RelationKind` 展开成 `RepositoryRelation`。剩下的字段（provider、
+//! `relations.default.rules` 和 `relations.by_version.rules` 每条对应一个
+//! `RepositoryRelation`，路径冲突单列在各组的 `file_conflicts`。剩下的字段（provider、
 //! username、repository、tag、asset_rules 的形态）由解析方按「源声明 + Release
 //! 实际资产」补齐 —— 那些是仓库坐标，写在每份 note 里只会重复。
 use super::metadata::MapNoteMetadata;
@@ -64,8 +67,17 @@ pub fn parse_release_note(body: &str) -> Result<Option<NoteBlock>, String> {
         return Ok(None);
     };
     let toml_text = &body[start + NOTE_BLOCK_OPEN.len()..end - NOTE_BLOCK_CLOSE.len()];
-    let metadata: MapNoteMetadata =
-        toml::from_str(toml_text).map_err(|error| format!("oc2-map 块不是合法 TOML：{error}"))?;
+    let error_message = |error: String| format!("oc2-map 块不是合法 TOML：{error}");
+    let syntax: toml_edit::Document = toml_text
+        .parse()
+        .map_err(|error: toml_edit::TomlError| error_message(error.to_string()))?;
+    crate::relation_tables::check_note_tables(syntax.as_table())?;
+    let mut table: toml::Table =
+        toml_edit::de::from_document(syntax).map_err(|error| error_message(error.to_string()))?;
+    crate::relation_tables::unpack(&mut table, crate::relation_tables::MAP)?;
+    let metadata: MapNoteMetadata = toml::Value::Table(table)
+        .try_into()
+        .map_err(|error| error_message(error.to_string()))?;
     if metadata.level_set_name.trim().is_empty() {
         return Err("oc2-map 块缺少 level_set_name".to_string());
     }

@@ -1,5 +1,5 @@
 use super::{
-    LevelSetMetadata, PLUGINS_DIR, RelationDetails, RelationKind, RelationValue, Relations,
+    PLUGINS_DIR, RelationDetails, RelationKind, RelationValue, Relations, VersionedMapRelations,
     canonical_spec, check_relative_path, json_text, kind_from_key, normalize_guid, plugin_path_key,
     relation_from_json, render_relation_details, toml_string, validate_file_conflict,
     validate_plugin_filepath, validate_relative_path,
@@ -24,8 +24,9 @@ impl RelationRow {
     ) -> Result<Self, String> {
         let name = match target {
             "guid" => normalize_guid(name)?,
-            "mapid" => crate::map_identity::normalize(name)
-                .ok_or("mapid 必须是 作者|英文集名|中文集名（字段内的 % 与 | 须转义）")?,
+            "mapid" => {
+                crate::map_identity::normalize(name).ok_or(crate::map_identity::INVALID_MAP_ID)?
+            }
             _ => name.trim().to_owned(),
         };
         if target == "filename" {
@@ -68,9 +69,9 @@ impl RelationRow {
 
     /// Returns true if the CLI supersedes the entire environment row.
     pub(super) fn apply_cli_overrides(&mut self, overrides: &Relations) -> bool {
-        let legacy = overrides.get(self.kind);
+        let named = overrides.get(self.kind);
         if self.target == "guid" {
-            return legacy.iter().any(|(name, value)| {
+            return named.iter().any(|(name, value)| {
                 !matches!(value, RelationValue::FileConflict { .. })
                     && name.eq_ignore_ascii_case(&self.name)
             });
@@ -101,7 +102,7 @@ impl RelationRow {
             let cli_matches = cli_rows()
                 .flat_map(|row| row.details.location.iter().flatten())
                 .any(|location| plugin_path_key(location) == directory);
-            let exact_path = legacy.iter().any(|(name, value)| {
+            let exact_path = named.iter().any(|(name, value)| {
                 matches!(value, RelationValue::FileConflict { filepath, .. }
                     if plugin_path_key(name) == filename && plugin_path_key(filepath) == path)
             });
@@ -123,65 +124,79 @@ impl Relations {
         &mut self,
         kind: RelationKind,
         target: &str,
-        values: Vec<String>,
+        name: &str,
+        version: Option<String>,
+        locations: Vec<String>,
         hash: Option<String>,
     ) -> Result<(), String> {
-        if let Some(filename) = target.strip_prefix("filename:") {
+        if target == "filename" {
             let details = RelationDetails {
-                location: (!values.is_empty()).then_some(values),
+                location: (!locations.is_empty()).then_some(locations),
                 ..Default::default()
             };
             self.rows
-                .push(RelationRow::new(kind, "filename", filename, details)?.with_hash(hash)?);
+                .push(RelationRow::new(kind, "filename", name, details)?.with_hash(hash)?);
             return Ok(());
         }
-
         if hash.is_some() {
-            return Err("--hash 仅用于 filename 关系".into());
+            return Err("--hash 仅用于 --filename".into());
         }
-        let mut values = values.into_iter();
-        let spec = values.next().unwrap_or_default();
-        let is_map = target.contains('|');
-        if kind == RelationKind::Conflicts && !is_map && spec.contains(['/', '\\']) {
-            let hash = values.next();
-            if values.next().is_some() {
-                return Err("文件路径后只接受一个 SHA-256".into());
+        let name = match target {
+            "guid" => normalize_guid(name)?,
+            "mapid" => {
+                crate::map_identity::normalize(name).ok_or(crate::map_identity::INVALID_MAP_ID)?
             }
-            return self.insert(
-                kind,
-                target,
-                RelationValue::FileConflict {
-                    filepath: spec,
-                    hash,
-                },
-            );
-        }
-
-        let version = if spec.is_empty() {
-            spec
-        } else {
-            canonical_spec(&spec)?
+            _ => return Err("关系目标必须是 --guid、--mapid 或 --filename".into()),
         };
-        let locations: Vec<_> = values.collect();
-        if !is_map && locations.is_empty() {
-            return self.insert(kind, target, RelationValue::Range(version));
-        }
+        let version = version.unwrap_or_default();
+        let version = if version.is_empty() {
+            version
+        } else {
+            canonical_spec(&version)?
+        };
         let details = RelationDetails {
             version,
             location: (!locations.is_empty()).then_some(locations),
             ..Default::default()
         };
-        if is_map {
+        if target == "mapid" {
             self.rows
-                .push(RelationRow::new(kind, "mapid", target, details)?);
+                .push(RelationRow::new(kind, "mapid", &name, details)?);
             return Ok(());
         }
-        self.insert(kind, target, RelationValue::Detailed(details))
+        self.insert(kind, &name, RelationValue::Detailed(details))
     }
 
-    pub(super) fn render(&self, fields: &mut Vec<(String, String)>) -> Vec<String> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+            && self.file_conflicts.is_empty()
+            && RelationKind::ALL
+                .iter()
+                .all(|kind| self.get(*kind).is_empty())
+    }
+
+    pub(super) fn read_note_field(
+        &mut self,
+        key: &str,
+        value: &toml::Value,
+    ) -> Result<bool, String> {
+        match key {
+            "relations" => {
+                let rows = serde_json::to_value(value).map_err(|error| error.to_string())?;
+                self.rows = parse_rows("oc2-map", rows)?;
+            }
+            "file_conflicts" => {
+                let files = serde_json::to_value(value).map_err(|error| error.to_string())?;
+                self.file_conflicts = parse_file_conflicts("oc2-map", files)?;
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn render(&self, block: &mut String, scope: &str) {
         let mut rows = Vec::new();
-        let mut legacy_files = Vec::new();
+        let mut files = Vec::new();
         for kind in RelationKind::ALL {
             for (name, value) in self.get(kind) {
                 let range;
@@ -198,11 +213,7 @@ impl Relations {
                         if let Some(row) = exact_filename_conflict(filepath, hash.as_deref()) {
                             rows.push(row);
                         } else {
-                            legacy_files.push(format!(
-                                "{} = {{ {} }}",
-                                toml_string(name),
-                                file_conflict_fields(filepath, hash.as_deref())
-                            ));
+                            files.push(render_file_conflict(name, filepath, hash.as_deref()));
                         }
                         continue;
                     }
@@ -219,37 +230,32 @@ impl Relations {
                 row.hash.as_deref(),
             )
         }));
-        let mut files = Vec::new();
         for file in &self.file_conflicts {
             if let Some(row) = exact_filename_conflict(&file.filepath, file.hash.as_deref()) {
                 rows.push(row);
             } else {
-                files.push(format!(
-                    "{{ filename = {}, {} }}",
-                    toml_string(&file.filename),
-                    file_conflict_fields(&file.filepath, file.hash.as_deref())
+                files.push(render_file_conflict(
+                    &file.filename,
+                    &file.filepath,
+                    file.hash.as_deref(),
                 ));
             }
         }
-        if !legacy_files.is_empty() {
-            fields.push((
-                "conflicts".into(),
-                format!("{{ {} }}", legacy_files.join(", ")),
-            ));
-        }
-        if !files.is_empty() {
-            fields.push(("file_conflicts".into(), format!("[{}]", files.join(", "))));
-        }
-        rows
+        crate::relation_tables::write_rows(block, scope, "rules", rows);
+        crate::relation_tables::write_rows(block, scope, "file_conflicts", files);
     }
 }
 
-fn file_conflict_fields(filepath: &str, hash: Option<&str>) -> String {
-    let mut fields = format!("filepath = {}", toml_string(filepath));
+fn render_file_conflict(filename: &str, filepath: &str, hash: Option<&str>) -> String {
+    let mut row = format!(
+        "filename = {}\nfilepath = {}",
+        toml_string(filename),
+        toml_string(filepath)
+    );
     if let Some(hash) = hash {
-        fields.push_str(&format!(", hash = {}", toml_string(hash)));
+        row.push_str(&format!("\nhash = {}", toml_string(hash)));
     }
-    fields
+    row
 }
 
 fn exact_filename_conflict(filepath: &str, hash: Option<&str>) -> Option<String> {
@@ -360,7 +366,7 @@ fn parse_row(source: &str, row: Value) -> Result<RelationRow, String> {
     let value = relation_from_json(source, &name, &Value::Object(fields))?;
     let RelationValue::Detailed(details) = value else {
         return Err(format!(
-            "{source} 带 filepath/hash 的旧文件冲突须写在 conflicts 表中"
+            "{source} 带 filepath 的文件冲突须写在与 rules 同层的 file_conflicts 数组表中"
         ));
     };
     RelationRow::new(kind, target, &name, details)
@@ -401,10 +407,29 @@ pub(super) fn validate_details(
     Ok(())
 }
 
-pub(super) fn map_id(metadata: &LevelSetMetadata) -> Option<String> {
-    crate::map_identity::encode(
-        &metadata.name,
-        metadata.name_zh.as_deref(),
-        &metadata.author,
-    )
+pub(super) fn parse_version_groups(
+    value: toml::Value,
+) -> Result<Vec<VersionedMapRelations>, String> {
+    let toml::Value::Array(groups) = value else {
+        return Err("relations.by_version 必须是表数组".into());
+    };
+    let mut parsed = Vec::with_capacity(groups.len());
+    for group in groups {
+        let toml::Value::Table(mut fields) = group else {
+            return Err("relations.by_version 的每一项必须是表".into());
+        };
+        let version = fields
+            .remove("version")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or("relations.by_version 缺少 version")?;
+        let mut entry = VersionedMapRelations::new(&version, &parsed)?;
+        for (key, value) in fields {
+            if !entry.relations.read_note_field(&key, &value)? {
+                return Err(format!("relations.by_version 出现未知字段：{key}"));
+            }
+        }
+        entry.require_rules()?;
+        parsed.push(entry);
+    }
+    Ok(parsed)
 }

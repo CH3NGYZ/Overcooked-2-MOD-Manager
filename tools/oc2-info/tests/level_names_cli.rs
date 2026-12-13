@@ -36,6 +36,153 @@ fn declaration_table(declaration: &str) -> toml::Table {
 }
 
 #[test]
+fn relations_for_rejects_missing_invalid_duplicate_and_empty_groups() {
+    for (args, code, message) in [
+        (&["--relations-for"][..], 2, "缺少地图版本区间"),
+        (&["--relations-for", "*"][..], 1, "不限版本"),
+        (&["--relations-for", ""][..], 1, "不限版本"),
+        (
+            &["--relations-for", ">=1", "--relations-for", ">= 1"][..],
+            1,
+            "写了两次",
+        ),
+        (
+            &["--info", "not-read", "--relations-for", ">=1"][..],
+            2,
+            "至少需要一条关系",
+        ),
+    ] {
+        let output = cli().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn invalid_cli_options_fail_before_reading_info() {
+    for args in [
+        &["--latest", "1"][..],
+        &["--asset-version", "2", "--requires", "--guid", "a.b"],
+        &["--asset-version", "2", "1", "--json"],
+        &["--mapid", "current", "--mapid", "other"],
+        &["--requires", "a.b"],
+        &["--requires", "--guid", "a.b", "--mapid", "target"],
+        &["--compatible", "--mapid", "a", "--filename", "old.dll"],
+        &["--conflicts", "--filename", "old.dll", "--version", "*"],
+        &["--requires", "--guid", "a.b", "--hash", "bad"],
+    ] {
+        let output = cli()
+            .args(["--info", "not-read"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[cfg(feature = "bundle-recompression")]
+#[test]
+#[ignore = "requires OC2_INFO_CHANMAO pointing to the real 3.1.1 info_chanmao"]
+fn real_chanmao_scoped_relations_generate_nested_tables_and_round_trip() {
+    let path = std::env::var_os("OC2_INFO_CHANMAO").expect("OC2_INFO_CHANMAO must be set");
+    let hash = "aB".repeat(32);
+    let declaration = info_output(
+        &path,
+        &[
+            "--mapid",
+            "community.chanmao",
+            "--asset-version",
+            "4.0",
+            "3.0",
+            "--asset-version",
+            "3.1.1",
+            "3.1.1",
+            "--requires",
+            "--guid",
+            "dev.gua.overcooked.diylevel",
+            "--version",
+            ">=0.10.0",
+            "--relations-for",
+            ">=1.0,<=2.0",
+            "--requires",
+            "--guid",
+            "dev.gua.overcooked.diylevel",
+            "--version",
+            ">=0.11.0,<=0.12.0",
+            "--conflicts",
+            "--mapid",
+            "community.old",
+            "--version",
+            "<2.0",
+            "--conflicts",
+            "--filename",
+            "old-layout.json",
+            "--location",
+            "BepInEx/plugins/Legacy",
+            "--hash",
+            &hash,
+            "--relations-for",
+            ">2.0",
+            "--requires",
+            "--guid",
+            "dev.gua.overcooked.diylevel",
+            "--version",
+            ">=0.12.1",
+        ],
+    );
+    assert_eq!(
+        declaration
+            .matches("\n[[relations.default.rules]]\n")
+            .count(),
+        1
+    );
+    assert_eq!(
+        declaration.matches("\n[[relations.by_version]]\n").count(),
+        2
+    );
+    assert_eq!(
+        declaration
+            .matches("\n[[relations.by_version.rules]]\n")
+            .count(),
+        4
+    );
+    let table = declaration_table(&declaration);
+    assert_eq!(table["mapid"].as_str(), Some("community.chanmao"));
+    assert_eq!(
+        serde_json::to_value(&table["asset_versions"]).unwrap(),
+        json!([
+            {"mapset_version":"4.0", "info_version":"3.0"},
+            {"mapset_version":"3.1.1", "info_version":"3.1.1"}
+        ])
+    );
+    let relations = &table["relations"];
+    assert_eq!(
+        relations["default"]["rules"][0]["version"].as_str(),
+        Some(">=0.10.0")
+    );
+    assert_eq!(
+        serde_json::to_value(&relations["by_version"]).unwrap(),
+        json!([
+            {"version":">=1.0,<=2.0", "rules":[
+                {"kind":"requires", "guid":"dev.gua.overcooked.diylevel", "version":">=0.11.0,<=0.12.0"},
+                {"kind":"conflicts", "mapid":"community.old", "version":"<2.0"},
+                {"kind":"conflicts", "filename":"old-layout.json", "location":["BepInEx/plugins/Legacy"], "hash":hash.to_ascii_lowercase()}
+            ]},
+            {"version":">2.0", "rules":[
+                {"kind":"requires", "guid":"dev.gua.overcooked.diylevel", "version":">=0.12.1"}
+            ]}
+        ])
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("release.md");
+    std::fs::write(&note, &declaration).unwrap();
+    assert_eq!(stdout(cli().arg("--print").arg(&note)), declaration);
+}
+
+#[test]
 #[ignore = "requires OC2_INFO_CHANMAO pointing to the real 3.1.1 info_chanmao"]
 fn real_chanmao_info_outputs_matching_bilingual_level_names() {
     let path = std::env::var_os("OC2_INFO_CHANMAO").expect("OC2_INFO_CHANMAO must be set");
@@ -50,8 +197,10 @@ fn real_chanmao_info_outputs_matching_bilingual_level_names() {
     assert_eq!(facts["name"], "chanmao");
     assert_eq!(facts["name_zh"], "“馋猫”早餐铺");
     assert_eq!(facts["version"], "3.1.1");
-    let author = facts["author"].as_str().unwrap().trim();
-    assert_eq!(facts["mapid"], format!("{author}|chanmao|“馋猫”早餐铺"));
+    assert!(facts.get("mapid").is_none());
+    let explicit: Value =
+        serde_json::from_str(&info_output(&path, &["--mapid", "Community.Cat", "--json"])).unwrap();
+    assert_eq!(explicit["mapid"], "Community.Cat");
     assert_eq!(facts["level_names"], expected_names);
     let levels = facts["levels"].as_array().unwrap();
     assert_eq!(levels.len(), 3);
@@ -61,7 +210,16 @@ fn real_chanmao_info_outputs_matching_bilingual_level_names() {
     assert_eq!(levels[1]["min_order_count"], 2);
     assert_eq!(levels[1]["max_order_count"], 7);
 
-    let parsed = declaration_table(&info_output(&path, &[]));
+    let note = stdout(
+        cli()
+            .arg("--info")
+            .arg(&path)
+            .env("OC2_MAP_LATEST_VERSION", "999"),
+    );
+    assert!(!note.contains("latest_"));
+    let parsed = declaration_table(&note);
+    assert!(!parsed.contains_key("mapid"));
+    assert!(!parsed.contains_key("asset_versions"));
     assert_eq!(parsed["level_set_name"].as_str(), Some("chanmao"));
     assert_eq!(parsed["level_set_name_zh"].as_str(), Some("“馋猫”早餐铺"));
     assert_eq!(
@@ -83,27 +241,26 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
             .arg(&path)
             .args([
                 "--asset", "chan_v${version}.zip",
-                 "--requires", "example.base", ">=2.0",
-                 "--requires", "Author | Music Collection | 音乐集", ">=0.69",
-                 "--requires", "filename:music.bundle", "--hash", &strict_hash,
-                 "--compatible", "cli.extra", ">=1",
-                 "--compatible", "Author | Future Map | 新地图", ">=1.0",
-                 "--conflicts", "legacy.loader", "*", r"BepInEx\plugins\Legacy",
-                 "--conflicts", "common-old", r"BepInEx\plugins\Legacy\common-old",
-                 "--conflicts", "Author | Legacy Map | 旧地图", ">=1.0,<2.0",
-                 "BepInEx/plugins/DIYLevel/levels", "BepInEx/plugins/Legacy/levels",
-                 "--conflicts", "filename:obsolete.json", "BepInEx/plugins/Legacy", "BepInEx/plugins/Other", "--hash", &strict_hash,
-                 "--conflicts", "release-old", "BepInEx/plugins/release-old",
-                 "--conflicts", "bundle-alias", "BepInEx/plugins/Legacy/bundle", &hash,
-                 "--conflicts", "|Another Map|另一张地图",
-                 "--conflicts", "filename:obsolete.json", "BepInEx/plugins/Legacy", "BepInEx/plugins/Other", "--hash", &hash,
+                "--requires", "--guid", "example.base", "--version", ">=2.0",
+                "--requires", "--mapid", "Community.Music", "--version", ">=0.69",
+                "--requires", "--filename", "music.bundle", "--hash", &strict_hash,
+                "--compatible", "--guid", "cli.extra", "--version", ">=1",
+                "--compatible", "--mapid", "community.future", "--version", ">=1.0",
+                "--conflicts", "--guid", "legacy.loader", "--version", "*", "--location", r"BepInEx\plugins\Legacy",
+                "--conflicts", "--filename", "common-old", "--location", r"BepInEx\plugins\Legacy",
+                "--conflicts", "--mapid", "community.legacy", "--version", ">=1.0,<2.0",
+                "--location", "BepInEx/plugins/DIYLevel/levels", "--location", "BepInEx/plugins/Legacy/levels",
+                "--conflicts", "--filename", "obsolete.json", "--location", "BepInEx/plugins/Legacy", "--location", "BepInEx/plugins/Other", "--hash", &strict_hash,
+                "--conflicts", "--filename", "release-old",
+                "--conflicts", "--mapid", "community.another",
+                "--conflicts", "--filename", "obsolete.json", "--location", "BepInEx/plugins/Legacy", "--location", "BepInEx/plugins/Other", "--hash", &hash,
             ])
             .env("OC2_MAP_REQUIRES", r#"{"example.base":">=1.0","legacy.bounds":{"min_version":"1.0","max_version":"1.9"}}"#)
             .env("OC2_MAP_COMPATIBLE", r#"{"legacy.suggested":{"version":"<5","prerelease":false}}"#)
             .env("OC2_MAP_RELATIONS", r#"[
                 {"kind":"requires","guid":"Example.BASE","version":"<2.0"},
-                 {"kind":"requires","mapid":" NEW | DEST | 中文 ","version":">=1.0"},
-                 {"kind":"requires","mapid":"author|music collection|音乐集","version":"<0.69"},
+                 {"kind":"requires","mapid":" community.dest ","version":">=1.0"},
+                 {"kind":"requires","mapid":"community.music","version":"<0.69"},
                  {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Legacy","BepInEx/plugins/Archive"]},
                  {"kind":"conflicts","filename":"obsolete.json","location":"BepInEx/plugins/Legacy"},
                 {"kind":"conflicts","filename":"BundledDependency.dll"},
@@ -117,40 +274,40 @@ fn real_chanmao_relations_from_cli_and_ci_round_trip() {
     assert!(!table.contains_key("requires"));
     assert!(!table.contains_key("compatible"));
     assert!(!table.contains_key("release_relations"));
+    let default = &table["relations"]["default"];
     assert_eq!(
-        declaration.matches("\n[[relations]]\n").count(),
-        table["relations"].as_array().unwrap().len()
+        declaration
+            .matches("\n[[relations.default.rules]]\n")
+            .count(),
+        default["rules"].as_array().unwrap().len()
     );
     assert_eq!(
-        serde_json::to_value(&table["relations"]).unwrap(),
+        serde_json::to_value(&default["rules"]).unwrap(),
         json!([
             {"kind":"requires","guid":"example.base","version":">=2.0"},
             {"kind":"requires","guid":"legacy.bounds","version":">=1.0,<=1.9"},
             {"kind":"compatible","guid":"cli.extra","version":">=1"},
             {"kind":"compatible","guid":"legacy.suggested","version":"<5","prerelease":false},
-             {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Legacy"]},
              {"kind":"conflicts","guid":"legacy.loader","version":"*","location":["BepInEx/plugins/Legacy"]},
-             {"kind":"conflicts","filename":"release-old","location":["BepInEx/plugins"]},
-             {"kind":"requires","mapid":"NEW|DEST|中文","version":">=1.0"},
+             {"kind":"requires","mapid":"community.dest","version":">=1.0"},
              {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Archive"]},
              {"kind":"conflicts","filename":"BundledDependency.dll","location":["BepInEx/plugins"]},
              {"kind":"requires","filename":"extra.bundle","location":["BepInEx/plugins/Cache","BepInEx/plugins/Other"]},
-             {"kind":"requires","mapid":"Author|Music Collection|音乐集","version":">=0.69"},
+             {"kind":"requires","mapid":"Community.Music","version":">=0.69"},
              {"kind":"requires","filename":"music.bundle","location":["BepInEx/plugins"],"hash":strict_hash.to_ascii_lowercase()},
-             {"kind":"compatible","mapid":"Author|Future Map|新地图","version":">=1.0"},
-             {"kind":"conflicts","mapid":"Author|Legacy Map|旧地图","version":">=1.0,<2.0",
+             {"kind":"compatible","mapid":"community.future","version":">=1.0"},
+             {"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Legacy"]},
+             {"kind":"conflicts","mapid":"community.legacy","version":">=1.0,<2.0",
               "location":["BepInEx/plugins/DIYLevel/levels", "BepInEx/plugins/Legacy/levels"]},
              {"kind":"conflicts","filename":"obsolete.json","location":["BepInEx/plugins/Legacy", "BepInEx/plugins/Other"],"hash":strict_hash.to_ascii_lowercase()},
-             {"kind":"conflicts","mapid":"|Another Map|另一张地图"},
+             {"kind":"conflicts","filename":"release-old","location":["BepInEx/plugins"]},
+             {"kind":"conflicts","mapid":"community.another"},
              {"kind":"conflicts","filename":"obsolete.json","location":["BepInEx/plugins/Legacy", "BepInEx/plugins/Other"],"hash":hash.to_ascii_lowercase()}
         ])
     );
     assert_eq!(
-        serde_json::to_value(&table["conflicts"]).unwrap(),
-        json!({
-            "bundle-alias": {"filepath":"BepInEx/plugins/Legacy/bundle","hash":hash},
-            "previous.json": {"filepath":"BepInEx/plugins/Legacy/renamed.json","hash":hash}
-        })
+        serde_json::to_value(&default["file_conflicts"]).unwrap(),
+        json!([{"filename":"previous.json", "filepath":"BepInEx/plugins/Legacy/renamed.json","hash":hash}])
     );
     let dir = tempfile::tempdir().unwrap();
     let note = dir.path().join("release.md");

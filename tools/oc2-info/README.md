@@ -3,9 +3,8 @@
 读一份 DIYLevel 关卡集的 `info` 文件，输出可直接贴进 GitHub/Gitee Release note 的
 `<!-- oc2-map -->` 声明块。
 
-给地图作者和他们的 CI 用：`info` 里本来就有的字段（中英名、作者、info 版本号）不用
-人抄，抄错的表现是「装完认不出本地关卡集」；`info` 里没有的字段（资产模板、地图包
-版本、依赖与关系）由命令行或环境变量给。
+工具从 `info` 读取中英名、作者和关卡名。用 `--json` 查看包内版本，发布时用
+`--asset-version` 逐项登记地图包版本和对应的 info 版本。地图 ID 和关系由作者指定。
 
 > 源码随管理器一起跟踪，构建产物不进 Git。工具复用管理器的解析器、地图身份和版本规则，
 > 请在管理器源码的 `tools/oc2-info` 下构建。
@@ -14,7 +13,7 @@
 
 ```powershell
 oc2-info --info <info 文件路径> [选项]   # 读 info 生成声明块
-oc2-info --info <info 文件路径> --json   # 读取 mapid、关卡与资源路径
+oc2-info --info <info 文件路径> --json   # 读取 info 版本、关卡与资源路径
 oc2-info --print <note 文件>             # 回读已有声明块，校验后重新输出
 oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操作
 ```
@@ -37,27 +36,27 @@ oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操�
 | `--note-zh-tw <文字>` | 繁中卡片说明 | 同上 | 不写这一行 |
 | `--note-en <文字>` / `--note-ko` / `--note-ja` | 英/韩/日卡片说明 | 同上 | 不写这一行 |
 | `--asset <模板>` | 资产名模板，**必须含 `${version}`** | 例 `"daxue_v${version}.zip"` | 不写 `asset` 行（管理器退回源文档的 `asset_rules`） |
-| `--latest <版本>` | 作者指定的**地图包版本**（块里写成 `latest_mapset_version`） | 例 `"0.3.2"` | 不写，管理器按资产名里的版本号取最大 |
-| `--requires <GUID或地图ID> [区间]` | 必须安装匹配的插件或地图集 | 例 `--requires com.example.base ">=1.0"` | 不生成此条关系 |
-| `--compatible <GUID或地图ID> [区间]` | 如果装了，版本必须符合区间 | 例 `--compatible com.example.base ">=1.0,<2.0"` | 不生成此条关系 |
-| `--conflicts <GUID或地图ID> [区间 [目录...]]` | 安装了目标且版本命中就排斥；可列出多个限定目录 | 例 `--conflicts com.example.oldloader "*" "BepInEx/plugins/Legacy"` | 不生成此条关系 |
-| `--requires filename:<文件名> [目录...] [--hash <SHA-256>]` / `--conflicts filename:<文件名> [目录...] [--hash <SHA-256>]` | 按文件名声明依赖或冲突；可限定多个目录，也可用一个哈希锁定文件内容 | 例 `--requires filename:music.bundle` | 不生成此条关系 |
-| `--json` | 单行 JSON，含地图身份 `mapid`、关卡列表、内部路径及外部引用 | — | — |
+| `--asset-version <地图包版本> <info版本>` | 每次登记一项 `asset_versions`，从旧到新重复，末项最新 | `--asset-version 0.3.2 0.3.1` | 不写版本表，不猜包版本 |
+| `--mapid <ID>` | 为当前地图明确登记稳定关系 ID；同一地图所有版本保持一致 | 例 `community.breakfast` | 不写 `mapid`，其他地图不能按 ID 依赖它 |
+| `--relations-for <区间>` | 开始一组按**当前地图包版本**选择的完整关系覆盖 | 例 `">=1.0,<=2.0"` | 后续关系进入 `default` |
+| `--requires` / `--compatible` / `--conflicts` | 开始一条关系；随后必须用 `--guid`、`--mapid` 或 `--filename` 指定唯一目标，可加 `--version`、`--location`、`--hash` | 例 `--requires --guid com.example.base --version ">=1.0"` | 不生成此条关系 |
+| `--json` | 单行 JSON，含 info 身份、关卡列表、内部路径及外部引用；只有显式给 `--mapid` 才输出该字段 | — | — |
 | `--convert <路径>` | 独立将 LZMA UnityFS Bundle 转为 LZ4HC3，文件夹递归扫描所有文件 | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
-| `--print <文件>` | 回读模式：解析该 note 里的 `<!-- oc2-map -->` 块（关系逐条写为 `[[relations]]`）并重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（2）；与 `--info` / `--json` 互斥；存在 `--convert` 时忽略本操作 |
+| `--print <文件>` | 回读并校验 `<!-- oc2-map -->` 块，再按当前格式重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（1）；与 `--info` / `--json` 互斥；存在 `--convert` 时忽略本操作 |
 | `--help` / `-h` | 打印完整说明 | — | — |
 
-关系参数可以重复，也可以混用三种目标。**地图 ID 和版本区间要加引号**，否则 `|` 或 `>` 可能被当成管道或重定向。
-要限定 GUID 或地图集冲突的目录，但不限版本时，用 `"*"` 占住区间的位置。
+关系参数可以重复，也可以混用三种目标。每条关系必须显式写 `--guid`、`--mapid` 或 `--filename`；目标版本用 `--version`，当前地图版本覆盖用 `--relations-for`。地图 ID 和区间务必加引号，避免 shell 将 `>` 等字符当作重定向。
 
-退出码：`0` 成功；`1` 读取/解析/参数内容有误；`2` 参数形式错误。
+将当前地图的 `--mapid` 放在第一条关系参数之前。`--relations-for` 开始一个完整覆盖组，之后的关系都归该组；命中组后整体替换默认关系，不与默认组合并。每组至少要有一条规则。
+
+退出码：`0` 成功；`1` 读取、解析或参数内容有误；`2` 参数形式错误。
 stdout 只有结果（方便重定向），提示与警告都在 stderr。
 
 ## 关系：requires / compatible / conflicts
 
-Release note 的 `<!-- oc2-map -->` 块中，每条关系单独写一个 `[[relations]]`。每条规则用 `kind` 指定关系类型，目标从 `guid`、`mapid`、`filename` 中选一个。带 SHA-256 的旧路径规则另见兼容说明。
+Release note 的 `<!-- oc2-map -->` 块中，每条默认规则单独写成 `[[relations.default.rules]]`。按当前地图包版本覆盖时，使用 `[[relations.by_version]]`，并在其下逐条写 `[[relations.by_version.rules]]`。每条规则必须显式写 `kind`。目标版本限制选填 `version`，文件目标不填版本。
 
-地图源 TOML 则在 `[[maps]]` 下用 `[[maps.relations]]`。两种表的字段相同，但表头不能互换；`oc2-info` 输出的是单张图的 Release note 块，不是整个地图源 TOML。
+`oc2-info` 输出单张地图的 Release note。写入地图源时给表头加 `maps.` 前缀，例如 `[[maps.relations.default.rules]]`。MOD 源加 `mods.` 前缀，例如 `[[mods.relations.by_version]]` 和 `[[mods.relations.by_version.rules]]`。
 
 | `kind` | 目标不存在时 | 目标存在、版本在区间内 | 目标存在、版本不在区间内 |
 |---|---|---|---|
@@ -69,26 +68,24 @@ Release note 的 `<!-- oc2-map -->` 块中，每条关系单独写一个 `[[rela
 「只有装了某插件才允许，且版本必须够」用 `requires`；
 「装了就得是新版，旧版必须先卸」用 `compatible`。
 
-### `[[relations]]` 字段
+### `[[relations.default.rules]]` 字段
 
-没有关系就不写 `[[relations]]`。每条关系按下表填写：
+没有关系就不写 `[[relations.default.rules]]`。每条关系按下表填写：
 
 | 字段 | 必填？ | 填写规则 |
 |---|---|---|
 | `kind` | 必填 | `requires`、`compatible`、`conflicts`。`filename` 不支持 `compatible`。 |
 | `guid` / `mapid` / `filename` | 三选一 | MOD 的插件 GUID、地图身份、精确文件名（含 DLL 或普通文件，不含路径或通配符）。GUID 不受 DLL 改名影响。 |
 | `version` | 选填，仅 GUID / 地图 | 如 `">=1.0,<2.0"`。省略、`""` 或 `"*"` 不限版本。限定的是目标 MOD 或地图集的版本，不是当前地图的版本；文件名关系不写此字段。 |
-| `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。文件名和 GUID 冲突默认 `BepInEx/plugins`，地图冲突默认不限制目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
+| `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。文件名目标默认 `BepInEx/plugins`，GUID 和地图冲突省略时不限制目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
 | `optional` | 选填，仅 `requires` | 布尔值；默认 `false`，设为 `true` 时缺失不会阻止安装。 |
-| `prerelease` | 选填，仅 GUID / 地图 | `true` 仅匹配预发布，`false` 仅匹配正式版，省略不限制。地图声明保留旧 `requires` 中的写法；MOD 仓库的 `requires` 不接受此字段。 |
+| `prerelease` | 选填，仅 GUID / 地图 | `true` 仅匹配预发布，`false` 仅匹配正式版，省略不限制。地图声明可用于 `requires`，MOD 源的 `requires` 不接受此字段。 |
 
-`mapid` 可直接复制目标地图 `oc2-info --info <文件> --json` 的输出。格式为
-`作者|英文集名|中文集名`，三段分别裁去首尾空白并保留原始大小写，段内 `%` 和 `|`
-分别转义为 `%25` 和 `%7C`。英文集名必填，作者或中文集名可以为空。匹配时仍忽略英文字母大小写，已有小写值不用改；关系字段写 `mapid`，不写 `map_id`。
+`mapid` 是数据源维护者明确分配的稳定字符串，不从作者、英文名、中文名、`uid`、`base_uid` 或仓库身份推导。目标源必须在地图条目或 `oc2-map` 块中显式声明同一个 `mapid`；未声明 ID 的地图仍可显示和安装，但不能满足 mapid 关系。匹配保留 ID 拼写并忽略 ASCII 大小写。字段名固定为 `mapid`，不使用 `map_id` 或 `modid`。
 
-**为什么不用 `uid`、`base_uid` 或发布源 ID？** 关系使用从目标地图 `info` 读取的这三个字段，不依赖包版本或发布源。只升级版本或换发布源不用改 `mapid`；如果作者名或关卡集名称实际改了，重新用 `--json` 取值并更新引用。
+工具不会从 `info` 自动生成关系 ID。给当前地图登记 ID 时使用 `--mapid community.breakfast`；此时 `--json` 也会把这个显式值写入 JSON。关系目标通过 `--mapid` 选项指定，例如 `--requires --mapid community.base`。
 
-`hash` 仅用于 `filename` 关系；`filepath` 不写入 `relations`，仅用于下文的旧格式。
+`rules` 中仅 `filename` 目标可带 `hash`。`filepath` 仅用于 `file_conflicts`。
 
 ### PowerShell 示例
 
@@ -98,26 +95,29 @@ Release note 的 `<!-- oc2-map -->` 块中，每条关系单独写一个 `[[rela
 # 如果终端不是 UTF-8，先设置它，避免管道误读中文。
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-# 从目标地图的 info 读取地图集 ID，不必手拼。
-$targetMapId = (oc2-info --info .\info_old_map --json | ConvertFrom-Json).mapid
+# mapid 由地图源维护者分配；先在当前地图上显式登记自己的 ID。
+# 依赖的目标地图必须在其数据源中声明同一个 mapid。
+oc2-info --info .\info_my_map --mapid example.maps.my `
+    --conflicts --guid com.example.oldloader --version ">=4.0.0" `
+      --location "BepInEx/plugins/Legacy" --location "BepInEx/plugins/OldMods" `
+    --conflicts --mapid community.breakfast --version ">=1.0,<2.0" `
+      --location "BepInEx/plugins/DIYLevel/levels" --location "BepInEx/plugins/Legacy/levels" `
+    --conflicts --filename obsolete.json `
+      --location "BepInEx/plugins/Legacy" --location "BepInEx/plugins/Cache"
 
-# 排斥旧 MOD、旧版地图集，以及两个目录里的同名文件。
+# 依赖另一张地图和普通音乐文件（例如梨图的音乐包）；请替换为实际 mapid、文件名和目录。
 oc2-info --info .\info_my_map `
-    --conflicts com.example.oldloader ">=4.0.0" "BepInEx/plugins/Legacy" "BepInEx/plugins/OldMods" `
-    --conflicts $targetMapId ">=1.0,<2.0" "BepInEx/plugins/DIYLevel/levels" "BepInEx/plugins/Legacy/levels" `
-    --conflicts filename:obsolete.json "BepInEx/plugins/Legacy" "BepInEx/plugins/Cache"
+    --requires --mapid community.music-map --version ">=1.0" `
+    --requires --filename music.bundle --location "BepInEx/plugins/Music" `
+    --compatible --guid com.example.extra --version ">=2.0"
 
-# 依赖另一张地图和普通音乐文件（例如梨图的音乐包）；请替换为真实 ID、文件名和目录。
-oc2-info --info .\info_my_map `
-    --requires 'author|music collection|音乐集' ">=1.0" `
-    --requires filename:music.bundle "BepInEx/plugins/Music" `
-    --compatible com.example.extra ">=2.0"
-
-# 不限版本；地图不限目录，文件和插件默认只检查 BepInEx/plugins 本层。
-oc2-info --info .\info_my_map `
-    --conflicts com.example.oldloader `
-    --conflicts $targetMapId `
-    --conflicts filename:old.dll
+# 同一地图的不同包版本使用完整覆盖组；命中 by_version 后不会继承 default。
+oc2-info --info .\info_my_map --mapid example.maps.my `
+    --requires --guid dev.gua.overcooked.diylevel --version ">=0.10.0" `
+    --relations-for ">=1.0,<=2.0" `
+    --requires --guid dev.gua.overcooked.diylevel --version ">=0.11.0,<0.12.0" `
+    --relations-for ">2.0" `
+    --requires --guid dev.gua.overcooked.diylevel --version ">=0.12.0"
 ```
 
 地图的 `location` 填**地图集目录的直接父目录**（通常是框架的 `levels` 目录），不要填 ZIP、
@@ -136,10 +136,10 @@ oc2-info --info .\info_my_map `
 
 | 目的 | 写法 | 同名同目录文件更新后 |
 |---|---|---|
-| 像梨图一样依赖音乐文件，允许后续兼容版本 | `--requires filename:music.bundle`，按需加目录，不写 `--hash` | 仍满足依赖 |
-| 依赖一份内容必须完全一致的文件 | `--requires filename:music.bundle`，在目录参数后加 `--hash <SHA-256>` | 哈希变了就不满足依赖 |
-| 只排斥已知有问题的旧版文件 | `--conflicts filename:music.bundle`，在目录参数后加 `--hash <SHA-256>` | 哈希变了就不触发这条冲突 |
-| 只要指定位置有同名文件就冲突 | `--conflicts filename:music.bundle`，按需加目录，不写 `--hash` | 仍触发冲突 |
+| 像梨图一样依赖音乐文件，允许后续兼容版本 | `--requires --filename music.bundle`，按需加 `--location`，不写 `--hash` | 仍满足依赖 |
+| 依赖一份内容必须完全一致的文件 | `--requires --filename music.bundle --hash <SHA-256>` | 哈希变了就不满足依赖 |
+| 只排斥已知有问题的旧版文件 | `--conflicts --filename music.bundle --hash <SHA-256>` | 哈希变了就不触发这条冲突 |
+| 只要指定位置有同名文件就冲突 | `--conflicts --filename music.bundle`，按需加 `--location`，不写 `--hash` | 仍触发冲突 |
 
 **同名文件有多个旧版，每版的哈希不同，怎么一起排斥？**
 
@@ -150,26 +150,26 @@ $hash1 = (Get-FileHash .\v1\music.bundle -Algorithm SHA256).Hash
 $hash2 = (Get-FileHash .\v2\music.bundle -Algorithm SHA256).Hash
 
 .\tools\oc2-info\target\release\oc2-info.exe --info .\info_my_map `
-    --conflicts filename:music.bundle "BepInEx/plugins/Music" --hash $hash1 `
-    --conflicts filename:music.bundle "BepInEx/plugins/Music" --hash $hash2
+    --conflicts --filename music.bundle --location "BepInEx/plugins/Music" --hash $hash1 `
+    --conflicts --filename music.bundle --location "BepInEx/plugins/Music" --hash $hash2
 ```
 
-这样会输出两个 `[[relations]]` 冲突段，任意一条命中就判定冲突。每条只接受一个 64 位十六进制 SHA-256，大小写均可，不能用逗号拼接。只想排斥这些旧版时，不要再加一条同范围、不带哈希的冲突规则，否则新版也会被判冲突。
+这样会输出两个 `[[relations.default.rules]]` 冲突段，任意一条命中就判定冲突。每条只接受一个 64 位十六进制 SHA-256，大小写均可，不能用逗号拼接。只想排斥这些旧版时，不要再加一条同范围、不带哈希的冲突规则，否则新版也会被判冲突。
 
-在 CI 的 `OC2_MAP_RELATIONS` JSON 或 Release note 的 `[[relations]]` 里也可逐条写 `hash`。不要给 GUID 或地图 ID 加 `hash`。安装端须使用支持此字段的管理器；只更新 exe 不会给旧管理器增加匹配能力。
+在 CI 的 `OC2_MAP_RELATIONS` JSON 或 Release note 的 `[[relations.default.rules]]` 里也可逐条写 `hash`。不要给 GUID 或地图 ID 加 `hash`。安装端须使用支持此字段的管理器；只更新 exe 不会给旧管理器增加匹配能力。
 
-### 兼容旧文件冲突
+### 按完整路径声明文件冲突
 
-新声明不需要 `--file-conflict` 或 `filepath`。已有脚本的 `--conflicts <文件名> <完整游戏相对路径> [SHA-256]`、
-旧 `OC2_MAP_CONFLICTS` 和已有声明的 `filepath` / `hash` 仍可读。无哈希且文件名与路径末尾一致时，
-输出为统一 `filename` 关系。只有需要按内容识别改名或移位的文件时，才用旧哈希写法：
+`file_conflicts` 与 `rules` 同层，默认组使用 `[[relations.default.file_conflicts]]`，版本组使用 `[[relations.by_version.file_conflicts]]`。每条填写 `filename` 和 `filepath`，可选 `hash`。只支持普通文件，排除 DLL 和专用地图目录。
 
-```powershell
-$hash = (Get-FileHash .\old-layout.json -Algorithm SHA256).Hash
-oc2-info --info .\info_my_map --conflicts old-layout.json "BepInEx/plugins/Legacy/old-layout.json" $hash
+```toml
+[[relations.default.file_conflicts]]
+filename = "common-old"
+filepath = "BepInEx/plugins/Legacy/common-old"
+hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 ```
 
-旧规则可以按哈希找到改名或移位的副本；如果没有哈希命中，还会回退到原路径和文件名。因此不能用它来保证「同名文件更新后就不再冲突」。需要只排斥指定位置的某些内容时，用上面的 `filename:… --hash`。工具回读时会保留带哈希的旧 `conflicts` 表或 `file_conflicts` 数组；旧路径写法不支持 DLL 或专用地图目录。
+无哈希时按声明路径匹配。有哈希时先核验声明路径，再搜索摘要相同的普通文件，未找到时仍回退到声明路径和文件名。`OC2_MAP_CONFLICTS` 的路径对象使用相同语义。工具会将无哈希且路径末段可作为精确文件名的规则输出为等效的 `filename` 和 `location`。只想排斥某位置上内容完全相同的同名文件时，使用 `--filename ... --location ... --hash ...`。
 
 ### 区间写法
 
@@ -194,12 +194,12 @@ oc2-info --info .\info_my_map --conflicts old-layout.json "BepInEx/plugins/Legac
 
 ### 高级字段与 CI
 
-用 `OC2_MAP_RELATIONS` 传入 JSON 数组（字段同 `[[relations]]`，每个对象输出为一段），支持地图、精确文件名和 GUID：
+用 `OC2_MAP_RELATIONS` 传入 JSON 数组（字段同 `[[relations.default.rules]]`，每个对象输出为一段），支持地图、精确文件名和 GUID：
 
 ```powershell
 $env:OC2_MAP_RELATIONS = @'
 [
-  {"kind":"requires","mapid":"GAODA|GAODA|胡闹达学","version":">=0.3.1"},
+  {"kind":"requires","mapid":"community.daxue","version":">=0.3.1"},
   {"kind":"requires","filename":"music.bundle","optional":true},
   {"kind":"conflicts","guid":"com.example.oldloader","version":">=2.0","prerelease":true},
   {"kind":"conflicts","filename":"BundledDependency.dll","location":["BepInEx/plugins","BepInEx/plugins/Legacy"]}
@@ -222,8 +222,7 @@ oc2-info --info .\info_x
 - `optional`：只对 `requires` 有意义（缺失时不提示、不显示按钮）。写在
   `compatible` / `conflicts` 上会被拒绝 —— 「可选的冲突」自相矛盾。
 
-旧的两端写法 `{"GUID":{"min_version":"4.0.0","max_version":"4.9.0"}}` 继续接受，
-读进来折成 `{"GUID":{"version":">=4.0.0,<=4.9.0"}}`；块里则**只输出** `version` 一种形态。
+仅 CI JSON 接受 `{"GUID":{"min_version":"4.0.0","max_version":"4.9.0"}}`。写入 TOML 时合并为 `version = ">=4.0.0,<=4.9.0"`。
 
 ## 分组名（group_i18n）
 
@@ -262,7 +261,6 @@ oc2-info --info .\info_x
 | `OC2_MAP_NOTE` | 卡片单语言说明（兜底） |
 | `OC2_MAP_NOTE_I18N_ZH_CN` / `_ZH_TW` / `_EN` / `_KO` / `_JA` | 各语言卡片说明 |
 | `OC2_MAP_ASSET` | 资产名模板，**必须含 `${version}`** |
-| `OC2_MAP_LATEST_VERSION` | 作者指定的最新版本号 |
 | `OC2_MAP_REQUIRES` | 依赖的 JSON 对象：`{"GUID": "version 表达式"}` 或 `{"GUID": {…}}` |
 | `OC2_MAP_COMPATIBLE` | 兼容关系，同上 |
 | `OC2_MAP_CONFLICTS` | GUID 排斥关系，支持 `version` / `prerelease` / `location`，也支持文件名键及 `{ "filepath": "…", "hash": "…" }` |
@@ -285,20 +283,16 @@ name_i18n.en          = "nono"
 note_i18n.zh-CN       = "共 3 张关卡。需要 DIYLevel 框架。"
 note_i18n.en          = "3 levels. Requires the DIYLevel framework."
 asset                 = "blni_v${version}.zip"
-latest_mapset_version = "2.1"
-latest_info_version   = "2.1"
+asset_versions        = [{ mapset_version = "2.1", info_version = "2.1" }]
 
-[[relations]]
+[[relations.default.rules]]
 kind = "requires"
 guid = "dev.gua.overcooked.diylevel"
 version = ">=0.10.0"
 -->
 ```
 
-块里最后两个版本号含义不同（详见后面「两个版本字段」）：
-`latest_mapset_version` 是作者用 `--latest` 定的地图包版本；
-`latest_info_version` 是这份 `info` 自报的版本号，工具自动写、作者不用管。
-这张图两者都是 `2.1`，因为作者升包时把 info 一起改了。
+这张图用 `--asset-version 2.1 2.1` 登记，地图包与包内 info 都是 `2.1`。
 
 作者是空串的那张图没有 `group_i18n` 行（空串不写，让管理器退回展示名）。
 下面这张作者非空，分组名就默认是作者名：
@@ -315,25 +309,27 @@ name_i18n.en          = "GAODA"
 group_i18n.zh-CN      = "GAODA"
 group_i18n.en         = "GAODA"
 asset                 = "daxue_v${version}.zip"
-latest_mapset_version = "0.3.2"
-latest_info_version   = "0.3.1"
+asset_versions        = [
+  { mapset_version = "0.3.1", info_version = "0.3.1" },
+  { mapset_version = "0.3.2", info_version = "0.3.1" },
+]
 
-[[relations]]
+[[relations.default.rules]]
 kind = "requires"
 guid = "dev.gua.overcooked.diylevel"
 version = ">=0.10.0"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "compatible"
 guid = "dev.gua.overcooked.diylevel"
 version = ">=0.10.0,<=0.11.9"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 guid = "com.example.oldloader"
 version = ">=4.0.0"
 
-[[relations]]
+[[relations.default.rules]]
 kind = "conflicts"
 guid = "oc2.oc2diylevelruntimewloader"
 version = ">=4.0.0"
@@ -341,24 +337,19 @@ prerelease = true
 -->
 ```
 
-`<!-- oc2-map` 与 `-->` 之间是 TOML。先写地图与资产字段，再写 `[[relations]]`。同一个 GUID 的正式版与预发布条件可以拆成两段。
+`<!-- oc2-map` 与 `-->` 之间是 TOML。先写地图与资产字段，再写 `[[relations.default.rules]]`。同一个 GUID 的正式版与预发布条件可以拆成两段。
 
-## 两个版本字段
+## 版本表 `asset_versions`
 
-块里可能同时出现两个版本号，它们回答的是不同问题：
+每个 `--asset-version` 后依次写地图包版本 `mapset_version` 和对应包内的 `info_version`。包版本看发布附件，info 版本可对每份文件运行 `oc2-info --info .\info_x --json` 查看 `version`。两个值可以不同。
 
-| 字段 | 谁给 | 是什么 | 不给会怎样 |
-|---|---|---|---|
-| `latest_mapset_version` | 作者用 `--latest` / `OC2_MAP_LATEST_VERSION` | 这个**地图包**（Release）的版本 | 不写这一行，管理器按资产名里的版本号取最大 |
-| `latest_info_version` | 工具从 `info` 读完自动写，无条件 | 包里的 `info` 是**哪一版** | 不会缺：info 一定带版本号 |
+```powershell
+oc2-info --info .\info_daxue --mapid community.daxue `
+    --asset-version 0.3.1 0.3.1 `
+    --asset-version 0.3.2 0.3.1
+```
 
-平时两者相同（作者按惯例一起升）。不同的典型场景：作者把包升到 `0.7`、发了更高的
-Release tag，却忘了改 `info` 里的版本号（还是 `0.69`）。这时管理器拿装好的 info
-版本与块里的 `latest_info_version` 比 —— 相等就认「已是最新」，不会再一直显示可更新。
-
-`latest_mapset_version` 是当前键名，**旧名 `latest_version` 仍能回读**（已经发布的
-Release note 写的是旧名）：`--print` 校验通过，重排后统一输出新键名；两个名字同时
-出现在一个块里算写重，会报错。
+按发布顺序从旧到新提供完整列表，**最后一项最新**。工具按输入顺序写入，`--print` 也保留原序，不按数字大小排序。版本表会限定可下载的版本，替换旧块前请核对历史附件是否都已登记。省略参数时不生成版本表。
 
 ## 回读已有块（`--print`）
 
@@ -368,17 +359,26 @@ Release note 写的是旧名）：`--print` 校验通过，重排后统一输出
 oc2-info --print .tmp\notes\daxue.md
 ```
 
-只读文件、不修改：输出是校验并重排后的块，支持管理器示例里的 `[conflicts]` 表头。
-块外正文不输出（老 note 里的旧名
-`latest_version` 会被改写成 `latest_mapset_version`）。任何一处写错
-（未知字段、缺字段、坏区间、`~=`、旧内联关系数组或版本覆盖表）都会当场
-报错并以退出码 `1` 结束 —— 不用等发布完才发现管理器解析不了。
+工具只读原文件，仅输出校验并重排后的块。旧 TOML 字段、内联规则数组、未知字段、缺少必填字段、坏区间或 `~=` 都会以退出码 `1` 报错，工具不迁移旧声明。CI JSON 的写法保持不变。
 
-### 不同 Release 需要不同依赖怎么办？
+### 不同地图版本需要不同依赖怎么办？
 
-在各自的 Release note 中声明。例如旧 Release 的 DIYLevel 依赖是 `version = ">=0.10.0"`，新 Release 改为 `version = ">=0.12.0"`：只修改新 Release 对应的规则。CI 也按当前 Release 设置 `OC2_MAP_RELATIONS`。不再使用 `--relations-for` 或 `OC2_MAP_RELEASE_RELATIONS`。
+运行 `--relations-for` 开始一个地图包版本覆盖组，组中的关系整体替换默认关系。比如默认依赖 DIYLevel `>=0.10.0`，而 `>=1.0,<=2.0` 的地图包版本需要 `>=0.11.0,<0.12.0`：分别写默认规则和覆盖组。`--relations-for` 当前只通过命令行配置；CI 的 `OC2_MAP_RELATIONS` 仍然是独立 JSON 数组，用于默认关系。
 
-旧 note 如果写的是内联 `relations = [{ ... }]`，请把每个对象改成一个 `[[relations]]` 段；如果用了 `[[release_relations]]`，请将对应版本实际生效的规则写到各自的 Release note。`--print` 不替你选择或迁移这些旧格式。
+```toml
+[[relations.default.rules]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0"
+
+[[relations.by_version]]
+version = ">=1.0,<=2.0"
+
+[[relations.by_version.rules]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.11.0,<0.12.0"
+```
 
 ## BAT 脚本（Windows）
 
@@ -386,20 +386,20 @@ oc2-info --print .tmp\notes\daxue.md
 定位 exe、原样转发参数，结束时还原代码页。参数与 `--help` 完全一致：
 
 ```bat
-oc2-info.bat --info "D:\daxue\info" ^
-    --asset "daxue_v${version}.zip" --latest 0.3.2 ^
-    --requires dev.gua.overcooked.diylevel ">=0.10.0"
+oc2-info.bat --info "D:\daxue\info" --mapid community.daxue ^
+    --asset "daxue_v${version}.zip" --asset-version 0.3.2 0.3.1 ^
+    --requires --guid dev.gua.overcooked.diylevel --version ">=0.10.0"
 ```
 
 三种关系一起写：
 
 ```bat
-oc2-info.bat --info "D:\x\info" --asset "x_v${version}.zip" ^
-    --requires   dev.gua.overcooked.diylevel ">=0.10.0" ^
-    --compatible dev.gua.overcooked.diylevel ">=0.10.0,<0.12.0" ^
-    --conflicts  com.example.oldloader      ">=4.0.0" "BepInEx/plugins/Legacy" ^
-    --conflicts  "author|old map|" "*" ^
-    --conflicts filename:common-old "BepInEx/plugins/Legacy"
+oc2-info.bat --info "D:\x\info" --mapid example.maps.x --asset "x_v${version}.zip" ^
+    --requires   --guid dev.gua.overcooked.diylevel --version ">=0.10.0" ^
+    --compatible --guid com.example.integration --version ">=2.0,<3.0" ^
+    --conflicts  --guid com.example.oldloader --version ">=4.0.0" --location "BepInEx/plugins/Legacy" ^
+    --conflicts  --mapid community.old-map --version "*" ^
+    --conflicts --filename common-old --location "BepInEx/plugins/Legacy"
 ```
 
 不带参数直接双击/运行会打印完整帮助。**这个 `.bat` 故意全是 ASCII**：
@@ -415,17 +415,17 @@ UTF-8 中文注释会把后面每一行都错位（实测报 `'o.bat' 不是内�
 
 ```powershell
 .\tools\oc2-info\target\release\oc2-info.exe --info D:\qyq\info_daxue `
-    --asset 'daxue_v${version}.zip' --latest 0.3.2 `
+    --asset 'daxue_v${version}.zip' --asset-version 0.3.2 0.3.1 `
     --zh '胡闹达学' --zh-tw '胡鬧達學' --en 'GAODA' --ko 'GAODA' --ja 'GAODA' `
     --note-zh '共 2 张关卡。需要 DIYLevel 框架。' `
     --note-zh-tw '共 2 張關卡。需要 DIYLevel 框架。' `
     --note-en 'Two levels. Requires the DIYLevel framework.' `
     --note-ko '레벨 2개. DIYLevel 프레임워크가 필요합니다.' `
     --note-ja 'レベル 2 種。DIYLevel フレームワークが必要です。' `
-    --requires dev.gua.overcooked.diylevel ">=0.10.0"
+    --requires --guid dev.gua.overcooked.diylevel --version ">=0.10.0"
 ```
 
-`chan` 多一条 `--requires oc2.oc2diylevelruntimewloader ">=3.10.2"`，`blni` 的作者是
+`chan` 多一条 `--requires --guid oc2.oc2diylevelruntimewloader --version ">=3.10.2"`，`blni` 的作者是
 空串（官方导出就是这样，别补）。把输出贴进发布正文即可：
 
 ```powershell
@@ -439,15 +439,12 @@ gh release create daxue -R CH3NGYZ/oc2 --title "胡闹达学" --notes-file .tmp\
 
 管理器**已经在解析**这段块：`maps.toml` 里 `mode = "release-tags"` 的地图源会读该
 仓库全部 Release，逐个解析 note 里的块生成地图条目 —— 一个 tag 一张图，块里的
-`asset` 决定版本列表怎么从这个 Release 的资产里拆。两个版本字段都读进地图条目：
-`latest_mapset_version`（旧名 `latest_version` 兼容）是包版本，`latest_info_version`
-是 info 版本，一起决定「装好之后还算不算最新」。卡片说明取 `note_i18n`，块外
+`asset` 可指定附件名模板，`asset_versions` 末项给出最新版。卡片说明取 `note_i18n`，块外
 正文进版本详情的「提交日志」。没有块的 Release 会被跳过（普通更新说明可以和地图
 混在同一个仓库里）。
 
 管理器在 `src-tauri/src/map_note/relations.rs` 读取关系。工具复用 `src-tauri/src/version_range.rs`
-校验版本区间。`--print` 回读 `[[relations]]`、旧 `requires` / `compatible` / `conflicts` 表、`file_conflicts`、
-多语言子表、`level_names` 与 `asset_versions`，不修改原文件。管理器原有的兼容读取不变。
+校验版本区间，并通过 `src-tauri/src/relation_tables.rs` 校验关系表。`--print` 回读默认组和版本组内的 `rules` 与 `file_conflicts`，以及多语言子表、`level_names` 与 `asset_versions`，不修改原文件。
 
 ## 构建
 
@@ -477,18 +474,19 @@ BAT 默认从 `target/release/` 查找 exe。若指定了其他 `--target-dir`�
 默认构建启用 `bundle-recompression`，使用与管理器一致的原生 xz2/liblzma 解码和 LZ4HC3 编码，需要 C 工具链。遇到「此构建为只读版」时，运行上方的默认构建并使用该路径的可执行文件。若需要纯 Rust 只读版，请在工具目录运行 `cargo build --release --no-default-features --target-dir ../../.tmp/oc2-info-readonly-target`，以便保留默认版产物。
 历史只读解码对照观察到纯 Rust 较慢，具体性能随输入而变；不据此承诺当前转换速度。
 
-## 已知会打警告的情况
+## FAQ
 
-`info` 里的版本号与 `--latest` / `OC2_MAP_LATEST_VERSION` 不一致时打一条警告
-（例如某个 tag 的资产名写 `v0.3.2`、`info` 里却是 `0.3.1`）。以资产名为准，
-警告只是提醒作者号没对齐，退出码仍是 0 —— 这时块里 `latest_mapset_version` 与
-`latest_info_version` 会不一样，恰好就是管理器需要的两个值。
+**重排时会改变最新版本吗？** `--print` 保留 `asset_versions` 的原始顺序，末项缺字段也不回填。未登记版本表时不会从 info 猜测包版本。
+
+**如何区分当前地图和目标地图？** 在所有关系之前用 `--mapid community.mine` 登记当前地图。用 `--requires --mapid community.base --version ">=2"` 限制目标版本。每条规则只能选一个目标。
+
+**为什么命中版本组后少了默认依赖？** `--relations-for` 按当前地图包版本选择完整覆盖组。仍需生效的依赖必须在组内再写一次，`OC2_MAP_RELATIONS` 提供的默认规则也一样。
 
 ## JSON 内置路径与元数据
 
 `oc2-info --info "<info路径>" --json` 保留 `name` / `name_zh` / `author` / `version`，并输出 `uid` / `base_uid` / `levels`，以及以下字段。
 
-- `mapid`：目标地图身份，可直接用于 `OC2_MAP_RELATIONS` 与声明块中的地图关系。
+- `mapid` 仅在显式传入当前地图的 `--mapid` 时输出。
 - `bundle_path`：AssetBundle对象的m_AssetBundleName原值，例如`pear/info_pear`。
 - `folder_name`：内置路径的目录部分，例如`pear`；`file_name`为`info_pear`。缺少声明时为null，不按本地目录猜测。
 - `local_folder_name`：本次输入文件的父目录名，和内部声明分开。

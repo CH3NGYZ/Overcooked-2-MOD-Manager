@@ -20,7 +20,8 @@ pub(crate) fn append(trusted: &mut TrustedInventory) {
         *source_counts.entry(&map.id).or_default() += 1;
     }
     for map in &trusted.config.map_repositories {
-        if map_sources::map_is_available(map, &trusted.config.region)
+        if !is_developer_source(map.source_id.as_deref())
+            && map_sources::map_is_available(map, &trusted.config.region)
             && source_counts.get(map.id.as_str()) == Some(&1)
             && let Some(id) = relation_id(map)
         {

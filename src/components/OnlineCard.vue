@@ -56,6 +56,7 @@ const props = defineProps<{
   note: string
   /** Ungrouped cards can still identify an unverified community source. */
   unverifiedSource?: boolean
+  customSource?: boolean
   /** 状态标签文案与色调（由调用方按各自领域算出）。 */
   statusText: string
   statusTone: string
@@ -158,6 +159,7 @@ function runAction() {
     </div>
 
     <div class="card-desc">
+      <n-tag v-if="customSource" size="tiny" :bordered="false" :color="tagColorFor('moderate')">{{ t('source.customSource') }}</n-tag>
       <n-tag v-if="unverifiedSource" size="tiny" :bordered="false" :color="tagColorFor('critical')">{{ t('dialogs.unknownOrigin') }}</n-tag>
       {{ note }}
     </div>

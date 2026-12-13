@@ -21,10 +21,27 @@ pub(crate) async fn download_map_release(
     }
     let assets = release_download::asset_set(asset, &release.assets)?;
     let label = crate::config::localized_map_name(map, locale);
-    let client = crate::releases::build_download_client(config.network.first_byte_timeout())
-        .map_err(|error| error.to_string())?;
+    let local = map
+        .source_id
+        .as_deref()
+        .filter(|id| crate::models::is_developer_source(Some(id)))
+        .map(|id| config.developer.active(id).ok_or("source.sourceMissing"))
+        .transpose()?
+        .filter(|source| source.kind == "local");
+    let client = if let Some(source) = local {
+        crate::map_sources::local::validate(source)?;
+        crate::map_sources::local::client()?
+    } else {
+        crate::releases::build_download_client(config.network.first_byte_timeout())
+            .map_err(|error| error.to_string())?
+    };
     let cache = state.config.cache_dir();
-    let scope = ReleaseCacheScope::for_map(map, &release.tag_name, asset);
+    // Authors overwrite ZIPs without changing the declared version between test runs.
+    let scope = if local.is_some() {
+        None
+    } else {
+        ReleaseCacheScope::for_map(map, &release.tag_name, asset)
+    };
     release_download::download(
         &client,
         assets,
@@ -34,6 +51,9 @@ pub(crate) async fn download_map_release(
         Some(&state.download_history),
         &config.network,
         |url| {
+            if let Some(source) = local {
+                return crate::download::planning::local_map_download(&source.asset_base, url);
+            }
             crate::download::planning::plan_repository_download(
                 &map.provider,
                 crate::models::RepositoryKind::Map,

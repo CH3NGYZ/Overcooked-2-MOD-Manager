@@ -555,7 +555,8 @@ fn validate_origin<'metadata, 'source>(
         level_sets::map_repository_by_id(&config.map_repositories, id)
     } else {
         let mut sources = config.map_repositories.iter().filter(|m| {
-            crate::map_sources::map_is_available(m, &config.region)
+            !crate::models::is_developer_source(m.source_id.as_deref())
+                && crate::map_sources::map_is_available(m, &config.region)
                 && matches(&m.level_set_name, Some(&m.level_set_name_zh), &m.author)
         });
         sources

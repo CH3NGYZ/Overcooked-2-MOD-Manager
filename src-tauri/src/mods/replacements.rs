@@ -32,6 +32,7 @@ fn matching_replacement<'a>(
     }
     let mut repos = config.repositories.iter().filter(|repo| {
         repo.download_mode == ModDownloadMode::Release
+            && !crate::models::is_developer_source(repo.source_id.as_deref())
             && !repo.plugin_guid.trim().is_empty()
             && crate::config::mod_repository_is_available(config, repo, &config.region)
             && matches(repo)

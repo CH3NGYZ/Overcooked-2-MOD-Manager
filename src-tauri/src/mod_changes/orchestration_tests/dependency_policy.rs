@@ -16,6 +16,49 @@ const MAP_ARCHIVE_STEM: &str = "fixture-map-package";
 const AUTHOR: &str = "FixtureAuthor";
 const PE: &[u8] = include_bytes!("duplicate_release_target/fastinit_version.pe");
 
+#[test]
+fn developer_source_is_manual_only_and_keeps_required_relations() {
+    let f = fixture(vec![
+        repository(HELPER, HELPER_GUID, &["1.0.0"], vec![]),
+        repository(
+            "Consumer",
+            "fixture-consumer",
+            &["1.0.0"],
+            vec![requires(MOD_GUID, ">=1")],
+        ),
+    ]);
+    let mut config = f.state.config.load().unwrap();
+    config.developer.enabled = true;
+    config.developer.sources.push(DeveloperSource {
+        id: "dev-mod-fixture".into(),
+        kind: "mod".into(),
+        name: MOD.into(),
+        url: "https://example.org/mods.toml".into(),
+        asset_base: String::new(),
+        enabled: true,
+    });
+    crate::config::sync_developer_mod_sources(&mut config);
+    let mut dev = repository(
+        MOD,
+        MOD_GUID,
+        &["1.0.0"],
+        vec![requires(HELPER_GUID, ">=1")],
+    );
+    dev.source_id = Some("dev-mod-fixture".into());
+    config.repositories.push(dev);
+    f.state.config.save(&config).unwrap();
+
+    let automatic = planning::create(&f.state, request("Consumer", Some("v1.0.0"), true)).unwrap();
+    assert_ne!(automatic.result.status, SolveStatus::Ready);
+    let plan = planning::create(&f.state, request(MOD, Some("v1.0.0"), true)).unwrap();
+    assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+    let mut session = take(&f, &plan);
+    verify_selected(&f, &mut session);
+    preparation::finish(&f.state, &mut session).unwrap();
+    assert!(session.payloads.contains_key("mod:ExplicitMod"));
+    assert!(session.payloads.contains_key("mod:Helper"));
+}
+
 fn release_dll(guid: &str, name: &str, version: &str) -> Vec<u8> {
     let mut bytes = PE.to_vec();
     bytes.extend(mods::plugin_blob(guid, name, version));

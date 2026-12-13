@@ -28,12 +28,22 @@ export function repositoryForMod(repositories: readonly ModRepository[], mod: In
   return undefined
 }
 
+export function isDeveloperRepository(repo: ModRepository): boolean {
+  return repo.source_id?.startsWith('dev-') === true
+}
+
 export function isReplacementRepository(mod: InstalledMod, repo: ModRepository): boolean {
-  return repo.enabled && repo.download_mode === 'release' && repo.id === mod.replacement_repository_id
+  return repo.enabled && repo.download_mode === 'release' && repo.id === mod.replacement_repository_id && !isDeveloperRepository(repo)
+}
+
+export function modUpdateSource(repositories: readonly ModRepository[], mod: InstalledMod): ModRepository | 'manual_only' | undefined {
+  const repo = repositories.find(repo => isReplacementRepository(mod, repo)) ?? repositoryForMod(repositories, mod)
+  return repo && isDeveloperRepository(repo) ? 'manual_only' : repo
 }
 
 export function updateRepositoryForMod(repositories: readonly ModRepository[], mod: InstalledMod): ModRepository | undefined {
-  return repositories.find(repo => isReplacementRepository(mod, repo)) ?? repositoryForMod(repositories, mod)
+  const source = modUpdateSource(repositories, mod)
+  return source === 'manual_only' ? undefined : source
 }
 
 /** Prefer the disk scan's reconciled version; explicit null is unknown. */

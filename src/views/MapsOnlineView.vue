@@ -9,9 +9,11 @@ import {
   NFloatButton,
   NSelect,
   NTable,
+  NTag,
 } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
-import { LinkOutline, RefreshOutline } from '@vicons/ionicons5'
+import { AddOutline, LinkOutline, RefreshOutline } from '@vicons/ionicons5'
+import DeveloperSourceDialog from '../components/DeveloperSourceDialog.vue'
 import { t, pickI18n } from '../i18n'
 import { api } from '../services/tauri'
 import { backendMessageOf } from '../locale/backend'
@@ -131,7 +133,7 @@ const { linkToModRepository } = useModRepositoryLink()
  * 忙碌状态也只能有一个真相。
  */
 const {
-  maps: realMaps, sourceNodes: realSourceNodes, loading, refreshing, queued, preparingSources, refreshingSources, installing, refreshingAll, anyRefreshing,
+  onlineMaps: realMaps, onlineSourceNodes: realSourceNodes, loading, refreshing, queued, preparingSources, refreshingSources, installing, refreshingAll, anyRefreshing,
   loadMaps, refreshAll, refreshSource, refreshReleases, setFlag,
 } = useMapSources()
 /**
@@ -207,6 +209,8 @@ const repositories = computed<ModRepository[]>(() =>
  * 与 MOD 安装页同一套：纯前端过滤，不触发任何网络请求，也不影响刷新状态。
  * 匹配范围包括卡片名称、分类、作者、关卡集和包内关卡名称、仓库坐标、备注。
  */
+const developerMode = computed(() => !demoActive.value && realConfig.value?.developer?.enabled)
+const developerSourcesOpen = ref(false)
 const search = ref('')
 const query = computed(() => search.value.trim())
 const mapSortMode = useOnlineSortMode('maps')
@@ -563,8 +567,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   </Teleport>
 
   <!--
-    页头右侧，从左到右：计数 → 搜索 → 安装地图（与 MOD 安装页「计数 → 搜索 →
-    安装 MOD」同序）。「安装地图」固定在最右：它是本页最主要的本地安装入口。
+    开发者模式下，搜索与安装之间显示自定义源入口。「安装地图」固定在最右。
     整源刷新由右下角浮动按钮承担，页头不再重复放一个按钮。
   -->
   <Teleport to="#page-header-actions" defer>
@@ -572,12 +575,16 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     <NSelect v-model:value="mapSortMode" size="small" :options="mapSortOptions"
       :input-props="{ 'aria-label': t('levelSet.sortBy') }" style="width: 116px" />
     <HeaderSearch v-model:value="search" />
+    <HeaderIconAction v-if="developerMode" :label="t('source.mapSources')" @click="developerSourcesOpen = true">
+      <AddOutline width="16" height="16" aria-hidden="true" />
+    </HeaderIconAction>
     <HeaderIconAction type="primary" :label="t('levelSet.installMap')" :loading="importing" :disabled="importing"
       @click="installSourceOpen = true">
       <LinkOutline width="16" height="16" aria-hidden="true" />
     </HeaderIconAction>
   </Teleport>
 
+  <DeveloperSourceDialog v-if="developerMode" v-model:show="developerSourcesOpen" page="maps" />
   <PageLoading :show="pageLoading">
     <template #status>{{ t('levelSet.readingMapSources') }}</template>
     <ContentState v-if="!pageLoading && !tree.length" :description="emptyDescription" data-tutorial="maps-online-page" />
@@ -586,7 +593,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
       <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
       <div class="online-card-grid">
         <OnlineCard v-for="{ map, time } in timeCards" :key="map.id" :data-focus-id="map.id"
-          :provider="map.provider" :owner="map.username" :title="mapName(map)" :note="mapNote(map)"
+          :provider="map.provider" :owner="map.username" :title="mapName(map)" :custom-source="map.source_id?.startsWith('dev-')" :note="mapNote(map)"
           :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
           :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
           :dependency="dependencyOf(map)" :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')"
@@ -621,7 +628,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                 <div class="online-card-grid">
                   <!-- 卡片就是 MOD 安装页那张：只把数据换成地图的 -->
                   <OnlineCard v-for="map in group.items" :key="map.id" :data-focus-id="map.id"
-                    :provider="map.provider" :owner="map.username" :title="mapName(map)"
+                    :provider="map.provider" :owner="map.username" :title="mapName(map)" :custom-source="map.source_id?.startsWith('dev-')"
                     :note="mapNote(map)"
                     :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
                     :status-clickable="hasLocalMap(map)"
@@ -654,7 +661,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         :note-empty-text="t('levelSet.mapNoNote')"
         :dependencies="detailDependencies"
         :versions="detailVersions" :version="detailSelectedTag"
-        :binding-value="`${detailMap.username}/${detailMap.repository}`"
+        :binding-value="detailMap.source_id?.startsWith('dev-local-') ? '' : `${detailMap.username}/${detailMap.repository}`"
         :release-tag="detailReleaseTag" :published-at="detailRelease?.published_at ?? null"
         :prerelease="detailPrerelease" :release-notes="detailRelease?.body ?? ''"
         :assets="detailAssets" :asset-value="detailAsset?.name ?? null"

@@ -164,6 +164,9 @@ fn isolated_plan(
     workspace: &Path,
     mut config: AppConfig,
 ) -> Result<(AppState, ChangePlan), String> {
+    config
+        .repositories
+        .retain(|repo| !crate::models::is_developer_source(repo.source_id.as_deref()));
     let framework = DIYLEVEL.resolve(&config)?;
     let framework_id = framework.id.clone();
     let framework_cache_empty = framework.cached_releases.is_empty();

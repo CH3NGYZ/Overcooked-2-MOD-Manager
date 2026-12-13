@@ -21,6 +21,7 @@ impl ConfigService {
             hide_unidentified_mods: config.hide_unidentified_mods,
             recycle_deleted_mods: config.recycle_deleted_mods,
             mod_metadata_concurrency: config.mod_metadata_concurrency,
+            developer: config.developer.clone(),
             map_info_concurrency: config.map_info_concurrency,
             map_compression_concurrency: config.map_compression_concurrency,
             diychef_preview_concurrency: config.diychef_preview_concurrency,

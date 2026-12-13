@@ -19,6 +19,7 @@ import type { Provider } from './types'
 export interface AvatarSource {
   provider: Provider
   username?: string | null
+  source_id?: string | null
 }
 
 /** 一个待预取目标：键归一化过，owner 保留原文（后端按原文查缓存与拼 URL）。 */
@@ -57,7 +58,7 @@ export function pendingAvatarTargets(
   const seen = new Set<string>()
   for (const source of sources) {
     const owner = source.username?.trim()
-    if (!owner) continue
+    if (!owner || source.source_id?.startsWith('dev-local-')) continue
     const key = avatarKey(source.provider, owner)
     if (seen.has(key) || isKnown(key)) continue
     seen.add(key)

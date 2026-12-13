@@ -33,7 +33,8 @@ import type { InstallSource, LevelSetInfo, LevelSetZipProgress, StagedMapSource 
 export function useLevelSetImport() {
   const message = useNotify()
   const changes = useModChanges()
-  const { maps } = useMapSources()
+  // Explicit installs can select a test source even though automatic updates cannot.
+  const { onlineMaps: maps } = useMapSources()
   const { levelSets, hasCurrentResult } = useLevelSetScan()
   const { acceptDrop } = useDropRouting()
   const sourceOpen = ref(false)

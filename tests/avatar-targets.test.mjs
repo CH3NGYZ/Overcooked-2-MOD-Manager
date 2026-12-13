@@ -19,6 +19,10 @@ import test from 'node:test'
  */
 const { avatarKey, pendingAvatarTargets } = await import('../src/avatarTargets.ts')
 
+test('local map fixtures never request an avatar for their synthetic repository', () => {
+  assert.deepEqual(pendingAvatarTargets([{ provider: 'github', username: 'localhost', source_id: 'dev-local-test' }], () => false), [])
+})
+
 const AVATARS = readFileSync(new URL('../src/avatars.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const MODS_ONLINE = readFileSync(
   new URL('../src/views/ModsOnlineView.vue', import.meta.url),

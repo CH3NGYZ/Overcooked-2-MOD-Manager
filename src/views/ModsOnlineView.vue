@@ -3,7 +3,8 @@ import { useGameOperationGate } from '../composables/useGameOperationGate'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NCollapse, NCollapseItem, NDrawer, NDrawerContent, NFloatButton, NSelect, NTag } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
-import { LinkOutline, RefreshOutline } from '@vicons/ionicons5'
+import { AddOutline, LinkOutline, RefreshOutline } from '@vicons/ionicons5'
+import DeveloperSourceDialog from '../components/DeveloperSourceDialog.vue'
 import { useDashboard } from '../composables/useDashboardStore'
 import { prefetchAvatars } from '../avatars'
 import { useNotify } from '../useNotify'
@@ -70,6 +71,8 @@ const { linkToLocalMods } = useLocalModLink()
  */
 const { highlightId, focus: focusRepository } = useFocusHighlight()
 const installing = ref<Record<string, boolean>>({})
+const developerMode = computed(() => !demoActive.value && realConfig.value?.developer?.enabled)
+const developerSourcesOpen = ref(false)
 const search = ref('')
 const modSortMode = useOnlineSortMode('mods')
 const modSortOptions = computed(() => [
@@ -541,7 +544,7 @@ defineExpose({ refreshAll, visibleCount })
     </Teleport>
 
     <!--
-      页头右侧，从左到右：计数 → 搜索 → 安装 MOD。
+      开发者模式下，搜索与安装之间显示自定义源入口。
       「安装 MOD」固定在最右：它是本页最主要的动作入口。
       整源刷新由右下角浮动按钮承担，页头不再重复放一个按钮。
     -->
@@ -550,11 +553,15 @@ defineExpose({ refreshAll, visibleCount })
       <NSelect v-model:value="modSortMode" size="small" :options="modSortOptions"
         :input-props="{ 'aria-label': t('modsOnline.sortBy') }" style="width: 116px" />
       <HeaderSearch v-model:value="search" data-tutorial="mods-online-search" />
+      <HeaderIconAction v-if="developerMode" :label="t('source.modSources')" @click="developerSourcesOpen = true">
+        <AddOutline width="16" height="16" aria-hidden="true" />
+      </HeaderIconAction>
       <HeaderIconAction type="primary" :label="t('tools.installMod')" @click="openInstall">
         <LinkOutline width="16" height="16" aria-hidden="true" />
       </HeaderIconAction>
     </Teleport>
 
+  <DeveloperSourceDialog v-if="developerMode" v-model:show="developerSourcesOpen" page="mods" />
   <PageLoading :show="pageLoading">
     <template #status>{{ t('modsOnline.readingRepositorySources') }}</template>
     <ContentState v-if="!pageLoading && !tree.length" :description="t('tools.noMatchingRepositories')" />
@@ -565,7 +572,7 @@ defineExpose({ refreshAll, visibleCount })
         <div class="online-card-grid">
           <OnlineCard v-for="{ repo, time } in timeCards" :key="repo.id" :data-focus-id="repo.id"
             :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
-            :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :unverified-source="isCommunityRepo(repo)"
+            :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')" :unverified-source="isCommunityRepo(repo)"
             :note="repoNote(repo) || repo.repository" :status-text="statusOf(repo).text"
             :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
             :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
@@ -602,7 +609,7 @@ defineExpose({ refreshAll, visibleCount })
                   <div class="online-card-grid">
                     <OnlineCard v-for="repo in group.items" :key="repo.id" :data-focus-id="repo.id"
                       :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
-                      :provider="repo.provider" :owner="repo.username" :title="repoName(repo)"
+                      :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')"
                       :note="repoNote(repo) || repo.repository"
                       :status-text="statusOf(repo).text" :status-tone="statusOf(repo).tone"
                       :status-clickable="hasLocalInstall(repo)"
@@ -651,7 +658,7 @@ defineExpose({ refreshAll, visibleCount })
                 <OnlineCard v-for="repo in node.groups[0]?.items ?? []" :key="repo.id"
                   :data-focus-id="repo.id"
                   :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
-                  :provider="repo.provider" :owner="repo.username" :title="repoName(repo)"
+                  :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')"
                   :note="repoNote(repo) || repo.repository"
                   :status-text="statusOf(repo).text" :status-tone="statusOf(repo).tone"
                   :status-clickable="hasLocalInstall(repo)"

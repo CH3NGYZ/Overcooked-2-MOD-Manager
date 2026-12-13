@@ -3,6 +3,8 @@ use super::super::{execution, progress::PreparationOutcome};
 use super::*;
 use std::{io::Write, path::PathBuf, sync::atomic::Ordering};
 
+#[path = "live_game/developer_map.rs"]
+mod developer_map;
 #[path = "live_game/filename_relations.rs"]
 mod filename_relations;
 #[path = "live_game/identity.rs"]

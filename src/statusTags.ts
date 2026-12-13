@@ -1,5 +1,5 @@
 import type { InstalledMod, InstalledModStatusLabel, ModRepository } from './types'
-import { compareVersions, isPrereleaseVersion, isReplacementRepository, localVersion, matchesRepositoryIdentity, modsForRepository, updateRepositoryForMod } from './modStatus.ts'
+import { compareVersions, isDeveloperRepository, isPrereleaseVersion, isReplacementRepository, localVersion, matchesRepositoryIdentity, modsForRepository, modUpdateSource } from './modStatus.ts'
 import { cachedInstallRelease, matchedReleaseAssets } from './repositoryAssets.ts'
 import { RELATION_CARD_KEYS, RELATION_STATUS } from './modRelations.ts'
 
@@ -360,7 +360,7 @@ export type InstallAction = 'install' | 'reinstall' | 'update'
  *   交给后端在真正安装前再校验一次版本。
  */
 export function repositoryInstallAction(status: StatusTag, repo: ModRepository): InstallAction {
-  if (repo.download_mode === 'repository_file') {
+  if (repo.download_mode === 'repository_file' || isDeveloperRepository(repo)) {
     return status.key === 'installed' ? 'reinstall' : 'install'
   }
   switch (status.key) {
@@ -393,7 +393,7 @@ export function repositoryStatus(repo: ModRepository, installedMods: InstalledMo
   }
 
   const matches = boundInstallations(repo, installedMods)
-  if (isRaw && matches.length) return tag('installed')
+  if ((isRaw || isDeveloperRepository(repo)) && matches.length) return tag('installed')
   if (!matches.length) return tag(isRaw ? 'not_installed_raw' : repo.cached_releases[0] ? 'not_installed' : 'not_refreshed')
   const installed = newestCoreInstallation(matches)
   const verdict = installed && releaseUpdateVerdict(installed, repo)
@@ -458,8 +458,8 @@ function releaseUpdateVerdict(mod: InstalledMod, repo: ModRepository) {
 export type ModUpdateVerdict =
   /** 能按当前缓存判定。 */
   | { known: true; updateAvailable: boolean; source: 'release'; tag: string }
-  /** 已有可保留的较新本地副本；不为当前文件重新判定线上版本。 */
-  | { known: true; updateAvailable: false; source: 'newer_copy' }
+  /** 旧副本和开发者源不参与更新，清除扫描时可能遗留的版本结论。 */
+  | { known: true; updateAvailable: false; source: 'newer_copy' | 'manual_only' }
   /** 当前渠道已完成刷新，但没有版本可比；以前的结论已失效。 */
   | { known: true; updateAvailable: false; source: 'no_comparable_release' }
   /** 当前缓存不足以取代后端判断，调用方可保留扫描快照。 */
@@ -469,7 +469,8 @@ export function modUpdateVerdict(mod: InstalledMod, repositories: readonly ModRe
   // 纯依赖不是 MOD，不参与更新判定
   if (mod.is_dependency || mod.release_companion) return { known: false }
   if (mod.duplicate_cleanup_available) return { known: true, updateAvailable: false, source: 'newer_copy' }
-  const repo = updateRepositoryForMod(repositories, mod)
+  const repo = modUpdateSource(repositories, mod)
+  if (repo === 'manual_only') return { known: true, updateAvailable: false, source: repo }
   if (!repo || repo.last_error) return { known: false }
   // 仓库文件模式没有版本比较的意义
   if (repo.download_mode === 'repository_file') return { known: false }

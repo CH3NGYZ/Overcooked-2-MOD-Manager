@@ -25,7 +25,11 @@ test('download policy has one implementation in the download domain', () => {
 test('MOD and map downloads use resolved repository plans; unrecognized URLs remain direct', () => {
   for (const file of ['mods/repository_download.rs', 'level_sets/staging.rs']) {
     const source = read(file)
-    assert.match(source, /release_download::download\([\s\S]*?&config\.network,\s*\|url\| \{\s*crate::download::planning::plan_repository_download\(/, file)
+    assert.match(source, /release_download::download\([\s\S]*?&config\.network,\s*\|url\| \{[\s\S]*?crate::download::planning::plan_repository_download\(/, file)
+    if (file === 'level_sets/staging.rs') {
+      assert.match(source, /if let Some\(source\) = local \{\s*return crate::download::planning::local_map_download\(&source.asset_base, url\);/)
+      assert.match(source, /let scope = if local\.is_some\(\) \{\s*None/)
+    }
     assert.doesNotMatch(source, /(?:repo|map)\.download_threads/, file)
   }
   const staging = read('level_sets/staging.rs')

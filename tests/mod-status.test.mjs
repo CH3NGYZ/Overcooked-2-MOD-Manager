@@ -57,6 +57,16 @@ test('同一仓库的多个本地副本全部返回，便于取最高版本比�
   assert.deepEqual(modsForRepository(list, target).map((item) => item.dll_file), ['A.dll', 'B.dll'])
 })
 
+test('开发者源保留已装绑定，但不能成为直接更新或续接目标', () => {
+  const dev = repo({ source_id: 'dev-fixture' })
+  const local = mod({ repository_id: dev.id })
+  assert.equal(repositoryForMod([dev], local), dev)
+  assert.deepEqual(modsForRepository([local], dev), [local])
+  assert.equal(updateRepositoryForMod([dev], local), undefined)
+  assert.equal(updateRepositoryForMod([dev], mod({ replacement_repository_id: dev.id })), undefined)
+  assert.equal(updateRepositoryForMod([{ ...dev, source_id: 'other-dev-fixture' }], local)?.id, dev.id)
+})
+
 test('续接只改变查更新的目标，不改变包的历史仓库身份', () => {
   const target = repo({ id: 'next' })
   const installed = mod({ repository_id: 'old', replacement_repository_id: target.id })

@@ -12,6 +12,7 @@ pub(crate) fn collect_update_status(
         .repositories
         .iter()
         // 不可用的仓库不产生更新状态：它不刷新，缓存的 Release 也就不再可信
+        .filter(|repo| !is_developer_source(repo.source_id.as_deref()))
         .filter(|repo| crate::config::mod_repository_is_available(config, repo, &config.region))
         .map(|repo| {
             let representative = installed
@@ -253,7 +254,9 @@ pub(super) fn mod_update_state(
     if repo.is_some_and(|repo| repo.download_mode == ModDownloadMode::RepositoryFile) {
         return (false, "not_release_asset");
     }
-    if installed.release_companion {
+    if installed.release_companion
+        || repo.is_some_and(|r| is_developer_source(r.source_id.as_deref()))
+    {
         return (false, "installed");
     }
     let local = local_update_version(installed);

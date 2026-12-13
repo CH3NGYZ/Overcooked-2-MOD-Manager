@@ -104,7 +104,7 @@ const catalogReady = computed(() => {
   const config = dashboardStore.config.value
   return !!config && dashboardStore.modBindingCurrent.value && !state.schedulingPaused.value
     && !state.preparingSources.value && !Object.keys(state.refreshingSources.value).length
-    && config.repository_sources.every(source => COMMUNITY_SOURCE_IDS.has(source.id)
+    && config.repository_sources.every(source => source.id.startsWith('dev-') || COMMUNITY_SOURCE_IDS.has(source.id)
       || !sourceMatchesRegion(source, config.region, config.repository_sources)
       || loadedDocuments.value.get(source.id) === documentKey(source, state.generation.value))
 })
@@ -332,6 +332,11 @@ function sourceConfigProjection(rootId: string, sourceId: string, pass?: SourceR
   const ticket = state.generation.value
   return (current: PublicConfig, received: PublicConfig): PublicConfig => {
     if (ticket !== state.generation.value) return current
+    if (rootId.startsWith('dev-')) {
+      const root = current.repository_sources.find(source => source.id === rootId)
+      if (!current.developer?.enabled || !root || !received.repository_sources.some(source =>
+        source.id === rootId && source.url === root.url)) return current
+    }
     const ids = sourceDescendantIds([...current.repository_sources, ...received.repository_sources], rootId)
     const repositories = replaceScopedItems(current.repositories, received.repositories, repo => !!repo.source_id && ids.has(repo.source_id))
     const repository_sources = replaceScopedItems(current.repository_sources, received.repository_sources, source => ids.has(source.id))
@@ -541,6 +546,15 @@ function releaseStartupRefresh() {
 
 /** 是否还有待执行的启动刷新（页面可据此显示提示）。 */
 const startupRefreshPending = computed(() => startupState === 'deferred' || startupState === 'idle')
+
+watch(() => dashboardStore.config.value?.developer?.enabled, async (enabled, previous) => {
+  if (!enabled || previous !== false) return
+  await state.whenIdle({ includePaused: true })
+  for (const source of dashboardStore.config.value?.developer?.sources ?? []) {
+    if (!dashboardStore.config.value?.developer?.enabled) break
+    if (source.kind === 'mod' && source.enabled) await refreshSource(source.id)
+  }
+})
 
 export function useModRepositoryRefresh() {
   return {

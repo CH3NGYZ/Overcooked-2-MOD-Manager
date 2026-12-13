@@ -155,7 +155,10 @@ pub(crate) fn synthesize_releases(
 /// 这里做的是反过来渲染：取版本组前后的字面量、还原 `\.` 这类转义。规则里
 /// 用到其它正则构造（字符类、分组、分支、量词）时不猜，返回 None —— 猜错会
 /// 指向一个不存在的文件，宁可由调用方退回按版本段比对附件名。
-fn asset_name_for_version(rules: &[AssetRule], version: &str) -> Option<(String, usize)> {
+pub(super) fn asset_name_for_version(
+    rules: &[AssetRule],
+    version: &str,
+) -> Option<(String, usize)> {
     rules.iter().find_map(|rule| {
         let body = rule.value.trim().strip_prefix('^')?.strip_suffix('$')?;
         let start = body.find("(?P<version>")?;

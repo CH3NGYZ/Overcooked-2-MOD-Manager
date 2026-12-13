@@ -18,6 +18,7 @@
 import { computed, ref, shallowRef } from 'vue'
 import { api } from '../services/tauri'
 import { useDashboard } from './useDashboardStore'
+import { developerBusy, developerMaps, developerNodes, refreshDeveloperMap, refreshDeveloperMaps } from './developerMaps'
 import { createSourceTreeState, replaceScopedItems, sourceActivity, sourceDescendantIds } from '../sourceTreeState'
 import { createRefreshState, type RefreshOutcome, type RefreshTrigger } from '../refreshState'
 import { prioritizeByIds, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
@@ -104,7 +105,9 @@ const refreshing = state.refreshing
 /** 排队中（已在这一批里、还没轮到）：界面上与「刷新中」同等对待。 */
 const queued = state.queued
 /** 每个地图源的刷新状态（源树重拉 + 该源下全部 Release）。 */
-const refreshingSources = computed(() => sourceActivity(sourceTree.nodes.value, state.refreshingSources.value))
+const refreshingSources = computed(() => ({
+  ...sourceActivity(sourceTree.nodes.value, state.refreshingSources.value), ...developerBusy.value,
+}))
 /** 整源刷新进行中（浮动按钮持续到源准备与 Release 队列结束）。 */
 const refreshingAll = state.refreshingAll
 /**
@@ -297,6 +300,12 @@ async function refreshReleases(
   } = {},
 ): Promise<RefreshOutcome> {
   if (demoActive.value) return { trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
+  const developerIds = new Set(list.flatMap(map => map.source_id?.startsWith('dev-') ? [map.source_id] : []))
+  if (developerIds.size) {
+    const jobs = await Promise.allSettled([...developerIds].map(refreshDeveloperMap))
+    return { trigger: options.trigger ?? 'partial', refreshed: jobs.filter(r => r.status === 'fulfilled').length,
+      updated: 0, errors: jobs.flatMap(r => r.status === 'rejected' ? [backendMessageOf(r.reason)] : []), finishedAt: Date.now() }
+  }
   const priorityIds = options.priorityIds ?? new Set(
     useLevelSetScan().levelSets.value.flatMap(set => mapSourcesForInstalledMap(set, maps.value).map(map => map.id)),
   )
@@ -449,6 +458,10 @@ async function refreshBoundMaps(options: { countUpdated?: () => number } = {}): 
 
 async function refreshSource(node: { id: string }) {
   if (demoActive.value || isDemoId(node.id) || anyRefreshing.value) return
+  if (node.id.startsWith('dev-')) {
+    await refreshDeveloperMap(node.id).catch(reason => message?.error(backendMessageOf(reason)))
+    return
+  }
   const passId = newPassId()
   const preparedIds = new Set<string>()
   const removed = sourceTree.begin(node.id)
@@ -473,19 +486,26 @@ async function refreshAll(
   const passId = newPassId()
   const preparedIds = new Set<string>()
   state.setEntryStateUnavailable(true)
+  const developerRefresh = options.force ? refreshDeveloperMaps() : undefined
   const result = await runSourceReleaseRefresh({
     state,
     trigger: 'full',
     prepare: () => prepareMapSources(passId, { force: options.force, preparedIds }),
     refresh: () => refreshReleases(maps.value.filter(map => preparedIds.has(map.id)), { ...options, trigger: 'single', passId, sourcePrepared: true }),
   })
+  await developerRefresh
   result.errors.forEach((error) => message?.error(error))
 }
+
+const onlineMaps = computed(() => [...maps.value, ...developerMaps.value])
+const onlineSourceNodes = computed(() => [...sourceNodes.value, ...developerNodes.value])
 
 export function useMapSources() {
   if (!message) message = useNotify()
   return {
     maps,
+    onlineMaps,
+    onlineSourceNodes,
     catalogCount,
     loading: computed(() => !demoActive.value && loading.value),
     sourceNodes,

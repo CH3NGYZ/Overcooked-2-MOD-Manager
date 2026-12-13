@@ -173,6 +173,7 @@ pub fn available_maps(config: &AppConfig, current_region: &str) -> Vec<MapReposi
     config
         .map_repositories
         .iter()
+        .filter(|map| !crate::models::is_developer_source(map.source_id.as_deref()))
         .filter(|map| map_is_available(map, current_region))
         .cloned()
         .collect()

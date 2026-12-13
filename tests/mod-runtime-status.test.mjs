@@ -38,6 +38,16 @@ function mod(overrides = {}) {
 
 const idle = { refreshing: {}, queued: {}, sourceRefreshing: {}, entryStateUnavailable: false, catalogReady: true }
 
+test('开发者源清掉旧扫描的更新提示和快捷动作，保留其他状态', () => {
+  const dev = repo({ source_id: 'dev-fixture.child', cached_releases: [release('2.0.0')] })
+  const local = mod({ update_available: true, labels: ['update_available', 'disabled'], enabled: false })
+  const result = runtimeModStatus(local, [local], [dev], idle).mod
+  assert.deepEqual(result.labels, ['disabled'])
+  assert.equal(result.update_available, false)
+  assert.equal(statusActionFor(result.labels), undefined)
+  assert.equal(modUpdateAvailable(local, [dev]), false)
+})
+
 test('unlisted requires catalog evidence and a stopped MOD drops stale relation warnings', () => {
   const local = mod({ repository_id: undefined, labels: ['unlisted', 'disabled'], status: 'unbound', enabled: false })
   const relation = { kind: 'requires', guid: 'missing.guid' }

@@ -7,9 +7,9 @@ const header = source => source.slice(source.indexOf('<Teleport to="#page-header
 
 test('四页只在页头操作区接入图标按钮，原动作与提示名称保留', () => {
   const expected = [
-    ['ModsOnlineView.vue', [['tools.installMod', 'openInstall']]],
+    ['ModsOnlineView.vue', [['source.modSources', 'developerSourcesOpen = true'], ['tools.installMod', 'openInstall']]],
     ['ModsLocalView.vue', [['overview.check', 'checkUpdates'], ['modsLocal.openFolder', 'openModsDirectory']]],
-    ['MapsOnlineView.vue', [['levelSet.installMap', 'installSourceOpen = true']]],
+    ['MapsOnlineView.vue', [['source.mapSources', 'developerSourcesOpen = true'], ['levelSet.installMap', 'installSourceOpen = true']]],
     ['LevelsView.vue', [['overview.check', 'checkUpdates'], ['levelSet.organize', 'organizeLevelSets'], ['modsLocal.openFolder', 'openLevelsDirectory']]],
   ]
   for (const [page, actions] of expected) {

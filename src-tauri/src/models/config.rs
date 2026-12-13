@@ -41,6 +41,8 @@ pub struct AppConfig {
     /// `0` = 全部 CPU 核心（默认，[`crate::metadata_read::DEFAULT_MAP_INFO_CONCURRENCY`]）。
     #[serde(default = "default_map_info_concurrency")]
     pub map_info_concurrency: u32,
+    #[serde(default)]
+    pub developer: super::DeveloperSettings,
     /// LZMA 转 LZ4 并行上限；0 表示全部 CPU 核心。
     #[serde(default)]
     pub map_compression_concurrency: u32,
@@ -195,6 +197,8 @@ pub struct PublicConfig {
     /// 地图 `info` 并行解析上限；`0` = 全部 CPU 核心。
     #[serde(default = "default_map_info_concurrency")]
     pub map_info_concurrency: u32,
+    #[serde(default)]
+    pub developer: super::DeveloperSettings,
     /// LZMA 转 LZ4 并行上限；0 表示全部 CPU 核心。
     #[serde(default)]
     pub map_compression_concurrency: u32,
@@ -230,6 +234,7 @@ pub struct PublicConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPatch {
+    pub developer_mode: Option<bool>,
     pub region: Option<String>,
     pub ui_zoom: Option<f64>,
     pub hide_unidentified_mods: Option<bool>,

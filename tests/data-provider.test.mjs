@@ -70,7 +70,9 @@ test('region choice sits above the data source with matching controls and shared
     for (const key of ['mainlandChina', 'international']) assert.ok(toolsUiSettings[key][locale])
   }
   assert.match(read('src/types.ts'), /UserRegion = 'cn' \| 'global'/)
-  assert.match(read('src/types.ts'), /SettingsPatch \{ region\?: UserRegion;/)
+  const patch = read('src/types.ts').match(/interface SettingsPatch\s*\{([^}]*)\}/)?.[1] ?? ''
+  assert.match(patch, /\bregion\?: UserRegion;/)
+  assert.match(patch, /\bdeveloper_mode\?: boolean;/)
 })
 
 test('Settings selection handler skips unchanged values and protects tutorial state before coordinating either choice', async () => {

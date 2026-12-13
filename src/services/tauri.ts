@@ -43,6 +43,7 @@ import type {
   LogFileEntry,
   LogKind,
   RustLog,
+  DeveloperSource,
   SettingsPatch,
   TokenPatch,
   UninstallLocalModResult,
@@ -177,6 +178,11 @@ export const api = {
   resetGamePath: () => invoke<GameInfo>('reset_game_path'),
   refreshNetworkConfig: () => invoke<PublicConfig>('refresh_github_proxies'),
   saveSettings: (patch: SettingsPatch) => invoke<PublicConfig>('save_settings', { patch }),
+  changeDeveloperSource: (source: DeveloperSource | null, removeId: string | null) =>
+    invoke<PublicConfig>('change_developer_source', { source, removeId }),
+  probeDeveloperSource: (source: DeveloperSource) =>
+    invoke<{ count: number; name: string; latest: string }>('probe_developer_source', { source }),
+  refreshDeveloperSource: (id: string) => invoke<MapInfo[]>('refresh_developer_source', { id }),
   /** 保存 / 清除 API 个人 Token（非空字符串覆盖，空字符串保持不变）。 */
   saveTokens: (patch: TokenPatch) => invoke<PublicConfig>('save_tokens', { patch }),
   /**

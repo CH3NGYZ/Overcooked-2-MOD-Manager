@@ -528,6 +528,14 @@ async function clearTokens() {
           @update:value="(value: DataProvider) => switchDataSelection({ data_provider: value })" />
       </template>
     </SettingsRow>
+    <SettingsRow :title="t('settings.developerMode')" :description="t('settings.developerModeHint')">
+      <template #right>
+        <n-switch size="small" :value="dataSourceConfig?.developer?.enabled ?? false"
+          :disabled="switchingDataProvider || savingDownload || !config || demoActive"
+          :aria-label="t('settings.developerMode')" data-testid="developer-mode"
+          @update:value="(value: boolean) => savePreference({ developer_mode: value }, t('settings.developerMode'))" />
+      </template>
+    </SettingsRow>
   </SettingsGroup>
 
   <SettingsDownloadGroup :config="dataSourceConfig" :disabled="switchingDataProvider" data-tutorial="settings-download"

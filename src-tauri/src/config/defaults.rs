@@ -35,6 +35,7 @@ pub(crate) fn default_config() -> AppConfig {
         recycle_deleted_mods: true,
         // 两类元数据默认都用全部 CPU 核心，线程数由 metadata_read 解析。
         mod_metadata_concurrency: crate::concurrency::AUTO_CONCURRENCY,
+        developer: Default::default(),
         map_info_concurrency: crate::metadata_read::DEFAULT_MAP_INFO_CONCURRENCY,
         map_compression_concurrency: crate::concurrency::AUTO_CONCURRENCY,
         diychef_preview_concurrency: crate::concurrency::AUTO_CONCURRENCY,

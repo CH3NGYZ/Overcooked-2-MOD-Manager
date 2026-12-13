@@ -130,6 +130,20 @@ pub async fn refresh_map_sources(
                 if state.config.data_selection() != selection {
                     return Err("source.addressMismatch".into());
                 }
+                // An official refresh must never replace a concurrent developer refresh or undo removal.
+                maps.retain(|map| !crate::models::is_developer_source(map.source_id.as_deref()));
+                maps.extend(
+                    config
+                        .map_repositories
+                        .iter()
+                        .filter(|map| {
+                            map.source_id.as_deref().is_some_and(|id| {
+                                crate::models::is_developer_source(Some(id))
+                                    && config.developer.active(id).is_some()
+                            })
+                        })
+                        .cloned(),
+                );
                 let changed =
                     crate::map_sources::replace_maps_keeping_runtime_state(&mut config, maps);
                 if changed {
@@ -181,6 +195,9 @@ pub async fn refresh_map_releases(
         else {
             return Err("mapSource.mapMissing".into());
         };
+        if crate::models::is_developer_source(map.source_id.as_deref()) {
+            return Err("source.repositoryConfigChanged".into());
+        }
         if !crate::map_sources::map_is_available(&map, &config.region) {
             return Err("source.repositoryUnavailableInRegion".into());
         }

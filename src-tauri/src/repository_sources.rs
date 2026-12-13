@@ -4,6 +4,7 @@ pub(crate) mod apply;
 #[cfg(test)]
 mod authoring_tests;
 mod cache;
+pub(crate) mod developer;
 mod diagnostics;
 mod document;
 mod embedded;

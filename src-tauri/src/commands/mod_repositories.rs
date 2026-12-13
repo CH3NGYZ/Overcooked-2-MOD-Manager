@@ -72,10 +72,11 @@ pub fn preview_mod_repository_import(
         .clone()
         .map(Ok)
         .unwrap_or_else(crate::network_policy::NetworkPolicy::active)?;
-    let bundle = crate::network_policy::NetworkPolicy::with_snapshot(policy, || {
+    let mut bundle = crate::network_policy::NetworkPolicy::with_snapshot(policy, || {
         state.config.validate_bundle(&text)
     })
     .map_err(|e| e.to_string())?;
+    crate::repository_sources::developer::exclude_managed_imports(&mut bundle);
     Ok(state.config.preview_bundle(&config, &bundle))
 }
 
@@ -100,10 +101,11 @@ pub fn import_mod_repositories(
         .clone()
         .map(Ok)
         .unwrap_or_else(crate::network_policy::NetworkPolicy::active)?;
-    let bundle = crate::network_policy::NetworkPolicy::with_snapshot(policy, || {
+    let mut bundle = crate::network_policy::NetworkPolicy::with_snapshot(policy, || {
         state.config.validate_bundle(&text)
     })
     .map_err(|e| e.to_string())?;
+    crate::repository_sources::developer::exclude_managed_imports(&mut bundle);
     let preview = state.config.import_bundle(&mut config, &bundle, &conflict);
     state.config.save(&config).map_err(|e| e.to_string())?;
     log::info!(

@@ -52,7 +52,10 @@ registerHooks({
     if (url.endsWith('/src/composables/useDashboardStore.ts')) return fixture(`
       export const useDashboard = () => ({modsStatus:{value:'ready'},mods:{get value(){return globalThis.__cachedDownload.mods}}})`)
     if (url.endsWith('/src/composables/useMapSources.ts')) return fixture(`
-      export const useMapSources = () => ({maps:{get value(){return globalThis.__cachedDownload.maps}}})`)
+      export const useMapSources = () => ({
+        maps: { get value(){ return globalThis.__cachedDownload.maps.filter(m => !m.source_id?.startsWith('dev-')) } },
+        onlineMaps: { get value(){ return globalThis.__cachedDownload.maps } },
+      })`)
     if (url.endsWith('/src/composables/useLevelSetScan.ts')) return fixture(`
       export const useLevelSetScan = () => ({hasCurrentResult:{value:true},levelSets:{get value(){return globalThis.__cachedDownload.sets}}})`)
     return next(url, context)
@@ -134,6 +137,15 @@ test('map empty/missing selected snapshots stop before starting a download or ca
     assert.deepEqual(state.errors, ['mapSource.releaseMissing'])
     assert.equal(downloadTaskState.running, null)
   }
+})
+
+test('explicit developer map install can stage a release absent from the automatic update catalog', async () => {
+  const state = reset()
+  const id = 'dev-local-demo::map'
+  state.maps = [map({ id, source_id: 'dev-local-demo' })]
+  await useLevelSetImport().installRelease(id, 'v2.0', 'package.zip')
+  assert.deepEqual(state.calls[0].slice(0, 4), ['stageMapRelease', id, 'v2.0', 'package.zip'])
+  assert.deepEqual(state.errors, [])
 })
 
 test('map explicit versions and assets are forwarded directly from the cached snapshot', async () => {

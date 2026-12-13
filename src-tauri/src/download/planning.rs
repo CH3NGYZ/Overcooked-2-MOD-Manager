@@ -146,6 +146,38 @@ pub(crate) fn plan_pasted_file(
     )
 }
 
+pub(crate) fn local_map_download(base: &str, url: &str) -> Result<RepositoryDownloadPlan, String> {
+    let directory = format!("{}/", base.trim_end_matches('/'));
+    let target = Url::parse(url).map_err(|_| "direct.invalidUrl")?;
+    let root = Url::parse(&directory).map_err(|_| "direct.invalidUrl")?;
+    let file = target
+        .path()
+        .strip_prefix(root.path())
+        .ok_or("direct.invalidUrl")?;
+    if target.origin() != root.origin()
+        || file.is_empty()
+        || file.contains('/')
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.query().is_some()
+        || target.fragment().is_some()
+    {
+        return Err("direct.invalidUrl".into());
+    }
+    Ok(RepositoryDownloadPlan {
+        candidates: vec![DownloadCandidate {
+            route: DownloadRoute::Direct,
+            url: target.to_string(),
+            identity: None,
+        }],
+        download_threads: 1,
+        execution: super::DownloadExecution {
+            max_parallelism: 1,
+            race: false,
+        },
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_repository_download(
     provider: &Provider,

@@ -5,6 +5,7 @@ use crate::models::{
 };
 use crate::repository_sources;
 use crate::repository_sources::SourceLocation;
+use crate::repository_sources::developer;
 use crate::repository_sources::replacements;
 use crate::repository_sources::source_address_key;
 use chrono::Utc;
@@ -47,12 +48,15 @@ pub(crate) async fn import_repository_source_into_config(
         ) {
             return Err("source.sourceMissing".into());
         }
+        developer::check_active(&original_config, source)?;
         let official_root = replacements::is_official_root(&original_config, source);
         let official_address = official_root
             && crate::models::DataProvider::ALL
                 .into_iter()
                 .any(|provider| provider.document("mods.toml") == source_url);
-        if !source.url.trim().eq_ignore_ascii_case(source_url.trim()) && !official_address {
+        if (developer::managed(&source_id) && source.url != source_url)
+            || (!source.url.trim().eq_ignore_ascii_case(source_url.trim()) && !official_address)
+        {
             log::warn!("刷新仓库源失败：请求地址与当前配置不一致，源={}", source_id);
             return Err("source.addressMismatch".into());
         }
@@ -101,8 +105,11 @@ pub(crate) async fn import_repository_source_into_config(
                 crate::network_policy::NetworkPolicy::in_snapshot(policy, async {
                     let from_package = repository_sources::SourcePackage::active().is_some()
                         && repository_sources::package_document_path(&location).is_some();
-                    let document =
-                        repository_sources::load_document(&location, &parent_plan, &network).await;
+                    let document = if developer::managed(&source_id) {
+                        developer::load(&source_id, &location, &parent_plan, &network).await
+                    } else {
+                        repository_sources::load_document(&location, &parent_plan, &network).await
+                    };
                     Ok(document.map(|document| (document, from_package)))
                 }),
             )
@@ -175,13 +182,11 @@ pub(crate) async fn import_repository_source_into_config(
             repository
         })
         .collect::<Vec<_>>();
-    let source_repository_keys = repositories
-        .iter()
-        .map(crate::config::export_key)
-        .collect::<std::collections::HashSet<_>>();
+    let is_developer = developer::managed(&source_id);
     let mut child_sources = document.repository_sources;
+    child_sources.retain(|child| is_developer || !developer::managed(&child.id));
     let child_source_count = child_sources.len();
-    let bundle = crate::models::ModRepositoryBundle {
+    let mut bundle = crate::models::ModRepositoryBundle {
         format: "oc2-mod-repository-bundle".into(),
         schema_version: 1,
         exported_at: Utc::now().to_rfc3339(),
@@ -202,7 +207,10 @@ pub(crate) async fn import_repository_source_into_config(
     let current_source = config.repository_sources.iter()
         .find(|source| source.id == source_id)
         .ok_or("source.sourceMissing")?;
-    if !current_source.url.trim().eq_ignore_ascii_case(source_url.trim()) {
+    developer::check_active(&config, current_source)?;
+    if !current_source.url.trim().eq_ignore_ascii_case(source_url.trim())
+        || (is_developer && current_source.url != source_url)
+    {
         return Err("source.addressMismatch".into());
     }
     let can_declare = from_package && current_source.url == source_url
@@ -377,9 +385,16 @@ pub(crate) async fn import_repository_source_into_config(
     if can_declare {
         replacements::authorize_child_sources(&mut config, &source_id, &ordered_child_ids, selection.1);
     }
-    let preview = state
-        .config
-        .import_bundle(&mut config, &bundle, "overwrite");
+    let conflict = if is_developer {
+        developer::filter_repositories(&config, &source_id, &mut bundle.repositories);
+        "keep_both"
+    } else {
+        developer::yield_to_existing_sources(&mut config, &bundle.repositories);
+        "overwrite"
+    };
+    let source_repository_keys = bundle.repositories.iter()
+        .map(crate::config::export_key).collect::<HashSet<_>>();
+    let preview = state.config.import_bundle(&mut config, &bundle, conflict);
     let mut used_ids = config
         .repositories
         .iter()

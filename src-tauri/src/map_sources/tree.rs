@@ -253,7 +253,7 @@ pub async fn load_map_tree(
 
 /// 读取一个地图源文档，并把它的地图与子源递归收进 `collected`。
 #[allow(clippy::too_many_arguments)]
-async fn load_map_document(
+pub(super) async fn load_map_document(
     location: SourceLocation,
     label: &SourceLabel,
     parent_id: Option<&str>,
@@ -271,7 +271,19 @@ async fn load_map_document(
     if let Some(observer) = ctx.observer {
         observer.publish(&label.id, "loading", None, collected);
     }
-    let document = match load_document(&location, ctx, &label.network_plan).await {
+    let loaded = if crate::models::is_developer_source(Some(&label.id))
+        && crate::repository_sources::package_document_path(&location).is_none()
+    {
+        crate::repository_sources::developer::load_public_document(
+            &location,
+            &ctx.config.network,
+            |text, origin| super::document::parse_document(text, origin, &label.network_plan),
+        )
+        .await
+    } else {
+        load_document(&location, ctx, &label.network_plan).await
+    };
+    let document = match loaded {
         Ok(document) => document,
         Err(error) => {
             if let Some(observer) = ctx.observer {
@@ -325,7 +337,7 @@ async fn load_map_document(
         observer.publish(&label.id, "ready", None, collected);
     }
 
-    for child in document.map_sources {
+    for mut child in document.map_sources {
         // 地区不匹配的子源整个跳过：它的地址对当前用户没有意义，
         // 请求它只会换来一次 404 和一条无从处理的错误
         if !crate::config::region_matches(child.region.as_deref(), region) {
@@ -346,6 +358,14 @@ async fn load_map_document(
         }
         // 远程文档不能自行提权：省略时继承父源
         let child_builtin = builtin && child.builtin.unwrap_or(true);
+        let developer = crate::models::is_developer_source(Some(&label.id));
+        if developer {
+            // 只继承开发者源归属，地区和网络计划仍由 child() 逐层合并。
+            child.id.clone_from(&label.id);
+            child.nickname.clone_from(&label.name);
+            child.nickname_i18n.clone_from(&label.name_i18n);
+            child.note_i18n.clone_from(&label.note_i18n);
+        }
         let child_label = label.child(&child);
         match child.mode {
             /*
@@ -438,6 +458,10 @@ async fn load_map_document(
                 continue;
             }
         };
+        if developer && !super::remote::public_document(&child_location) {
+            log::warn!("跳过非公开 HTTPS 的开发者地图子源：源={}", label.id);
+            continue;
+        }
         let key = crate::repository_sources::source_address_key(&child_location.address(), None);
         if !visited.insert(key) {
             if let Some(observer) = ctx.observer {
@@ -494,7 +518,7 @@ fn collect_available_map(
 }
 
 /// Release-derived sources begin only after every TOML has settled.
-async fn load_deferred(
+pub(super) async fn load_deferred(
     mut targets: Vec<SourceTarget>,
     collected: &mut Vec<MapRepositoryConfig>,
     ctx: &MapSourceContext<'_>,
@@ -564,6 +588,7 @@ pub(crate) async fn load_map_branch(
     let mut collected: Vec<_> = ctx
         .previous
         .iter()
+        .filter(|map| !crate::models::is_developer_source(map.source_id.as_deref()))
         .filter(|map| !map.source_id.as_ref().is_some_and(|id| ids.contains(id)))
         .cloned()
         .collect();

@@ -30,6 +30,17 @@ test('未安装仓库显示未安装，未刷新仓库显示未刷新', () => {
   assert.equal(repositoryStatus(repo({ cached_releases: [] }), []).text, 'modsOnline.notRefreshed')
 })
 
+test('开发者 MOD 可以手选安装或重装，不提示更新', () => {
+  const dev = repo({ source_id: 'dev-fixture' })
+  const local = mod({ repository_id: dev.id, version: '1.0.0' })
+  assert.equal(repositoryInstallAction(repositoryStatus(dev, []), dev), 'install')
+  const installed = repositoryStatus(dev, [local])
+  assert.equal(installed.key, 'installed')
+  assert.equal(repositoryInstallAction(installed, dev), 'reinstall')
+  assert.equal(modUpdateAvailable(local, [dev]), false)
+  assert.equal(modUpdateAvailable(local, [repo()]), true)
+})
+
 test('RAW 仓库只区分未安装 / 已安装，未安装为灰色', () => {
   const raw = repo({ download_mode: 'repository_file' })
   const notInstalled = repositoryStatus(raw, [])

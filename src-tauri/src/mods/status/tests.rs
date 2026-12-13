@@ -56,6 +56,25 @@ fn raw_installed_mod_cannot_supply_a_release_local_version() {
 }
 
 #[test]
+fn developer_source_is_not_an_update_target_even_with_a_newer_release() {
+    let mut dev = repository("fixture", ModDownloadMode::Release);
+    dev.source_id = Some("dev-fixture".into());
+    let mut local = installed("fixture", "latest");
+    local.repository_binding = ModRepositoryBinding::from_release(&dev, "v1.0.0");
+    apply_mod_update_state(Some(&dev), &mut local);
+    assert!(!local.update_available);
+    assert_eq!(local.status, "installed");
+    let mut settings = config(vec![dev]);
+    settings.repository_sources.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "dev-fixture", "nickname": "Fixture", "url": "https://example.invalid/mods.toml"
+        }))
+        .unwrap(),
+    );
+    assert!(collect_update_status(&settings, &[local]).is_empty());
+}
+
+#[test]
 fn release_installed_mod_still_reports_updates() {
     let release = repository("release", ModDownloadMode::Release);
     let statuses = collect_update_status(&config(vec![release]), &[installed("release", "latest")]);

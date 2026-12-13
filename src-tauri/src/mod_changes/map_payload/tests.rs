@@ -546,7 +546,20 @@ fn map_update_does_not_guess_missing_or_inconsistent_source_provenance() {
         .unwrap()
         .is_empty()
     );
+    config.map_repositories[1].source_id = Some("dev-fixture".into());
+    let implicit = level_sets::source_relations::matching_maps(&config, "Fixture", None, "Tests")
+        .map(|map| map.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(implicit, ["first"]);
+    let selected = validate_origin(&[&metadata], Some(&origin), &config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.1.id, "first");
     origin.repository_id = Some("second".to_owned());
+    let selected = validate_origin(&[&metadata], Some(&origin), &config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.1.id, "second");
     assert!(validate_origin(&[&metadata, &metadata], Some(&origin), &config).is_err());
     config.map_repositories[1].level_set_name = "Different".to_owned();
     assert!(validate_origin(&[&metadata], Some(&origin), &config).is_err());

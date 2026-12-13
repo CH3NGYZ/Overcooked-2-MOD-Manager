@@ -29,7 +29,28 @@ pub(crate) fn builtin_repository_sources(provider: DataProvider) -> Vec<Reposito
 }
 
 pub(crate) fn synchronize_builtin_repository_sources(config: &mut AppConfig) -> bool {
+    let changed = crate::repository_sources::developer::sync(config);
     merge_builtin_repository_sources(config, builtin_repository_sources(config.data_provider))
+        || changed
+}
+
+pub(crate) fn sync_developer_mod_sources(config: &mut AppConfig) {
+    crate::repository_sources::developer::sync(config);
+}
+
+impl super::ConfigService {
+    // A probe must never create, migrate or repair a configuration file.
+    pub(crate) fn developer_probe_snapshot(&self) -> Result<AppConfig, String> {
+        let cached = self
+            .cache
+            .lock()
+            .map_err(|_| "lock.poisoned")?
+            .as_ref()
+            .ok_or("source.sourceMissing")?
+            .config
+            .clone();
+        Ok(self.with_runtime(cached))
+    }
 }
 
 pub(super) fn merge_builtin_repository_sources(

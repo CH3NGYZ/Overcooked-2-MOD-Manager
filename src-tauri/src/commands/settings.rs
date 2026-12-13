@@ -92,6 +92,10 @@ pub fn save_settings(
     if let Some(path) = patch.game_path {
         config.game.path = path;
     }
+    if let Some(enabled) = patch.developer_mode {
+        config.developer.enabled = enabled;
+        super::developer::sync_sources(&mut config);
+    }
     if let Some(value) = patch.official_api_only {
         config.auth.official_api_only = value;
     }

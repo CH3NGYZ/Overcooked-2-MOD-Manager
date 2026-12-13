@@ -3,6 +3,7 @@ use crate::models::{PublicConfig, RepositorySource, RepositorySourceImportResult
 use crate::repository_sources;
 use crate::repository_sources::SourceLocation;
 use crate::repository_sources::apply::import_repository_source_into_config;
+use crate::repository_sources::developer;
 use crate::repository_sources::source_address_key;
 use tauri::State;
 use url::Url;
@@ -83,6 +84,9 @@ pub fn save_repository_source(
     url: String,
     nickname_i18n: Option<std::collections::BTreeMap<String, String>>,
 ) -> Result<PublicConfig, String> {
+    if id.as_deref().is_some_and(developer::managed) {
+        return Err("source.builtinCannotEdit".into());
+    }
     if id.as_deref().is_some_and(crate::community::is_source) {
         return Err("source.communityManaged".into());
     }
@@ -195,22 +199,37 @@ pub fn save_repository_sources(
         config
             .repository_sources
             .iter()
-            .filter(|source| source.builtin && source.parent_id.is_some())
+            .filter(|source| {
+                (source.builtin && source.parent_id.is_some()) || developer::managed(&source.id)
+            })
             .map(|source| source_address_key(&source.url, source.region.as_deref())),
     );
     let mut seen_ids = config
         .repository_sources
         .iter()
-        .filter(|source| source.builtin || crate::community::is_source(&source.id))
+        .filter(|source| {
+            source.builtin
+                || crate::community::is_source(&source.id)
+                || developer::managed(&source.id)
+        })
         .map(|source| source.id.clone())
         .collect::<std::collections::HashSet<_>>();
     let mut ordered = config
         .repository_sources
         .iter()
-        .filter(|source| source.builtin || crate::community::is_source(&source.id))
+        .filter(|source| {
+            source.builtin
+                || crate::community::is_source(&source.id)
+                || developer::managed(&source.id)
+        })
         .cloned()
         .collect::<Vec<_>>();
     for source in sources {
+        if developer::managed(source.id.trim())
+            || source.parent_id.as_deref().is_some_and(developer::managed)
+        {
+            continue;
+        }
         if crate::community::is_source(&source.id) {
             continue;
         }
@@ -348,7 +367,7 @@ pub fn delete_repository_source(
         .iter()
         .position(|item| item.id == id)
         .ok_or("source.sourceMissing")?;
-    if config.repository_sources[index].builtin {
+    if config.repository_sources[index].builtin || developer::managed(&id) {
         return Err("source.builtinCannotDelete".into());
     }
     let mut removed_ids = vec![id.clone()];

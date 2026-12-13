@@ -89,6 +89,31 @@ fn asset(server: &Server, index: usize, name: &str, bytes: &[u8]) -> ReleaseAsse
     served(server, index, name, bytes)
 }
 
+#[test]
+fn developer_source_is_excluded_from_required_map_candidates() {
+    let owner = repository(MOD, MOD_GUID, &["1.0.0"], vec![map_requires(PARENT, ">=1")]);
+    let f = setup(vec![owner], vec![]);
+    let mut trusted = inventory::build(&f.state).unwrap();
+    let mut asset = trusted.config.repositories[0].cached_releases[0].assets[0].clone();
+    asset.name = "map.zip".into();
+    let official = map_release("public", PARENT, "global", "v1.0", "1.0", asset, vec![]);
+    let mut dev = official.clone();
+    dev.id = "fixture".into();
+    dev.source_id = Some("dev-fixture".into());
+    trusted.config.region = "global".into();
+    trusted.config.map_repositories = vec![dev, official];
+    crate::mod_changes::inventory_maps::map_candidates::append(&mut trusted);
+    let sources = trusted
+        .inventory
+        .nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Map)
+        .flat_map(|node| &node.candidates)
+        .map(|candidate| candidate.source_id.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(sources, [Some("public")]);
+}
+
 #[tokio::test]
 async fn recursive_map_dependencies_commit_only_verified_region_and_version_matches() {
     const REJECTED_DLL: &str = "BepInEx/plugins/MapExtras/Rejected.dll";

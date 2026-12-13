@@ -159,8 +159,8 @@ export function runtimeModStatus(
 
   const verdict = modUpdateVerdict(mod, repositories)
   if (verdict.known) {
-    if (verdict.source === 'newer_copy') {
-      // 不把旧副本重算成「最新版」或「可更新」，也不抹掉独立的仓库错误、RAW 或关系标签。
+    if (verdict.source === 'newer_copy' || verdict.source === 'manual_only') {
+      // 保留独立的仓库错误、RAW 和关系标签。
       const labels = mod.labels?.filter(label => label !== 'latest' && label !== 'update_available')
       return { ...relationState, refreshing, mod: { ...mod, update_available: false, labels: withRelation(labels) } }
     }

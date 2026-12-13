@@ -51,6 +51,17 @@ pub(super) fn map_label(entry: &MapRepositoryConfig) -> String {
 /// 不用 UUID：源条目每次刷新重建，ID 必须能接回缓存与关系快照；源 ID、
 /// 作者、集名及可选中文名按既有规则编码，不因展示名或备注改变而漂移。
 pub(crate) fn map_repository_id(source_id: &str, map: &MapRepositoryConfig) -> String {
+    // 开发者文档的多层来源共用一个源 ID。单卡重新投影也必须用相同的无损身份键。
+    if crate::models::is_developer_source(Some(source_id)) {
+        use sha2::{Digest, Sha256};
+        let repo = crate::providers::repository_cache_key(
+            map.provider.clone(),
+            &map.username,
+            &map.repository,
+        );
+        let digest = Sha256::digest(format!("{repo}\0{}", map_identity(map)));
+        return format!("{source_id}::{digest:x}");
+    }
     let slug = |value: &str| {
         value
             .trim()

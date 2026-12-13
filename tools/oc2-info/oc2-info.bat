@@ -34,13 +34,9 @@ rem    --requires / --conflicts filename:<file> [directory...] [--hash SHA-256]
 rem    Map IDs have the form author, English name, Chinese name joined by pipes.
 rem    Quote map IDs and ranges. Use "*" before directories to match any version.
 rem    Directories match only the direct parent; repeat to accept several.
-rem    --relations-for <range>     version-scoped relations: every --requires /
-rem                               --compatible / --conflicts
-rem                               belongs to this group (until the next
-rem                               --relations-for). must not be "*" or empty,
-rem                               and each group needs at least one relation
+rem    Each rule is a separate [[relations]] table in this Release note.
 rem    --print <note file>        read back an existing <!-- oc2-map --> block,
-rem                               validate it and print it again (read-only)
+rem                               validate [[relations]] and print again (read-only)
 rem    --json                     print info metadata and paths (one JSON line)
 rem    --convert <path>           convert one file or recursively scan a folder;
 rem                               LZMA to LZ4HC3, ignoring all other operations
@@ -79,21 +75,8 @@ rem        --conflicts  com.example.oldloader      ">=4.0.0" ^
 rem        --conflicts  "author|old map|" "*" ^
 rem        --conflicts  filename:common-old "BepInEx/plugins/Legacy"
 rem
-rem  Version-scoped relations (a map that changed its dependency floor):
-rem
-rem    oc2-info.bat --info "D:\daxue\info" --asset "daxue_v${version}.zip" ^
-rem        --latest 0.3.2 --requires dev.gua.overcooked.diylevel ">=0.10.0" ^
-rem        --relations-for ">=0.4.0" ^
-rem        --requires dev.gua.overcooked.diylevel ">=0.12.0"
-rem
-rem  The same thing from a CI environment variable (JSON array or single
-rem  object; values are ranges or objects, exactly like OC2_MAP_REQUIRES):
-rem
-rem    OC2_MAP_RELEASE_RELATIONS=[{"version":">=0.4.0","requires":{"a.b":">=0.12.0"}}]
-rem
-rem  Env groups come before --relations-for groups, and two groups may not use
-rem  the same version range. A range of "*" or an empty one is rejected: the
-rem  manager drops such an override table, so it would silently do nothing.
+rem  When dependencies change, generate the new Release note with its own
+rem  rules. A version field constrains the dependency or conflict target.
 rem
 rem  Advanced fields (prerelease / optional) cannot be expressed by flags;
 rem  use the JSON environment variables instead (set them in PowerShell, where
@@ -110,7 +93,6 @@ rem    OC2_MAP_ASSET
 rem    OC2_MAP_LATEST_VERSION        (same as --latest: the mapset version)
 rem    OC2_MAP_REQUIRES / OC2_MAP_COMPATIBLE / OC2_MAP_CONFLICTS (legacy)
 rem    OC2_MAP_RELATIONS             unified relationship rows (JSON array)
-rem    OC2_MAP_RELEASE_RELATIONS     version-scoped relation groups (JSON array)
 rem  A flag always wins over the same-named environment value.
 rem
 rem  Exe lookup order: %OC2_INFO_EXE%, then

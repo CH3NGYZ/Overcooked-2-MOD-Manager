@@ -41,26 +41,23 @@ oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操�
 | `--requires <GUID或地图ID> [区间]` | 必须安装匹配的插件或地图集 | 例 `--requires com.example.base ">=1.0"` | 不生成此条关系 |
 | `--compatible <GUID或地图ID> [区间]` | 如果装了，版本必须符合区间 | 例 `--compatible com.example.base ">=1.0,<2.0"` | 不生成此条关系 |
 | `--conflicts <GUID或地图ID> [区间 [目录...]]` | 安装了目标且版本命中就排斥；可列出多个限定目录 | 例 `--conflicts com.example.oldloader "*" "BepInEx/plugins/Legacy"` | 不生成此条关系 |
-| `--requires filename:<文件名> [目录...]` / `--conflicts filename:<文件名> [目录...]` | 按精确文件名声明依赖或排斥；可列出多个限定目录 | 例 `--requires filename:music.bundle` | 不生成此条关系 |
-| `--relations-for <区间>` | **按版本覆盖**，后续关系只在该区间生效（可重复） | 例 `">=0.4.0"`，不能是 `*` 或空，每组至少一条关系 | 关系全部写在块的顶层（对所有版本生效） |
+| `--requires filename:<文件名> [目录...] [--hash <SHA-256>]` / `--conflicts filename:<文件名> [目录...] [--hash <SHA-256>]` | 按文件名声明依赖或冲突；可限定多个目录，也可用一个哈希锁定文件内容 | 例 `--requires filename:music.bundle` | 不生成此条关系 |
 | `--json` | 单行 JSON，含地图身份 `mapid`、关卡列表、内部路径及外部引用 | — | — |
 | `--convert <路径>` | 独立将 LZMA UnityFS Bundle 转为 LZ4HC3，文件夹递归扫描所有文件 | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
-| `--print <文件>` | 回读模式：解析该 note 里的 `<!-- oc2-map -->` 块（含 `[[release_relations]]`）并重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（2）；与 `--info` / `--json` 互斥；存在 `--convert` 时忽略本操作 |
+| `--print <文件>` | 回读模式：解析该 note 里的 `<!-- oc2-map -->` 块（关系逐条写为 `[[relations]]`）并重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（2）；与 `--info` / `--json` 互斥；存在 `--convert` 时忽略本操作 |
 | `--help` / `-h` | 打印完整说明 | — | — |
 
 关系参数可以重复，也可以混用三种目标。**地图 ID 和版本区间要加引号**，否则 `|` 或 `>` 可能被当成管道或重定向。
 要限定 GUID 或地图集冲突的目录，但不限版本时，用 `"*"` 占住区间的位置。
-
-`--relations-for` 之后的 `--requires` / `--compatible` / `--conflicts` 归入该组，
-直到下一个 `--relations-for`；写在第一组前的关系归入顶层（见「按版本覆盖关系」）。
 
 退出码：`0` 成功；`1` 读取/解析/参数内容有误；`2` 参数形式错误。
 stdout 只有结果（方便重定向），提示与警告都在 stderr。
 
 ## 关系：requires / compatible / conflicts
 
-声明块使用 `relations` 数组。每条写一个 `kind`，目标从 `guid`、`mapid`、`filename`
-中选一个。普通文件、地图和 MOD 都写入同一个 `relations` 数组；带 SHA-256 的旧规则另见兼容说明。
+Release note 的 `<!-- oc2-map -->` 块中，每条关系单独写一个 `[[relations]]`。每条规则用 `kind` 指定关系类型，目标从 `guid`、`mapid`、`filename` 中选一个。带 SHA-256 的旧路径规则另见兼容说明。
+
+地图源 TOML 则在 `[[maps]]` 下用 `[[maps.relations]]`。两种表的字段相同，但表头不能互换；`oc2-info` 输出的是单张图的 Release note 块，不是整个地图源 TOML。
 
 | `kind` | 目标不存在时 | 目标存在、版本在区间内 | 目标存在、版本不在区间内 |
 |---|---|---|---|
@@ -72,22 +69,24 @@ stdout 只有结果（方便重定向），提示与警告都在 stderr。
 「只有装了某插件才允许，且版本必须够」用 `requires`；
 「装了就得是新版，旧版必须先卸」用 `compatible`。
 
-### `relations` 字段
+### `[[relations]]` 字段
 
-`relations` 整个数组可省略。数组中的每条关系按下表填写：
+没有关系就不写 `[[relations]]`。每条关系按下表填写：
 
 | 字段 | 必填？ | 填写规则 |
 |---|---|---|
 | `kind` | 必填 | `requires`、`compatible`、`conflicts`。`filename` 不支持 `compatible`。 |
 | `guid` / `mapid` / `filename` | 三选一 | MOD 的插件 GUID、地图身份、精确文件名（含 DLL 或普通文件，不含路径或通配符）。GUID 不受 DLL 改名影响。 |
-| `version` | 选填，仅 GUID / 地图 | 如 `">=1.0,<2.0"`。省略、`""` 或 `"*"` 不限版本。文件名关系不写此字段。 |
+| `version` | 选填，仅 GUID / 地图 | 如 `">=1.0,<2.0"`。省略、`""` 或 `"*"` 不限版本。限定的是目标 MOD 或地图集的版本，不是当前地图的版本；文件名关系不写此字段。 |
 | `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。文件名和 GUID 冲突默认 `BepInEx/plugins`，地图冲突默认不限制目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
 | `optional` | 选填，仅 `requires` | 布尔值；默认 `false`，设为 `true` 时缺失不会阻止安装。 |
 | `prerelease` | 选填，仅 GUID / 地图 | `true` 仅匹配预发布，`false` 仅匹配正式版，省略不限制。地图声明保留旧 `requires` 中的写法；MOD 仓库的 `requires` 不接受此字段。 |
 
 `mapid` 可直接复制目标地图 `oc2-info --info <文件> --json` 的输出。格式为
 `作者|英文集名|中文集名`，三段分别裁去首尾空白并保留原始大小写，段内 `%` 和 `|`
-分别转义为 `%25` 和 `%7C`。英文集名必填，作者或中文集名可以为空。换发布源不改变地图身份；匹配时仍忽略英文字母大小写，旧小写 ID 不用改。
+分别转义为 `%25` 和 `%7C`。英文集名必填，作者或中文集名可以为空。匹配时仍忽略英文字母大小写，已有小写值不用改；关系字段写 `mapid`，不写 `map_id`。
+
+**为什么不用 `uid`、`base_uid` 或发布源 ID？** 关系使用从目标地图 `info` 读取的这三个字段，不依赖包版本或发布源。只升级版本或换发布源不用改 `mapid`；如果作者名或关卡集名称实际改了，重新用 `--json` 取值并更新引用。
 
 `hash` 仅用于 `filename` 关系；`filepath` 不写入 `relations`，仅用于下文的旧格式。
 
@@ -125,23 +124,39 @@ oc2-info --info .\info_my_map `
 `info` 文件或地图集目录本身。GUID 填 DLL 的直接父目录；`filename` 填文件的直接父目录。
 列多个目录时，命中任意一个即可，不递归。
 
-### 文件 SHA-256（可选）
+### 文件关系常见问题：目录、更新与 SHA-256
 
-在 `--requires filename:…` 或 `--conflicts filename:…` 的目录参数后加 `--hash <SHA-256>`。
-只有**指定目录中的同名文件**且 **SHA-256 一致**才匹配，不递归，也不搜索改名或移位的副本。
-哈希是 64 位十六进制，输入不区分大小写；不写哈希时仍按文件名和目录判断。
+**`location` 有多个目录，加了 `hash` 后怎么匹配？**
+
+同一个文件须满足：文件名相同、直接位于 `location` 列出的**任意一个**目录中，以及（填了 `hash` 时）SHA-256 相同。不要求每个目录都有一份，也不递归找子目录。`filename` 关系不填 `location` 时只查 `BepInEx/plugins` 本层。
+
+**文件名没变，但正常更新后哈希变了，还算匹配吗？**
+
+写了 `hash` 就不再匹配，也不会回退为只比文件名。SHA-256 只能确认内容是否完全一致，不能判断新版是否兼容。按实际目的选择：
+
+| 目的 | 写法 | 同名同目录文件更新后 |
+|---|---|---|
+| 像梨图一样依赖音乐文件，允许后续兼容版本 | `--requires filename:music.bundle`，按需加目录，不写 `--hash` | 仍满足依赖 |
+| 依赖一份内容必须完全一致的文件 | `--requires filename:music.bundle`，在目录参数后加 `--hash <SHA-256>` | 哈希变了就不满足依赖 |
+| 只排斥已知有问题的旧版文件 | `--conflicts filename:music.bundle`，在目录参数后加 `--hash <SHA-256>` | 哈希变了就不触发这条冲突 |
+| 只要指定位置有同名文件就冲突 | `--conflicts filename:music.bundle`，按需加目录，不写 `--hash` | 仍触发冲突 |
+
+**同名文件有多个旧版，每版的哈希不同，怎么一起排斥？**
+
+每个哈希写一条 `--conflicts`。文件名和目录可以重复，任意一条命中就算冲突。例如，从仓库根目录运行：
 
 ```powershell
-$required = (Get-FileHash .\music.bundle -Algorithm SHA256).Hash
-$conflicting = (Get-FileHash .\old-music.bundle -Algorithm SHA256).Hash
-oc2-info --info .\info_my_map `
-    --requires filename:music.bundle "BepInEx/plugins/Music" --hash $required `
-    --conflicts filename:music.bundle "BepInEx/plugins/Music" "BepInEx/plugins/Legacy" --hash $conflicting
+$hash1 = (Get-FileHash .\v1\music.bundle -Algorithm SHA256).Hash
+$hash2 = (Get-FileHash .\v2\music.bundle -Algorithm SHA256).Hash
+
+.\tools\oc2-info\target\release\oc2-info.exe --info .\info_my_map `
+    --conflicts filename:music.bundle "BepInEx/plugins/Music" --hash $hash1 `
+    --conflicts filename:music.bundle "BepInEx/plugins/Music" --hash $hash2
 ```
 
-生成的 `relations` 条目有 `filename`、可选 `location` 和 `hash`。`OC2_MAP_RELATIONS`、
-`OC2_MAP_RELEASE_RELATIONS` 和 `--print` 也支持这个字段。不要给 GUID 或地图 ID 加 `hash`。
-安装端须使用支持此字段的管理器；只更新 exe 不会给旧管理器增加匹配能力。
+这样会输出两个 `[[relations]]` 冲突段，任意一条命中就判定冲突。每条只接受一个 64 位十六进制 SHA-256，大小写均可，不能用逗号拼接。只想排斥这些旧版时，不要再加一条同范围、不带哈希的冲突规则，否则新版也会被判冲突。
+
+在 CI 的 `OC2_MAP_RELATIONS` JSON 或 Release note 的 `[[relations]]` 里也可逐条写 `hash`。不要给 GUID 或地图 ID 加 `hash`。安装端须使用支持此字段的管理器；只更新 exe 不会给旧管理器增加匹配能力。
 
 ### 兼容旧文件冲突
 
@@ -154,8 +169,7 @@ $hash = (Get-FileHash .\old-layout.json -Algorithm SHA256).Hash
 oc2-info --info .\info_my_map --conflicts old-layout.json "BepInEx/plugins/Legacy/old-layout.json" $hash
 ```
 
-带哈希的旧规则不能无损改成目录匹配，工具会保留旧 `conflicts` 表或 `file_conflicts` 数组。
-旧路径写法不支持 DLL 或专用地图目录。
+旧规则可以按哈希找到改名或移位的副本；如果没有哈希命中，还会回退到原路径和文件名。因此不能用它来保证「同名文件更新后就不再冲突」。需要只排斥指定位置的某些内容时，用上面的 `filename:… --hash`。工具回读时会保留带哈希的旧 `conflicts` 表或 `file_conflicts` 数组；旧路径写法不支持 DLL 或专用地图目录。
 
 ### 区间写法
 
@@ -180,7 +194,7 @@ oc2-info --info .\info_my_map --conflicts old-layout.json "BepInEx/plugins/Legac
 
 ### 高级字段与 CI
 
-用 `OC2_MAP_RELATIONS` 传入与输出同形的 JSON 数组，支持地图、精确文件名和 GUID：
+用 `OC2_MAP_RELATIONS` 传入 JSON 数组（字段同 `[[relations]]`，每个对象输出为一段），支持地图、精确文件名和 GUID：
 
 ```powershell
 $env:OC2_MAP_RELATIONS = @'
@@ -253,7 +267,6 @@ oc2-info --info .\info_x
 | `OC2_MAP_COMPATIBLE` | 兼容关系，同上 |
 | `OC2_MAP_CONFLICTS` | GUID 排斥关系，支持 `version` / `prerelease` / `location`，也支持文件名键及 `{ "filepath": "…", "hash": "…" }` |
 | `OC2_MAP_RELATIONS` | 统一关系 JSON 数组，每项写 `kind` 和 `guid` / `mapid` / `filename` 三者之一 |
-| `OC2_MAP_RELEASE_RELATIONS` | 按版本覆盖的关系组，接受 JSON 数组或单对象，见「按版本覆盖关系」 |
 
 命令行优先于环境变量：同 `kind` 和目标的 GUID / 地图规则被替换；统一的文件名规则只覆盖同 `kind`、
 同文件名和同目录的部分，其他目录保留。
@@ -274,7 +287,11 @@ note_i18n.en          = "3 levels. Requires the DIYLevel framework."
 asset                 = "blni_v${version}.zip"
 latest_mapset_version = "2.1"
 latest_info_version   = "2.1"
-relations             = [{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.10.0" }]
+
+[[relations]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0"
 -->
 ```
 
@@ -300,11 +317,31 @@ group_i18n.en         = "GAODA"
 asset                 = "daxue_v${version}.zip"
 latest_mapset_version = "0.3.2"
 latest_info_version   = "0.3.1"
-relations             = [{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.10.0" }, { kind = "compatible", guid = "dev.gua.overcooked.diylevel", version = ">=0.10.0,<=0.11.9" }, { kind = "conflicts", guid = "com.example.oldloader", version = ">=4.0.0" }, { kind = "conflicts", guid = "oc2.oc2diylevelruntimewloader", version = ">=4.0.0", prerelease = true }]
+
+[[relations]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0"
+
+[[relations]]
+kind = "compatible"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0,<=0.11.9"
+
+[[relations]]
+kind = "conflicts"
+guid = "com.example.oldloader"
+version = ">=4.0.0"
+
+[[relations]]
+kind = "conflicts"
+guid = "oc2.oc2diylevelruntimewloader"
+version = ">=4.0.0"
+prerelease = true
 -->
 ```
 
-`<!-- oc2-map` 与 `-->` 之间是 TOML。`relations` 的每个元素是一张内联表，可在数组中分别写同一 GUID 的正式版与预发布条件。
+`<!-- oc2-map` 与 `-->` 之间是 TOML。先写地图与资产字段，再写 `[[relations]]`。同一个 GUID 的正式版与预发布条件可以拆成两段。
 
 ## 两个版本字段
 
@@ -334,59 +371,14 @@ oc2-info --print .tmp\notes\daxue.md
 只读文件、不修改：输出是校验并重排后的块，支持管理器示例里的 `[conflicts]` 表头。
 块外正文不输出（老 note 里的旧名
 `latest_version` 会被改写成 `latest_mapset_version`）。任何一处写错
-（未知字段、缺字段、坏区间、`~=`、`[[release_relations]]` 缺 `version`）都会当场
+（未知字段、缺字段、坏区间、`~=`、旧内联关系数组或版本覆盖表）都会当场
 报错并以退出码 `1` 结束 —— 不用等发布完才发现管理器解析不了。
 
-### 按版本覆盖关系：`[[release_relations]]`
+### 不同 Release 需要不同依赖怎么办？
 
-同一张图换过依赖时，可用版本区间限定一组 `relations`。例如 `>=0.4.0` 起要求
-DIYLevel `>=0.12`。命中时该组完整替换顶层关系，未命中时使用顶层关系。
+在各自的 Release note 中声明。例如旧 Release 的 DIYLevel 依赖是 `version = ">=0.10.0"`，新 Release 改为 `version = ">=0.12.0"`：只修改新 Release 对应的规则。CI 也按当前 Release 设置 `OC2_MAP_RELATIONS`。不再使用 `--relations-for` 或 `OC2_MAP_RELEASE_RELATIONS`。
 
-`--relations-for` 可重复。它之后的 `--requires`、`--compatible`、`--conflicts` 归入该组，
-直到下一个 `--relations-for`。写在第一组之前的关系归入顶层。
-
-```powershell
-.\tools\oc2-info\target\release\oc2-info.exe --info .tmp\qyq\info\info_daxue `
-    --asset 'daxue_v${version}.zip' --latest 0.3.2 `
-    --requires dev.gua.overcooked.diylevel ">=0.10.0" `
-    --relations-for ">=0.4.0" `
-    --requires dev.gua.overcooked.diylevel ">=0.12.0" `
-    --conflicts filename:common-old "BepInEx/plugins/Legacy"
-```
-
-块尾会多出这一段（`--print` 回读出来也是这个形态，逐字节一致）：
-
-```text
-relations             = [{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.10.0" }]
-
-[[release_relations]]
-version = ">=0.4.0"
-relations = [{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.12.0" }, { kind = "conflicts", filename = "common-old", location = ["BepInEx/plugins/Legacy"] }]
--->
-```
-
-CI 里也可用 `OC2_MAP_RELEASE_RELATIONS`。每组接受 `relations` 数组和旧关系对象：
-
-```powershell
-$env:OC2_MAP_RELEASE_RELATIONS = @'
-[
-  {"version": ">=0.4.0", "relations": [{"kind":"requires","guid":"dev.gua.overcooked.diylevel","version":">=0.12.0"}]},
-  {"version": ">=0.5.0", "relations": [{"kind":"conflicts","filename":"common-old","location":["BepInEx/plugins/Legacy"]}]}
-]
-'@
-oc2-info --info .\info_daxue --asset 'daxue_v${version}.zip' --latest 0.3.2
-```
-
-规则：
-
-- 环境变量的组排在命令行组之前，组内顺序就是输出顺序（不排序、不合并）；
-- 任何两组 `version` 重复都报错 —— 同区间谁覆盖谁取决于顺序，与其猜不如判成写错；
-- 覆盖组的区间**不能是 `*` 或空**：管理器会把「不限版本」的覆盖表整张丢掉
-  （它等价于直接改顶层表），所以在生成阶段就拦下来；
-- 每组至少要有一条关系，只写 `--relations-for` 不写关系是参数错误（退出码 2）。
-
-`--print` 保留数组各条规则及其顺序，同一 GUID 可按发布线或目录写多条。同组带 SHA-256
-的旧文件规则仍写在 `conflicts` 表。
+旧 note 如果写的是内联 `relations = [{ ... }]`，请把每个对象改成一个 `[[relations]]` 段；如果用了 `[[release_relations]]`，请将对应版本实际生效的规则写到各自的 Release note。`--print` 不替你选择或迁移这些旧格式。
 
 ## BAT 脚本（Windows）
 
@@ -454,8 +446,8 @@ gh release create daxue -R CH3NGYZ/oc2 --title "胡闹达学" --notes-file .tmp\
 混在同一个仓库里）。
 
 管理器在 `src-tauri/src/map_note/relations.rs` 读取关系。工具复用 `src-tauri/src/version_range.rs`
-校验版本区间。`--print` 回读旧关系表、`relations`、`file_conflicts`、多语言子表、
-`level_names`、`asset_versions` 和 `[[release_relations]]`，再统一关系字段格式。
+校验版本区间。`--print` 回读 `[[relations]]`、旧 `requires` / `compatible` / `conflicts` 表、`file_conflicts`、
+多语言子表、`level_names` 与 `asset_versions`，不修改原文件。管理器原有的兼容读取不变。
 
 ## 构建
 

@@ -245,6 +245,46 @@ conflicts = { "invalid-location" = { location = 123 }, "invalid-hash.dll" = { fi
 }
 
 #[test]
+fn release_note_relation_tables_keep_target_versions_and_distinct_file_hashes() {
+    let first = "ab".repeat(32);
+    let second = "cd".repeat(32);
+    let note = format!(
+        r#"level_set_name = "A"
+
+[[relations]]
+kind = "requires"
+mapid = "Author|Second Map|第二张图"
+version = ">=1.0"
+
+[[relations]]
+kind = "conflicts"
+filename = "old.dll"
+location = ["BepInEx/plugins/Legacy"]
+hash = "{first}"
+
+[[relations]]
+kind = "conflicts"
+filename = "old.dll"
+location = ["BepInEx/plugins/Legacy"]
+hash = "{second}"
+"#
+    );
+    let block = parse_release_note(&body(&note, "")).unwrap().unwrap();
+    let relations = block.metadata.relations();
+    assert_eq!(relations.len(), 3);
+    assert_eq!(
+        relations[0].map_id.as_deref(),
+        Some("Author|Second Map|第二张图")
+    );
+    assert_eq!(relations[0].version, ">=1.0");
+    for (row, hash) in relations[1..].iter().zip([first, second]) {
+        assert_eq!(row.filename.as_deref(), Some("old.dll"));
+        assert_eq!(row.location.as_ref().unwrap(), &["BepInEx/plugins/Legacy"]);
+        assert_eq!(row.hash.as_deref(), Some(hash.as_str()));
+    }
+}
+
+#[test]
 fn unified_relation_rows_accept_map_ids_and_filename_conflicts() {
     let block = parse_release_note(&body(
         r#"level_set_name = "A"

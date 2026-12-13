@@ -97,7 +97,7 @@ mod xz2_compat;
 pub use xz2_compat::stream;
 mod convert;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use asset_bundle::{LevelSetMetadata, ParseError};
@@ -167,10 +167,8 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
 
   省略区间表示任意版本。只限定冲突目录时，用 "*" 占据区间位置。
   目录为游戏相对路径，只匹配直接父目录。文件目标省略目录时检查 BepInEx/plugins 本层。
-  上述关系输出到同一个 relations 数组，地图目标写作 mapid。
-
-  --relations-for "<区间>"     后续关系归入该覆盖组，直到下一个 --relations-for。
-                               命中时整组替换顶层关系。每组至少一条关系，区间须有限定。
+  每条关系输出为一个 [[relations]] 段，地图目标写作 mapid。
+  version 限定的是目标版本；不同地图 Release 的关系分别写在各自的说明里。
 
   区间写法（version 表达式，逗号 = 同时满足，参数务必加引号）：
     >=1.0          只有下限（含）        >1.0    只有下限（不含）
@@ -191,8 +189,8 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
                        跳过非 Bundle、LZ4、LZ4HC 与未压缩文件；不再读取 info
                        或输出 JSON / 声明块。进度和汇总写 stderr，失败退出 1
   --json               输出地图身份（含可用于关系的 mapid）、关卡、路径与外部引用（一行 JSON）
-  --print <note 文件>  回读模式：解析文件里的 <!-- oc2-map --> 块（含旧 [conflicts]、
-                       file_conflicts 与 [[release_relations]]）并按统一格式重新输出；
+  --print <note 文件>  回读 <!-- oc2-map --> 块的 [[relations]]，校验后重新输出；
+                       不读取内联 relations 数组或按版本覆盖表；
                        只读文件、不修改。与 --info / --json 互斥
   --help, -h           显示这段说明
 
@@ -217,11 +215,6 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
       及其子目录（地图目录除外），省略时只检查 BepInEx/plugins 的直接文件。
       filename 可加 hash（64 位十六进制 SHA-256），只匹配指定目录内内容相同的同名文件。
       地图 ID 使用 mapid 字段，保留原本的大小写。
-  OC2_MAP_RELEASE_RELATIONS
-      按版本覆盖的关系组，JSON 数组（或单个对象），每项形如
-      {"version":">=0.4.0","relations":[{"kind":"requires","filename":"music.bundle"}]}
-      每组也接受旧关系对象；环境变量的组排在命令行组之前，两组 version 不许重复
-
 Windows 下可直接用同目录的 oc2-info.bat：它会定位 exe、切到 UTF-8 代码页
 并原样转发参数，参数与本说明完全一致。
 
@@ -265,9 +258,6 @@ const GROUP_ENV_KEYS: [(&str, &str); 5] = [
     ("OC2_MAP_GROUP_I18N_JA", "ja"),
 ];
 
-/// 按版本覆盖的关系组（JSON 数组或单个对象）。CI 里一张包可能按版本换依赖，
-/// 与 `[[release_relations]]` 同构；命令行用 `--relations-for` 表达同一件事。
-const RELEASE_RELATIONS_ENV: &str = "OC2_MAP_RELEASE_RELATIONS";
 const RELATIONS_ENV: &str = "OC2_MAP_RELATIONS";
 
 /// 关系种类。与应用侧 `models::RelationKind` 一一对应，键名就是 `kind` 的取值。
@@ -425,8 +415,6 @@ struct Overrides {
     asset: Option<String>,
     latest_version: Option<String>,
     relations: Relations,
-    /// 按版本覆盖的关系组（`--relations-for`，按出现顺序）。
-    release_relations: Vec<ReleaseRelations>,
 }
 
 #[path = "../../../src-tauri/src/file_relation_hash.rs"]
@@ -445,9 +433,6 @@ fn main() -> ExitCode {
     let mut print_path: Option<String> = None;
     let mut json_only = false;
     let mut overrides = Overrides::default();
-    // 当前 `--relations-for` 组的下标；`None` = 还没出现，关系仍写顶层表。
-    let mut current_relations_for: Option<usize> = None;
-
     let mut arguments = std::env::args().skip(1).peekable();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
@@ -532,23 +517,6 @@ fn main() -> ExitCode {
                 };
                 overrides.latest_version = Some(value);
             }
-            "--relations-for" => {
-                let Some(spec) = arguments.next_if(|next| !next.starts_with("--") && next != "-h")
-                else {
-                    return usage_error(
-                        "--relations-for 后面缺少版本区间（写成 >=0.4.0，并加引号）",
-                    );
-                };
-                let version = match canonical_group_version(&spec) {
-                    Ok(version) => version,
-                    Err(message) => return content_error(&message),
-                };
-                overrides.release_relations.push(ReleaseRelations {
-                    version,
-                    relations: Relations::default(),
-                });
-                current_relations_for = Some(overrides.release_relations.len() - 1);
-            }
             "--requires" | "--compatible" | "--conflicts" => {
                 let kind = match argument.as_str() {
                     "--requires" => RelationKind::Requires,
@@ -572,34 +540,18 @@ fn main() -> ExitCode {
                 } else {
                     None
                 };
-                let relations = match current_relations_for {
-                    None => &mut overrides.relations,
-                    Some(index) => &mut overrides.release_relations[index].relations,
-                };
-                if let Err(message) = relations.insert_cli(kind, &target, values, hash) {
+                if let Err(message) = overrides.relations.insert_cli(kind, &target, values, hash) {
                     return content_error(&message);
                 }
             }
             other => return usage_error(&format!("未知参数：{other}")),
         }
     }
-    // `--print` 只回读已有块、不生成：这条冲突要先判，否则「空覆盖组」的报错会抢在
-    // 前面，回读模式下的用户会看到一条让他去补关系项的提示。
     if let Some(path) = print_path {
-        if !overrides.release_relations.is_empty() {
-            return usage_error(
-                "--print 与 --relations-for 不能同时使用（回读只校验已有块，不生成）",
-            );
-        }
         if info_path.is_some() || json_only {
             return usage_error("--print 与 --info / --json 不能同时使用");
         }
         return print_block(&path);
-    }
-    if let Some(version) = first_empty_group(&overrides.release_relations) {
-        return usage_error(&format!(
-            "--relations-for \"{version}\" 之后没有任何关系项（requires / compatible / conflicts 至少给一条）"
-        ));
     }
     let Some(path) = info_path else {
         return usage_error("缺少参数：--info <info 文件路径>");
@@ -639,9 +591,7 @@ fn run(path: &str, json_only: bool, overrides: Overrides) -> ExitCode {
         Ok(declarations) => declarations,
         Err(message) => return content_error(&message),
     };
-    if let Err(message) = declarations.apply(overrides) {
-        return content_error(&message);
-    }
+    declarations.apply(overrides);
     match render_block(&metadata, &declarations) {
         Ok(text) => {
             print!("{text}");
@@ -663,12 +613,13 @@ struct Declarations {
     asset: Option<String>,
     latest_version: Option<String>,
     relations: Relations,
-    /// 按版本覆盖的关系组：环境变量的在前、命令行的按出现顺序在后。
-    release_relations: Vec<ReleaseRelations>,
 }
 
 impl Declarations {
     fn from_env() -> Result<Self, String> {
+        if env_value("OC2_MAP_RELEASE_RELATIONS").is_some() {
+            return Err("不再支持 OC2_MAP_RELEASE_RELATIONS；请为每个 Release 单独用 OC2_MAP_RELATIONS 或命令行声明关系".into());
+        }
         let mut names = Vec::new();
         for (env_key, locale) in NAME_ENV_KEYS {
             if let Some(value) = env_value(env_key) {
@@ -696,9 +647,6 @@ impl Declarations {
                 .map_err(|error| format!("{RELATIONS_ENV} 不是合法 JSON：{error}"))?;
             relations.rows = relations_wire::parse_rows(RELATIONS_ENV, rows)?;
         }
-        let release_relations = release_relations_from_env()?;
-        // 环境变量内部也要判重：两组区间相同，谁生效取决于顺序，写出来就是歧义
-        ensure_unique_group_versions(&release_relations)?;
         Ok(Self {
             names,
             groups,
@@ -707,12 +655,11 @@ impl Declarations {
             asset: env_value("OC2_MAP_ASSET"),
             latest_version: env_value("OC2_MAP_LATEST_VERSION"),
             relations,
-            release_relations,
         })
     }
 
     /// 命令行覆盖环境变量：同名项以命令行为准，不同项合并。
-    fn apply(&mut self, overrides: Overrides) -> Result<(), String> {
+    fn apply(&mut self, overrides: Overrides) {
         for (locale, value) in overrides.names {
             match self.names.iter_mut().find(|(key, _)| *key == locale) {
                 Some(slot) => slot.1 = value,
@@ -741,15 +688,6 @@ impl Declarations {
             self.latest_version = Some(latest);
         }
         self.relations.merge_overrides(overrides.relations);
-        /*
-         * 覆盖组不合并、按序追加：先环境变量、再命令行。区间相同的两组谁覆盖
-         * 谁取决于顺序，与其猜作者意图，不如判成配置错误。
-         */
-        let mut release_relations = std::mem::take(&mut self.release_relations);
-        release_relations.extend(overrides.release_relations);
-        ensure_unique_group_versions(&release_relations)?;
-        self.release_relations = release_relations;
-        Ok(())
     }
 
     /// 没写展示名时用 info 里的名字兜底；显式写了就尊重作者（可能就是想改个更好读的）。
@@ -801,109 +739,6 @@ fn read_env_relations(relations: &mut Relations, kind: RelationKind) -> Result<(
         )?;
     }
     Ok(())
-}
-
-/// 读 `OC2_MAP_RELEASE_RELATIONS`；没写就是没有覆盖组。
-fn release_relations_from_env() -> Result<Vec<ReleaseRelations>, String> {
-    match env_value(RELEASE_RELATIONS_ENV) {
-        Some(raw) => parse_release_relations(&raw),
-        None => Ok(Vec::new()),
-    }
-}
-
-/// 解析覆盖组的 JSON：数组或单个对象都收。
-///
-/// 顺序就是生效顺序（管理器按版本优先级挑一张），所以不排序、也不合并同名
-/// 区间 —— 两组同区间谁生效取决于顺序，判成错误比猜作者意图安全。
-fn parse_release_relations(raw: &str) -> Result<Vec<ReleaseRelations>, String> {
-    let parsed: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|error| format!("{RELEASE_RELATIONS_ENV} 不是合法 JSON：{error}"))?;
-    parse_release_relation_groups(RELEASE_RELATIONS_ENV, parsed)
-}
-
-fn parse_release_relation_groups(
-    source: &str,
-    parsed: serde_json::Value,
-) -> Result<Vec<ReleaseRelations>, String> {
-    let items = match parsed {
-        serde_json::Value::Array(items) => items,
-        object @ serde_json::Value::Object(_) => vec![object],
-        _ => {
-            return Err(format!(
-                "{source} 必须是数组（单个对象也接受），每项形如 {{\"version\": \">=0.4.0\", \"requires\": {{\"GUID\": \">=0.12.0\"}}}}"
-            ));
-        }
-    };
-    let mut groups = Vec::new();
-    for item in items {
-        let serde_json::Value::Object(mut fields) = item else {
-            return Err(format!(
-                "{source} 里的每一项都必须是对象（带 version 与关系表）：{item}"
-            ));
-        };
-        let mut read_version = |key| {
-            fields
-                .remove(key)
-                .map(|value| json_text(&value, source, "覆盖组", key))
-                .transpose()
-        };
-        let explicit = read_version("version")?.unwrap_or_default();
-        let min = read_version("min_version")?.unwrap_or_default();
-        let max = read_version("max_version")?.unwrap_or_default();
-        let version = if explicit.is_empty() {
-            fold_bounds(&min, &max)
-        } else {
-            explicit
-        };
-        let version =
-            canonical_group_version(&version).map_err(|error| format!("{source}：{error}"))?;
-        let group_source = format!("{source} 的 \"{version}\"");
-        let mut relations = Relations::default();
-        if let Some(rows) = fields.remove("relations") {
-            relations.rows = relations_wire::parse_rows(&group_source, rows)?;
-        }
-        if let Some(files) = fields.remove("file_conflicts") {
-            relations.file_conflicts = relations_wire::parse_file_conflicts(&group_source, files)?;
-        }
-        for (key, field) in fields {
-            let kind =
-                kind_from_key(&key).ok_or_else(|| format!("{group_source} 出现未知键 `{key}`"))?;
-            let serde_json::Value::Object(object) = field else {
-                return Err(format!("{group_source} 里的 {key} 必须是关系对象"));
-            };
-            for (target, value) in object {
-                let relation = relation_from_json(&group_source, &target, &value)?;
-                relations.insert(kind, &target, relation)?;
-            }
-        }
-        if relations.is_empty() {
-            return Err(format!("{source} 里的 \"{version}\" 没有任何关系项"));
-        }
-        groups.push(ReleaseRelations { version, relations });
-    }
-    Ok(groups)
-}
-
-/// 两个覆盖组的区间重复：谁生效取决于顺序，判成错误。
-fn ensure_unique_group_versions(groups: &[ReleaseRelations]) -> Result<(), String> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    for group in groups {
-        if !seen.insert(group.version.as_str()) {
-            return Err(format!(
-                "按版本覆盖的区间写了两次：\"{}\"（环境变量与命令行合并后不许重复）",
-                group.version
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// 第一个一条关系都没有的覆盖组（`--relations-for` 写了却没给关系项）。
-fn first_empty_group(groups: &[ReleaseRelations]) -> Option<&str> {
-    groups
-        .iter()
-        .find(|group| group.relations.is_empty())
-        .map(|group| group.version.as_str())
 }
 
 /// 把 JSON 值翻成关系值：字符串是区间，对象是带高级字段的写法。
@@ -1046,28 +881,6 @@ fn spec_error(raw: &str, message: &str) -> String {
         );
     }
     format!("版本区间 `{raw}` 不合法：{message}；示例：>=1.0 / >=1.0,<2.0 / ==1.2.3 / *")
-}
-
-/// 校验并规范化一张覆盖表的版本区间。
-///
-/// 与关系值里的区间不同，`*` 与空必须拒绝：管理器的 `release_relation_overrides`
-/// 会把「不限版本」的覆盖表整张丢掉（它等价于直接改顶层表），作者却以为限定了
-/// 范围。拦在生成阶段，比发完 Release 才发现不生效好。
-fn canonical_group_version(raw: &str) -> Result<String, String> {
-    let text = raw.trim();
-    if text.is_empty() {
-        return Err("按版本覆盖的区间不能是空串；写成明确的区间，例如 >=0.4.0".to_string());
-    }
-    let range = VersionRange::parse(text).map_err(|message| spec_error(text, &message))?;
-    if range.is_any() {
-        return Err(format!(
-            "按版本覆盖的区间不能是 `{text}`（等于不限版本，管理器会把这张覆盖表丢掉）；写成明确的区间，例如 >=0.4.0"
-        ));
-    }
-    for clause in range.clauses() {
-        check_version_token(&clause.version, text)?;
-    }
-    Ok(range.canonical())
 }
 
 /// 校验一个版本号片段。只做「一眼看得出不是版本」的拦截：
@@ -1318,16 +1131,12 @@ fn render_block(
         "latest_info_version".to_string(),
         toml_string(metadata.version.trim()),
     ));
-    lines.extend(declarations.relations.render());
-
-    Ok(render_fields(&lines, &declarations.release_relations))
+    Ok(render_fields(lines, &declarations.relations))
 }
 
-/// 声明块正文（对齐 + 开头），不含结尾的 `-->`。
-///
-/// 拆成「正文」与「结尾」两段，是因为 `[[release_relations]]` 这些表必须落在
-/// 结尾标记之前：先拼正文、再追加表、最后补 `-->`，两条输出路径才不用各拼一遍。
-fn render_block_body(lines: &[(String, String)]) -> String {
+// TOML table headers scope later fields, so all top-level values must go first.
+fn render_fields(mut lines: Vec<(String, String)>, relations: &Relations) -> String {
+    let rows = relations.render(&mut lines);
     let width = lines
         .iter()
         .map(|(key, _)| key.chars().count())
@@ -1338,22 +1147,10 @@ fn render_block_body(lines: &[(String, String)]) -> String {
         let padding = " ".repeat(width - key.chars().count() + 1);
         block.push_str(&format!("{key}{padding}= {value}\n"));
     }
-    block
-}
-
-/// 只有字段的块（生成路径）：正文 + 按版本覆盖表 + 结尾。
-///
-/// `[[release_relations]]` 必须落在块尾：TOML 的表头之后不能再回去写标量。
-/// 空行把表和字段分开，与 `--print` 重排出来的形态逐字节一致（round-trip 守门）。
-fn render_fields(lines: &[(String, String)], release_relations: &[ReleaseRelations]) -> String {
-    let mut block = render_block_body(lines);
-    for section in release_relations {
+    for row in rows {
+        block.push_str("\n[[relations]]\n");
+        block.push_str(&row);
         block.push('\n');
-        block.push_str("[[release_relations]]\n");
-        block.push_str(&format!("version = {}\n", toml_string(&section.version)));
-        for (key, value) in section.relations.render() {
-            block.push_str(&format!("{key} = {value}\n"));
-        }
     }
     block.push_str("-->\n");
     block
@@ -1391,19 +1188,6 @@ fn render_relation_details(details: &RelationDetails) -> Vec<String> {
 struct ParsedBlock {
     /// 字段按原顺序保存，渲染时统一格式化。
     fields: Vec<(String, toml::Value)>,
-    relations: Relations,
-    /// `[[release_relations]]`：按版本区间整体替换关系表的覆盖项。
-    release_relations: Vec<ReleaseRelations>,
-}
-
-/// 一条版本覆盖：这个版本区间内改用这套关系表。
-///
-/// 生成（`--relations-for` / `OC2_MAP_RELEASE_RELATIONS`）与回读（`--print`）
-/// 共用同一个结构：两边写出来的块必须逐字节一致，否则作者拿生成结果与回读结果
-/// diff 时会看到满屏假改动。
-#[derive(Debug)]
-struct ReleaseRelations {
-    version: String,
     relations: Relations,
 }
 
@@ -1468,9 +1252,24 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
     let mut block = ParsedBlock {
         fields: Vec::new(),
         relations: Relations::default(),
-        release_relations: Vec::new(),
     };
-    let table: toml::Table = toml::from_str(body).map_err(|error| error.to_string())?;
+    let document: toml_edit::Document = body
+        .parse()
+        .map_err(|error: toml_edit::TomlError| error.to_string())?;
+    if document.as_table().contains_key("release_relations") {
+        return Err(
+            "不再支持 release_relations；请把关系写在对应 Release 的 [[relations]] 段中".into(),
+        );
+    }
+    if document
+        .as_table()
+        .get("relations")
+        .is_some_and(|item| !item.is_array_of_tables())
+    {
+        return Err("relations 必须逐条写成 [[relations]]，不再读取内联数组".into());
+    }
+    let table: toml::Table =
+        toml_edit::de::from_document(document).map_err(|error| error.to_string())?;
     if table
         .get("level_set_name")
         .and_then(toml::Value::as_str)
@@ -1495,13 +1294,6 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
             let files = serde_json::to_value(value).map_err(|error| error.to_string())?;
             block.relations.file_conflicts =
                 relations_wire::parse_file_conflicts("oc2-map", files)?;
-        } else if key == "release_relations" {
-            let value = serde_json::to_value(value).map_err(|error| error.to_string())?;
-            if !value.is_array() {
-                return Err("`release_relations` 必须写成数组表".to_string());
-            }
-            block.release_relations = parse_release_relation_groups("release_relations", value)?;
-            ensure_unique_group_versions(&block.release_relations)?;
         } else if matches!(key.as_str(), "name_i18n" | "group_i18n" | "note_i18n") {
             let entries = value
                 .as_table()
@@ -1586,13 +1378,12 @@ fn render_field_value(value: &toml::Value) -> String {
 
 /// 重新输出一份回读到的块。
 fn render_parsed(block: &ParsedBlock) -> String {
-    let mut lines: Vec<(String, String)> = block
+    let lines: Vec<(String, String)> = block
         .fields
         .iter()
         .map(|(key, value)| (key.clone(), render_field_value(value)))
         .collect();
-    lines.extend(block.relations.render());
-    render_fields(&lines, &block.release_relations)
+    render_fields(lines, &block.relations)
 }
 
 /// JSON facts retain original identity keys and add metadata/resource declarations.
@@ -1726,7 +1517,6 @@ mod tests {
             asset: None,
             latest_version: None,
             relations: Relations::default(),
-            release_relations: Vec::new(),
         }
     }
 
@@ -1744,6 +1534,7 @@ mod tests {
             .and_then(|rest| rest.strip_suffix("-->\n"))
             .expect("块应以 <!-- oc2-map 开头、--> 结尾")
             .lines()
+            .take_while(|line| !line.starts_with("[[relations]]"))
             .filter(|line| !line.trim().is_empty())
             .map(|line| {
                 let (key, value) = line.split_once(" = ").expect(line);
@@ -1830,16 +1621,30 @@ mod tests {
             .unwrap();
 
         let block = render_block(&metadata(), &declarations).unwrap();
-        let fields = block_fields(&block);
+        let (_, tables) = block.split_once("\n\n[[relations]]\n").unwrap();
         assert_eq!(
-            field(&fields, "relations"),
-            r#"[{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.10.0" }, { kind = "compatible", guid = "dev.gua.overcooked.diylevel", version = ">=0.10.0,<=0.11.9" }, { kind = "conflicts", guid = "com.ch3ngyz.plugin.HostUtilities", version = "*" }]"#
+            tables,
+            r#"kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0"
+
+[[relations]]
+kind = "compatible"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0,<=0.11.9"
+
+[[relations]]
+kind = "conflicts"
+guid = "com.ch3ngyz.plugin.HostUtilities"
+version = "*"
+-->
+"#
         );
     }
 
-    /// 高级写法：`prerelease` 与 `optional` 原样落进内联表，布尔不带引号。
+    /// 高级写法：`prerelease` 与 `optional` 保留为布尔值。
     #[test]
-    fn detailed_relation_values_render_inline_table() {
+    fn detailed_relation_values_render_as_booleans() {
         let mut declarations = declarations();
         declarations
             .relations
@@ -1864,10 +1669,19 @@ mod tests {
             )
             .unwrap();
         let block = render_block(&metadata(), &declarations).unwrap();
-        let fields = block_fields(&block);
+        let (_, tables) = block.split_once("\n\n[[relations]]\n").unwrap();
         assert_eq!(
-            field(&fields, "relations"),
-            r#"[{ kind = "requires", guid = "com.bepis.bepinex.configurationmanager", optional = true }, { kind = "conflicts", guid = "com.ch3ngyz.plugin.HostUtilities", prerelease = true }]"#
+            tables,
+            r#"kind = "requires"
+guid = "com.bepis.bepinex.configurationmanager"
+optional = true
+
+[[relations]]
+kind = "conflicts"
+guid = "com.ch3ngyz.plugin.HostUtilities"
+prerelease = true
+-->
+"#
         );
     }
 
@@ -1875,9 +1689,13 @@ mod tests {
     fn empty_legacy_details_render_as_unversioned_row() {
         let note = "<!-- oc2-map\nlevel_set_name = \"X\"\nrequires = { \"a.b\" = {} }\n-->\n";
         let rendered = render_parsed(&parse_block(note).unwrap());
+        let (_, tables) = rendered.split_once("\n\n[[relations]]\n").unwrap();
         assert_eq!(
-            field(&block_fields(&rendered), "relations"),
-            r#"[{ kind = "requires", guid = "a.b" }]"#
+            tables,
+            r#"kind = "requires"
+guid = "a.b"
+-->
+"#
         );
     }
 
@@ -2147,7 +1965,9 @@ mod tests {
         ));
         let rendered = render_parsed(&parsed);
         assert!(rendered.contains(
-            r#"guid = "com.example.legacyloader", version = "<2.0", location = ["BepInEx/plugins/Legacy"]"#
+            r#"guid = "com.example.legacyloader"
+version = "<2.0"
+location = ["BepInEx/plugins/Legacy"]"#
         ));
         assert_eq!(
             parsed
@@ -2169,29 +1989,6 @@ mod tests {
         );
         let again = parse_block(&rendered).expect("重排后的管理器格式应可再次读取");
         assert_eq!(render_parsed(&again), rendered);
-
-        let releases = parse_release_relations(
-            r#"{"version":">=2.0.0","conflicts":{"com.example.oldloader":{"location":"BepInEx/plugins/Legacy"},"common-old":{"filepath":"BepInEx/plugins/Legacy/common-old"}}}"#,
-        )
-        .expect("覆盖组应可同时声明 GUID 和文件冲突");
-        let mut declarations = declarations();
-        declarations.release_relations = releases;
-        let generated = render_fields(
-            &[
-                ("level_set_name".to_owned(), toml_string("x")),
-                ("author".to_owned(), toml_string("y")),
-            ],
-            &declarations.release_relations,
-        );
-        assert!(generated.contains(
-            r#"{ kind = "conflicts", filename = "common-old", location = ["BepInEx/plugins/Legacy"] }"#
-        ));
-        assert!(generated.contains(
-            r#"{ kind = "conflicts", guid = "com.example.oldloader", location = ["BepInEx/plugins/Legacy"] }"#
-        ));
-        assert!(!generated.contains("filepath"));
-        let parsed = parse_block(&generated).expect("生成的逐版本文件冲突应可回读");
-        assert_eq!(render_parsed(&parsed), generated);
     }
 
     #[test]
@@ -2207,24 +2004,19 @@ file_conflicts = [
   {{ filename = "moved.json", filepath = "BepInEx/plugins/Two/layout.json", hash = "{hash}" }},
 ]
 
-[[release_relations]]
-version = ">=2"
-file_conflicts = [{{ filename = "bundle", filepath = "BepInEx/plugins/bundle", hash = "{hash}" }}]
 -->
 "#
         );
         let rendered = render_parsed(&parse_block(&note).unwrap());
         assert!(rendered.contains(
-            r#"{ kind = "conflicts", filename = "plain.json", location = ["BepInEx/plugins"] }"#
+            r#"kind = "conflicts"
+filename = "plain.json"
+location = ["BepInEx/plugins"]"#
         ));
         assert!(rendered.contains(r#""file?.json" = { filepath = "BepInEx/plugins/file?.json" }"#));
-        assert_eq!(rendered.matches(&hash).count(), 3);
+        assert_eq!(rendered.matches(&hash).count(), 2);
         let parsed = parse_block(&rendered).unwrap();
         assert_eq!(parsed.relations.file_conflicts.len(), 2);
-        assert_eq!(
-            parsed.release_relations[0].relations.file_conflicts.len(),
-            1
-        );
         assert_eq!(render_parsed(&parsed), rendered);
     }
 
@@ -2275,44 +2067,6 @@ file_conflicts = [{{ filename = "bundle", filepath = "BepInEx/plugins/bundle", h
         );
     }
 
-    /// 回读：`[[release_relations]]` 与对象形态的关系值都要能读出来并原样输出。
-    #[test]
-    fn print_round_trip_keeps_release_relations() {
-        let note = r#"前置正文
-
-<!-- oc2-map
-level_set_name = "GAODA"
-author         = "GAODA"
-asset          = "gaoda_v${version}.zip"
-latest_version = "0.3.1"
-requires       = { "dev.gua.overcooked.diylevel" = ">=0.10.0,<0.12.0" }
-conflicts      = { "com.ch3ngyz.plugin.HostUtilities" = { version = ">=4.0.0", prerelease = true } }
-
-[[release_relations]]
-version  = ">=0.4.0"
-requires = { "dev.gua.overcooked.diylevel" = ">=0.12.0" }
--->
-
-后置正文
-"#;
-        let parsed = parse_block(note).expect("块应当能解析");
-        assert_eq!(parsed.release_relations.len(), 1);
-        assert_eq!(parsed.release_relations[0].version, ">=0.4.0");
-        let rendered = render_parsed(&parsed);
-        assert!(rendered.starts_with("<!-- oc2-map\n"), "{rendered}");
-        assert!(rendered.ends_with("-->\n"), "{rendered}");
-        assert!(rendered.contains("[[release_relations]]"), "{rendered}");
-        assert!(rendered.contains("version = \">=0.4.0\""), "{rendered}");
-        assert!(
-            rendered.contains(r#"relations = [{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.12.0" }]"#),
-            "{rendered}"
-        );
-        // 自己输出来的块必须还能再读一遍，且再输出逐字节相同
-        let again = parse_block(&rendered).expect("自己输出的块也要能读");
-        assert_eq!(render_parsed(&again), rendered);
-    }
-
-    /// 回读：`group_i18n.*` 是已知字段，能读出来并原样重排（以前会报未知字段）。
     #[test]
     fn print_accepts_group_i18n() {
         let note = "<!-- oc2-map\nlevel_set_name = \"GAODA\"\nauthor = \"GAODA\"\ngroup_i18n.zh-CN = \"胡闹达学系列\"\ngroup_i18n.en = \"GAODA\"\n-->\n";
@@ -2354,15 +2108,31 @@ requires = { "dev.gua.overcooked.diylevel" = ">=0.12.0" }
                 .is_err()
         );
         assert!(
-            parse_block("<!-- oc2-map\nlevel_set_name = \"X\"\nauthor = \"Y\"\n[[release_relations]]\nrequires = { \"a.b\" = \">=1.0\" }\n-->\n")
-                .is_err()
-        );
-        assert!(
             parse_block("<!-- oc2-map\nlevel_set_name = \"X\"\nauthor = \"Y\"\nrequires = { \"a.b\" = \"~=1.0\" }\n-->\n")
                 .is_err()
         );
     }
 
+    #[test]
+    fn print_requires_tables_for_unified_relations() {
+        for (input, expected) in [
+            (
+                r#"relations = [{ kind = "requires", guid = "a.b" }]"#,
+                "[[relations]]",
+            ),
+            ("relations = []", "[[relations]]"),
+            (
+                "[[release_relations]]\nversion = \">=1.0\"",
+                "不再支持 release_relations",
+            ),
+        ] {
+            let note = format!("<!-- oc2-map\nlevel_set_name = \"X\"\n{input}\n-->");
+            assert!(
+                matches!(parse_block(&note), Err(error) if error.contains(expected)),
+                "{input}"
+            );
+        }
+    }
     /// 块里的 `latest_info_version` 就是 info 自报的版本号，且紧跟
     /// `latest_mapset_version`；作者没给 `--latest` 时照样写（自动字段，不受参数影响）。
     #[test]
@@ -2476,209 +2246,74 @@ requires              = { "dev.gua.overcooked.diylevel" = ">=0.10.0" }
         "\n"
     );
 
-    fn group(version: &str, kind: RelationKind, guid: &str, spec: &str) -> ReleaseRelations {
-        let mut relations = Relations::default();
-        relations.insert(kind, guid, range(spec)).unwrap();
-        ReleaseRelations {
-            version: canonical_group_version(version).unwrap(),
-            relations,
-        }
-    }
-
-    /// 生成按版本覆盖组：顶层表不动，覆盖表落在块尾的 `[[release_relations]]` 里。
     #[test]
-    fn relations_for_group_renders_at_block_tail() {
-        let mut declarations = declarations();
-        declarations
-            .relations
-            .insert(
-                RelationKind::Requires,
-                "dev.gua.overcooked.diylevel",
-                range(">=0.10.0"),
-            )
-            .unwrap();
-        declarations.release_relations.push(group(
-            ">=0.4.0",
-            RelationKind::Requires,
-            "dev.gua.overcooked.diylevel",
-            ">=0.12.0",
-        ));
-
-        let block = render_block(&metadata(), &declarations).unwrap();
-        assert!(block.ends_with("-->\n"), "{block}");
-        // 顶层表在覆盖表之前，两张表各写各的，没有互相污染
-        let top = block.find(">=0.10.0").expect(&block);
-        let section = block.find("[[release_relations]]").expect(&block);
-        assert!(top < section, "{block}");
-
-        let parsed = parse_block(&block).expect("生成的块要能被自己回读");
-        assert_eq!(parsed.release_relations.len(), 1);
-        assert_eq!(parsed.release_relations[0].version, ">=0.4.0");
-        for (relations, version) in [
-            (&parsed.relations, ">=0.10.0"),
-            (&parsed.release_relations[0].relations, ">=0.12.0"),
-        ] {
-            assert_eq!(
-                relations.render(),
-                vec![(
-                    "relations".into(),
-                    format!(
-                        r#"[{{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = "{version}" }}]"#
-                    ),
-                )]
-            );
-        }
-    }
-
-    /// 多个覆盖组按出现顺序输出，不排序、不合并。
-    #[test]
-    fn multiple_relations_for_groups_keep_order() {
-        let mut declarations = declarations();
-        declarations.release_relations.push(group(
-            ">=0.6.0",
-            RelationKind::Compatible,
-            "dev.gua.overcooked.diylevel",
-            ">=0.13.0",
-        ));
-        declarations.release_relations.push(group(
-            ">=0.4.0",
-            RelationKind::Requires,
-            "dev.gua.overcooked.diylevel",
-            ">=0.12.0",
-        ));
-        let block = render_block(&metadata(), &declarations).unwrap();
-        let first = block.find("version = \">=0.6.0\"").expect(&block);
-        let second = block.find("version = \">=0.4.0\"").expect(&block);
-        assert!(first < second, "{block}");
-    }
-
-    /// `OC2_MAP_RELEASE_RELATIONS`：数组与单对象、字符串值与对象值都收。
-    #[test]
-    fn release_relations_json_accepts_array_and_object() {
-        let groups = parse_release_relations(
-            r#"[{"version":">=2.0.0","requires":{"dev.gua.overcooked.diylevel":">=0.20.0"}},{"version":">=3.0.0","conflicts":{"com.example.oldloader":{"version":">=4.0.0","prerelease":true}}}]"#,
-        )
-        .expect("数组应当能解析");
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].version, ">=2.0.0");
-        assert_eq!(
-            groups[0].relations.render(),
-            vec![("relations".into(), r#"[{ kind = "requires", guid = "dev.gua.overcooked.diylevel", version = ">=0.20.0" }]"#.into())]
-        );
-        assert_eq!(
-            groups[1].relations.render(),
-            vec![("relations".into(), r#"[{ kind = "conflicts", guid = "com.example.oldloader", version = ">=4.0.0", prerelease = true }]"#.into())]
-        );
-
-        // 只有一个组时可以省掉数组
-        let single = parse_release_relations(r#"{"version":">=2.0.0","requires":{"a.b":">=1.0"}}"#)
-            .expect("单对象应当能解析");
-        assert_eq!(single.len(), 1);
-        assert_eq!(single[0].version, ">=2.0.0");
-    }
-
-    /// 环境变量的组排在命令行组之前；合并后区间重复判错。
-    #[test]
-    fn env_groups_precede_cli_groups_and_duplicates_are_rejected() {
-        let mut declarations = declarations();
-        declarations.release_relations =
-            parse_release_relations(r#"[{"version":">=2.0.0","requires":{"a.b":">=1.0"}}]"#)
-                .expect("环境变量组");
-        let overrides = Overrides {
-            release_relations: vec![group(">=3.0.0", RelationKind::Conflicts, "a.b", "*")],
-            ..Default::default()
-        };
-        declarations.apply(overrides).expect("合并应当成功");
-        assert_eq!(declarations.release_relations.len(), 2);
-        assert_eq!(declarations.release_relations[0].version, ">=2.0.0");
-        assert_eq!(declarations.release_relations[1].version, ">=3.0.0");
-
-        let error = declarations
-            .apply(Overrides {
-                release_relations: vec![group(">=2.0.0", RelationKind::Conflicts, "a.b", "*")],
-                ..Default::default()
-            })
-            .unwrap_err();
-        assert!(error.contains(">=2.0.0"), "{error}");
-        assert!(error.contains("两次"), "{error}");
-    }
-
-    /// 覆盖组的区间必须限定范围：空串、`*`、裸版本号、`~=` 都拒绝。
-    #[test]
-    fn relations_for_rejects_unbounded_and_bare_versions() {
-        for raw in ["", "   ", "*", "0.4.0", "~=1.0"] {
-            assert!(canonical_group_version(raw).is_err(), "应当拒绝：{raw:?}");
-        }
-        assert_eq!(canonical_group_version(" >=0.4.0 ").unwrap(), ">=0.4.0");
-        assert_eq!(canonical_group_version("=1.2.3").unwrap(), "==1.2.3");
-    }
-
-    /// 写了 `--relations-for` 却一条关系都没给：报错并指出是哪个区间。
-    #[test]
-    fn relations_for_group_without_relations_is_rejected() {
-        let empty = ReleaseRelations {
-            version: ">=2.0.0".to_string(),
-            relations: Relations::default(),
-        };
-        assert_eq!(first_empty_group(&[empty]), Some(">=2.0.0"));
-        assert_eq!(
-            first_empty_group(&[group(">=3.0.0", RelationKind::Requires, "a.b", ">=1.0")]),
-            None
-        );
-
-        let error = parse_release_relations(r#"[{"version":">=2.0.0"}]"#).unwrap_err();
-        assert!(error.contains(">=2.0.0"), "{error}");
-        assert!(error.contains("没有任何关系项"), "{error}");
-    }
-
-    /// 坏 JSON 的各种形状都要报错，别静默生成一张空覆盖表。
-    #[test]
-    fn release_relations_json_rejects_broken_items() {
-        for raw in [
-            r#"[{"requires":{"a.b":">=1.0"}}]"#,
-            r#"[{"version":"","requires":{"a.b":">=1.0"}}]"#,
-            r#"[{"version":">=2.0.0","unknown":{}}]"#,
-            r#"[{"version":">=2.0.0","requires":{}}]"#,
-            r#"[{"version":">=2.0.0","requires":{}}]"#,
-            r#""not-an-array""#,
-            r#"[1]"#,
-            r#"[{"version":">=2.0.0","requires":{"a.b":{"bogus":true}}}]"#,
-        ] {
-            assert!(parse_release_relations(raw).is_err(), "应当拒绝：{raw}");
-        }
-    }
-
-    #[test]
-    fn mixed_relations_round_trip_in_top_level_and_release_group() {
+    fn mixed_relation_tables_round_trip() {
         let note = r#"<!-- oc2-map
 level_set_name = "X"
 requires = { "example.base" = ">=1.0" }
-relations = [
-  { kind = "requires", mapid = " GAODA | GAODA | 胡闹达学 " },
-  { kind = "requires", filename = "music.bundle" },
-  { kind = "conflicts", filename = "old.dll", location = ['BepInEx\plugins', "BepInEx/plugins/Legacy"] },
-  { kind = "conflicts", mapid = "author|map%7cname|", version = "<2.0", location = "BepInEx/plugins/Legacy/levels" },
-  { kind = "compatible", mapid = "author|Map 100%25|", version = "=2.0" },
-]
 
-[[release_relations]]
-version = ">=1.0"
-relations = [
-  { kind = "requires", filename = "music.bundle", optional = true, location = ["BepInEx/plugins/Music"] },
-  { kind = "conflicts", mapid = "|other map|" },
-]
+[[relations]]
+kind = "requires"
+mapid = " GAODA | GAODA | 胡闹达学 "
+
+[[relations]]
+kind = "requires"
+filename = "music.bundle"
+
+[[relations]]
+kind = "conflicts"
+filename = "old.dll"
+location = ['BepInEx\plugins', "BepInEx/plugins/Legacy"]
+
+[[relations]]
+kind = "conflicts"
+mapid = "author|map%7cname|"
+version = "<2.0"
+location = "BepInEx/plugins/Legacy/levels"
+
+[[relations]]
+kind = "compatible"
+mapid = "author|Map 100%25|"
+version = "=2.0"
+
+
+[[relations]]
+kind = "requires"
+filename = "music.bundle"
+optional = true
+location = ["BepInEx/plugins/Music"]
+
+[[relations]]
+kind = "conflicts"
+mapid = "|other map|"
 -->
 "#;
         let rendered = render_parsed(&parse_block(note).unwrap());
         for expected in [
-            r#"{ kind = "requires", guid = "example.base", version = ">=1.0" }"#,
-            r#"{ kind = "requires", mapid = "GAODA|GAODA|胡闹达学" }"#,
-            r#"{ kind = "requires", filename = "music.bundle", location = ["BepInEx/plugins"] }"#,
-            r#"{ kind = "conflicts", filename = "old.dll", location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"] }"#,
-            r#"{ kind = "conflicts", mapid = "author|map%7Cname|", version = "<2.0", location = ["BepInEx/plugins/Legacy/levels"] }"#,
-            r#"{ kind = "compatible", mapid = "author|Map 100%25|", version = "==2.0" }"#,
-            r#"{ kind = "requires", filename = "music.bundle", optional = true, location = ["BepInEx/plugins/Music"] }"#,
-            r#"{ kind = "conflicts", mapid = "|other map|" }"#,
+            r#"kind = "requires"
+guid = "example.base"
+version = ">=1.0""#,
+            r#"kind = "requires"
+mapid = "GAODA|GAODA|胡闹达学""#,
+            r#"kind = "requires"
+filename = "music.bundle"
+location = ["BepInEx/plugins"]"#,
+            r#"kind = "conflicts"
+filename = "old.dll"
+location = ["BepInEx/plugins", "BepInEx/plugins/Legacy"]"#,
+            r#"kind = "conflicts"
+mapid = "author|map%7Cname|"
+version = "<2.0"
+location = ["BepInEx/plugins/Legacy/levels"]"#,
+            r#"kind = "compatible"
+mapid = "author|Map 100%25|"
+version = "==2.0""#,
+            r#"kind = "requires"
+filename = "music.bundle"
+optional = true
+location = ["BepInEx/plugins/Music"]"#,
+            r#"kind = "conflicts"
+mapid = "|other map|""#,
         ] {
             assert!(rendered.contains(expected), "{expected}\n{rendered}");
         }
@@ -2690,22 +2325,41 @@ relations = [
         let note = r#"<!-- oc2-map
 level_set_name = "X"
 
-[[release_relations]]
-version = ">=2"
-relations = [
-  { kind = "conflicts", guid = "Example.DLL", prerelease = false },
-  { kind = "conflicts", guid = "example.dll", prerelease = true, location = "BepInEx/plugins/Legacy" },
-  { kind = "conflicts", filename = "old.dll", location = "BepInEx/plugins/One" },
-  { kind = "conflicts", filename = "old.dll", location = "BepInEx/plugins/Two" },
-]
+
+[[relations]]
+kind = "conflicts"
+guid = "Example.DLL"
+prerelease = false
+
+[[relations]]
+kind = "conflicts"
+guid = "example.dll"
+prerelease = true
+location = "BepInEx/plugins/Legacy"
+
+[[relations]]
+kind = "conflicts"
+filename = "old.dll"
+location = "BepInEx/plugins/One"
+
+[[relations]]
+kind = "conflicts"
+filename = "old.dll"
+location = "BepInEx/plugins/Two"
 -->
 "#;
         let rendered = render_parsed(&parse_block(note).unwrap());
         let parsed = parse_block(&rendered).unwrap();
-        assert_eq!(parsed.release_relations[0].relations.rows.len(), 4);
+        assert_eq!(parsed.relations.rows.len(), 4);
         assert_eq!(render_parsed(&parsed), rendered);
-        assert!(rendered.contains(r#"guid = "Example.DLL", prerelease = false"#));
-        assert!(rendered.contains(r#"guid = "example.dll", prerelease = true"#));
+        assert!(rendered.contains(
+            r#"guid = "Example.DLL"
+prerelease = false"#
+        ));
+        assert!(rendered.contains(
+            r#"guid = "example.dll"
+prerelease = true"#
+        ));
     }
 
     #[test]
@@ -2782,7 +2436,7 @@ relations = [
         let id = relations_wire::map_id(&map).unwrap();
         assert_eq!(id, "Äuthor%7CTeam|Map 100%257C|中文%7C图");
         let note = format!(
-            "<!-- oc2-map\nlevel_set_name = \"X\"\nrelations = [{{ kind = \"requires\", mapid = \"{id}\" }}]\n-->"
+            "<!-- oc2-map\nlevel_set_name = \"X\"\n[[relations]]\nkind = \"requires\"\nmapid = \"{id}\"\n-->"
         );
         let rendered = render_parsed(&parse_block(&note).unwrap());
         assert!(rendered.contains(&format!("mapid = \"{id}\"")));
@@ -2793,37 +2447,6 @@ relations = [
         );
         map.name = " ".into();
         assert_eq!(relations_wire::map_id(&map), None);
-    }
-
-    /// 生成 → 回读 → 再输出逐字节一致（生成侧与 `--print` 共用同一份格式）。
-    #[test]
-    fn generated_release_relations_round_trip_through_print() {
-        let mut declarations = declarations();
-        declarations.asset = Some("daxue_v${version}.zip".to_string());
-        declarations.latest_version = Some("0.3.2".to_string());
-        declarations
-            .relations
-            .insert(
-                RelationKind::Requires,
-                "dev.gua.overcooked.diylevel",
-                range(">=0.10.0"),
-            )
-            .unwrap();
-        declarations.release_relations.push(group(
-            ">=0.4.0",
-            RelationKind::Requires,
-            "dev.gua.overcooked.diylevel",
-            ">=0.12.0",
-        ));
-        declarations.release_relations.push(group(
-            ">=0.5.0",
-            RelationKind::Conflicts,
-            "com.example.oldloader",
-            ">=4.0.0",
-        ));
-        let generated = render_block(&metadata(), &declarations).unwrap();
-        let parsed = parse_block(&generated).expect("生成的块要能被 --print 回读");
-        assert_eq!(render_parsed(&parsed), generated);
     }
 
     #[test]

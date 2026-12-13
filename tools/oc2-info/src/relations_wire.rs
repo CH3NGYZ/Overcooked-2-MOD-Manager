@@ -179,15 +179,7 @@ impl Relations {
         self.insert(kind, target, RelationValue::Detailed(details))
     }
 
-    pub(super) fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-            && self.file_conflicts.is_empty()
-            && RelationKind::ALL
-                .iter()
-                .all(|kind| self.get(*kind).is_empty())
-    }
-
-    pub(super) fn render(&self) -> Vec<(String, String)> {
+    pub(super) fn render(&self, fields: &mut Vec<(String, String)>) -> Vec<String> {
         let mut rows = Vec::new();
         let mut legacy_files = Vec::new();
         for kind in RelationKind::ALL {
@@ -239,20 +231,16 @@ impl Relations {
                 ));
             }
         }
-        let mut result = Vec::new();
-        if !rows.is_empty() {
-            result.push(("relations".into(), format!("[{}]", rows.join(", "))));
-        }
         if !legacy_files.is_empty() {
-            result.push((
+            fields.push((
                 "conflicts".into(),
                 format!("{{ {} }}", legacy_files.join(", ")),
             ));
         }
         if !files.is_empty() {
-            result.push(("file_conflicts".into(), format!("[{}]", files.join(", "))));
+            fields.push(("file_conflicts".into(), format!("[{}]", files.join(", "))));
         }
-        result
+        rows
     }
 }
 
@@ -300,7 +288,7 @@ fn render_row(
     if let Some(hash) = hash {
         fields.push(format!("hash = {}", toml_string(hash)));
     }
-    format!("{{ {} }}", fields.join(", "))
+    fields.join("\n")
 }
 
 pub(super) fn parse_file_conflicts(

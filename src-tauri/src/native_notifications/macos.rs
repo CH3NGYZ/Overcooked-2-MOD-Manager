@@ -3,8 +3,15 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, ProtocolObject};
 use objc2::{ClassType, define_class};
-use objc2_foundation::{NSBundle, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSProcessInfo, NSString};
-use objc2_user_notifications::{UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSetting, UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate};
+use objc2_foundation::{
+    NSBundle, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSProcessInfo,
+    NSString,
+};
+use objc2_user_notifications::{
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationSetting,
+    UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -74,11 +81,21 @@ enum Availability {
     Unavailable,
 }
 
-fn availability(status: UNAuthorizationStatus, alerts: UNNotificationSetting, center: UNNotificationSetting) -> Availability {
+fn availability(
+    status: UNAuthorizationStatus,
+    alerts: UNNotificationSetting,
+    center: UNNotificationSetting,
+) -> Availability {
     match status {
         UNAuthorizationStatus::NotDetermined => Availability::NeedsPermission,
-        UNAuthorizationStatus::Authorized | UNAuthorizationStatus::Provisional | UNAuthorizationStatus::Ephemeral
-            if alerts == UNNotificationSetting::Enabled || center == UNNotificationSetting::Enabled => Availability::Allowed,
+        UNAuthorizationStatus::Authorized
+        | UNAuthorizationStatus::Provisional
+        | UNAuthorizationStatus::Ephemeral
+            if alerts == UNNotificationSetting::Enabled
+                || center == UNNotificationSetting::Enabled =>
+        {
+            Availability::Allowed
+        }
         _ => Availability::Unavailable,
     }
 }
@@ -91,23 +108,33 @@ fn report_once<T>(sender: &Mutex<Option<oneshot::Sender<T>>>, result: T) {
     }
 }
 
-pub(super) async fn submit(app: AppHandle, title: String, body: String, foreground: bool) -> Submission {
+pub(super) async fn submit(app: AppHandle, body: String, foreground: bool) -> Submission {
     let (sender, receiver) = oneshot::channel();
     let id = app.config().identifier.clone();
     let settings_id = id.clone();
-    if app.run_on_main_thread(move || {
-        let Some(center) = notification_center(&settings_id) else {
-            let _ = sender.send(Availability::Unavailable);
-            return;
-        };
-        let sender = Mutex::new(Some(sender));
-        let callback = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
-            // The system owns the settings for the duration of the callback.
-            let settings = unsafe { settings.as_ref() };
-            report_once(&sender, availability(settings.authorizationStatus(), settings.alertSetting(), settings.notificationCenterSetting()));
-        });
-        center.getNotificationSettingsWithCompletionHandler(&callback);
-    }).is_err() {
+    if app
+        .run_on_main_thread(move || {
+            let Some(center) = notification_center(&settings_id) else {
+                let _ = sender.send(Availability::Unavailable);
+                return;
+            };
+            let sender = Mutex::new(Some(sender));
+            let callback = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+                // The system owns the settings for the duration of the callback.
+                let settings = unsafe { settings.as_ref() };
+                report_once(
+                    &sender,
+                    availability(
+                        settings.authorizationStatus(),
+                        settings.alertSetting(),
+                        settings.notificationCenterSetting(),
+                    ),
+                );
+            });
+            center.getNotificationSettingsWithCompletionHandler(&callback);
+        })
+        .is_err()
+    {
         return Submission::Unavailable;
     }
     match tokio::time::timeout(CALLBACK_TIMEOUT, receiver).await {
@@ -123,7 +150,10 @@ pub(super) async fn submit(app: AppHandle, title: String, body: String, foregrou
                                 log::warn!("macOS 系统通知授权请求失败");
                             }
                         });
-                        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &callback);
+                        center.requestAuthorizationWithOptions_completionHandler(
+                            UNAuthorizationOptions::Alert,
+                            &callback,
+                        );
                     }
                 });
             }
@@ -133,29 +163,37 @@ pub(super) async fn submit(app: AppHandle, title: String, body: String, foregrou
     }
 
     let (sender, receiver) = oneshot::channel();
-    if app.run_on_main_thread(move || {
-        if sender.is_closed() { return; }
-        let Some(center) = notification_center(&id) else {
-            let _ = sender.send(Submission::Unavailable);
-            return;
-        };
-        let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(&title));
-        content.setBody(&NSString::from_str(&body));
-        let identifier = NSString::from_str(&uuid::Uuid::new_v4().to_string());
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier, &content, None);
-        let sender = Mutex::new(Some(sender));
-        let callback = RcBlock::new(move |error: *mut NSError| {
-            let result = if error.is_null() {
-                Submission::Accepted
-            } else {
-                log::warn!("macOS 系统通知被拒绝");
-                Submission::Failed
+    if app
+        .run_on_main_thread(move || {
+            if sender.is_closed() {
+                return;
+            }
+            let Some(center) = notification_center(&id) else {
+                let _ = sender.send(Submission::Unavailable);
+                return;
             };
-            report_once(&sender, result);
-        });
-        center.addNotificationRequest_withCompletionHandler(&request, Some(&callback));
-    }).is_err() {
+            let content = UNMutableNotificationContent::new();
+            content.setBody(&NSString::from_str(&body));
+            let identifier = NSString::from_str(&uuid::Uuid::new_v4().to_string());
+            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+                &identifier,
+                &content,
+                None,
+            );
+            let sender = Mutex::new(Some(sender));
+            let callback = RcBlock::new(move |error: *mut NSError| {
+                let result = if error.is_null() {
+                    Submission::Accepted
+                } else {
+                    log::warn!("macOS 系统通知被拒绝");
+                    Submission::Failed
+                };
+                report_once(&sender, result);
+            });
+            center.addNotificationRequest_withCompletionHandler(&request, Some(&callback));
+        })
+        .is_err()
+    {
         return Submission::Unavailable;
     }
     match tokio::time::timeout(CALLBACK_TIMEOUT, receiver).await {
@@ -175,9 +213,21 @@ mod tests {
     fn permission_and_delivery_settings_are_both_required() {
         let disabled = UNNotificationSetting::Disabled;
         let enabled = UNNotificationSetting::Enabled;
-        assert!(availability(UNAuthorizationStatus::NotDetermined, disabled, disabled) == Availability::NeedsPermission);
-        assert!(availability(UNAuthorizationStatus::Denied, enabled, enabled) == Availability::Unavailable);
-        assert!(availability(UNAuthorizationStatus::Authorized, disabled, disabled) == Availability::Unavailable);
-        assert!(availability(UNAuthorizationStatus::Provisional, disabled, enabled) == Availability::Allowed);
+        assert!(
+            availability(UNAuthorizationStatus::NotDetermined, disabled, disabled)
+                == Availability::NeedsPermission
+        );
+        assert!(
+            availability(UNAuthorizationStatus::Denied, enabled, enabled)
+                == Availability::Unavailable
+        );
+        assert!(
+            availability(UNAuthorizationStatus::Authorized, disabled, disabled)
+                == Availability::Unavailable
+        );
+        assert!(
+            availability(UNAuthorizationStatus::Provisional, disabled, enabled)
+                == Availability::Allowed
+        );
     }
 }

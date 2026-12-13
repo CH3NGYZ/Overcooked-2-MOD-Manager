@@ -16,13 +16,15 @@ pub(crate) enum Submission {
 }
 
 pub(crate) async fn submit(app: AppHandle, body: String, _foreground: bool) -> Submission {
-    #[cfg(any(windows, target_os = "macos"))]
-    let title = app.config().product_name.clone().unwrap_or_else(|| app.config().identifier.clone());
-
     #[cfg(windows)]
     {
         let id = app.config().identifier.clone();
-        tauri::async_runtime::spawn_blocking(move || windows::submit(&id, &title, &body))
+        let product = app
+            .config()
+            .product_name
+            .clone()
+            .unwrap_or_else(|| id.clone());
+        tauri::async_runtime::spawn_blocking(move || windows::submit(&id, &product, &body))
             .await
             .unwrap_or_else(|error| {
                 log::warn!("系统通知后台任务未返回结果：{error}");
@@ -32,7 +34,7 @@ pub(crate) async fn submit(app: AppHandle, body: String, _foreground: bool) -> S
 
     #[cfg(target_os = "macos")]
     {
-        macos::submit(app, title, body, _foreground).await
+        macos::submit(app, body, _foreground).await
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]

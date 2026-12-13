@@ -124,6 +124,7 @@ fn dependency_snapshot_sync_keeps_explicit_map_origin_without_an_asset_version()
     let mut snapshots = MapRelationSnapshots::default();
     let origin = MapRelationSnapshot {
         repository_id: "removed-source".into(),
+        mapid: None,
         level_set_name: "Map".into(),
         level_set_name_zh: String::new(),
         author: "Fixture".into(),

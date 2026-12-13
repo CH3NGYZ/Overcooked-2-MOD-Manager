@@ -31,6 +31,7 @@ fn candidate(guid: &str, version: &str, relations: Vec<OwnedRelation>) -> Candid
         tag: Some(format!("v{version}")),
         version: Some(version.into()),
         map_identity: None,
+        mapid: None,
         provides: vec![ProvidedPlugin {
             member_key: Some(format!("BepInEx/plugins/{guid}.dll")),
             guid: guid.into(),
@@ -44,6 +45,21 @@ fn candidate(guid: &str, version: &str, relations: Vec<OwnedRelation>) -> Candid
         raw: false,
         verification_pending: false,
     }
+}
+
+#[test]
+fn only_explicit_map_ids_satisfy_map_dependencies() {
+    let mut map = candidate("Author|Map|中文名", "1.0", vec![]);
+    map.map_identity = map.provides.pop();
+    let mut rule = relation(RelationKind::Requires, "", ">=1").relation;
+    rule.map_id = Some("Author|Map|中文名".into());
+    assert_eq!(super::evaluate::candidate_targets(&map, &rule).count(), 0);
+    map.mapid = Some("fixture.maps.Äbc".into());
+    assert_eq!(super::evaluate::candidate_targets(&map, &rule).count(), 0);
+    rule.map_id = Some("FIXTURE.maps.ÄBC".into());
+    assert_eq!(super::evaluate::candidate_targets(&map, &rule).count(), 1);
+    rule.map_id = Some("fixture.maps.äbc".into());
+    assert_eq!(super::evaluate::candidate_targets(&map, &rule).count(), 0);
 }
 
 fn node(guid: &str, current: Option<Candidate>, candidates: Vec<Candidate>) -> ChangeNode {

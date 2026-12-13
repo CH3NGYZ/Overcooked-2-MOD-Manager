@@ -575,6 +575,7 @@ fn validate_origin<'metadata, 'source>(
             )
         });
         crate::map_sources::map_is_available(map, &config.region)
+            && map.mapid == origin.mapid
             && matches(
                 &map.level_set_name,
                 Some(&map.level_set_name_zh),

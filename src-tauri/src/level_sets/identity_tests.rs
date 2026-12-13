@@ -1,13 +1,14 @@
 use crate::level_sets::identity::level_set_identity_matches;
 
 #[test]
-fn map_relation_id_normalizes_and_keeps_escaped_triples_distinct() {
+fn explicit_map_id_preserves_spelling_independently_of_local_identity() {
     use crate::map_identity::{encode, normalize};
     let id = encode(" GAMÉ|Map ", Some(" 地图%7C "), " A|B ").unwrap();
     assert_eq!(id, "A%7CB|GAMÉ%7CMap|地图%257C");
-    assert_eq!(normalize(&id), Some(id.clone()));
-    assert_eq!(normalize("A%7cB | GAMÉ%7cMap | 地图%257C"), Some(id));
-    assert_eq!(normalize("repository-source-id"), None);
+    let opaque = "A%7cB | GAMÉ%7cMap | 地图%257C";
+    assert_eq!(normalize(opaque).as_deref(), Some(opaque));
+    assert_eq!(normalize(" Project-1 ").as_deref(), Some("Project-1"));
+    assert_eq!(normalize("bad\nvalue"), None);
     assert_ne!(encode("c", Some("d"), "a|b"), encode("b|c", Some("d"), "a"));
 }
 

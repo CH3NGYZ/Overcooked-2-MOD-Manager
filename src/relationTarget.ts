@@ -15,20 +15,15 @@ export function relationTargetValue(relation: TargetFields, target = relationTar
   return (relation[target] ?? '').trim()
 }
 
-export function mapIdParts(id: string) {
-  const parts = id.split('|').map(part => part.trim())
-  return parts.length === 3 && parts[1] ? parts : undefined
-}
-
-export function canonicalMapId(id: string): string | undefined {
-  return mapIdParts(id)?.map(part => part.replace(/%7c/gi, '|').replaceAll('%25', '%')
-    .replaceAll('%', '%25').replaceAll('|', '%7C')).join('|')
+export function normalizeMapId(id: string): string | undefined {
+  const value = id.trim()
+  return value && !/\p{Cc}/u.test(value) ? value : undefined
 }
 
 export function relationTargetKey(relation: TargetFields, target = relationTarget(relation)): string {
   const value = relationTargetValue(relation, target)
   if (target === 'filename') return value.toLowerCase()
-  return (target === 'mapid' ? canonicalMapId(value) ?? value : value).replace(/[A-Z]/g, letter => letter.toLowerCase())
+  return (target === 'mapid' ? normalizeMapId(value) ?? value : value).replace(/[A-Z]/g, letter => letter.toLowerCase())
 }
 
 export function relationLocations(location?: string | readonly string[]): readonly string[] {

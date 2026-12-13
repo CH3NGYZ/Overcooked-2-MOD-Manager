@@ -9,7 +9,7 @@ const props = defineProps<{ tables: RelationTables; prefix: string; disabled: bo
 const emit = defineEmits<{ update: [kind: RelationKind, rows: RelationRow[]]; files: [rows: MapFileConflict[]] }>()
 const targetPlaceholders = computed(() => ({
   guid: t('mapPublish.relationGuidPlaceholder'),
-  mapid: t('mapPublish.relationMapIdPlaceholder', { separator: '|' }),
+  mapid: t('mapPublish.relationMapIdPlaceholder'),
   filename: 'Example.dll',
 }))
 const kinds = computed(() => RELATION_KINDS.map(id => ({

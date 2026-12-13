@@ -1,4 +1,4 @@
-use super::super::{evaluate::same_guid, inventory::*, model::*};
+use super::super::{inventory::*, model::*};
 use crate::{map_sources, models::*, releases};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,9 +52,9 @@ pub(crate) fn append(trusted: &mut TrustedInventory) {
                         .chain(&node.candidates)
                         .any(|candidate| {
                             candidate
-                                .map_identity
-                                .as_ref()
-                                .is_some_and(|map| same_guid(&map.guid, &map_id))
+                                .mapid
+                                .as_deref()
+                                .is_some_and(|id| id.eq_ignore_ascii_case(&map_id))
                         })
             });
         let existing = installed.next().map(|(index, _)| index);
@@ -63,10 +63,10 @@ pub(crate) fn append(trusted: &mut TrustedInventory) {
         }
         let candidates = sources
             .iter()
-            .flat_map(|(identity, map)| {
+            .flat_map(|(mapid, map)| {
                 map.cached_releases
                     .iter()
-                    .filter_map(|release| candidate(identity, map, release))
+                    .filter_map(|release| candidate(mapid, map, release))
             })
             .collect::<Vec<_>>();
         pending.extend(candidates.iter().flat_map(required_maps));
@@ -169,11 +169,7 @@ pub(in crate::mod_changes) fn eligible(map: &MapRepositoryConfig, release: &Rele
             ))
 }
 
-fn candidate(
-    identity: &str,
-    map: &MapRepositoryConfig,
-    release: &ReleaseInfo,
-) -> Option<Candidate> {
+fn candidate(mapid: &str, map: &MapRepositoryConfig, release: &ReleaseInfo) -> Option<Candidate> {
     if !eligible(map, release) {
         return None;
     }
@@ -191,11 +187,16 @@ fn candidate(
         version: Some(version.clone()),
         map_identity: Some(ProvidedPlugin {
             member_key: None,
-            guid: identity.to_owned(),
+            guid: crate::level_sets::map_identity(
+                &map.level_set_name,
+                Some(&map.level_set_name_zh),
+                &map.author,
+            )?,
             version: Some(version),
             prerelease: Some(prerelease(release)),
             enabled: true,
         }),
+        mapid: Some(mapid.to_owned()),
         provides: Vec::new(),
         relations: owned(relations, None),
         relations_known: true,
@@ -206,11 +207,7 @@ fn candidate(
 }
 
 fn relation_id(map: &MapRepositoryConfig) -> Option<String> {
-    crate::level_sets::map_identity(
-        &map.level_set_name,
-        Some(&map.level_set_name_zh),
-        &map.author,
-    )
+    crate::map_identity::normalize(map.mapid.as_deref()?)
 }
 
 fn info_version(map: &MapRepositoryConfig, release: &ReleaseInfo) -> String {
@@ -223,12 +220,6 @@ fn info_version(map: &MapRepositoryConfig, release: &ReleaseInfo) -> String {
         .iter()
         .find(|entry| same_tag(&entry.mapset_version))
         .map(|entry| entry.info_version.as_str())
-        .or_else(|| {
-            map.latest_mapset_version
-                .as_deref()
-                .filter(|version| same_tag(version))
-                .and(map.latest_info_version.as_deref())
-        })
         .filter(|version| !version.trim().is_empty())
         .or_else(|| {
             release

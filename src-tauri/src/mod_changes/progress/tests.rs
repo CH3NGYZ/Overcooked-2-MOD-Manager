@@ -67,6 +67,7 @@ fn session(candidate_id: &str) -> PlanSession {
         tag: Some(candidate_id.into()),
         version: None,
         map_identity: None,
+        mapid: None,
         provides: vec![],
         relations: vec![],
         relations_known: true,

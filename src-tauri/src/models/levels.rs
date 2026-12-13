@@ -104,6 +104,9 @@ pub struct LevelSetInfo {
     /// 绑定的地图仓库 id（英文名、双方非空中文名及作者匹配；未绑定为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_id: Option<String>,
+    /// Explicit map relationship ID from the source declaration/snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapid: Option<String>,
     /// 实际安装来源，供当前地区无法读取原仓库时识别可切换的镜像。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_repository_id: Option<String>,
@@ -248,6 +251,8 @@ pub struct LevelSetImportResult {
 pub struct MapInstallOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapid: Option<String>,
     pub level_set_name: String,
     pub level_set_name_zh: String,
     pub author: String,

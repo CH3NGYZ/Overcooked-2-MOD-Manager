@@ -10,6 +10,7 @@ fn candidate(provides: Vec<ProvidedPlugin>) -> Candidate {
         tag: None,
         version: None,
         map_identity: None,
+        mapid: None,
         provides,
         relations: vec![],
         relations_known: true,

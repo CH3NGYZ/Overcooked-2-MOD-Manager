@@ -111,15 +111,8 @@ impl RepositoryRelation {
     }
 }
 
-/// 反序列化关系表：**未知的 `kind` 跳过而不是报错**。
-///
-/// 这是仓库源的前向兼容边界。新版本客户端可能写入旧版本不认识的关系种类
-/// （例如以后的 `loads_after`），旧客户端若直接报错，整份源文档就不可读，
-/// 用户会看到「所有仓库都失败」。跳过 + 记一条 warn 更合适：
-/// 旧客户端只是不认识这条关系，其余配置仍然可用。
-///
-/// 缺少 `kind` 按 `requires` 处理：这是最可能的意图，也让历史写法
-/// （`[[repositories.requires]]` 只写 guid 的表）继续可读。
+/// 内部配置和备份中未知的 `kind` 跳过，缺省值为 `requires`。
+/// 作者 TOML 进入此层前由 `relation_tables` 检查显式的 `kind` 和版本格式。
 pub(crate) fn deserialize_relations<'de, D>(
     deserializer: D,
 ) -> Result<Vec<RepositoryRelation>, D::Error>
@@ -154,7 +147,7 @@ where
         /*
          * 捕获「把仓库字段写到关系表里」这类错误。
          *
-         * TOML 里 `[[repositories.relations]]` 之后的任何键都属于**关系条目**，
+         * TOML 里 `[[mods.relations.default.rules]]` 之后的任何键都属于**关系条目**，
          * 不再属于仓库。作者很容易在关系块后面接着写 `install_target`、
          * `note_i18n` —— serde 默认忽略未知字段，于是这些字段凭空消失，
          * 最终报出的却是「missing field `install_target`」，作者会以为
@@ -177,7 +170,7 @@ where
             .find(|key| REPOSITORY_FIELD_NAMES.contains(&key.as_str()))
         {
             return Err(serde::de::Error::custom(format!(
-                "关系表里出现了仓库字段 `{misplaced}`：`[[repositories.relations]]` 之后的键都属于关系条目，\
+                "关系表里出现了仓库字段 `{misplaced}`：`[[mods.relations.default.rules]]` 之后的键都属于关系条目，\
                  仓库字段必须写在这些关系之前。"
             )));
         }
@@ -237,15 +230,14 @@ where
     Ok(relations)
 }
 
-fn deserialize_map_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+pub(crate) fn deserialize_map_id<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     Option::<String>::deserialize(deserializer)?
         .map(|id| {
-            crate::map_identity::normalize(&id).ok_or_else(|| {
-                serde::de::Error::custom("mapid 必须是 作者|英文集名|中文集名（% 与 | 须转义）")
-            })
+            crate::map_identity::normalize(&id)
+                .ok_or_else(|| serde::de::Error::custom(crate::map_identity::INVALID_MAP_ID))
         })
         .transpose()
 }
@@ -346,9 +338,12 @@ const REPOSITORY_FIELD_NAMES: &[&str] = &[
 /// 无法表达这种差异（它是固定值），所以额外提供这张表：
 ///
 /// ```toml
-/// [[repositories.release_relations]]
+/// [[mods.relations.by_version]]
 /// version = ">=1.8.0,<2.0.0"   # 只对这段版本生效
-/// relations = [{ kind = "requires", guid = "...", version = ">=19.0" }]
+/// [[mods.relations.by_version.rules]]
+/// kind = "requires"
+/// guid = "..."
+/// version = ">=19.0"
 /// ```
 ///
 /// 匹配规则：所有**区间命中**的条目里，取区间下限最高的那条，

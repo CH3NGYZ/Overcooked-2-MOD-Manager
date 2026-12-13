@@ -108,6 +108,7 @@ fn map(f: &Fixture, enabled: bool, relations: Vec<RepositoryRelation>) -> std::p
                     "historical-map".into(),
                     MapRelationSnapshot {
                         repository_id: "historical-map".into(),
+                        mapid: None,
                         level_set_name: metadata.name,
                         level_set_name_zh: String::new(),
                         author: metadata.author,

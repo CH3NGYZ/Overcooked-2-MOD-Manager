@@ -45,6 +45,7 @@ pub(crate) fn level_set_to_info(set: crate::level_sets::LevelSetOnDisk) -> Level
         // 绑定、依赖快照与资产版本都由 `bind_map_relation_snapshot` 补：它需要
         // 配置与快照，这里只负责把磁盘扫描结果转成模型
         map_id: None,
+        mapid: None,
         installed_repository_id: None,
         has_map_source_snapshot: false,
         local_import: false,
@@ -76,6 +77,7 @@ pub(crate) fn bind_map_relation_snapshot(
     let name = info.name.as_str();
     let name_zh = info.name_zh.as_deref();
     let author = info.author.as_str();
+    info.mapid = None;
     info.local_import =
         super::installed_versions::is_local_import(snapshots, name, name_zh, author);
     if info.local_import {
@@ -141,6 +143,21 @@ pub(crate) fn bind_map_relation_snapshot(
             let has_source = first.into_iter().chain(matching).any(has_source);
             (first, has_source)
         }
+    };
+    // Only an explicitly bound source can supply the public dependency ID. A
+    // snapshot found by display identity alone may belong to another source.
+    info.mapid = match bound {
+        Some(map) => map.mapid.clone(),
+        None => installed_repository_id
+            .filter(|id| !config.map_repositories.iter().any(|map| map.id == *id))
+            .and_then(|id| {
+                snapshots.entries.iter().find(|(key, entry)| {
+                    key.starts_with(super::installed_versions::INSTALLED_PREFIX)
+                        && entry.repository_id == id
+                        && snapshot_matches(entry)
+                })
+            })
+            .and_then(|(_, entry)| entry.mapid.clone()),
     };
     let mut group_i18n = bound.map(|map| map.group_i18n.clone()).unwrap_or_default();
     let mut group = bound

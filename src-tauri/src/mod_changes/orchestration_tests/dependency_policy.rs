@@ -74,6 +74,7 @@ fn map_request(fixture: &Fixture, online: bool) -> PlanRequest {
             selected: vec![MAP_ARCHIVE_STEM.into()],
             origin: online.then(|| MapInstallOrigin {
                 repository_id: Some("fixture-map-source".into()),
+                mapid: None,
                 level_set_name: MAP.into(),
                 level_set_name_zh: String::new(),
                 author: AUTHOR.into(),

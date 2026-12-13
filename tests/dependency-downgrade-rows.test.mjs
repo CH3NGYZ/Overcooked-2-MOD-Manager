@@ -69,19 +69,22 @@ test('canonical file evaluations show one row and actual paths in MOD, local map
   }
 })
 
-test('map IDs resolve to backend or source names and never share a GUID or filename key', () => {
-  const relation = { kind: 'requires', mapid: 'team|new map|新图' }
-  const maps = [{ map_identity: relation.mapid, name: 'Map from source', name_i18n: { 'zh-CN': '来源地图' } }]
+test('explicit map IDs resolve to source names and never use name-derived identity or share GUID keys', () => {
+  const relation = { kind: 'requires', mapid: 'team.maps.new-map' }
+  const maps = [{ mapid: relation.mapid, name: 'Map from source', name_i18n: { 'zh-CN': '来源地图' } }]
+  const legacyIdentityOnly = [{ map_identity: relation.mapid, name: 'Must not match' }]
   evaluationSnapshot([{ id: 'mod:owner', dlls: ['Owner.dll'], rows: [{ relation, targets: ['map:other'] }] }],
     [{ node_id: 'map:other', kind: 'map', dll_files: [], label: 'Map from inventory', map_name_zh: '本地地图' }])
   try {
     assert.equal(installedModDependencyRows(owner, options)[0].name, '本地地图')
     assert.equal(installedModDependencyRows(owner, { ...options, maps })[0].name, '来源地图')
+    assert.equal(installedModDependencyRows(owner, { ...options, maps: legacyIdentityOnly })[0].name, '本地地图')
+    assert.equal(dependencyRowFromRelation(relation, { maps: legacyIdentityOnly }).name, relation.mapid)
   } finally {
     clearEvaluation()
   }
   assert.equal(dependencyRowFromRelation(relation).name, relation.mapid)
-  assert.equal(sameRelation(relation, { kind: 'requires', mapid: 'TEAM | New Map | 新图' }), true)
+  assert.equal(sameRelation(relation, { kind: 'requires', mapid: 'TEAM.MAPS.NEW-MAP' }), true)
   assert.equal(sameRelation(relation, { guid: relation.mapid }), false)
   assert.equal(sameRelation({ mapid: 'a|m|Ä' }, { mapid: 'a|m|ä' }), false)
   assert.equal(sameRelation({ filename: 'helper.dll' }, { filename: 'Helper.DLL', location: 'BepInEx\\plugins' }), true)

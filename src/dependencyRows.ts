@@ -185,7 +185,7 @@ export function dependencyTargetName(
   if (target === 'filename' || !value) return value
   if (target === 'mapid') {
     const key = relationTargetKey(relation, target)
-    const online = maps.find(map => map.map_identity && relationTargetKey({ mapid: map.map_identity }) === key)
+    const online = maps.find(map => map.mapid && relationTargetKey({ mapid: map.mapid }) === key)
     if (online) return pickName(online.name_i18n, online.name).trim() || value
     if (matchedMap) {
       const chinese = matchedMap.map_name_zh ?? ''

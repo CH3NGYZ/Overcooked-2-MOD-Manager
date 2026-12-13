@@ -97,7 +97,7 @@ fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
             .map_id
             .as_deref()
             .unwrap_or_default()
-            .to_lowercase(),
+            .to_ascii_lowercase(),
         relation
             .filename
             .as_deref()
@@ -219,6 +219,46 @@ fn ordered_candidates(
         .then(left.id.cmp(&right.id))
     });
     candidates.dedup_by(|left, right| left.id == right.id);
+    if node.kind == NodeKind::Map
+        && let Some(trusted) = trusted
+    {
+        // Keep the installed copy and other mirrors in their original slots.
+        // A single source may deliberately publish 0.7 after 0.69.
+        for map in trusted
+            .config
+            .map_repositories
+            .iter()
+            .filter(|map| map.asset_versions.len() > 1)
+        {
+            let slots = candidates
+                .iter_mut()
+                .filter(|candidate| {
+                    candidate.source_id.as_deref() == Some(map.id.as_str())
+                        && node
+                            .current
+                            .as_ref()
+                            .is_none_or(|current| current.id != candidate.id)
+                })
+                .collect::<Vec<_>>();
+            if slots.len() < 2 {
+                continue;
+            }
+            let mut ordered = slots
+                .iter()
+                .map(|candidate| (**candidate).clone())
+                .collect::<Vec<_>>();
+            ordered.sort_by_cached_key(|candidate| {
+                std::cmp::Reverse(
+                    map.asset_versions.iter().rposition(|row| {
+                        Some(row.mapset_version.trim()) == candidate.tag.as_deref()
+                    }),
+                )
+            });
+            for (slot, candidate) in slots.into_iter().zip(ordered) {
+                *slot = candidate;
+            }
+        }
+    }
     candidates
 }
 
@@ -240,22 +280,19 @@ impl Search<'_, '_> {
                     .current
                     .iter()
                     .flat_map(|candidate| &candidate.relations)
-                    .map(|owned| owned.relation.target_name().trim().to_lowercase())
-                    .collect::<BTreeSet<_>>();
+                    .map(|owned| &owned.relation);
                 for (target, node) in state.inventory.nodes.iter().enumerate() {
-                    let forward =
-                        node.current
-                            .iter()
-                            .chain(node.candidates.iter())
-                            .any(|candidate| {
-                                candidate
-                                    .provides
-                                    .iter()
-                                    .any(|plugin| own.contains(&plugin.guid.trim().to_lowercase()))
-                                    || candidate.map_identity.as_ref().is_some_and(|map| {
-                                        own.contains(&map.guid.trim().to_lowercase())
-                                    })
-                            });
+                    let forward = node
+                        .current
+                        .iter()
+                        .chain(&node.candidates)
+                        .any(|candidate| {
+                            own.clone().any(|relation| {
+                                super::evaluate::candidate_targets(candidate, relation)
+                                    .next()
+                                    .is_some()
+                            })
+                        });
                     let reverse = node
                         .current
                         .iter()
@@ -304,21 +341,19 @@ impl Search<'_, '_> {
         )
     }
 
-    fn changed_guids(&self, state: &SearchState) -> BTreeSet<String> {
+    fn changed_guids(&self, state: &SearchState) -> BTreeSet<(bool, String)> {
         // Runtime constraints observe enabled providers, their versions and
         // prerelease verdicts. Switching one sibling must not pull unrelated
         // baseline errors about every other member of its atomic package in.
         let providers = |inventory: &Inventory| {
-            let mut values = BTreeMap::<String, Vec<_>>::new();
+            let mut values = BTreeMap::<_, Vec<_>>::new();
             for node in inventory.nodes.iter().filter(|node| node.enabled) {
-                if let Some(map) = node
-                    .current
-                    .as_ref()
-                    .and_then(|candidate| candidate.map_identity.as_ref())
-                    .filter(|map| map.enabled && !map.guid.trim().is_empty())
+                if let Some(candidate) = &node.current
+                    && let Some(map) = candidate.map_identity.as_ref().filter(|map| map.enabled)
+                    && let Some(id) = candidate.mapid.as_deref()
                 {
                     values
-                        .entry(map.guid.trim().to_lowercase())
+                        .entry((true, id.trim().to_ascii_lowercase()))
                         .or_default()
                         .push((map.version.clone(), map.prerelease, map.member_key.clone()));
                 }
@@ -329,7 +364,7 @@ impl Search<'_, '_> {
                     .filter(|plugin| plugin.enabled && !plugin.guid.trim().is_empty())
                 {
                     values
-                        .entry(plugin.guid.trim().to_lowercase())
+                        .entry((false, plugin.guid.trim().to_ascii_lowercase()))
                         .or_default()
                         .push((
                             plugin.version.clone(),
@@ -400,12 +435,15 @@ impl Search<'_, '_> {
         index: usize,
         owned: &OwnedRelation,
         protected: &BTreeSet<usize>,
-        changed_guids: &BTreeSet<String>,
+        changed_guids: &BTreeSet<(bool, String)>,
     ) -> bool {
         let relation = &owned.relation;
         protected.contains(&index)
             || changed(self.original, &state.inventory, index)
-            || changed_guids.contains(&relation.target_name().trim().to_lowercase())
+            || changed_guids.contains(&(
+                relation.map_id.is_some(),
+                relation.target_name().trim().to_ascii_lowercase(),
+            ))
             || !self
                 .baseline
                 .contains(&relation_key(&state.inventory.nodes[index].id, relation))

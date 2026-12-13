@@ -79,6 +79,7 @@ fn setup() -> DisableFixture {
                 "installed-web-map".into(),
                 MapRelationSnapshot {
                     repository_id: "installed-web-map".into(),
+                    mapid: None,
                     level_set_name: MAP.into(),
                     level_set_name_zh: String::new(),
                     author: metadata.author.clone(),

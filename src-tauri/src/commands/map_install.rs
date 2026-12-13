@@ -126,6 +126,7 @@ async fn inspect_staged_zip(
             let primary = validate_map_release_sets(&sets, &map)?;
             Some(MapInstallOrigin {
                 repository_id: Some(map.id),
+                mapid: map.mapid,
                 level_set_name: primary.name.clone(),
                 level_set_name_zh: primary.name_zh.clone().unwrap_or_default(),
                 author: primary.author.clone(),

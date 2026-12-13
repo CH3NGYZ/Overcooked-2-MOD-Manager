@@ -1,7 +1,7 @@
 import type { MapFileConflict, MapPublishMetadata, PublishGuidSpec, RelationKind, ReleaseRelationOverride, RepositoryRelation } from './types.ts'
 import { foldVersionBounds, formatVersionSpec, parseVersionSpec, versionMatches } from './versionSpec.ts'
 import { pickReleaseRelationOverride } from './modRelations.ts'
-import { canonicalMapId, PLUGIN_DIRECTORY, RELATION_TARGETS, mapIdParts, relationLocationKey, relationLocations, relationTarget, relationTargetKey, relationTargetValue, type RelationTarget } from './relationTarget.ts'
+import { normalizeMapId, PLUGIN_DIRECTORY, RELATION_TARGETS, relationLocationKey, relationLocations, relationTarget, relationTargetKey, relationTargetValue, type RelationTarget } from './relationTarget.ts'
 
 export const RELATION_KINDS: readonly RelationKind[] = ['requires', 'compatible', 'conflicts']
 export interface RelationRow extends Pick<RepositoryRelation, RelationTarget | 'prerelease' | 'optional' | 'hash'> {
@@ -42,7 +42,7 @@ function inPluginDirectory(path: string) {
 
 function targetValue(row: RelationRow, target: RelationTarget) {
   const value = relationTargetValue(row, target)
-  return target === 'mapid' ? canonicalMapId(value) ?? value : value
+  return target === 'mapid' ? normalizeMapId(value) ?? value : value
 }
 
 function targetKey(kind: RelationKind, row: RelationRow) {
@@ -164,7 +164,7 @@ export function relationIssue(defaults: RelationTables, overrides: readonly Publ
           || !allowsTarget(kind, target) || seen.has(key)) return `${field}-${target}`
         seen.add(key)
 
-        if (target === 'mapid' && !mapIdParts(value)) return `${field}-${target}`
+        if (target === 'mapid' && !normalizeMapId(value)) return `${field}-${target}`
         const range = parseVersionSpec(row.range)
         const hash = row.hash?.trim()
         if (hash && (target !== 'filename' || !/^[a-f0-9]{64}$/i.test(hash))) return `${field}-hash`

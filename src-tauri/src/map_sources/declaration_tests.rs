@@ -40,7 +40,7 @@ name_i18n.zh-CN = "单仓地图"
 level_set_name = "Solo"
 author = "A"
 asset_rules = [{ type = "glob", value = "solo_v*.zip" }]
-[[map_sources.map.relations]]
+[[map_sources.map.relations.default.rules]]
 kind = "requires"
 guid = "dev.gua.overcooked.diylevel"
 version = ">=0.10.0"
@@ -78,19 +78,30 @@ repository = "r"
 level_set_name = "Solo"
 asset_rules = [{ type = "glob", value = "solo_v*.zip" }]
 "#;
-    let parse_row = |row: &str| parse(&format!("{prefix}\nrelations = [{row}]"));
-    let doc = parse_row(
-        r#"{ kind = "requires", mapid = " Author | Other | 另一张图 ", min_version = "1" }"#,
-    )
+    let parse_row = |row: &str| {
+        parse(&format!(
+            "{prefix}\n[[maps.relations.default.rules]]\n{row}"
+        ))
+    };
+    let doc = parse(&format!(
+        r#"{prefix}
+mapid = "fixture-Solo"
+[[maps.relations.default.rules]]
+kind = "requires"
+mapid = " fixture-Other "
+version = ">=1"
+"#
+    ))
     .unwrap();
+    assert_eq!(doc.maps[0].mapid.as_deref(), Some("fixture-Solo"));
     let relation = &doc.maps[0].relations[0];
-    assert_eq!(relation.map_id.as_deref(), Some("Author|Other|另一张图"));
+    assert_eq!(relation.map_id.as_deref(), Some("fixture-Other"));
     assert_eq!(relation.version, ">=1");
-    assert!(parse_row(r#"{ kind = "requires", guid = "dep", filename = "music" }"#).is_err());
-    assert!(parse_row(r#"{ kind = "requires", mapid = "a-source-id" }"#).is_err());
-    assert!(parse_row(r#"{ kind = "requires", map_id = "Author|Other|另一张图" }"#).is_err());
+    assert!(parse_row("kind = 'requires'\nguid = 'dep'\nfilename = 'music'").is_err());
+    assert!(parse_row("kind = 'requires'\nmapid = '  '").is_err());
+    assert!(parse_row("kind = 'requires'\nmap_id = 'Author|Other|另一张图'").is_err());
     let err = error_tag(parse_row(
-        r#"{ kind = "conflicts", filename = "music", location = "outside" }"#,
+        "kind = 'conflicts'\nfilename = 'music'\nlocation = 'outside'",
     ));
     assert!(err.contains("relationLocationInvalid"), "{err}");
 }
@@ -129,9 +140,18 @@ name_i18n.zh-CN = "胡闹达学"
 name_i18n.en = "GAODA"
 note_i18n.zh-CN = "两张关卡，需要 DIYLevel。"
 asset = "daxue_v${version}.zip"
-latest_mapset_version = "0.3.2"
-latest_info_version = "0.3.1"
-requires = { "dev.gua.overcooked.diylevel" = ">=0.10.0" }
+asset_versions = [{ mapset_version = "0.3.2", info_version = "0.3.1" }]
+mapid = "fixture-maps-University"
+[[relations.default.rules]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+version = ">=0.10.0"
+[[relations.by_version]]
+version = ">=0.3.2,<=0.4.0"
+[[relations.by_version.rules]]
+kind = "requires"
+mapid = "fixture-maps-Music"
+version = ">=1.0"
 -->
 "#;
     let doc = parse(
@@ -171,9 +191,19 @@ requires = { "dev.gua.overcooked.diylevel" = ">=0.10.0" }
     assert!(map.id.starts_with("community::"), "{}", map.id);
     assert_eq!(map.source_id.as_deref(), Some("community"));
     assert_eq!(map.relations.len(), 1);
-    assert_eq!(map.latest_mapset_version.as_deref(), Some("0.3.2"));
-    // 包版本与 info 版本是两个字段：这里刻意写成不同值，验证两者各自透传
-    assert_eq!(map.latest_info_version.as_deref(), Some("0.3.1"));
+    assert_eq!(map.mapid.as_deref(), Some("fixture-maps-University"));
+    for version in ["0.3.2", "0.4.0"] {
+        let rules = crate::mods::effective_map_relations(&map, Some(version));
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].map_id.as_deref(), Some("fixture-maps-Music"));
+        assert_eq!(rules[0].version, ">=1.0");
+    }
+    assert_eq!(
+        crate::mods::effective_map_relations(&map, Some("0.4.1")),
+        map.relations
+    );
+    assert_eq!(map.asset_versions[0].mapset_version, "0.3.2");
+    assert_eq!(map.asset_versions[0].info_version, "0.3.1");
     // 版本号从资产名里按模板抽，规则必须整串锚定
     assert_eq!(map.asset_rules.len(), 1);
     assert!(map.asset_rules[0].value.starts_with('^'));
@@ -389,7 +419,7 @@ async fn real_release_tag_source_builds_maps() {
             .any(|rule| rule.value.starts_with('^') && rule.value.ends_with('$')),
         "版本规则必须整串锚定"
     );
-    assert_eq!(gaoda.latest_mapset_version.as_deref(), Some("0.3.2"));
+    assert_eq!(gaoda.asset_versions.last().unwrap().mapset_version, "0.3.2");
     assert!(
         gaoda
             .relations

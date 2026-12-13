@@ -200,11 +200,12 @@ pub(super) fn candidate_targets<'a>(
     candidate
         .map_identity
         .iter()
-        .filter(|map| {
-            relation
-                .map_id
+        .filter(|_| {
+            candidate
+                .mapid
                 .as_deref()
-                .is_some_and(|id| same_guid(id, &map.guid))
+                .zip(relation.map_id.as_deref())
+                .is_some_and(|(mapid, target)| same_guid(mapid, target))
         })
         .chain(candidate.provides.iter().filter(|plugin| {
             relation.map_id.is_none()

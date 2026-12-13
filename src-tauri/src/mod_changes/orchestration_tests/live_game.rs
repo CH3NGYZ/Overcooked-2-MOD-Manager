@@ -226,7 +226,7 @@ async fn online_bundle_uses_secondary_map_requirements_without_its_stale_source_
     config.map_repositories.push(
         serde_json::from_value(serde_json::json!({
             "id": "bonus-source", "level_set_name": bonus, "author": AUTHOR,
-            "release_derived": true, "latest_info_version": "2.24",
+            "release_derived": true, "asset_versions": [{"mapset_version": "2.24", "info_version": "2.24"}],
             "relations": [requires("fixture.stale-dependency", ">=1.0.0")],
         }))
         .unwrap(),
@@ -245,6 +245,7 @@ async fn online_bundle_uses_secondary_map_requirements_without_its_stale_source_
     map.selected.push(bonus.into());
     map.origin = Some(MapInstallOrigin {
         repository_id: Some(MAP_REPO.into()),
+        mapid: None,
         level_set_name: MAP_NAME.into(),
         level_set_name_zh: String::new(),
         author: AUTHOR.into(),
@@ -314,7 +315,7 @@ async fn real_local_zip_updates_older_map_without_binding_a_mirror() {
         let mut source: MapRepositoryConfig = serde_json::from_value(serde_json::json!({
             "id": id, "source_name": label, "level_set_name": set.metadata.name,
             "level_set_name_zh": set.metadata.name_zh, "author": set.metadata.author,
-            "latest_info_version": "2.24", "release_derived": true,
+            "asset_versions": [{"mapset_version": "2.24", "info_version": "2.24"}], "release_derived": true,
         }))
         .unwrap();
         source.release_relations.push(ReleaseRelationOverride {

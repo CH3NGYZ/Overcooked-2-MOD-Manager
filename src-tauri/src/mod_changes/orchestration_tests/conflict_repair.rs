@@ -195,6 +195,7 @@ fn install_map_with_files(
                 OWNER.into(),
                 MapRelationSnapshot {
                     repository_id: OWNER.into(),
+                    mapid: None,
                     level_set_name: OWNER.into(),
                     level_set_name_zh: String::new(),
                     author: author.into(),

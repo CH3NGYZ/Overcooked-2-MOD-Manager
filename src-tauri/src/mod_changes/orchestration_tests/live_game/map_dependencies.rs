@@ -12,7 +12,7 @@ const OLD_FILE: &str = "BepInEx/plugins/Legacy/theme.bank";
 
 fn map_requires(name: &str, version: &str) -> RepositoryRelation {
     RepositoryRelation {
-        map_id: crate::level_sets::map_identity(name, Some(CN_NAME), AUTHOR),
+        map_id: Some(format!("fixture.{name}")),
         ..requires("", version)
     }
 }
@@ -27,7 +27,7 @@ fn map_release(
     relations: Vec<RepositoryRelation>,
 ) -> MapRepositoryConfig {
     let mut map: MapRepositoryConfig = serde_json::from_value(serde_json::json!({
-        "id": id, "username": "Fixture", "repository": id,
+        "id": id, "username": "Fixture", "repository": id, "mapid": format!("fixture.{name}"),
         "level_set_name": name, "level_set_name_zh": CN_NAME, "author": AUTHOR,
         "region": region, "asset_rules": [{"type": "exact", "value": asset.name}],
     }))
@@ -182,6 +182,22 @@ async fn recursive_map_dependencies_commit_only_verified_region_and_version_matc
             ],
         ),
     ]);
+    // A numerically larger, older asset must not take priority over the table tail.
+    let child_source = config
+        .map_repositories
+        .iter_mut()
+        .find(|map| map.id == "child")
+        .unwrap();
+    child_source.asset_versions.insert(
+        0,
+        AssetVersionEntry {
+            mapset_version: "v9.0.0".into(),
+            info_version: "1.69.0".into(),
+        },
+    );
+    let mut older = child_source.cached_releases[0].clone();
+    older.tag_name = "v9.0.0".into();
+    child_source.cached_releases.push(older);
     f.state.config.save(&config).unwrap();
     let old_child = installed_map(&f).with_file_name("PreviousChildDirectory");
     install_from_source(&f, &old_child, CHILD, "child");
@@ -205,6 +221,10 @@ async fn recursive_map_dependencies_commit_only_verified_region_and_version_matc
         ("parent", PARENT, "v7.0.0", "2.2.0"),
         ("child", CHILD, "v8.0.0", "1.2.0"),
     ] {
+        assert_eq!(
+            snapshots.entries[id].mapid,
+            Some(format!("fixture.{directory}"))
+        );
         let directory = installed_map(&f).with_file_name(directory);
         let info = crate::level_sets::read_info_metadata(&directory.join("info")).unwrap();
         assert_eq!(info.version, version);
@@ -254,7 +274,7 @@ fn install_from_source(f: &Fixture, directory: &Path, name: &str, source_id: &st
         format!("installed:{name}"),
         serde_json::from_value(serde_json::json!({
             "repository_id": source_id, "level_set_name": name, "level_set_name_zh": CN_NAME,
-            "author": AUTHOR, "installed_mapset_version": "v1.0.0",
+            "author": AUTHOR, "installed_mapset_version": "v1.0.0", "mapid": format!("fixture.{name}"),
         }))
         .unwrap(),
     );
@@ -272,6 +292,7 @@ fn switch_request(f: &Fixture, directory: &Path, source_id: &str) -> PlanRequest
     let selected = vec![sets[0].dir_name.clone()];
     let origin = MapInstallOrigin {
         repository_id: Some(source_id.into()),
+        mapid: Some(format!("fixture.{MAP_NAME}")),
         level_set_name: MAP_NAME.into(),
         level_set_name_zh: CN_NAME.into(),
         author: AUTHOR.into(),
@@ -459,7 +480,7 @@ async fn explicit_map_source_switch_rejects_wrong_region_identity_and_directory(
     ] {
         config.map_repositories.push(serde_json::from_value(serde_json::json!({
             "id": id, "region": region, "level_set_name": MAP_NAME, "level_set_name_zh": chinese,
-            "author": AUTHOR, "enabled": enabled,
+            "author": AUTHOR, "enabled": enabled, "mapid": format!("fixture.{MAP_NAME}"),
         })).unwrap());
     }
     f.state

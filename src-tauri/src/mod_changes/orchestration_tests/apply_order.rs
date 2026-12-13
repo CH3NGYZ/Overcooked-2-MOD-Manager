@@ -58,6 +58,7 @@ fn scenario(map: bool) -> Scenario {
                     "target".into(),
                     MapRelationSnapshot {
                         repository_id: "target".into(),
+                        mapid: None,
                         level_set_name: metadata.name,
                         level_set_name_zh: String::new(),
                         author: metadata.author,

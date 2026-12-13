@@ -39,6 +39,7 @@ fn candidate(id: &str, provides: Vec<ProvidedPlugin>) -> Candidate {
         tag: None,
         version: Some("1.0.0".into()),
         map_identity: None,
+        mapid: None,
         provides,
         relations: vec![],
         relations_known: true,

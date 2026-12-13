@@ -147,6 +147,9 @@
 .map-publish .metadata-tabs { margin-bottom: 14px; }
 .map-publish .section-count { margin-left: 4px; font-size: 11px; color: var(--oc2-text-3); }
 .map-publish .metadata-section { min-width: 0; }
+.map-publish .mapid-field { display: grid; gap: 6px; max-width: 560px; }
+.map-publish .mapid-field > span:first-child { font-size: 12px; font-weight: 600; }
+.map-publish .mapid-field .hint { margin: 0; }
 .map-publish .publish-table-scroll { max-width: 100%; margin-top: 10px; overflow-x: auto; }
 .map-publish .metadata-table th,
 .map-publish .metadata-table td { font-size: 12px; vertical-align: middle; }

@@ -1,6 +1,6 @@
-//! Source-independent identity shared by the manager and the author tool.
+//! Local map identity and explicit cross-map relationship IDs.
 
-/// Keep the source spelling; match identities with ASCII case folding at lookup time.
+/// Keep the source spelling; local installation matching is case-insensitive.
 pub(crate) fn encode(name: &str, name_zh: Option<&str>, author: &str) -> Option<String> {
     if name.trim().is_empty() {
         return None;
@@ -12,17 +12,10 @@ pub(crate) fn encode(name: &str, name_zh: Option<&str>, author: &str) -> Option<
     )
 }
 
+/// Explicit `mapid` values are opaque strings; matching folds ASCII case only.
 pub(crate) fn normalize(id: &str) -> Option<String> {
-    let mut parts = id.split('|');
-    let [author, name, name_zh] = [parts.next()?, parts.next()?, parts.next()?];
-    if parts.next().is_some() || id.chars().any(char::is_control) {
-        return None;
-    }
-    // Decode separators before %25, which may precede literal text such as "7C".
-    let [author, name, name_zh] = [author, name, name_zh].map(|part| {
-        part.replace("%7C", "|")
-            .replace("%7c", "|")
-            .replace("%25", "%")
-    });
-    encode(&name, Some(&name_zh), &author)
+    let id = id.trim();
+    (!id.is_empty() && !id.chars().any(char::is_control)).then(|| id.to_owned())
 }
+
+pub(crate) const INVALID_MAP_ID: &str = "mapid 必须是显式分配的非空 ID，不能包含控制字符";

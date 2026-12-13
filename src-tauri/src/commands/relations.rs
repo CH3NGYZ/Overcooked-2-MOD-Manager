@@ -85,6 +85,7 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
                 map.id.clone(),
                 MapRelationSnapshot {
                     repository_id: map.id.clone(),
+                    mapid: map.mapid.clone(),
                     level_set_name: map.level_set_name.clone(),
                     level_set_name_zh: map.level_set_name_zh.clone(),
                     author: map.author.clone(),

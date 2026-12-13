@@ -31,6 +31,11 @@ function isRequired(field: I18nFieldId, language: Locale) {
     <!-- 表格由本组件直接渲染，不把草稿更新交给组件库缓存的空面板插槽。 -->
     <section v-if="metadataSection === 'i18n'" class="metadata-section" :aria-label="t('mapPublish.i18nSettings')">
       <p class="hint no-top">{{ t('mapPublish.i18nHint') }}</p>
+      <label class="mapid-field">
+        <span>{{ t('mapPublish.mapidLabel') }}</span>
+        <n-input v-model:value="draft.mapid" size="small" :disabled="busyAny" :placeholder="t('mapPublish.mapidPlaceholder')" />
+        <span class="hint">{{ t('mapPublish.mapidHint') }}</span>
+      </label>
       <div class="publish-table-scroll">
         <n-table class="metadata-table i18n-table" size="small" :single-line="false" :aria-label="t('mapPublish.i18nSettings')">
           <thead><tr>

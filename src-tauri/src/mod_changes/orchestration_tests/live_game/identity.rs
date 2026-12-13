@@ -100,6 +100,7 @@ async fn local_zip_without_chinese_name_preserves_another_map_and_its_asset_vers
     let mut snapshots = archive::read_map_relation_snapshots(&manifests);
     let history = MapRelationSnapshot {
         repository_id: MAP_REPO.into(),
+        mapid: None,
         level_set_name: MAP_NAME.into(),
         level_set_name_zh: CHINESE_NAME.into(),
         author: AUTHOR.into(),

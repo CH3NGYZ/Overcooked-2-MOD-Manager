@@ -41,7 +41,7 @@ const metadata = () => ({
   level_names: [{ name: 'old_stage', name_zh: '旧关卡' }],
   name_i18n: { 'zh-CN': '旧地图', en: 'Saved map', fr: 'Carte' },
   group_i18n: { 'zh-CN': '作者', en: 'Author' }, note_i18n: {},
-  asset: 'legacy_${version}_bundle.zip', latest_mapset_version: '1', latest_info_version: '0.9',
+  asset: 'legacy_${version}_bundle.zip',
   asset_versions: [{ mapset_version: '2', info_version: '1.9' },
     { mapset_version: '1', info_version: '0.9' }],
   requires: { 'saved.base': '*' }, compatible: {}, conflicts: {}, release_relations: [],
@@ -129,6 +129,7 @@ test('新图确认前只准备本地草稿，确认时先保存完整正文与�
   const gate = deferred()
   const f = fixture(t, { saveGate: gate })
   await choose(f)
+  f.editor.document.draft.mapid = '  example.maps.Breakfast  '
   f.editor.form.body = '## 3\r\n本次更新说明'
   assert.equal(await f.editor.saveReleaseStep(), true)
   assert.equal(await f.editor.saveDocument('metadata'), true)
@@ -142,8 +143,8 @@ test('新图确认前只准备本地草稿，确认时先保存完整正文与�
   assert.equal(beforeUpload[0].input.tag, 'Map')
   assert.equal(beforeUpload[0].input.body, '## 3\r\n本次更新说明')
   assert.deepEqual(versions(beforeUpload[0].input.metadata), [['3', '3']])
-  assert.equal(beforeUpload[0].input.metadata.latest_mapset_version, '3')
-  assert.equal(beforeUpload[0].input.metadata.latest_info_version, '3')
+  assert.equal(beforeUpload[0].input.metadata.mapid, 'example.maps.Breakfast')
+  assert.doesNotMatch(JSON.stringify(beforeUpload[0].input.metadata), /"latest_(?:mapset_|info_)?version":/)
   assert.equal(beforeUpload[0].input.metadata.level_set_name, 'Map')
   assert.deepEqual(beforeUpload[0].input.metadata.level_names, inspection().level_names)
   assert.deepEqual(beforeUpload[0].input.metadata.requires, {})

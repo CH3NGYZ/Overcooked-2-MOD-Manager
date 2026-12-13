@@ -9,11 +9,11 @@ const read = path => readText(resolve(root, path))
 const files = sourceFiles(base, ['.rs']).map(path => [path, readText(path)])
 
 const owners = {
-  metadata: ['struct MapNoteMetadata', 'fn normalize_version'],
-  relations: ['enum RelationSpec', 'struct NoteReleaseRelations', 'fn push_relations'],
+  metadata: ['struct MapNoteMetadata'],
+  relations: ['enum RelationSpec', 'struct NoteReleaseRelations', 'fn deserialize_relation_rows', 'fn release_relation_overrides'],
   block: ['const NOTE_BLOCK_OPEN', 'const NOTE_BLOCK_CLOSE', 'struct NoteBlock', 'fn parse_release_note', 'fn strip_note_block', 'fn block_span'],
   assets: ['const VERSION_PLACEHOLDER', 'const VERSION_PATTERN', 'fn versioned_asset_rule', 'fn template_rule'],
-  publish: ['fn publish_metadata_from_note', 'fn canonical_range', 'fn render_metadata_block', 'fn replace_body_keeping_block', 'fn render_release_body', 'fn render_inline_table', 'fn toml_string'],
+  publish: ['fn publish_metadata_from_note', 'fn canonical_range', 'fn render_metadata_block', 'fn replace_body_keeping_block', 'fn render_release_body', 'fn render_default_relations', 'fn render_relation', 'fn toml_string'],
 }
 
 function onlyOwner(owner, declaration) {
@@ -38,16 +38,17 @@ test('Map-note root exports the real owners without retaining duplicate logic', 
   for (const [path, source] of files) assert.ok(source.trimEnd().split('\n').length < 1000, path)
 })
 
-test('Map-note parser, compatibility rules and writer cases remain covered by their owners', () => {
+test('Map-note parser, relation rules and writer cases remain covered by their owners', () => {
   const metadata = read('map_note/metadata.rs')
-  assert.match(metadata, /alias = "latest_version"/)
-  assert.match(metadata, /asset_versions\.last\(\)/)
+  assert.doesNotMatch(metadata, /latest_(?:mapset_|info_)?version/)
+  assert.match(metadata, /pub asset_versions: Vec<AssetVersionEntry>/)
   const relations = read('map_note/relations.rs')
-  assert.match(relations, /VersionRange::parse\(&raw\)/)
+  assert.doesNotMatch(metadata + relations, /deserialize_relation_table|push_relations|pub (?:requires|compatible|conflicts):/)
   assert.match(relations, /range\.is_any\(\)/)
-  assert.match(relations, /optional: optional && matches!\(kind, RelationKind::Requires\)/)
+  assert.match(relations, /crate::config::validate_map_relation\(relation, "oc2-map"\)/)
   const block = read('map_note/block.rs')
-  assert.match(block, /toml::from_str\(toml_text\)/)
+  assert.match(block, /relation_tables::check_note_tables\(syntax\.as_table\(\)\)/)
+  assert.match(block, /relation_tables::unpack\(&mut table, crate::relation_tables::MAP\)/)
   assert.match(block, /metadata\.level_set_name\.trim\(\)\.is_empty\(\)/)
   assert.match(block, /Some\(\(start, end\)\) => format!/)
   const assets = read('map_note/assets.rs')
@@ -57,16 +58,23 @@ test('Map-note parser, compatibility rules and writer cases remain covered by th
   const publish = read('map_note/publish.rs')
   assert.ok(publish.indexOf('block.push_str("asset_versions = [\\n")') < publish.indexOf('for entry in &metadata.release_relations'))
   assert.match(publish, /let Some\(\(start, end\)\) = block_span\(remote\) else/)
+  assert.doesNotMatch(publish, /latest_|map_relations\.|mod_relations\./)
+  assert.match(publish, /parse_release_note\(block\)\?/)
+  for (const scope of ['relations.default', 'relations.by_version']) assert.ok(publish.includes(`"${scope}"`))
   const tests = sourceFiles(base, ['.rs']).filter(path => path.endsWith('tests.rs')).map(path => readText(path)).join('\n')
   assert.ok([...tests.matchAll(/#\[test\]/g)].length >= 28, 'retain the migrated Rust regression tests and conflict cases')
   for (const name of [
-    'the_legacy_latest_version_field_still_parses',
+    'legacy_version_fields_are_rejected_even_with_asset_versions',
+    'legacy_and_mixed_relation_tables_are_rejected',
+    'rules_require_kind_and_reject_legacy_bounds_in_both_scopes',
     'an_empty_table_tail_means_unknown_instead_of_borrowing_older_versions',
     'a_bad_relation_is_skipped_instead_of_dropping_the_map',
     'conflict_location_is_normalized_and_invalid_scopes_are_skipped',
     'release_relations_override_the_relations_for_that_version',
     'replacing_the_body_keeps_the_existing_block',
-    'mixed_legacy_and_unified_relations_survive_publish_round_trip',
+    'replacing_the_body_preserves_valid_tables_verbatim',
+    'replacing_the_body_rejects_invalid_blocks_without_rewriting_them',
+    'rules_and_path_conflicts_survive_publish_round_trip',
     'the_asset_template_becomes_an_anchored_regex',
   ]) assert.match(tests, new RegExp(`fn ${name}\\s*\\(`), name)
 })

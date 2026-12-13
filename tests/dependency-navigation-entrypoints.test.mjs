@@ -191,7 +191,7 @@ test('a stopped MOD no longer offers dependency repair; update and map repair re
   f.repositories.value.push(ownerRepo)
   f.owner.repository_id = ownerRepo.id
   f.owner.labels = ['update_available']
-  const online = { id: 'map-online', name: 'Map', level_set_name: 'Map', author: 'Author', latest_tag: '2.0', latest_info_version: '2.0',
+  const online = { id: 'map-online', name: 'Map', level_set_name: 'Map', author: 'Author', latest_tag: '2.0', asset_versions: [{ mapset_version: '2.0', info_version: '2.0' }],
     cached_releases: [release('2.0')] }
   f.set.author = 'Author'
   f.maps.value = [online]

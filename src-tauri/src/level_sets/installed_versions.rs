@@ -159,11 +159,14 @@ pub(super) fn record_installed_mapset_versions(
                 metadata.name_zh.as_deref(),
                 &metadata.author,
             ) {
-                if key.starts_with(INSTALLED_PREFIX) {
-                    entry.repository_id.clear();
-                }
                 matched = true;
                 entry.installed_mapset_version = version.to_string();
+                if key.starts_with(INSTALLED_PREFIX) {
+                    entry.repository_id.clear();
+                    entry.mapid = None;
+                } else if Some(key.as_str()) == repository_id {
+                    entry.mapid = installed.and_then(|source| source.mapid.clone());
+                }
             } else if !preserve_nameless_version
                 && !key.starts_with(INSTALLED_PREFIX)
                 && exact_identity(entry, &metadata.name, None, &metadata.author)
@@ -190,6 +193,7 @@ pub(super) fn record_installed_mapset_versions(
                 key,
                 crate::models::MapRelationSnapshot {
                     repository_id: repository_id.unwrap_or_default().to_owned(),
+                    mapid: installed.and_then(|source| source.mapid.clone()),
                     level_set_name: metadata.name.clone(),
                     level_set_name_zh: metadata.name_zh.clone().unwrap_or_default(),
                     author: metadata.author.clone(),

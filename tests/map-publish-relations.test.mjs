@@ -38,7 +38,7 @@ test('顶层兼容旧 GUID 表和 SHA-256 文件规则，新字段统一写入 r
     }, relations: [
       { kind: 'compatible', guid: 'other', version: '<3' },
       { kind: 'requires', filename: 'Runtime.dll', location: ['BepInEx/plugins', 'BepInEx/plugins/Extra'] },
-      { kind: 'conflicts', mapid: 'Author %7c Team | Map 100% | 地图', location: 'BepInEx/plugins/Maps', prerelease: false },
+      { kind: 'conflicts', mapid: 'Map.Collection/100%', location: 'BepInEx/plugins/Maps', prerelease: false },
       { kind: 'conflicts', filename: 'old-data' },
     ] }
   const draft = readRelationTables(legacy)
@@ -50,7 +50,7 @@ test('顶层兼容旧 GUID 表和 SHA-256 文件规则，新字段统一写入 r
       { kind: 'requires', filename: 'Runtime.dll', location: ['BepInEx/plugins', 'BepInEx/plugins/Extra'] },
       { kind: 'requires', guid: 'Legacy', version: '>=1', optional: true },
       { kind: 'compatible', guid: 'other', version: '<3' },
-      { kind: 'conflicts', mapid: 'Author %7C Team|Map 100%25|地图', version: '*', location: ['BepInEx/plugins/Maps'], prerelease: false },
+      { kind: 'conflicts', mapid: 'Map.Collection/100%', version: '*', location: ['BepInEx/plugins/Maps'], prerelease: false },
       { kind: 'conflicts', filename: 'old-data' },
       { kind: 'conflicts', guid: 'Old', version: '<=1', location: ['BepInEx/plugins/Legacy'], prerelease: true },
     ],
@@ -94,9 +94,9 @@ test('关系编辑拒绝空 GUID、重复、坏区间及无范围或无内容的
 
 test('一条关系只能填一个合法目标，文件名只用于依赖和冲突', () => {
   for (const [kind, row, field] of [
-    ['requires', { guid: 'plugin.id', mapid: 'a|m|地图' }, 'mapid'],
-    ['requires', { mapid: 'bad-id' }, 'mapid'],
-    ['requires', { mapid: 'a||地图' }, 'mapid'],
+    ['requires', { guid: 'plugin.id', mapid: 'map.custom' }, 'mapid'],
+    ['requires', { mapid: '' }, 'mapid'],
+    ['requires', { mapid: 'bad\nmap' }, 'mapid'],
     ['compatible', { filename: 'Runtime.dll' }, 'filename'],
     ['requires', { filename: 'dir/Runtime.dll' }, 'filename'],
     ['requires', { filename: 'Runtime?.dll' }, 'filename'],

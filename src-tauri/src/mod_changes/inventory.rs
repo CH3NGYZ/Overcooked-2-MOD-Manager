@@ -274,6 +274,7 @@ fn current_candidate(
             tag,
             version,
             map_identity: None,
+            mapid: None,
             provides,
             relations,
             relations_known,

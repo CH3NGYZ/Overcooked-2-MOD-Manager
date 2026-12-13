@@ -7,7 +7,7 @@ import { emptyRelationTables, recordToRows, readRelationTables, buildRelationFie
 /** 资料草稿负责默认语言、作者修改标记和关系表，不持有发布会话。 */
 export function useMapPublishDraft() {
   const draft = reactive({
-    levelSetName: '', levelSetNameZh: '', author: '',
+    levelSetName: '', levelSetNameZh: '', author: '', mapid: '',
     nameI18n: blankI18nField(), groupI18n: blankI18nField(), noteI18n: blankI18nField(),
     ...emptyRelationTables(),
     releaseRelations: [] as PublishRelationOverride[],
@@ -26,6 +26,7 @@ export function useMapPublishDraft() {
       draft.levelSetName = metadata?.level_set_name ?? ''
       draft.levelSetNameZh = metadata?.level_set_name_zh ?? ''
       draft.author = metadata?.author ?? ''
+      draft.mapid = metadata?.mapid ?? ''
       Object.assign(draft, readRelationTables(metadata))
       inferredRequires = JSON.stringify(draft.requires)
       draft.releaseRelations = overrideDrafts(metadata?.release_relations)
@@ -61,6 +62,7 @@ export function useMapPublishDraft() {
     }
     return {
       level_set_name: draft.levelSetName.trim(), level_set_name_zh: draft.levelSetNameZh.trim(), author: draft.author.trim(),
+      ...(draft.mapid.trim() ? { mapid: draft.mapid.trim() } : {}),
       name_i18n: table('nameI18n'), group_i18n: table('groupI18n'), note_i18n: table('noteI18n'),
       ...buildRelationFields(draft),
       release_relations: buildOverrides(draft.releaseRelations),

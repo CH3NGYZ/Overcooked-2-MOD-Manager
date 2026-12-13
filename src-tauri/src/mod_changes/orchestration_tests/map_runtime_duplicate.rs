@@ -62,6 +62,7 @@ fn configure_map_requirements(
                 id.into(),
                 crate::models::MapRelationSnapshot {
                     repository_id: id.into(),
+                    mapid: None,
                     level_set_name: metadata.name.clone(),
                     level_set_name_zh: String::new(),
                     author: metadata.author.clone(),

@@ -145,6 +145,7 @@ fn verify(
             selected: vec![primary.dir_name.clone()],
             origin: Some(MapInstallOrigin {
                 repository_id: candidate.source_id.clone(),
+                mapid: candidate.mapid.clone(),
                 level_set_name: primary.metadata.name.clone(),
                 level_set_name_zh: primary.metadata.name_zh.clone().unwrap_or_default(),
                 author: primary.metadata.author.clone(),

@@ -42,6 +42,9 @@ pub struct Candidate {
     /// The map package itself, independent of any plugins bundled with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_identity: Option<ProvidedPlugin>,
+    /// Explicit cross-map relationship ID, independent of local installation identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapid: Option<String>,
     pub provides: Vec<ProvidedPlugin>,
     /// Already selected by mods::effective_relations/effective_map_relations.
     pub relations: Vec<OwnedRelation>,

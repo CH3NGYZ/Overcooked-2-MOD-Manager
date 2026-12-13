@@ -374,6 +374,8 @@ export interface LevelSetInfo {
   name_zh?: string | null
   /** info 里的作者；官方导出常为空。 */
   author: string
+  /** Explicit map relationship ID from its source declaration/snapshot. */
+  mapid?: string
   /** 地图自己的版本号（与 Release tag 比对）。 */
   version: string
   /**
@@ -457,6 +459,7 @@ export interface InstallConflict {
 /** 在线暂存实际选中的资产版本，只属于声明的主地图。 */
 export interface MapInstallOrigin {
   repository_id?: string
+  mapid?: string | null
   level_set_name: string
   level_set_name_zh: string
   author: string
@@ -842,6 +845,8 @@ export interface MapInfo {
   id: string
   /** Backend identity shared by the same map across multiple sources. */
   map_identity?: string
+  /** Explicit stable identifier used only by cross-map relationships. */
+  mapid?: string
   name: string
   name_i18n?: Record<string, string>
   group?: string
@@ -881,24 +886,6 @@ export interface MapInfo {
   source_note_i18n?: Record<string, string>
   /** 缓存里最新 Release tag；没刷新过时为空。 */
   latest_tag?: string | null
-  /**
-   * 源文档钉死的「用户应该装的版本」（`[[maps]].latest_mapset_version`，即地图包版本）。
-   *
-   * 资产名里的版本号是作者手写的，`0.7` 按数字段比较反而小于 `0.69`；
-   * 写了它就是「这就是最新版」，前端只比等值、不比大小（见 `mapUpdateState`）。
-   * 旧块里的 `latest_version` 由后端 alias 兼容，前端只认新名字。
-   */
-  latest_mapset_version?: string | null
-  /**
-   * 最新 Release 里 **`info` 文件内的版本号**（`latest_info_version`）。
-   *
-   * 与上面的 `latest_mapset_version` 分工不同：那个是地图包（Release）的版本，由作者
-   * 定义；这一份是包内 info 自己写的版本。两者平时相同，作者升了包版本却忘了
-   * 改 info 里的版本号时才会不同 —— 此时拿本地 info 版本与它比，才能认出
-   * 「装的已经是最新」（见 `levelSetStatus.ts::mapUpdateState`）。老地图源没有
-   * 这个字段时，只能依赖完整共同版本表；不能按包号或 tag 猜测更新。
-   */
-  latest_info_version?: string | null
   /** Complete author-declared history, oldest first; caches never replace it. */
   asset_versions?: AssetVersionEntry[]
   /**
@@ -1088,12 +1075,12 @@ export interface MapPublishMetadata {
   level_set_name_zh: string
   level_names: LevelName[]
   author: string
+  /** Explicit stable relationship ID; absent IDs cannot satisfy map dependencies. */
+  mapid?: string
   name_i18n: Record<string, string>
   group_i18n: Record<string, string>
   note_i18n: Record<string, string>
   asset: string
-  latest_mapset_version: string
-  latest_info_version: string
   asset_versions: AssetVersionEntry[]
   relations?: RepositoryRelation[]
   release_relations?: ReleaseRelationOverride[]

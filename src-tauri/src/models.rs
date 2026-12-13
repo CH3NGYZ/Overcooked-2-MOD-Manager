@@ -15,6 +15,7 @@ mod network_plan;
 mod operations;
 mod publish;
 mod relations;
+pub(crate) use relations::deserialize_map_id;
 mod releases;
 mod repositories;
 pub use mod_repositories::{

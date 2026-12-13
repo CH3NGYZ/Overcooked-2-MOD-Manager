@@ -39,6 +39,7 @@ fn collect(
             tag: None,
             version: None,
             map_identity: None,
+            mapid: None,
             provides: (!repo.plugin_guid.is_empty())
                 .then(|| ProvidedPlugin {
                     member_key: None,
@@ -115,6 +116,7 @@ fn collect(
                 tag: Some(release.tag_name.clone()),
                 version: version.clone(),
                 map_identity: None,
+                mapid: None,
                 provides: guid
                     .iter()
                     .map(|guid| ProvidedPlugin {

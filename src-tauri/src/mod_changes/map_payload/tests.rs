@@ -131,7 +131,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
             .map(|id| {
                 serde_json::from_value(serde_json::json!({
                     "id": id, "level_set_name": "Fixture", "author": "Tests",
-                    "group": id,
+                    "group": id, "mapid": format!("fixture-maps-{id}"),
                     "relations": [{"kind": "compatible", "guid": format!("fixture-{id}")}],
                     "release_relations": [{
                         "version": "==2.1",
@@ -172,6 +172,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         tag: None,
         version: Some("0.11".into()),
         map_identity: None,
+        mapid: None,
         provides: vec![ProvidedPlugin {
             member_key: Some(fw_key),
             guid: crate::mods::plugin_target::DIYLEVEL_GUID.into(),
@@ -380,7 +381,7 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
 fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity() {
     let origin = serde_json::from_value(serde_json::json!({
         "repository_id": "selected", "level_set_name": "Fixture", "level_set_name_zh": "",
-        "author": "Tests", "mapset_version": "2.1",
+        "author": "Tests", "mapset_version": "2.1", "mapid": "fixture-maps-selected",
     }))
     .unwrap();
     let fixture = fixture_with_release(Some(origin));
@@ -422,6 +423,7 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
         .as_ref()
         .unwrap();
     assert_eq!(planned.source_id.as_deref(), Some("selected"));
+    assert_eq!(planned.mapid.as_deref(), Some("fixture-maps-selected"));
     assert!(
         planned
             .relations
@@ -479,6 +481,20 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
         &snapshots,
     );
     assert_eq!(info.map_id.as_deref(), Some("selected"));
+    assert_eq!(info.mapid.as_deref(), Some("fixture-maps-selected"));
+    let mut config = fixture.session.trusted.config.clone();
+    config
+        .map_repositories
+        .iter_mut()
+        .find(|map| map.id == "selected")
+        .unwrap()
+        .mapid = None;
+    let mut without_id = info.clone();
+    level_sets::view::bind_map_relation_snapshot(&mut without_id, &config, &snapshots);
+    assert_eq!(
+        without_id.mapid, None,
+        "a stale snapshot cannot restore a removed mapid"
+    );
     assert_eq!(info.installed_mapset_version, "2.1");
     assert_eq!(info.map_group.as_deref(), Some("selected"));
     assert_eq!(info.version, "2.0");
@@ -912,6 +928,7 @@ fn framework_directory_change_and_map_update_commit_with_all_map_and_member_swit
             tag: None,
             version: Some("1".into()),
             map_identity: None,
+            mapid: None,
             provides: vec![ProvidedPlugin {
                 member_key: Some(key(&member)),
                 guid: format!("fixture-{name}"),

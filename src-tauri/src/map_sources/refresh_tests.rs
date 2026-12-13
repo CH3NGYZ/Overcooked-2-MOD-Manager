@@ -161,8 +161,8 @@ repository='b'
             2,
             "overlapping pass shares fetch"
         );
-        assert_eq!(same_pass.latest_mapset_version.as_deref(), Some("2.0"));
-        assert_eq!(same_pass.latest_info_version.as_deref(), Some("2.1"));
+        assert_eq!(same_pass.asset_versions[0].mapset_version, "2.0");
+        assert_eq!(same_pass.asset_versions[0].info_version, "2.1");
         assert_eq!(same_pass.cached_releases[0].tag_name, "2.0");
         assert_eq!(first_forced[0].cached_releases[0].tag_name, "2.0");
         let forced_ctx = MapSourceContext { force: true, ..ctx };
@@ -187,8 +187,8 @@ repository='b'
         assert_eq!(requests.lock().unwrap().len(), 3);
         assert_eq!(fresh[0].cached_releases[0].tag_name, "3.0");
         let same_pass = fetch_map_release_data(&ctx, &maps[0]).await.unwrap();
-        assert_eq!(same_pass.latest_mapset_version.as_deref(), Some("3.0"));
-        assert_eq!(same_pass.latest_info_version.as_deref(), Some("3.1"));
+        assert_eq!(same_pass.asset_versions[0].mapset_version, "3.0");
+        assert_eq!(same_pass.asset_versions[0].info_version, "3.1");
         assert_eq!(same_pass.cached_releases[0].tag_name, "3.0");
         let ctx = MapSourceContext {
             pass_id: Some("later-card"),
@@ -199,20 +199,20 @@ repository='b'
             fetch_map_release_data(&ctx, &maps[1])
                 .await
                 .unwrap()
-                .latest_mapset_version
-                .as_deref(),
-            Some("3.0")
+                .asset_versions[0]
+                .mapset_version,
+            "3.0"
         );
         assert_eq!(requests.lock().unwrap().len(), 3);
         cache.expire_for_test(&fixture_cache_key(&ctx));
         acquire(&ctx, address).await;
         let expired = fetch_map_release_data(&ctx, &maps[0]).await.unwrap();
         assert_eq!(requests.lock().unwrap().len(), 4);
-        assert_eq!(expired.latest_mapset_version.as_deref(), Some("4.0"));
+        assert_eq!(expired.asset_versions[0].mapset_version, "4.0");
         let cached = load_release_tag_maps(declaration, &label, false, &origin, &ctx)
             .await
             .unwrap();
-        assert_eq!(cached[0].latest_mapset_version.as_deref(), Some("4.0"));
+        assert_eq!(cached[0].asset_versions[0].mapset_version, "4.0");
         assert_eq!(requests.lock().unwrap().len(), 4);
     }
     .await;

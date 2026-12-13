@@ -32,15 +32,13 @@ fn package_upload_time(map: &MapRepositoryConfig, release: &ReleaseInfo) -> Opti
 /// `unmet_frameworks` 恒为空。字段保留是为了兼容尚未迁移的旧前端代码 ——
 /// 删字段会让它在 `map.unmet_frameworks ?? []` 之外的访问路径上崩掉。
 pub(crate) fn map_to_info(map: &MapRepositoryConfig) -> MapInfo {
-    /*
-     * 覆盖表按「这张卡现在代表哪个版本」选：作者钉死的 `latest_mapset_version`
-     * 优先，其次是最新一次拉到的 Release tag；两个都没有就只看固定声明。
-     */
     let latest = map.cached_releases.first();
-    let release_version = map
-        .latest_mapset_version
-        .as_deref()
-        .or_else(|| latest.map(|release| release.tag_name.as_str()));
+    let release_version = latest.map(|release| release.tag_name.as_str()).or_else(|| {
+        map.asset_versions
+            .last()
+            .map(|entry| entry.mapset_version.trim())
+            .filter(|version| !version.is_empty())
+    });
     let declared: Vec<RequiredFramework> =
         crate::mods::effective_map_relations(map, release_version)
             .iter()
@@ -55,6 +53,7 @@ pub(crate) fn map_to_info(map: &MapRepositoryConfig) -> MapInfo {
         shared_release_notes: super::identity::map_tag(map).is_some(),
         id: map.id.clone(),
         map_identity: super::identity::map_identity(map),
+        mapid: map.mapid.clone(),
         name: map.name.clone(),
         name_i18n: map.name_i18n.clone(),
         group: map.group.clone(),
@@ -84,8 +83,6 @@ pub(crate) fn map_to_info(map: &MapRepositoryConfig) -> MapInfo {
         source_note_i18n: map.source_note_i18n.clone(),
         // Scalars remain for legacy consumers. The frontend compares complete
         // author-ordered histories or same-identity info, never package inequality.
-        latest_mapset_version: map.latest_mapset_version.clone(),
-        latest_info_version: map.latest_info_version.clone(),
         asset_versions: map.asset_versions.clone(),
         latest_tag: latest.map(|release| release.tag_name.clone()),
         latest_release: latest.cloned(),

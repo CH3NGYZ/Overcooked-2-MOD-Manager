@@ -9,7 +9,7 @@ import { LOCALE_CODES } from '../src/locale/types.ts'
 
 const rows = (...entries) => entries.map(([mapset_version, info_version]) => ({ mapset_version, info_version }))
 const installed = (overrides = {}) => ({ dir_name: 'local', name: 'Map', name_zh: '地图', author: 'Author', version: '1', enabled: true, ...overrides })
-const online = (id, info = '2', overrides = {}) => ({ id, source_id: id, level_set_name: 'Map', level_set_name_zh: '地图', author: 'Author', latest_tag: `package-${id}`, latest_info_version: info, cached_releases: [], ...overrides })
+const online = (id, info = '2', overrides = {}) => ({ id, source_id: id, level_set_name: 'Map', level_set_name_zh: '地图', author: 'Author', latest_tag: `package-${id}`, asset_versions: rows([overrides.latest_tag ?? `package-${id}`, info]), cached_releases: [], ...overrides })
 const hint = (sourceOrder = [], overrides = {}) => ({ maps: new Set(), sources: new Set(), sourceOrder, ...overrides })
 const aggregate = (maps, local = installed(), refreshing) => aggregateLevelSetVersion(local, maps, refreshing)
 const fixedTable = rows(['3.4.1', '3.4.1'], ['3.4.1-fix', '3.4.1'])
@@ -43,29 +43,29 @@ test('地图卡片完整显示四段版本号', () => {
 
 test('tag and publisher package numbers alone never imply a map update', () => {
   for (const local of ['1', '2', '999']) {
-    assert.equal(mapUpdateState(local, { tag: 'v2', latestMapsetVersion: '2' }, local), 'unknown')
-    assert.equal(mapUpdateState(local, { tag: 'v2', latestInfoVersion: '2' }), local === '1' ? 'update_available' : local === '2' ? 'latest' : 'ahead')
+    assert.equal(mapUpdateState(local, { tag: 'v2' }, local), 'unknown')
+    assert.equal(mapUpdateState(local, { tag: 'v2', assetVersions: rows(['2', '2']) }), local === '1' ? 'update_available' : local === '2' ? 'latest' : 'ahead')
   }
 })
 
 test('same-info fixes require both endpoints in one complete ordered history', () => {
-  const ref = { tag: '3.4.1-fix', latestInfoVersion: '3.4.1', assetVersions: fixedTable }
+  const ref = { tag: '3.4.1-fix', assetVersions: fixedTable }
   assert.equal(mapUpdateState('3.4.1', ref, '3.4.1'), 'update_available')
   assert.equal(mapUpdateState('3.4.1', { ...ref, tag: '3.4.1' }, '3.4.1-fix'), 'ahead')
-  assert.equal(mapUpdateState('3.4.1', { ...ref, assetVersions: [] }, '3.4.1'), 'latest')
+  assert.equal(mapUpdateState('3.4.1', { ...ref, assetVersions: [] }, '3.4.1'), 'unknown')
   assert.equal(mapUpdateState('3.4.1', ref), 'latest')
 })
 
 test('author order supports 0.69 then 0.7 regardless of numeric order', () => {
-  const ref = { tag: '0.7', latestInfoVersion: '0.69', assetVersions: rows(['0.69', '0.69'], ['0.7', '0.69']) }
+  const ref = { tag: '0.7', assetVersions: rows(['0.69', '0.69'], ['0.7', '0.69']) }
   assert.equal(mapUpdateState('0.69', ref, '0.69'), 'update_available')
   assert.equal(mapUpdateState('0.69', { ...ref, tag: '0.69' }, '0.7'), 'ahead')
 })
 
 test('table evidence requires local and target info to agree with their own rows', () => {
-  const ref = { tag: '3.4.1-fix', latestInfoVersion: '3.4.1', assetVersions: fixedTable }
+  const ref = { tag: '3.4.1-fix', assetVersions: fixedTable }
   assert.equal(mapUpdateState('9', ref, '3.4.1'), 'ahead', 'mismatched local info falls back to info')
-  assert.equal(mapUpdateState('3.4.1', { ...ref, latestInfoVersion: '2' }, '3.4.1'), 'ahead', 'mismatched target info cannot prove an update')
+  assert.equal(mapUpdateState('3.4.1', { ...ref, tag: 'missing' }, '3.4.1'), 'unknown', 'a missing target cannot prove an update')
 })
 
 test('exact trimmed asset names win; semantic aliases must be unique', () => {
@@ -86,8 +86,8 @@ test('cached Release truncation does not truncate the authoritative history', ()
 })
 
 test('actual available attachment target is compared instead of a missing declared tail', () => {
-  const map = online('missing', '3', { latest_tag: '2', latest_mapset_version: '3', asset_versions: rows(['1', '1'], ['2', '2'], ['3', '3']) })
-  assert.equal(mapVersionRef(map).latestInfoVersion, '2')
+  const map = online('missing', '3', { latest_tag: '2', asset_versions: rows(['1', '1'], ['2', '2'], ['3', '3']) })
+  assert.equal(aggregate([map]).candidates[0].infoVersion, '2')
   assert.equal(aggregate([map], installed({ version: '2', installed_mapset_version: '2' })).order, 'latest')
   assert.equal(aggregate([map], installed({ version: '3', installed_mapset_version: '3' })).order, 'ahead')
 })
@@ -96,15 +96,14 @@ test('unmapped release transport tag cannot identify an actual mapset target', (
   const map = online('transport', '0.69', { latest_tag: 'release-2026', asset_versions: rows(['0.69', '0.69'], ['0.7', '0.69']) })
   const local = installed({ version: '0.69', installed_mapset_version: '0.69' })
   assert.equal(aggregate([map], local).order, 'unknown')
-  assert.equal(mapVersionRef(map).latestMapsetVersion, '')
+  assert.equal(mapUpdateState(local.version, mapVersionRef(map)), 'unknown')
 })
 
 
 test('nonempty declaration with a blank tail or missing target remains unknown', () => {
-  for (const asset_versions of [rows(['1', '1'], ['', '2']), rows(['1', '1'], ['2', '']), rows(['1', '1'], ['2', '2'])]) {
-    const map = online('blank', '99', { latest_tag: 'not-in-table', latest_mapset_version: '99', asset_versions })
-    const ref = mapVersionRef(map)
-    assert.equal(ref.latestInfoVersion, '')
+  for (const [latest_tag, tail] of [['1', ['', '2']], ['1', ['2', '']], ['not-in-table', ['2', '2']]]) {
+    const map = online('blank', '99', { latest_tag, asset_versions: rows(['1', '1'], tail) })
+    assert.equal(mapUpdateState('1', mapVersionRef(map)), 'unknown')
     assert.equal(aggregate([map]).order, 'unknown')
   }
 })

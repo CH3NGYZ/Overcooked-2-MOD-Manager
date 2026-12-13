@@ -61,6 +61,8 @@ function set(overrides = {}) {
   }
 }
 
+const versionRow = (mapset_version, info_version = mapset_version) => [{ mapset_version, info_version }]
+
 /** 地图源条目：只填判定会读的字段，和 `map_to_info` 的产物同形。 */
 function map(overrides = {}) {
   return {
@@ -74,7 +76,7 @@ function map(overrides = {}) {
     enabled: true,
     builtin: false,
     latest_tag: 'v0.73',
-    latest_info_version: String(overrides.latest_tag ?? 'v0.73').replace(/^v/, ''),
+    asset_versions: versionRow(String(overrides.latest_tag ?? 'v0.73').replace(/^v/, '')),
     cached_releases: [],
     ...overrides,
   }
@@ -266,7 +268,7 @@ test('任一侧版本缺失 → unknown，不误判为最新', () => {
 test('按身份找仓库版本，不把缺少版本声明当成版本结论', () => {
   const refs = [
     { tag: 'v1.0', levelSetName: 'Other', author: 'RW' },
-    { tag: 'v0.73', latestInfoVersion: '0.73', levelSetName: 'RW_LevelSet', author: 'RW' },
+    { tag: 'v0.73', assetVersions: versionRow('0.73'), levelSetName: 'RW_LevelSet', author: 'RW' },
   ]
   assert.equal(mapVersionForLevelSet(set(), refs)?.tag, 'v0.73')
   assert.equal(mapVersionForLevelSet(set({ name: 'Missing' }), refs), undefined)
@@ -302,7 +304,7 @@ test('已收录的旧声明没有 Release 时仍能跳转，只显示版本未�
   ]
   const refs = mapVersionRefs(maps)
 
-  assert.deepEqual(refs, [{ tag: 'v0.73', latestInfoVersion: '0.73', levelSetName: 'RW_LevelSet', author: 'RW' }])
+  assert.deepEqual(refs, [{ tag: 'v0.73', assetVersions: versionRow('0.73'), levelSetName: 'RW_LevelSet', author: 'RW' }])
   assert.equal(mapVersionForLevelSet({ name: 'RW_LevelSet', author: 'RW' }, refs)?.tag, 'v0.73')
   const hint = { maps: new Set(), sources: new Set(), catalog: { ready: true, excluded: [] } }
   for (const online of maps.slice(1)) {
@@ -734,7 +736,7 @@ test('下载页动作：无 Release 只能刷新，已装同版本是重装', ()
 // ---------------------------------------------------------------------------
 // 旧标量只声明包版本，不能替代完整历史或同身份 info 版本。
 // ---------------------------------------------------------------------------
-const pinnedMap = () => map({ latest_tag: 'v1.0', latest_mapset_version: '0.70', latest_info_version: null })
+const pinnedMap = () => map({ latest_tag: 'v1.0', asset_versions: [], latest_mapset_version: '0.70', latest_info_version: '0.70' })
 
 test('只有包号或tag，不能根据大小或不等值推断更新', () => {
   const bound = pinnedMap()
@@ -746,24 +748,22 @@ test('只有包号或tag，不能根据大小或不等值推断更新', () => {
   }
 })
 
-test('无完整历史时使用同身份info，不能用钉死包号强制回退', () => {
-  const maps = [{ ...pinnedMap(), latest_info_version: '0.70' }]
+test('仅有当前版本行时使用同身份 info', () => {
+  const maps = [map({ latest_tag: 'v1.0', asset_versions: versionRow('1.0', '0.70') })]
   assert.equal(managementState(set({ version: '0.80' }), maps), 'ahead')
   assert.equal(managementState(set({ version: '0.69' }), maps), 'update_available')
   assert.equal(managementState(set({ version: 'v0.70' }), maps), 'latest')
   assert.equal(managementState(set({ version: '' }), maps), 'unknown')
 })
 
-test('旧标量与info投影分别透传，缺info不伪造版本结论', () => {
+test('旧字段不会进入版本声明或产生更新提示', () => {
   const bound = pinnedMap()
-  const refs = mapVersionRefs([bound])
-  assert.equal(refs[0].latestMapsetVersion, '0.70')
-  assert.equal(refs[0].latestInfoVersion, undefined)
+  assert.deepEqual(mapVersionRefs([bound]), [{ tag: 'v1.0', levelSetName: 'RW_LevelSet', author: 'RW' }])
   assert.equal(managementState(set(), [bound]), 'unknown')
 })
 
-test('没有可安装Release时标量不会产生版本声明', () => {
-  assert.deepEqual(mapVersionRefs([map({ latest_tag: undefined, latest_mapset_version: '0.70' })]), [])
+test('没有可安装 Release 时版本表不会产生版本声明', () => {
+  assert.deepEqual(mapVersionRefs([map({ latest_tag: undefined })]), [])
 })
 
 test('mapUpdateState：没有声明时比不出结论', () => {
@@ -774,9 +774,9 @@ test('mapUpdateState：没有声明时比不出结论', () => {
 })
 
 // ---------------------------------------------------------------------------
-// info 版本优先（`latest_info_version`）
+// info 版本优先
 //
-// `latest_mapset_version` 与 Release tag 描述的是**地图包**版本，本地扫出来的
+// 版本表的 mapset_version 与 Release tag 描述的是**地图包**版本，本地扫出来的
 // 却是 info 里写的版本号。作者升了包版本（tag 0.7）却忘了改 info 版本（还是
 // 0.69）时，按包版本比会永远催用户更新一个已经是最新的地图；有了最新 Release
 // 的 info 版本，同一套版本空间直接比就能认出「装的已是最新」。
@@ -784,12 +784,12 @@ test('mapUpdateState：没有声明时比不出结论', () => {
 
 /** 声明了「最新 Release 的 info 版本」的地图条目。 */
 const infoVersionMap = (infoVersion, overrides = {}) =>
-  map({ latest_tag: 'v0.7', latest_info_version: infoVersion, ...overrides })
+  map({ latest_tag: 'v0.7', asset_versions: versionRow('0.7', infoVersion), ...overrides })
 
 /** 与 `infoVersionMap` 对应的版本声明。 */
 const infoVersionRef = (infoVersion, overrides = {}) => ({
   tag: 'v0.7',
-  latestInfoVersion: infoVersion,
+  assetVersions: versionRow('0.7', infoVersion),
   levelSetName: 'RW_LevelSet',
   author: 'RW',
   ...overrides,
@@ -823,28 +823,20 @@ test('本地 info 版本比线上 info 版本更高 → ahead，不催更新', (
 
 test('没有info或共同表时不比较包号，存在info时按info比较', () => {
   // 包号与tag都不能替代同一地图的info版本。
-  for (const remote of [{ tag: 'v1.0', latestMapsetVersion: '0.70' }, { tag: 'v0.73' }]) {
+  for (const remote of [{ tag: 'v1.0', assetVersions: versionRow('1.0', '') }, { tag: 'v0.73' }]) {
     for (const version of ['0.69', '0.70', '0.73', '0.74']) assert.equal(mapUpdateState(version, remote), 'unknown')
   }
   // 两个都声明时 info 版本优先：按包版本 0.70 会催更新，按 info 版本 0.69 已是最新
-  const both = map({ latest_tag: 'v1.0', latest_mapset_version: '0.70', latest_info_version: '0.69' })
+  const both = map({ latest_tag: 'v0.70', asset_versions: versionRow('0.70', '0.69') })
   assert.equal(mapUpdateState('0.69', mapVersionRefs([both])[0]), 'latest')
   assert.equal(managementState(set({ version: '0.69' }), [both]), 'latest')
 })
 
-test('mapVersionRefs 带出最新 Release 的 info 版本，空值不塞', () => {
-  const maps = [map({ latest_tag: 'v0.7', latest_mapset_version: '0.7', latest_info_version: ' 0.69 ' })]
-  const refs = mapVersionRefs(maps)
-  assert.equal(refs[0].latestMapsetVersion, '0.7')
-  assert.equal(refs[0].latestInfoVersion, '0.69')
-  // 端到端：管理页从声明里拿 info 版本，判「最新版」
+test('mapVersionRefs 原样保留版本表，比较时忽略 info 首尾空白', () => {
+  const maps = [infoVersionMap(' 0.69 ')]
+  assert.deepEqual(mapVersionRefs(maps), [infoVersionRef(' 0.69 ')])
   assert.equal(managementState(set({ version: '0.69' }), maps), 'latest')
-  // 空白 / 缺失都不产生字段（与 nameZh、latestMapsetVersion 同一写法）
-  assert.equal('latestInfoVersion' in mapVersionRefs([map({ latest_info_version: '   ' })])[0], false)
-  assert.deepEqual(
-    mapVersionRefs([map({ latest_tag: 'v0.7' })]),
-    [{ tag: 'v0.7', latestInfoVersion: '0.7', levelSetName: 'RW_LevelSet', author: 'RW' }],
-  )
+  assert.equal(mapUpdateState('0.69', infoVersionRef('   ')), 'unknown')
 })
 
 // ---------------------------------------------------------------------------
@@ -858,8 +850,6 @@ test('mapVersionRefs 带出最新 Release 的 info 版本，空值不塞', () =>
 /** 线上声明：最新资产版本是 `3.4.1-fix`，info 版本仍是 `3.4.1`。 */
 const fixRef = {
   tag: 'v3.4.1-fix',
-  latestMapsetVersion: '3.4.1-fix',
-  latestInfoVersion: '3.4.1',
   levelSetName: 'RW_LevelSet',
   author: 'RW',
   assetVersions: [
@@ -883,7 +873,7 @@ test('装了修复版就不再提示更新', () => {
 })
 
 test('资产版本比较归一化 v 前缀和补零，避免 1.5.1 误报更新', () => {
-  const ref = { ...fixRef, tag: '1.5.1', latestMapsetVersion: '1.5.1', latestInfoVersion: '1.5.1', assetVersions: [
+  const ref = { ...fixRef, tag: '1.5.1', assetVersions: [
     { mapset_version: '1.5.1', info_version: '1.5.1' },
     { mapset_version: '1.5.2', info_version: '1.5.1' },
   ] }
@@ -898,14 +888,12 @@ test('没有安装记录时退回 info 版本比较，不凭空报更新', () =>
   assert.equal(mapUpdateState('3.4.1', fixRef, undefined), 'latest')
   assert.equal(mapUpdateState('3.4.1', fixRef, null), 'latest')
   // 线上缺完整历史时本地包记录不参与比较，只能比 info
-  assert.equal(mapUpdateState('3.4.1', { tag: 'v3.4.2', latestInfoVersion: '3.4.2' }, '3.4.1'), 'update_available')
+  assert.equal(mapUpdateState('3.4.1', { tag: 'v3.4.2', assetVersions: versionRow('3.4.2') }, '3.4.1'), 'update_available')
 })
 
 test('管理页、下载页卡片与按钮都用资产版本判定', () => {
   const bound = map({
     latest_tag: 'v3.4.1-fix',
-    latest_mapset_version: '3.4.1-fix',
-    latest_info_version: '3.4.1',
     asset_versions: fixRef.assetVersions,
   })
   const installed = set({ version: '3.4.1', installed_mapset_version: '3.4.1' })

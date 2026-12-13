@@ -10,7 +10,7 @@ const set = (overrides = {}) => ({
 })
 const map = (id, overrides = {}) => ({
   id, source_id: id, level_set_name: 'GAODA', level_set_name_zh: '胡闹糕中', author: 'GAODA',
-  latest_tag: 'v0.74', latest_info_version: '0.74', source_name: id,
+  latest_tag: 'v0.74', asset_versions: [{ mapset_version: '0.74', info_version: '0.74' }], source_name: id,
   asset_rules: [{ type: 'exact', value: 'map.zip' }],
   cached_releases: [{ tag_name: 'v0.74', assets: [{ name: 'map.zip', download_url: 'https://example.invalid/map.zip' }] }],
   ...overrides,
@@ -35,10 +35,10 @@ test('an available exact mirror is the explicit switch target after the installe
   const local = set({ map_id: null, installed_repository_id: 'removed-cn-source', enabled: false })
   const mirror = map('current-global-mirror', { source_name: 'Global mirror' })
   const candidates = [mirror,
-    map('wrong-chinese', { level_set_name_zh: '胡闹达学', latest_info_version: '10' }),
-    map('legacy-no-chinese', { level_set_name_zh: '', latest_info_version: '10' }),
-    map('disabled', { enabled: false, latest_info_version: '10' }),
-    map('no-asset', { latest_info_version: '10', cached_releases: [] }),
+    map('wrong-chinese', { level_set_name_zh: '胡闹达学', asset_versions: [{ mapset_version: '0.74', info_version: '10' }] }),
+    map('legacy-no-chinese', { level_set_name_zh: '', asset_versions: [{ mapset_version: '0.74', info_version: '10' }] }),
+    map('disabled', { enabled: false, asset_versions: [{ mapset_version: '0.74', info_version: '10' }] }),
+    map('no-asset', { asset_versions: [{ mapset_version: '0.74', info_version: '10' }], cached_releases: [] }),
   ]
 
   assert.deepEqual(levelSetCardAction(local, candidates, [], false), {

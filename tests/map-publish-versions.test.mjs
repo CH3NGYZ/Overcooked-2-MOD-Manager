@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { assetRelationOverride, withAssetRelations, buildOverrides, emptyRelationTables, overrideDrafts } from '../src/mapPublishRelations.ts'
-import { metadataForStep } from '../src/mapPublishRelease.ts'
+import { latestVersionOfRelease, metadataForStep } from '../src/mapPublishRelease.ts'
 import { pickReleaseRelations } from '../src/modRelations.ts'
+
+test('发布列表按作者表尾取最新版本，只有无表时才扫描附件', () => {
+  const assets = [{ name: 'gaoda-0.69.zip' }, { name: 'gaoda-0.7.zip' }]
+  const latest = (...versions) => latestVersionOfRelease({ assets, metadata: {
+    asset_versions: versions.map(mapset_version => ({ mapset_version, info_version: '' })),
+  } })
+  assert.equal(latest('0.69', '0.7'), '0.7')
+  assert.equal(latest('0.69', ' '), '')
+  assert.equal(latest(), '0.69')
+})
 
 const relation = guid => ({ kind: 'requires', guid, version: '>=1', optional: true, prerelease: false })
 test('弹窗读取当前生效关系的副本，打开、编辑或取消都不修改原声明', () => {
@@ -50,11 +60,11 @@ test('地图资料与版本保存互不夹带草稿，初次提交包含完整�
   const file = { filepath: 'BepInEx/plugins/old-data', hash: 'a'.repeat(64) }
   const saved = { asset: 'explicit', name_i18n: { en: 'saved' }, requires: { base: '*' },
     relations: [{ kind: 'requires', filename: 'runtime.dll' }], conflicts: { 'old-data': file },
-    latest_mapset_version: '1', latest_info_version: '0.9', asset_versions: [{ mapset_version: '1', info_version: '0.9' }],
+    asset_versions: [{ mapset_version: '1', info_version: '0.9' }],
     release_relations: [{ version: '>=1', relations: [relation('saved')] }] }
   const draft = { ...saved, asset: 'ignored', name_i18n: { en: 'draft' }, requires: {},
     relations: [{ kind: 'requires', mapid: 'a|map|地图' }],
-    latest_mapset_version: '2', latest_info_version: '2', asset_versions: [{ mapset_version: '2', info_version: '2' }],
+    asset_versions: [{ mapset_version: '2', info_version: '2' }],
     release_relations: [{ version: '==2', relations: [relation('draft')] }] }
   const info = metadataForStep('metadata', saved, draft)
   assert.equal(info.name_i18n.en, 'draft')

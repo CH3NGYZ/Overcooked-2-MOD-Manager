@@ -171,8 +171,7 @@ mod tests {
             "level_set_name": "OC2Maps",
             "level_set_name_zh": "地图一",
             "asset_rules": [{"type": "regex", "value": "^厨房_v(?P<version>[0-9.]+)\\.zip$"}],
-            "latest_mapset_version": "v2",
-            "latest_info_version": "unrelated-info-version"
+            "asset_versions": [{"mapset_version": "v2", "info_version": "unrelated-info-version"}]
         }))
         .unwrap()
     }

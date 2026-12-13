@@ -24,6 +24,7 @@ fn imported(name: &str, author: &str) -> ImportedLevelSet {
 fn origin(set: &ImportedLevelSet, version: &str) -> crate::models::MapInstallOrigin {
     crate::models::MapInstallOrigin {
         repository_id: None,
+        mapid: None,
         level_set_name: set.metadata.name.clone(),
         level_set_name_zh: set.metadata.name_zh.clone().unwrap_or_default(),
         author: set.metadata.author.clone(),
@@ -300,6 +301,7 @@ fn installed_asset_version_follows_identity_and_survives_missing_entries() {
         "map".into(),
         crate::models::MapRelationSnapshot {
             repository_id: "map".into(),
+            mapid: None,
             level_set_name: "Set".into(),
             level_set_name_zh: String::new(),
             author: "Author".into(),

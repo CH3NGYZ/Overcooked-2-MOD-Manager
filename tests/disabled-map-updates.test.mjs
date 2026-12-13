@@ -3,11 +3,13 @@ import test from 'node:test'
 import { aggregateLevelSetVersion, levelSetAggregateState, levelSetCardAction, levelSetCardTags } from '../src/levelSetStatus.ts'
 
 const installed = { dir_name: 'map', name: 'Map', author: 'Author', enabled: false, version: '1.0' }
-const remote = { id: 'online-map', level_set_name: 'Map', author: 'Author', latest_tag: 'v2.0', latest_info_version: '2.0' }
+const onlineMap = version => ({ id: 'online-map', level_set_name: 'Map', author: 'Author', latest_tag: `v${version}`,
+  asset_versions: [{ mapset_version: version, info_version: version }] })
+const remote = onlineMap('2.0')
 
 for (const [name, local, online] of [
-  ['info version', installed, { ...remote, latest_info_version: '2.0' }],
-  ['asset version', { ...installed, installed_mapset_version: '1.0' }, { ...remote, latest_tag: '2.0', latest_mapset_version: '2.0', asset_versions: [
+  ['info version', installed, remote],
+  ['asset version', { ...installed, installed_mapset_version: '1.0' }, { ...remote, latest_tag: '2.0', asset_versions: [
     { mapset_version: '1.0', info_version: '1.0' }, { mapset_version: '2.0', info_version: '2.0' },
   ] }],
 ]) {
@@ -21,7 +23,7 @@ for (const [name, local, online] of [
 }
 
 test('disabled maps without an update keep their disabled status and no update action', () => {
-  for (const online of [undefined, { ...remote, latest_tag: 'v1.0', latest_info_version: '1.0' }, { ...remote, latest_tag: 'v0.9', latest_info_version: '0.9' }]) {
+  for (const online of [undefined, onlineMap('1.0'), onlineMap('0.9')]) {
     const maps = online ? [online] : []
     assert.equal(levelSetAggregateState(installed, aggregateLevelSetVersion(installed, maps)), 'disabled')
     assert.equal(levelSetCardAction(installed, maps, [], false), undefined)

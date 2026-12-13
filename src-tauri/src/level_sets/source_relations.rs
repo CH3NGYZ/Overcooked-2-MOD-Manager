@@ -106,14 +106,10 @@ fn records_info_version(source: &MapRepositoryConfig, version: &str) -> bool {
             && (candidate.trim().eq_ignore_ascii_case(version.trim())
                 || compare_release_versions(candidate, version) == Some(Ordering::Equal))
     };
-    if source.asset_versions.is_empty() {
-        source.latest_info_version.as_deref().is_some_and(matches)
-    } else {
-        source
-            .asset_versions
-            .iter()
-            .any(|entry| matches(&entry.info_version))
-    }
+    source
+        .asset_versions
+        .iter()
+        .any(|entry| matches(&entry.info_version))
 }
 
 fn source_label(source: &MapRepositoryConfig) -> String {
@@ -136,7 +132,7 @@ mod tests {
         let mut lagging: MapRepositoryConfig = serde_json::from_value(serde_json::json!({
             "id": "lagging",
             "release_derived": true,
-            "latest_info_version": "2.24",
+            "asset_versions": [{"mapset_version": "2.24", "info_version": "2.24"}],
             "relations": [{"kind": "requires", "guid": "fixture.old-only", "version": ">=5.0.0"}],
             "release_relations": [{
                 "version": ">=2.25",

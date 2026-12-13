@@ -6,8 +6,6 @@ export type MapVersionOrder = 'latest' | 'update_available' | 'ahead' | 'unknown
 export type MapVersionEvidence = 'table' | 'info' | 'unknown'
 export interface MapVersionRef {
   tag: string
-  latestMapsetVersion?: string | null
-  latestInfoVersion?: string | null
   assetVersions?: readonly AssetVersionEntry[]
   levelSetName: string
   nameZh?: string
@@ -97,19 +95,16 @@ const orderOf = (order: number | null): MapVersionOrder =>
   order === null ? 'unknown' : order < 0 ? 'update_available' : order > 0 ? 'ahead' : 'latest'
 
 /** The actual install tag, never a legacy scalar or a cache-derived history. */
-export function mapVersionRef(map: Pick<MapInfo, 'latest_tag' | 'latest_mapset_version' | 'latest_info_version' | 'asset_versions'>): Pick<MapVersionRef, 'tag' | 'latestMapsetVersion' | 'latestInfoVersion' | 'assetVersions'> {
-  const table = map.asset_versions ?? []
+export function mapVersionRef(map: Pick<MapInfo, 'latest_tag' | 'asset_versions'>): Pick<MapVersionRef, 'tag' | 'assetVersions'> {
   const tag = map.latest_tag?.trim() ?? ''
-  if (table.length) {
-    // The actual install target must identify its own row. A blank tail owns
-    // unknown values too, and may not revive obsolete scalar declarations.
-    const tail = table.at(-1)!
-    const index = tail.mapset_version.trim() && tail.info_version.trim() ? assetVersionIndex(table, tag) : undefined
-    return { tag, assetVersions: table,
-      latestMapsetVersion: index === undefined ? '' : table[index]!.mapset_version.trim(),
-      latestInfoVersion: index === undefined ? '' : table[index]!.info_version.trim() }
-  }
-  return { tag, latestMapsetVersion: map.latest_mapset_version?.trim(), latestInfoVersion: map.latest_info_version?.trim() }
+  return map.asset_versions?.length ? { tag, assetVersions: map.asset_versions } : { tag }
+}
+
+function targetRow({ tag, assetVersions = [] }: Pick<MapVersionRef, 'tag' | 'assetVersions'>) {
+  const tail = assetVersions.at(-1)
+  if (!tail?.mapset_version.trim() || !tail.info_version.trim()) return undefined
+  const index = assetVersionIndex(assetVersions, tag)
+  return index === undefined ? undefined : assetVersions[index]
 }
 
 /** Reject conflicting complete tables, without ever stitching separate tables. */
@@ -152,16 +147,14 @@ function compareEvidence(
 /** Package numbers belonging to different publishers are never semver-ranked. */
 export function mapUpdateState(
   localVersion: string | null | undefined,
-  remote: Pick<MapVersionRef, 'tag' | 'latestMapsetVersion' | 'latestInfoVersion' | 'assetVersions'> | null | undefined,
+  remote: Pick<MapVersionRef, 'tag' | 'assetVersions'> | null | undefined,
   localAssetVersion?: string | null,
 ): MapVersionOrder {
-  if (!remote) return 'unknown'
-  const table = remote.assetVersions ?? []
-  if (table.length && (!table.at(-1)?.mapset_version.trim() || !table.at(-1)?.info_version.trim())) return 'unknown'
-  const target = remote.latestMapsetVersion?.trim() || remote.tag.trim()
-  const index = assetVersionIndex(table, target)
-  const targetInfo = remote.latestInfoVersion ?? (index === undefined ? '' : table[index]!.info_version)
-  return compareEvidence(localVersion, localAssetVersion, targetInfo, target, trustedTables(table.length ? [table] : [])).order
+  if (!remote?.assetVersions) return 'unknown'
+  const target = targetRow(remote)
+  if (!target) return 'unknown'
+  return compareEvidence(localVersion, localAssetVersion, target.info_version.trim(),
+    target.mapset_version.trim(), [remote.assetVersions]).order
 }
 
 export interface MapUpdateCandidate {
@@ -200,15 +193,15 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
   const failed = matching.some(map => !!map.last_error)
   const candidates = ordered.map(map => {
     const ref = mapVersionRef(map)
-    const table = map.asset_versions ?? []
-    const validTarget = !table.length || !!ref.latestMapsetVersion && !!ref.latestInfoVersion
+    const target = targetRow(ref)
+    const infoVersion = target?.info_version.trim() ?? ''
+    const targetVersion = target?.mapset_version.trim() || ref.tag
     const canSwitch = !isMapSourceSwitch(set, map) || mapSourceCanDownload(map, ref.tag)
-    const result = !ambiguousIdentity && validTarget && canSwitch && !set.error && ref.tag
+    const result = !ambiguousIdentity && infoVersion && canSwitch && !set.error && ref.tag
       && !map.last_error && !isPending(map) && !refreshing?.entryStateUnavailable
-      ? compareEvidence(set.version, set.installed_mapset_version, ref.latestInfoVersion,
-        ref.latestMapsetVersion || ref.tag, tables)
+      ? compareEvidence(set.version, set.installed_mapset_version, infoVersion, targetVersion, tables)
       : { order: 'unknown' as const, evidence: 'unknown' as const }
-    return { map, mapId: map.id, tag: ref.tag, infoVersion: ref.latestInfoVersion ?? '', targetVersion: ref.latestMapsetVersion || ref.tag, ...result }
+    return { map, mapId: map.id, tag: ref.tag, infoVersion, targetVersion, ...result }
   })
   const updates = candidates.filter(candidate => candidate.order === 'update_available')
   // A partial order is not a sort comparator. Keep all maximal targets, then

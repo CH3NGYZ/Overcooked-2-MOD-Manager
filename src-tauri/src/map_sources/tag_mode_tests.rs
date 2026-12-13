@@ -10,8 +10,8 @@ use crate::repository_sources::SourceLocation;
 
 const VERSION_RULE: &str = r#"{ type = "regex", value = '^rw_v(?P<version>[0-9.]+)\.zip$' }"#;
 
-fn entry(rules: &str, extra: &str) -> MapRepositoryConfig {
-    let text = format!(
+fn entry_text(rules: &str, extra: &str) -> String {
+    format!(
         r#"
 [[maps]]
 name = "RW"
@@ -23,9 +23,12 @@ author = "RW"
 {extra}
 asset_rules = [{rules}]
 "#
-    );
+    )
+}
+
+fn entry(rules: &str, extra: &str) -> MapRepositoryConfig {
     parse_document(
-        &text,
+        &entry_text(rules, extra),
         &SourceLocation::parse("maps.toml").unwrap(),
         &Default::default(),
     )
@@ -281,23 +284,17 @@ fn assets_that_do_not_match_the_rule_are_skipped() {
 }
 
 #[test]
-fn the_declared_latest_version_goes_first_without_reordering_the_rest() {
-    /*
-     * 作者认为 0.45 才是最新（0.7 与 0.69 那种「按数字比会排错」的现实问题）。
-     * 置顶只影响第一条，其余仍按版本号降序 —— 作者只说「它是最新」，没说
-     * 其余版本怎么排。
-     */
-    let map = tag_entry("tag = \"maps\"\nlatest_version = \"0.45\"");
-    let releases = synthesize_releases(
-        &map,
-        "maps",
-        &[release(
-            "maps",
-            &["rw_v0.22.zip", "rw_v0.45.zip", "rw_v0.78.zip"],
-        )],
-    )
-    .unwrap();
-    assert_eq!(tag_names(&releases), ["0.45", "0.78", "0.22"]);
+fn legacy_version_fields_are_rejected_at_parse_time() {
+    let location = SourceLocation::parse("maps.toml").unwrap();
+    for field in [
+        "latest_version",
+        "latest_mapset_version",
+        "latest_info_version",
+    ] {
+        let text = entry_text(VERSION_RULE, &format!("tag = 'maps'\n{field} = '0.45'"));
+        let err = parse_document(&text, &location, &Default::default()).unwrap_err();
+        assert!(err.to_string().contains(field), "{err}");
+    }
 }
 
 #[test]
@@ -450,11 +447,13 @@ fn legacy_asset_order_treats_zero_padding_as_a_tie_without_rewriting_asset_ids()
 }
 
 #[test]
-fn a_declared_latest_version_must_exist_in_the_tag() {
-    // 声明了一个不存在的版本：界面会把幽灵版本标成最新，点安装找不到资产
-    let map = tag_entry("tag = \"maps\"\nlatest_version = \"9.9\"");
-    let err = synthesize_releases(&map, "maps", &[release("maps", &["rw_v0.22.zip"])]).unwrap_err();
-    assert!(err.contains("mapSource.latestVersionMissing"), "{err}");
+fn a_missing_latest_asset_does_not_block_the_available_attachment() {
+    let map = tag_entry(
+        "tag = 'maps'\nasset_versions = [{mapset_version = '0.22'}, {mapset_version = '9.9'}]",
+    );
+    let releases =
+        synthesize_releases(&map, "maps", &[release("maps", &["rw_v0.22.zip"])]).unwrap();
+    assert_eq!(tag_names(&releases), ["0.22"]);
 }
 
 #[test]

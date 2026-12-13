@@ -4,9 +4,8 @@ import { buildRelationFields, readRelationTables } from './mapPublishRelations.t
 import type { MapPublishMetadata, PublishRelease } from './types'
 
 export function latestVersionOfRelease(release: PublishRelease): string {
-  return release.metadata?.asset_versions.at(-1)?.mapset_version.trim() ||
-    latestVersionOf(release.assets.map(asset => asset.name)) ||
-    release.metadata?.latest_mapset_version.trim() || ''
+  return release.metadata?.asset_versions.at(-1)?.mapset_version.trim() ??
+    latestVersionOf(release.assets.map(asset => asset.name))
 }
 
 export function releaseAssetRule(release: PublishRelease): string {
@@ -68,8 +67,6 @@ export function metadataForStep(
   const details = step === 'metadata' ? draft : { ...saved, ...buildRelationFields(readRelationTables(saved)) }
   return { ...details, asset: saved.asset,
     asset_versions: versions.asset_versions,
-    latest_mapset_version: versions.latest_mapset_version,
-    latest_info_version: versions.latest_info_version,
     release_relations: versions.release_relations,
   }
 }

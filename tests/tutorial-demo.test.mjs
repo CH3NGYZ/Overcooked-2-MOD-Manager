@@ -209,7 +209,7 @@ test('示例仓库与示例地图的键在各自域内也不重复', () => {
     for (const map of maps) {
       const latest = map.cached_releases[0]
       assert.equal(map.latest_tag, latest.tag_name)
-      assert.equal(map.latest_mapset_version, latest.version)
+      assert.equal(map.asset_versions.at(-1).mapset_version, latest.version)
       assert.equal(map.latest_release, latest)
     }
   } finally {
@@ -372,7 +372,7 @@ test('本地地图与源树整体替换非空真实数据，跨页身份和版�
       const set = levelSetForMap(map, sets)
       assert.ok(set)
       assert.equal(set.map_id, map.id)
-      assert.equal(set.installed_mapset_version, map.latest_mapset_version)
+      assert.equal(set.installed_mapset_version, map.asset_versions.at(-1).mapset_version)
       assert.ok(isDemoId(set.dir_name))
       assert.ok(nodes.some(node => node.id === map.source_id))
     }

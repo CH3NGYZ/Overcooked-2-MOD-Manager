@@ -275,12 +275,9 @@ export function useMapPublishEditor(publish: ReturnType<typeof useMapPublish>, r
     rows: readonly AssetVersionRow[] = assetRows.value,
     levelNames: LevelName[] = workingRelease.value?.metadata?.level_names ?? [],
   ): MapPublishMetadata {
-    const latest = rows.at(-1)
     return {
       ...document.buildFields(), asset: existingRule.value,
       level_names: levelNames,
-      latest_mapset_version: latest?.mapsetVersion.trim() ?? '',
-      latest_info_version: latest?.infoVersion.trim() ?? '',
       asset_versions: rows.filter(row => row.mapsetVersion.trim()).map(row => ({
         mapset_version: row.mapsetVersion.trim(), info_version: row.infoVersion.trim(),
       })),

@@ -24,6 +24,7 @@ fn map_relation_snapshots_are_not_install_manifests() {
         "map".into(),
         crate::models::MapRelationSnapshot {
             repository_id: "map".into(),
+            mapid: None,
             level_set_name: "Set".into(),
             level_set_name_zh: String::new(),
             author: "Author".into(),
@@ -49,6 +50,7 @@ fn map_relation_snapshots_round_trip_and_tolerate_broken_files() {
         "map".into(),
         crate::models::MapRelationSnapshot {
             repository_id: "map".into(),
+            mapid: None,
             level_set_name: "Set".into(),
             level_set_name_zh: String::new(),
             author: "Author".into(),

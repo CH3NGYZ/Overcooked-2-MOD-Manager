@@ -89,8 +89,6 @@ pub(crate) fn same_release_binding(
         && super::identity::map_tag(left) == super::identity::map_tag(right)
         && left.max_release_count == right.max_release_count
         && left.asset_versions == right.asset_versions
-        && left.latest_mapset_version == right.latest_mapset_version
-        && left.latest_info_version == right.latest_info_version
         && left.asset_rules.len() == right.asset_rules.len()
         && left
             .asset_rules

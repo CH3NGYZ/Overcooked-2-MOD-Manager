@@ -125,27 +125,17 @@ export function mapVersionForLevelSet(
  * 此时至多知道来源，不能当成「最新版」—— 把「还没查」
  * 说成「已是最新」是错的结论，用户会因此错过真实更新。
  *
- * 源文档钉死的 `latest_mapset_version` 与最新 Release 的 info 版本号随声明一起带出：
  * 完整历史与同身份 info 的可信判定由 mapVersion 模块唯一实现。
  */
 export function mapVersionRefs(maps: readonly MapInfo[]): MapVersionRef[] {
   return maps
     .filter((map) => !!map.latest_tag)
     .map((map) => {
-      const projected = mapVersionRef(map)
       const ref: MapVersionRef = {
-        tag: map.latest_tag as string,
+        ...mapVersionRef(map),
         levelSetName: map.level_set_name,
         author: map.author,
       }
-      // 钉死版本只在有值时带上，理由同下面的中文名：空字段只会给快照加噪音
-      if (map.asset_versions?.length) ref.assetVersions = map.asset_versions
-      const forced = projected.latestMapsetVersion?.trim()
-      if (forced) ref.latestMapsetVersion = forced
-      // 空的 info 版本不塞；缺失时由 mapVersion 依据完整共同版本表判断，
-      // 不把包号或 tag 当作 info 版本。
-      const infoVersion = projected.latestInfoVersion?.trim()
-      if (infoVersion) ref.latestInfoVersion = infoVersion
       // 老地图源没有中文名时**不塞空字段**：下游按「两边都有才比较」判定，
       // 塞个 undefined 只会让相等性比较与快照多出一层噪音
       if (map.level_set_name_zh) ref.nameZh = map.level_set_name_zh
@@ -194,18 +184,17 @@ export function levelSetForMap(
 /**
  * 一张地图「将要安装 / 当前展示」的 Release 版本。
  *
- * 优先用后端缓存的最新 tag（用户点安装取的就是它）；源的 `latest_mapset_version`
- * 是作者钉死的版本声明，只在没有 tag 时兜底。全都为空时返回 null ——
+ * 优先使用实际安装目标的 tag，缺失时取版本表末项。全都为空时返回 null ——
  * 调用方拿不到版本就只能用仓库级默认关系表。
  */
 export function mapReleaseVersion(
-  map: Pick<MapInfo, 'latest_tag' | 'latest_mapset_version' | 'latest_release'> | null | undefined,
+  map: Pick<MapInfo, 'latest_tag' | 'asset_versions' | 'latest_release'> | null | undefined,
 ): string | null {
   if (!map) return null
   const tag = map.latest_tag?.trim()
     || map.latest_release?.tag_name?.trim()
     || map.latest_release?.version?.trim()
-    || map.latest_mapset_version?.trim()
+    || map.asset_versions?.at(-1)?.mapset_version.trim()
   return tag || null
 }
 

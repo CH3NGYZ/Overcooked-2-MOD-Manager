@@ -93,7 +93,6 @@ pub(crate) fn synthesize_releases(
         };
         push_version(&mut versions, version.to_string(), asset, &label)?;
     }
-    let listed_count = versions.len();
     // 版本表存在时是唯一公开清单，表外附件不能自动暴露；只有旧格式没有版本表时，
     // 才扫描全部附件兼容历史地图。
     if map.asset_versions.is_empty() {
@@ -108,38 +107,13 @@ pub(crate) fn synthesize_releases(
                 &label,
             )?;
         }
+        versions.sort_by(|(left, _), (right, _)| newest_first(left, right));
     }
     if versions.is_empty() {
         return Err(crate::locale_tag::with_params(
             "mapSource.noAssetInTag",
             &[("map", &label), ("tag", tag)],
         ));
-    }
-    /* 作者声明的「这就是最新版」必须真的存在，否则界面会把一张不存在的版本
-     * 标成最新，用户点安装却找不到资产。 */
-    let forced = map
-        .latest_mapset_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|version| !version.is_empty());
-    if let Some(forced) = forced
-        && !versions.iter().any(|(version, _)| version == forced)
-    {
-        return Err(crate::locale_tag::with_params(
-            "mapSource.latestVersionMissing",
-            &[("map", &label), ("version", forced)],
-        ));
-    }
-    // 没有版本表时 listed_count 为 0，全部按数字段降序；有表时切片为空，
-    // 保持作者给的顺序，不让旧标量把表尾挤下去。
-    versions[listed_count..].sort_by(|(left, _), (right, _)| newest_first(left, right));
-    if map.asset_versions.is_empty()
-        && let Some(forced) = forced
-        && let Some(index) = versions.iter().position(|(version, _)| version == forced)
-    {
-        // 置顶而不是重排：其余版本仍按数字顺序，作者只说「它是最新」。
-        let entry = versions.remove(index);
-        versions.insert(0, entry);
     }
     let shared_release_tag = (versions.len() > 1).then(|| release.tag_name.clone());
     // tag 模式下这个字段是「最多暴露几个版本」，API 分页不会受此展示上限影响

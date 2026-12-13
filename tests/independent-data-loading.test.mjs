@@ -107,7 +107,7 @@ test('map engine honors cache on cards/checks, forces only full refresh, and upd
   const slow = deferred()
   const source = deferred()
   const requests = []
-  const fastSnapshot = { ...mapSnapshot(singleMap, 'v2'), latest_info_version: '2.0', note: 'Refreshed declaration' }
+  const fastSnapshot = { ...mapSnapshot(singleMap, 'v2'), asset_versions: [{ mapset_version: '2', info_version: '2.0' }], note: 'Refreshed declaration' }
   globalThis.__loadingApi = {
     refreshMapSources: async (pass, force) => { requests.push(['source', force, pass]); await source.promise; return { nodes: [], maps: [singleMap, slowMap], excluded_map_identities: [] } },
     refreshMapReleases: async (id, force, pass) => {
@@ -123,7 +123,7 @@ test('map engine honors cache on cards/checks, forces only full refresh, and upd
   source.resolve()
   await tick()
   assert.equal(engine.maps.value[0].latest_tag, 'v2')
-  assert.equal(engine.maps.value[0].latest_info_version, '2.0')
+  assert.equal(engine.maps.value[0].asset_versions.at(-1).info_version, '2.0')
   assert.equal(engine.maps.value[0].note, 'Refreshed declaration')
   assert.equal(engine.maps.value[0].cached_at, 123, 'the backend snapshot owns the cache timestamp')
   assert.equal(engine.refreshingAll.value, true)

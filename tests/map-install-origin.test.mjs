@@ -18,7 +18,7 @@ test('两张地图各用自己的版本空间，更新提示与安装按钮一�
   })
   const online = (name, version) => ({
     id: name, level_set_name: name, author: 'Author', latest_tag: version,
-    latest_mapset_version: version, latest_info_version: version, enabled: true,
+    asset_versions: [{ mapset_version: version, info_version: version }], enabled: true,
   })
   const pear = online('pear', '11.0')
   const music = online('Music', '1.1')

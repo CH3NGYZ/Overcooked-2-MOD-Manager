@@ -2,7 +2,7 @@ use super::Submission;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, ProtocolObject};
-use objc2::{ClassType, define_class};
+use objc2::{AnyThread, define_class};
 use objc2_foundation::{
     NSBundle, NSError, NSObject, NSObjectProtocol, NSOperatingSystemVersion, NSProcessInfo,
     NSString,
@@ -36,7 +36,7 @@ define_class!(
 
     unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
-        fn userNotificationCenter_willPresentNotification_withCompletionHandler(
+        fn will_present_notification(
             &self,
             _center: &UNUserNotificationCenter,
             _notification: &UNNotification,

@@ -90,18 +90,40 @@ fn asset(server: &Server, index: usize, name: &str, bytes: &[u8]) -> ReleaseAsse
 }
 
 #[test]
-fn developer_source_is_excluded_from_required_map_candidates() {
+fn enabled_developer_source_with_mapid_can_provide_required_map_candidate() {
     let owner = repository(MOD, MOD_GUID, &["1.0.0"], vec![map_requires(PARENT, ">=1")]);
     let f = setup(vec![owner], vec![]);
     let mut trusted = inventory::build(&f.state).unwrap();
     let mut asset = trusted.config.repositories[0].cached_releases[0].assets[0].clone();
     asset.name = "map.zip".into();
-    let official = map_release("public", PARENT, "global", "v1.0", "1.0", asset, vec![]);
-    let mut dev = official.clone();
-    dev.id = "fixture".into();
+    let mut dev = map_release("fixture", PARENT, "global", "v1.0", "1.0", asset, vec![]);
     dev.source_id = Some("dev-fixture".into());
+    let mut disabled_dev = dev.clone();
+    disabled_dev.id = "disabled-fixture".into();
+    disabled_dev.source_id = Some("dev-disabled".into());
     trusted.config.region = "global".into();
-    trusted.config.map_repositories = vec![dev, official];
+    trusted.config.developer.enabled = true;
+    trusted.config.developer.sources = vec![
+        crate::models::DeveloperSource {
+            id: "dev-fixture".into(),
+            kind: "local".into(),
+            name: "Fixture".into(),
+            url: "http://127.0.0.1/maps.txt".into(),
+            asset_base: "http://127.0.0.1/maps/".into(),
+            watch_directory: String::new(),
+            enabled: true,
+        },
+        crate::models::DeveloperSource {
+            id: "dev-disabled".into(),
+            kind: "local".into(),
+            name: "Disabled fixture".into(),
+            url: "http://127.0.0.1/disabled.txt".into(),
+            asset_base: "http://127.0.0.1/disabled/".into(),
+            watch_directory: String::new(),
+            enabled: false,
+        },
+    ];
+    trusted.config.map_repositories = vec![dev, disabled_dev];
     crate::mod_changes::inventory_maps::map_candidates::append(&mut trusted);
     let sources = trusted
         .inventory
@@ -111,7 +133,7 @@ fn developer_source_is_excluded_from_required_map_candidates() {
         .flat_map(|node| &node.candidates)
         .map(|candidate| candidate.source_id.as_deref())
         .collect::<Vec<_>>();
-    assert_eq!(sources, [Some("public")]);
+    assert_eq!(sources, [Some("fixture")]);
 }
 
 #[tokio::test]

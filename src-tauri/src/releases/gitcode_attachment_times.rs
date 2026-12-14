@@ -2,6 +2,7 @@
 //! website exposes it in its paginated Release list; use only that metadata.
 
 use crate::archive::normalize_sha256;
+use crate::http_diagnostics::HttpRequestExt;
 use crate::models::{ReleaseAsset, ReleaseInfo};
 use crate::releases::RepositoryRequest;
 use reqwest::{Client, redirect::Policy};
@@ -93,7 +94,7 @@ fn matches_asset(link: &Attachment, asset: &ReleaseAsset) -> bool {
 async fn read_metadata<T: serde::de::DeserializeOwned>(client: &Client, url: Url) -> Option<T> {
     client
         .get(url)
-        .send()
+        .send_logged_metadata()
         .await
         .ok()?
         .error_for_status()
@@ -118,7 +119,6 @@ pub(super) async fn enrich(repo: &RepositoryRequest, releases: &mut [ReleaseInfo
         Client::builder()
             .redirect(Policy::none())
             .referer(false)
-            .user_agent(crate::http_user_agent::app_user_agent())
             .timeout(TIMEOUT)
             .build()
             .ok()

@@ -6,7 +6,7 @@ import { readText, sourceFiles } from './helpers/source-scan.mjs'
 const root = resolve('src-tauri/src/recycle_bin')
 const owners = {
   paths: ['validate_absolute_path', 'validate_relative', 'checked_path', 'existing_variants'],
-  file_io: ['fingerprint', 'move_file', 'copy_verified_and_remove', 'rollback_moves', 'write_atomic'],
+  file_io: ['fingerprint', 'prepare_move', 'move_tracked', 'move_file_inner', 'copy_verified_and_remove', 'rollback_moves', 'write_atomic'],
   records: ['save_record', 'load_record', 'list', 'original_game_path', 'set_diychef_resources_imported'],
   manifests: ['read_active_manifest', 'set_active_manifest', 'original_manifest', 'merge_restored_manifest'],
   selection: ['recycle_package_with_mods', 'recycle_selected_mod', 'has_safe_replacement'],
@@ -38,12 +38,13 @@ test('recycle domain keeps one implementation per responsibility and internal re
 test('recycle keeps journal-before-move and restore validation-before-move ordering', () => {
   const staging = readText(resolve(root, 'staging.rs'))
   const journal = staging.indexOf('save_record(&directory, &record)?;')
-  const move = staging.indexOf('move_file(')
+  const prepare = staging.indexOf('moved.push(prepare_move(')
+  const move = staging.indexOf('move_tracked(')
   const manifest = staging.indexOf('set_active_manifest(manifests_dir, &manifest.repository_id, remaining_manifest)?;')
-  assert.ok(journal >= 0 && move > journal && manifest > move)
+  assert.ok(journal >= 0 && prepare > journal && move > prepare && manifest > move)
   assert.match(staging, /if files_rolled_back && manifest_rolled_back/)
   const restore = readText(resolve(root, 'restore.rs'))
-  const firstMove = restore.indexOf('move_file(')
+  const firstMove = restore.indexOf('move_tracked(')
   for (const check of ['validate_payload(&payload, &record)?;', 'merge_restored_manifest(', 'matches_fingerprint(&staged, file, verify)?', 'existing_variants(game_root, &canonical, write)?']) {
     assert.ok(restore.indexOf(check) >= 0 && restore.indexOf(check) < firstMove, check)
   }

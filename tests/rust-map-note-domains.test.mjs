@@ -64,7 +64,8 @@ test('Map-note parser, relation rules and writer cases remain covered by their o
   const tests = sourceFiles(base, ['.rs']).filter(path => path.endsWith('tests.rs')).map(path => readText(path)).join('\n')
   assert.ok([...tests.matchAll(/#\[test\]/g)].length >= 28, 'retain the migrated Rust regression tests and conflict cases')
   for (const name of [
-    'legacy_version_fields_are_rejected_even_with_asset_versions',
+    'tool_version_hints_do_not_create_a_version_table',
+    'publish_projection_keeps_the_author_order_and_the_last_info_version',
     'legacy_and_mixed_relation_tables_are_rejected',
     'rules_require_kind_and_reject_legacy_bounds_in_both_scopes',
     'an_empty_table_tail_means_unknown_instead_of_borrowing_older_versions',

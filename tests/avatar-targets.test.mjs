@@ -115,7 +115,7 @@ test('地图安装页也调用同一个预取入口', () => {
 })
 
 test('MOD 安装页与地图安装页用同一份预取，页面里不出现第二套请求', () => {
-  assert.match(MODS_ONLINE, /prefetchAvatars\(repositories\.value\)/)
+  assert.match(MODS_ONLINE, /watch\(repositories, \(list\) => \{ void prefetchAvatars\(list\) \}, \{ immediate: true \}\)/)
   for (const [page, source] of [['MOD 安装页', MODS_ONLINE], ['地图安装页', MAPS_ONLINE]]) {
     assert.ok(
       !/repositoryAvatars\(/.test(source),

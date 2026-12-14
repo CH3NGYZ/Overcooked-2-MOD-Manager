@@ -300,12 +300,8 @@ test('modRepositoryIsAvailable 把平台不适用当作「不存在」', () => {
   assert.equal(macAvailable || windowsAvailable, true)
 })
 
-/* 内置源：每个仓库都显式声明 platform，且只允许 macos 这一种限定。
- *
- * 不断言具体仓库名单：内置源会随运营持续新增 macOS 专用仓库（例如
- * 系统版本修复、手柄修复），把名单写死会让每次加仓库都要改测试，
- * 而真正要守的规则是「字段齐全 + 不出现 windows/未知限定」。 */
-test('内置仓库源每项都声明 platform，且只允许 macOS 限定', async () => {
+// 专用仓库需要明确标记平台，避免通用 MOD 被误隐藏。
+test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库按平台限定', async () => {
   const { readFileSync, readdirSync } = await import('node:fs')
   const dir = new URL('../src-tauri/resources/mods/', import.meta.url)
   const files = readdirSync(dir).filter((name) =>
@@ -323,13 +319,13 @@ test('内置仓库源每项都声明 platform，且只允许 macOS 限定', asyn
       totalRepos += 1
       const platform = block.match(/^platform = "(.*)"$/m)
       if (platform) totalPlatformLines += 1
-      if (platform && platform[1].trim() === 'macos') {
-        const repo = block.match(/^repository = "(.*)"$/m)
-        macOnly.push(repo ? repo[1] : '(unknown)')
-      }
-      // 不允许出现其它平台限定（windows 限定会隐藏仓库，是最常见的误加）
-      if (platform && platform[1].trim() && platform[1].trim() !== 'macos') {
-        assert.fail(`${file} 出现非预期平台限定：${platform[1]}`)
+      const repo = block.match(/^repository = "(.*)"$/m)?.[1]
+      const target = platform?.[1].trim()
+      if (target === 'macos') macOnly.push(repo ?? '(unknown)')
+      if (repo === 'Overcooked2-AutoAudioDevice' && /^username = "kfyangc"$/m.test(block)) {
+        assert.equal(target, 'windows', '自动切换音频输出设备仅支持 Windows')
+      } else if (target && target !== 'macos') {
+        assert.fail(`${file} 出现非预期平台限定：${target}`)
       }
     }
   }

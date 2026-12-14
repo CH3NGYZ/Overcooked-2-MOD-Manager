@@ -24,5 +24,4 @@ mod tests {
         assert!(super::is_main_window("main"));
         assert!(!super::is_main_window("settings"));
     }
-
 }

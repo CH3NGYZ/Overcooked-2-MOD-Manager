@@ -41,6 +41,8 @@ const RUST_DIR = 'src-tauri/src'
 const NON_TAG = new Set([
   // 地图源里表示「全部地区」的取值
   'common.other',
+  // 发布说明和仓库源中的 TOML 关系表路径。
+  'relations.default', 'relations.default.rules',
   // DIYLevel 框架的稳定 GUID（与仓库源、安装清单共用同一标识）
   'dev.gua.overcooked.diylevel',
   // 历史随包成员退休回归中的真实 IngredientSplitter GUID，不是用户错误 tag。
@@ -73,6 +75,8 @@ const NON_TAG = new Set([
   'resources.assets.resS', 'current.bin', 'old.bin',
   // 源码 ZIP 完整性测试里的非 TOML 成员，仍须检查加密位和校验和。
   'ignored.bin',
+  // 地图事务回归使用的备份归属记录文件名。
+  'backup.ownership',
   // 安装交接暂存目录中的 MSI 包与签名文件名。
   'update.msi', 'update.signature',
   // 原生下载 DNS 标签校验的恶意域名反例，不是后端错误 tag。

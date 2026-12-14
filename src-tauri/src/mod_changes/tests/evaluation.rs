@@ -226,6 +226,36 @@ fn sole_guid_owner_self_conflict_is_ignored_without_hiding_a_second_provider() {
 }
 
 #[test]
+fn guid_conflict_without_location_includes_nested_bundled_plugins() {
+    let rule = relation(RelationKind::Conflicts, "tingyu.hotdog", "*");
+    let mut dll = candidate("tingyu.hotdog", "0.4.7", vec![]);
+    let mut inventory = Inventory {
+        nodes: vec![
+            node("map", Some(candidate("map", "0.2.6", vec![rule])), vec![]),
+            node("map-dll:legacy", Some(dll.clone()), vec![]),
+        ],
+    };
+    for (parent, expected) in [
+        ("BepInEx/plugins", EvaluationState::Conflict),
+        (
+            "BepInEx/plugins/TingyuLevelRuntimeLoader",
+            EvaluationState::Conflict,
+        ),
+        ("BepInEx/plugins/a/b", EvaluationState::Conflict),
+        ("BepInEx/plugins-old", EvaluationState::Satisfied),
+        ("BepInEx/core", EvaluationState::Satisfied),
+    ] {
+        dll.provides[0].member_key = Some(format!("{parent}/TingyuHotdog0.4.7.dll"));
+        inventory.nodes[1].current = Some(dll.clone());
+        assert_eq!(
+            evaluate(&inventory)[0].runtime[0].state,
+            expected,
+            "{parent}"
+        );
+    }
+}
+
+#[test]
 fn conflict_location_matches_only_direct_parent_directories_before_testing_version() {
     let mut declaration = relation(RelationKind::Conflicts, "dep", ">=2");
     declaration.relation.location = Some(vec![
@@ -267,6 +297,10 @@ fn conflict_location_matches_only_direct_parent_directories_before_testing_versi
         evaluate(&inventory)[0].runtime[0].state,
         EvaluationState::Conflict
     );
+    for node in &mut inventory.nodes[1..] {
+        node.enabled = false;
+    }
+    inventory.nodes[1].enabled = true;
     inventory.nodes[1].current.as_mut().unwrap().provides[0].member_key =
         Some("BepInEx/core/dep.dll".into());
     assert_eq!(

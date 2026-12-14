@@ -85,23 +85,25 @@ fn unique_relations(relations: &[RepositoryRelation]) -> Vec<ComparableRelation<
         let entry = ComparableRelation {
             relation,
             range: VersionRange::parse(&relation.version).ok(),
-            location: (relation.kind == RelationKind::Conflicts || relation.filename.is_some())
-                .then(|| {
-                    relation
-                        .location
-                        .clone()
-                        .unwrap_or_else(|| vec![DEFAULT_CONFLICT_LOCATION.to_owned()])
-                        .into_iter()
-                        .map(|location| {
-                            let path = normalize_conflict_location(&location).unwrap_or(location);
-                            crate::mod_changes::inventory::key(&path)
-                        })
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .collect()
-                }),
+            // An omitted GUID conflict scope covers the tree, an explicit root only its children.
+            location: (relation.filename.is_some()
+                || (relation.kind == RelationKind::Conflicts && relation.location.is_some()))
+            .then(|| {
+                relation
+                    .location
+                    .clone()
+                    .unwrap_or_else(|| vec![DEFAULT_CONFLICT_LOCATION.to_owned()])
+                    .into_iter()
+                    .map(|location| {
+                        let path = normalize_conflict_location(&location).unwrap_or(location);
+                        crate::mod_changes::inventory::key(&path)
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            }),
         };
         if !entry.contained_in(&entries) {
             entries.push(entry);

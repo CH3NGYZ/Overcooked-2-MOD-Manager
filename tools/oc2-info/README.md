@@ -78,7 +78,7 @@ Release note 的 `<!-- oc2-map -->` 块中，每条默认规则单独写成 `[[r
 | `kind` | 必填 | `requires`、`compatible`、`conflicts`。`filename` 不支持 `compatible`。 |
 | `guid` / `mapid` / `filename` | 三选一 | MOD 的插件 GUID、地图身份、精确文件名（含 DLL 或普通文件，不含路径或通配符）。GUID 不受 DLL 改名影响。 |
 | `version` | 选填，仅 GUID / 地图 | 如 `">=1.0,<2.0"`。省略、`""` 或 `"*"` 不限版本。限定的是目标 MOD 或地图集的版本，不是当前地图的版本；文件名关系不写此字段。 |
-| `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。文件名目标默认 `BepInEx/plugins`，GUID 和地图冲突省略时不限制目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
+| `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。省略时，GUID 冲突递归匹配 `BepInEx/plugins` 及所有子目录，文件名目标只查 `BepInEx/plugins` 本层，地图冲突不限目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
 | `optional` | 选填，仅 `requires` | 布尔值；默认 `false`，设为 `true` 时缺失不会阻止安装。 |
 | `prerelease` | 选填，仅 GUID / 地图 | `true` 仅匹配预发布，`false` 仅匹配正式版，省略不限制。地图声明可用于 `requires`，MOD 源的 `requires` 不接受此字段。 |
 

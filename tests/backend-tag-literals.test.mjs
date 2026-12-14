@@ -79,6 +79,8 @@ const NON_TAG = new Set([
   'gitee.com.evil.test',
   // 拍平测试里的随包资源文件名（作者真的这么命名，不是 tag）
   'shared.assets',
+  // 随包插件换版回归中的真实 GUID。
+  'tingyu.hotdog',
   // 地图源测试里的示例值
   'oc2.pre', 'oc2.legacy', 'oc2.grouped', 'oc2.oc2diylevelruntimewloader',
   'oc2.oc2diylevel.debuglog', 'package.z01', 'another.z01', 'tar.gz',

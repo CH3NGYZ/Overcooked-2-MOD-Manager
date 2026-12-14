@@ -103,7 +103,9 @@ pub(super) fn build_actions(
 ) -> Vec<ChangeAction> {
     let mut actions = Vec::new();
     for (index, (before, after)) in original.nodes.iter().zip(&solved.nodes).enumerate() {
-        if projected_loose_providers.contains(&index) {
+        if projected_loose_providers.contains(&index)
+            || (after.is_registered_map_plugin() && after.current.is_none())
+        {
             // The package action covers this file. There is no standalone switch.
             continue;
         }

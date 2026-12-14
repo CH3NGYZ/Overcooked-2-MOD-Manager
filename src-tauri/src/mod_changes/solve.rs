@@ -1,6 +1,6 @@
 use super::actions::ActionReasons;
 use super::evaluate::{
-    conflict_locations, evaluate, incompatible, matches, matches_location, owned_targets,
+    evaluate, incompatible, matches, matches_directory, matches_location, owned_targets,
     relation_targets, same_guid, scoped_relations, targets,
 };
 use super::inventory::TrustedInventory;
@@ -779,15 +779,7 @@ impl Search<'_, '_> {
         if !candidate.raw && !candidate.installable {
             return true;
         }
-        target
-            .zip(conflict_locations(relation))
-            .is_none_or(|(target, locations)| {
-                !locations.iter().any(|location| {
-                    let target = crate::mod_changes::inventory::key(&target);
-                    let location = crate::mod_changes::inventory::key(location);
-                    target == location
-                })
-            })
+        target.is_none_or(|path| matches_directory(relation, &path) != Some(true))
     }
 
     fn repair(
@@ -1208,6 +1200,7 @@ fn solve_inner<'a>(
     };
     let mut seen_roots = BTreeMap::new();
     let mut map_switches = BTreeSet::new();
+    let mut map_replacements = BTreeSet::new();
     let requested = reasons::requested();
     for root in &request.roots {
         let Some(index) = state
@@ -1310,10 +1303,30 @@ fn solve_inner<'a>(
         }
         state.decided.insert(index);
         roots.insert(index);
-        if node.kind == NodeKind::Map && root.candidate_id.is_none() && root.member_key.is_none() {
-            map_switches.insert(index);
+        if node.kind == NodeKind::Map && root.member_key.is_none() {
+            if root.candidate_id.is_none() {
+                map_switches.insert(index);
+            } else if before.current.is_some() && before.current != node.current {
+                map_replacements.insert(index);
+            }
         }
         state.reasons.record(index, &before, node, &requested);
+    }
+    // Explicit imports pin every incoming external DLL as a root. A registered
+    // member omitted by the replacement is recycled with the old map batch.
+    for owner in map_replacements {
+        for &member in map_bundles.members(owner) {
+            let node = &mut state.inventory.nodes[member];
+            if roots.contains(&member) || node.current.is_none() {
+                continue;
+            }
+            if !node.mutable {
+                return Err(diagnostic("root_ownership_unsafe", Some(&node.id), true).into());
+            }
+            node.current = None;
+            node.enabled = false;
+            state.decided.insert(member);
+        }
     }
     for &index in &map_switches {
         if map_bundles

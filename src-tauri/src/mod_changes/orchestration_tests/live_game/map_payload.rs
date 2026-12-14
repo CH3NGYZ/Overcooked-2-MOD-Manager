@@ -104,6 +104,49 @@ async fn map_exclusive_resources_round_trip_preserves_unrelated_files() {
 }
 
 #[tokio::test]
+async fn map_upgrade_retires_nested_plugin_conflicting_with_new_version() {
+    let path = "BepInEx/plugins/TingyuLevelRuntimeLoader/TingyuHotdog0.4.7.dll";
+    let guid = "tingyu.hotdog";
+    let f = setup(
+        vec![],
+        vec![requires(mods::plugin_target::DIYLEVEL_GUID, "")],
+    );
+    let plugin = mods::plugin_blob(guid, "Hotdog", "0.4.7");
+    let old = import_version(&f, "0.2.4", &[(path, &plugin)]);
+    let plan = planning::create(&f.state, old).unwrap();
+    let prepared = ready(prepare(&f, &plan).await);
+    execution::commit(&f.state, &mut take(&f, &prepared), |_| {}).unwrap();
+    assert!(f.game.join(path).is_file());
+    let mut config = f.state.config.load_or_default();
+    let map = config
+        .map_repositories
+        .iter_mut()
+        .find(|map| map.id == MAP_REPO)
+        .unwrap();
+    map.relations = vec![RepositoryRelation {
+        kind: RelationKind::Conflicts,
+        ..requires(guid, "*")
+    }];
+    f.state.config.save(&config).unwrap();
+    let new_path = "BepInEx/plugins/TingyuLevelRuntimeLoader/Overwashed.dll";
+    let new_plugin = mods::plugin_blob(EXTRA_GUID, EXTRA, "1.0.0");
+    let new = import_version(&f, "0.2.6", &[(new_path, &new_plugin)]);
+    let plan = planning::create(&f.state, new).unwrap();
+    assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+    assert!(
+        plan.result
+            .evaluations
+            .iter()
+            .flat_map(|row| &row.runtime)
+            .any(|edge| { edge.relation.guid == guid && edge.targets.is_empty() })
+    );
+    let prepared = ready(prepare(&f, &plan).await);
+    execution::commit(&f.state, &mut take(&f, &prepared), |_| {}).unwrap();
+    assert!(!f.game.join(path).exists());
+    assert_eq!(fs::read(f.game.join(new_path)).unwrap(), new_plugin);
+}
+
+#[tokio::test]
 async fn map_upgrade_recycles_replaced_and_retired_exclusive_resources() {
     let fixture = setup(vec![], vec![]);
     let shared = "BepInEx/plugins/OC2DIYLevel/commonFixture";

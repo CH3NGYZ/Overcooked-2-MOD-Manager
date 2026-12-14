@@ -16,11 +16,22 @@ pub(super) fn matches_location(
     {
         return Some(true);
     }
-    let locations = conflict_locations(relation)?;
     let path = plugin.member_key.as_deref()?;
-    // A DLL whose path equals the directory itself is outside that directory.
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    Some(locations.iter().any(|location| {
+    matches_directory(relation, parent)
+}
+
+pub(super) fn matches_directory(
+    relation: &crate::models::RepositoryRelation,
+    parent: &str,
+) -> Option<bool> {
+    if relation.location.is_none() {
+        return Some(super::mutations::within(
+            parent,
+            crate::models::DEFAULT_CONFLICT_LOCATION,
+        ));
+    }
+    Some(conflict_locations(relation)?.iter().any(|location| {
         crate::mod_changes::inventory::key(parent) == crate::mod_changes::inventory::key(location)
     }))
 }

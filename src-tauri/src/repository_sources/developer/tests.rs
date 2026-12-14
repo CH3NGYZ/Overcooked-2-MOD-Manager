@@ -11,6 +11,7 @@ fn declaration() -> DeveloperSource {
         name: "Custom".into(),
         url: "https://example.org/mods.toml".into(),
         asset_base: String::new(),
+        watch_directory: String::new(),
         enabled: true,
     }
 }

@@ -5,8 +5,13 @@ import { ref } from 'vue'
 
 const config = ref(null)
 const requests = []
+let notifyAssets
 globalThis.__developerMapTest = {
   config,
+  async watchDeveloperAssets(callback) {
+    notifyAssets = callback
+    return () => { notifyAssets = undefined }
+  },
   refreshDeveloperSource(id) {
     return new Promise((resolve, reject) => requests.push({ id, resolve, reject }))
   },
@@ -72,4 +77,35 @@ test('editing, disabling and reopening a source isolates late responses and rest
   await assert.rejects(failed, /offline/)
   assert.equal(developerNodes.value[0].error, 'offline')
   assert.deepEqual(developerMaps.value, [])
+})
+
+test('asset events coalesce during refresh and disabling drops a queued read', async () => {
+  const id = 'dev-local-watch'
+  requests.length = 0
+  config.value = { developer: { enabled: true, sources: [
+    { id, kind: 'local', enabled: true, watch_directory: '/assets' },
+    { id: 'dev-other', kind: 'document', enabled: true },
+  ] } }
+  const first = refreshDeveloperMap(id)
+  const other = refreshDeveloperMap('dev-other')
+  notifyAssets([id, 'dev-other', 'unknown'])
+  notifyAssets([id])
+  assert.equal(requests.length, 2)
+  requests[0].resolve([{ id: 'before' }])
+  requests[1].resolve([])
+  await Promise.all([first, other])
+  assert.equal(requests.length, 3)
+  assert.equal(requests[2].id, id)
+  const latest = refreshDeveloperMap(id)
+  requests[2].resolve([{ id: 'after' }])
+  await latest
+  assert.deepEqual(developerMaps.value, [{ id: 'after' }])
+  notifyAssets([id])
+  const pending = refreshDeveloperMap(id)
+  notifyAssets([id])
+  config.value.developer.enabled = false
+  requests[3].resolve([])
+  await pending
+  assert.equal(requests.length, 4)
+  assert.equal(notifyAssets, undefined)
 })

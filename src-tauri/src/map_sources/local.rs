@@ -280,5 +280,7 @@ pub(crate) async fn load(source: &DeveloperSource) -> Result<Vec<MapRepositoryCo
     Ok(maps)
 }
 
+pub(crate) mod watch;
+
 #[cfg(test)]
 pub(crate) mod tests;

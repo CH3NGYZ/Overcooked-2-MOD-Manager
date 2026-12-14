@@ -14,6 +14,7 @@ const active = computed(() => {
 const results = shallowRef<Record<string, { maps: MapInfo[]; error?: string }>>({})
 const pending = new Map<string, Promise<void>>()
 const lastKey = new Map<string, string>()
+const changedDuringRefresh = new Set<string>()
 export const developerBusy = shallowRef<Record<string, boolean>>({})
 export const developerMaps = computed(() => active.value.flatMap(s => results.value[s.id]?.maps ?? []))
 export const developerNodes = computed<SourceNode[]>(() => active.value.map(source => {
@@ -40,6 +41,10 @@ export function refreshDeveloperMap(id: string): Promise<void> {
   }).finally(() => {
     if (pending.get(id) === request) {
       pending.delete(id)
+      if (changedDuringRefresh.delete(id)) {
+        void refreshDeveloperMap(id).catch(() => { /* shown on the source node */ })
+        return
+      }
       const busy = { ...developerBusy.value }
       delete busy[id]
       developerBusy.value = busy
@@ -53,6 +58,18 @@ export async function refreshDeveloperMaps() {
   await Promise.allSettled(active.value.map(source => refreshDeveloperMap(source.id)))
 }
 
+watch(() => active.value.some(source => source.kind === 'local' && source.watch_directory), (enabled, _, cleanup) => {
+  if (!enabled) return
+  const listener = api.watchDeveloperAssets(ids => {
+    for (const id of ids) {
+      if (!active.value.some(source => source.id === id && source.kind === 'local' && source.watch_directory)) continue
+      if (pending.has(id)) changedDuringRefresh.add(id)
+      else void refreshDeveloperMap(id).catch(() => { /* shown on the source node */ })
+    }
+  }).catch(error => console.warn('developer-assets-changed', error))
+  cleanup(() => { void listener.then(stop => stop?.()) })
+}, { flush: 'sync', immediate: true })
+
 // A dashboard snapshot is replaced on every repository refresh. Only re-read a
 // source when its actual declaration or the selected data region changed.
 watch(() => JSON.stringify([config.value?.region, config.value?.data_provider, active.value]), () => {
@@ -63,6 +80,7 @@ watch(() => JSON.stringify([config.value?.region, config.value?.data_provider, a
     if (keys.get(id) === key) continue
     lastKey.delete(id)
     pending.delete(id)
+    changedDuringRefresh.delete(id)
   }
   results.value = Object.fromEntries(Object.entries(results.value).filter(([id]) => lastKey.has(id)))
   developerBusy.value = Object.fromEntries(Object.entries(developerBusy.value).filter(([id]) => pending.has(id)))

@@ -10,6 +10,7 @@ const fixture = globalThis.__developerSourceDialog = { sources: ref([]) }
 
 // Compile the real template and handlers. The service, translated errors and UI leaves are isolated.
 const stubs = {
+  '../services/tauri': 'export const api = { chooseAssetDirectory: async () => "/test/assets" }',
   '../composables/useDeveloperSources': 'export const useDeveloperSources = () => globalThis.__developerSourceDialog',
   '../locale/backend': 'export const backendMessageOf = reason => `translated:${reason.message}`',
   '../i18n': 'export const t = (key, args) => args ? `${key}=${args.count}` : key',
@@ -115,6 +116,8 @@ test('地图只列地图源，新增本机地址限制回环，测试与保存�
   await ui.click('source.testConnection')
   assert.deepEqual(ui.calls, [['probe', { id: '', kind: 'local', name: '', url: url.value, asset_base: assets.value, enabled: true }]])
   assert.match(ui.content(), /Sample.*versionCount=3.*v2.0/)
+  await ui.click('source.selectFolder')
+  assert.equal(ui.all('input')[3].value, '/test/assets')
   ui.all('select')[0][update]('repository')
   url[update](' https://example.org/user/maps ')
   await nextTick()

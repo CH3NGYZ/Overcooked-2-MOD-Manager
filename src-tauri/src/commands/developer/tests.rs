@@ -7,6 +7,7 @@ fn draft() -> DeveloperSource {
         name: "  Test  ".into(),
         url: "http://127.0.0.1/hhm.txt".into(),
         asset_base: "http://127.0.0.1/hhm/".into(),
+        watch_directory: String::new(),
         enabled: true,
     }
 }
@@ -54,6 +55,29 @@ fn developer_sources_are_opt_in_and_stable_across_toggles() {
     assert!(config.developer.active(&source.id).is_none());
     change(&mut config, None, Some(source.id)).unwrap();
     assert!(config.developer.sources.is_empty());
+}
+
+#[test]
+fn developer_watch_folder_is_optional_local_and_can_be_disabled_offline() {
+    let mut config = crate::config::default_config();
+    config.developer.enabled = true;
+    let mut entry = draft();
+    let old = toml::to_string(&entry).unwrap();
+    assert!(!old.contains("watch_directory"));
+    assert_eq!(toml::from_str::<DeveloperSource>(&old).unwrap(), entry);
+    entry.watch_directory = "relative/path".into();
+    assert_eq!(
+        normalize(&config, entry.clone()).unwrap_err(),
+        "source.invalidWatchDirectory"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    entry.watch_directory = dir.path().to_string_lossy().into_owned();
+    change(&mut config, Some(entry), None).unwrap();
+    let mut saved = config.developer.sources[0].clone();
+    assert_eq!(saved.watch_directory, dir.path().to_string_lossy());
+    drop(dir);
+    saved.enabled = false;
+    change(&mut config, Some(saved), None).unwrap();
 }
 
 #[test]

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NAlert, NButton, NEmpty, NInput, NPopconfirm, NSelect, NSwitch } from 'naive-ui'
 import { useDeveloperSources } from '../composables/useDeveloperSources'
 import { t } from '../i18n'
+import { api } from '../services/tauri'
 import { backendMessageOf } from '../locale/backend'
 import type { DeveloperSource } from '../types'
 import AppModal from './AppModal.vue'
@@ -72,12 +73,21 @@ async function run(action: string, task: () => Promise<unknown>) {
   finally { pending.value = '' }
 }
 
+function browseAssets() {
+  return run('browse', async () => {
+    const folder = await api.chooseAssetDirectory()
+    if (folder && draft.value) draft.value.watch_directory = folder
+  })
+}
+
 function submit(action: 'save' | 'probe') {
   if (!ready.value || !draft.value) return
   const source = { ...draft.value }
   source.name = source.name.trim()
   source.url = source.url.trim()
   source.asset_base = source.kind === 'local' ? source.asset_base.trim() : ''
+  if (source.kind !== 'local' || !source.watch_directory?.trim()) delete source.watch_directory
+  else source.watch_directory = source.watch_directory.trim()
   return run(action, async () => {
     if (action === 'probe') {
       result.value = await probe(source)
@@ -124,6 +134,11 @@ function submit(action: 'save' | 'probe') {
             <n-input v-model:value="draft.asset_base" :disabled="busy" placeholder="http://127.0.0.1:8080/assets/" />
           </label>
           <span class="muted">{{ t('source.localHint') }} (127.0.0.1, [::1], localhost)</span>
+          <div class="watch-folder">
+            <n-input v-model:value="draft.watch_directory" clearable :disabled="busy"
+              :input-props="{ 'aria-label': t('source.watchDirectory') }" :placeholder="t('source.watchDirectory')" />
+            <n-button :disabled="busy" @click="browseAssets">{{ t('source.selectFolder') }}</n-button>
+          </div>
         </template>
         <n-alert v-if="result" type="success" role="status">
           <strong v-if="result.name">{{ result.name }}</strong>
@@ -173,6 +188,7 @@ function submit(action: 'save' | 'probe') {
 .developer-sources { width: min(660px, 78vw); max-width: 100%; overflow-wrap: anywhere; }
 .source-form, .source-form label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .source-form { gap: 12px; }
+.watch-folder { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .source-row, .source-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .source-row { padding: 10px 0; }
 .source-row + .source-row { border-top: 1px solid var(--oc2-row-line); }

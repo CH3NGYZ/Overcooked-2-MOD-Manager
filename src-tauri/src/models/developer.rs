@@ -15,6 +15,8 @@ pub struct DeveloperSource {
     pub name: String,
     pub url: String,
     pub asset_base: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub watch_directory: String,
     pub enabled: bool,
 }
 

@@ -186,6 +186,7 @@ mod tests {
             name: "Test maps".into(),
             url: url.into(),
             asset_base: String::new(),
+            watch_directory: String::new(),
             enabled: true,
         }
     }

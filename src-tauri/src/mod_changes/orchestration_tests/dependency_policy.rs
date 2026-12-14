@@ -35,6 +35,7 @@ fn developer_source_is_manual_only_and_keeps_required_relations() {
         name: MOD.into(),
         url: "https://example.org/mods.toml".into(),
         asset_base: String::new(),
+        watch_directory: String::new(),
         enabled: true,
     });
     crate::config::sync_developer_mod_sources(&mut config);

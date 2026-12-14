@@ -37,6 +37,7 @@ pub struct AppState {
     pub(crate) game_running_for_test: Arc<std::sync::atomic::AtomicBool>,
     /// 关卡集目录监听：外部改动后通知前端重读（见 `level_watch`）。
     pub level_watch: Arc<crate::level_watch::LevelWatcher>,
+    pub(crate) asset_watch: Arc<crate::map_sources::local::watch::AssetWatcher>,
     /// 按仓库收敛的 Release 列表缓存（见 `release_cache`）。
     ///
     /// 一个合集仓的 Release 列表会被它下面的每张地图读到，还会被「文档放在
@@ -104,6 +105,7 @@ impl AppState {
             #[cfg(test)]
             game_running_for_test: Arc::default(),
             level_watch: Arc::new(crate::level_watch::LevelWatcher::default()),
+            asset_watch: Arc::default(),
             map_source_registry: Arc::default(),
             release_cache: Arc::new(crate::release_cache::RepoReleaseCache::default()),
             app_update_check: Arc::new(Mutex::new(None)),

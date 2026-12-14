@@ -183,6 +183,9 @@ export const api = {
   probeDeveloperSource: (source: DeveloperSource) =>
     invoke<{ count: number; name: string; latest: string }>('probe_developer_source', { source }),
   refreshDeveloperSource: (id: string) => invoke<MapInfo[]>('refresh_developer_source', { id }),
+  chooseAssetDirectory: () => open({ multiple: false, directory: true }),
+  watchDeveloperAssets: (callback: (ids: string[]) => void) =>
+    listen<string[]>('developer-assets-changed', event => callback(event.payload)),
   /** 保存 / 清除 API 个人 Token（非空字符串覆盖，空字符串保持不变）。 */
   saveTokens: (patch: TokenPatch) => invoke<PublicConfig>('save_tokens', { patch }),
   /**

@@ -25,6 +25,7 @@ pub fn get_install_language() -> Option<String> {
 
 #[tauri::command]
 pub fn save_settings(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     patch: SettingsPatch,
 ) -> Result<PublicConfig, String> {
@@ -158,6 +159,9 @@ pub fn save_settings(
             config.network.api_timeout_seconds,
             config.network.first_byte_timeout_seconds,
         );
+    }
+    if patch.developer_mode.is_some() {
+        state.asset_watch.sync(&app, &config.developer);
     }
     if patch.ui_zoom.is_some() {
         log::info!("[config] 界面缩放设置已保存：缩放={}", config.ui_zoom);

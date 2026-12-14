@@ -10,8 +10,69 @@ fn source(origin: &str) -> DeveloperSource {
         name: String::new(),
         url: format!("{origin}/hhm.txt"),
         asset_base: format!("{origin}/packs"),
+        watch_directory: String::new(),
         enabled: true,
     }
+}
+
+#[tokio::test]
+async fn developer_asset_watch_refreshes_only_affected_local_maps() {
+    use crate::models::DeveloperSettings;
+    use std::{fs, sync::mpsc};
+    let temp = tempfile::tempdir().unwrap();
+    let packs = temp.path().join("packs");
+    let other = temp.path().join("other");
+    fs::create_dir(&packs).unwrap();
+    fs::create_dir(&other).unwrap();
+    let (get, body) = note("asset_versions = [{ mapset_version = '2' }]");
+    serve(
+        vec![
+            (get, body.into_bytes()),
+            ("HEAD /packs/hhm_v2.zip", OK.as_bytes().to_vec()),
+        ],
+        "",
+        async |mut entry| {
+            entry.watch_directory = packs.to_string_lossy().into_owned();
+            let mut second = entry.clone();
+            second.id = "dev-local-other".into();
+            second.watch_directory = other.to_string_lossy().into_owned();
+            let mut settings = DeveloperSettings {
+                enabled: true,
+                sources: vec![entry.clone(), second],
+            };
+            let watcher = watch::AssetWatcher::default();
+            let (tx, rx) = mpsc::channel();
+            let sync = |settings: &DeveloperSettings| {
+                let tx = tx.clone();
+                watcher.watch(settings, move |ids, _| tx.send(ids).unwrap());
+            };
+            sync(&settings);
+            let receive = || rx.recv_timeout(Duration::from_secs(4)).unwrap();
+            fs::write(other.join("ignored.log"), b"log").unwrap();
+            let file = packs.join("hhm_v2.zip");
+            fs::write(&file, b"old").unwrap();
+            fs::write(&file, b"new").unwrap();
+            assert_eq!(receive(), [entry.id.clone()]);
+            let maps = load(&entry).await.unwrap();
+            assert_eq!(maps[0].cached_releases[0].tag_name, "2");
+            fs::rename(&file, packs.join("stage.tmp")).unwrap();
+            assert_eq!(receive(), [entry.id.clone()]);
+            fs::write(packs.join("hhm.txt"), b"metadata").unwrap();
+            assert_eq!(receive(), [entry.id.clone()]);
+            fs::remove_file(packs.join("hhm.txt")).unwrap();
+            assert_eq!(receive(), [entry.id.clone()]);
+            settings.sources[0].enabled = false;
+            sync(&settings);
+            fs::write(&file, b"disabled").unwrap();
+            fs::write(other.join("a.zip"), b"active").unwrap();
+            assert_eq!(receive(), ["dev-local-other"]);
+            settings.enabled = false;
+            sync(&settings);
+            fs::write(other.join("a.zip"), b"stopped").unwrap();
+            assert!(rx.recv_timeout(Duration::from_millis(900)).is_err());
+        },
+    )
+    .await;
 }
 
 #[test]

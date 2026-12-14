@@ -25,8 +25,12 @@ fn normalize(config: &AppConfig, mut source: DeveloperSource) -> Result<Develope
     source.name = source.name.trim().to_string();
     source.url = source.url.trim().to_string();
     source.asset_base = source.asset_base.trim().to_string();
+    source.watch_directory = source.watch_directory.trim().to_string();
     if source.kind != "local" {
         source.asset_base.clear();
+        source.watch_directory.clear();
+    } else if source.enabled && !source.watch_directory.is_empty() {
+        map_sources::local::watch::validate_directory(&source.watch_directory)?;
     }
     if source.id.is_empty() {
         source.id = format!("dev-{}-{}", source.kind, uuid::Uuid::new_v4());
@@ -119,6 +123,7 @@ fn change(
 
 #[tauri::command]
 pub fn change_developer_source(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     source: Option<DeveloperSource>,
     remove_id: Option<String>,
@@ -128,6 +133,7 @@ pub fn change_developer_source(
     let mut config = state.config.load().map_err(|e| e.to_string())?;
     change(&mut config, source, remove_id)?;
     state.config.save(&config).map_err(|e| e.to_string())?;
+    state.asset_watch.sync(&app, &config.developer);
     Ok(state.config.public_config(&config))
 }
 

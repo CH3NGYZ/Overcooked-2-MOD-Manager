@@ -213,6 +213,7 @@ export interface DeveloperSource {
   name: string
   url: string
   asset_base: string
+  watch_directory?: string
   enabled: boolean
 }
 

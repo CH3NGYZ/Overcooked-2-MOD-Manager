@@ -158,9 +158,10 @@ impl Builder<'_> {
             if !is_dll && !scoped_release {
                 continue;
             }
-            if result.missing_record(&node.id).is_some_and(|record| {
-                record.owns_previous_path(&key) || result.get(&node.id, &key).is_some()
-            }) {
+            if result.restores_path(&node.id, &key)
+                || (result.missing_record(&node.id).is_some()
+                    && result.get(&node.id, &key).is_some())
+            {
                 continue;
             }
             // Existing manifest writes and explicitly retired copies already

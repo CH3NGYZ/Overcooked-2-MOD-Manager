@@ -347,33 +347,33 @@ impl Builder<'_> {
     fn release_core<'a>(&self, payload: &'a Payload) -> Result<ReleaseCore<'_, 'a>, InstallBlock> {
         let unknown = InstallBlock::Unverified;
         let (repo, binding) = self.release_repository(payload)?;
-        let guid = repo.plugin_guid.trim();
-        if guid.is_empty() {
-            return Err(unknown);
-        }
-        let mut incoming = payload
-            .candidate
-            .provides
-            .iter()
-            .filter(|member| same_guid(&member.guid, guid));
-        let key = incoming
-            .next()
-            .and_then(|member| member.member_key.as_deref())
-            .ok_or(unknown)?;
-        if incoming.next().is_some() {
-            return Err(unknown);
-        }
-        let path = payload
-            .files
-            .iter()
-            .find(|path| inventory::key(&mods::canonical_dll_name(path)) == key)
-            .ok_or(unknown)?;
+        let (key, path) = Self::primary_dll(payload, &repo.plugin_guid).ok_or(unknown)?;
         Ok(ReleaseCore {
             repo,
             binding,
             key,
             path,
         })
+    }
+
+    fn primary_dll<'a>(payload: &'a Payload, guid: &str) -> Option<(&'a str, &'a str)> {
+        if guid.trim().is_empty() {
+            return None;
+        }
+        let mut incoming = payload
+            .candidate
+            .provides
+            .iter()
+            .filter(|member| same_guid(&member.guid, guid));
+        let key = incoming.next()?.member_key.as_deref()?;
+        if incoming.next().is_some() {
+            return None;
+        }
+        let path = payload
+            .files
+            .iter()
+            .find(|path| inventory::key(&mods::canonical_dll_name(path)) == key)?;
+        Some((key, path))
     }
 
     fn package_scope<'a>(

@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[path = "stale_installed/moved.rs"]
+mod moved;
+
 const CURRENT: &str = "BepInEx/plugins/FixtureMod/v1.5.0/Fixture.dll";
 const RESIDUE: &str = "BepInEx/plugins/FixtureMod/v1.0.0/previous.txt";
 
@@ -403,15 +406,16 @@ async fn approved_stale_record_update_aborts_without_partial_writes_when_endpoin
 async fn stale_record_update_rolls_back_when_old_dll_returns_after_live_writes() {
     let test = setup_installed();
     test.write_record(&stale_record(&test));
-    let manifest = manifest_path(&test);
+    assert_rollback_on_variant_restore(&test, relocated::PREVIOUS, relocated::DESTINATION).await;
+}
+
+async fn assert_rollback_on_variant_restore(test: &ReinstallFixture, old: &str, target: &str) {
+    let manifest = manifest_path(test);
     let previous_record = fs::read(&manifest).unwrap();
     let current = test.fixture.game.join(CURRENT);
     let current_bytes = fs::read(&current).unwrap();
-    let destination = test.fixture.game.join(relocated::DESTINATION);
-    let external = test
-        .fixture
-        .game
-        .join(mods::disabled_dll_file(relocated::PREVIOUS));
+    let destination = test.fixture.game.join(target);
+    let external = test.fixture.game.join(mods::disabled_dll_file(old));
     let ready = prepared_plan(test.prepare().await, TAG);
     let mut session = take(&test.fixture, &ready);
     let mut restored = false;

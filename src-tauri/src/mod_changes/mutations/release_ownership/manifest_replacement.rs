@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::mod_changes::mutations) struct ManifestReplacement {
+    pub repository_id: String,
     pub relative: String,
+    /// Only the verified primary DLL may return to a vacant recorded location.
+    pub(super) returning_dll: Option<String>,
     pub stamp: RecordStamp,
     pub(super) confirmation: Option<OverwriteConfirmation>,
     pub(super) recorded_paths: Vec<String>,
@@ -159,15 +162,36 @@ impl OverwriteConfirmation {
 }
 
 impl ManifestReplacement {
+    fn returning_write<'a>(&self, owner: &str, change: &'a OwnedMutation) -> Option<&'a str> {
+        let key = self.returning_dll.as_ref()?;
+        let Mutation::File(file) = &change.mutation else {
+            return None;
+        };
+        let path = &file.target.relative;
+        (file.target.root == RootKind::Game
+            && file.source.is_some()
+            && file.expected == Fingerprint::Missing
+            && change.items.iter().any(|item| item.node_id == owner)
+            && inventory::key(&mods::canonical_dll_name(path)) == *key)
+            .then_some(path)
+    }
+
     pub(super) fn verify_vacancy(
         &self,
         owner: &str,
         roots: &TransactionRoots,
+        changes: &[OwnedMutation],
     ) -> Result<(), String> {
         if !self.vacant_paths.is_empty() {
             let root =
                 fs::canonicalize(&roots.game_root).map_err(|_| "modChanges.targetChanged")?;
+            let written = changes
+                .iter()
+                .find_map(|change| self.returning_write(owner, change));
             for path in &self.vacant_paths {
+                if written.is_some_and(|target| inventory::key(target) == inventory::key(path)) {
+                    continue;
+                }
                 if !vacant(roots, &root, path) {
                     return Err(InstallBlock::VerificationChanged.report(owner, path));
                 }
@@ -183,13 +207,21 @@ impl ManifestReplacement {
         changes: &[OwnedMutation],
     ) -> Result<(), String> {
         let recorded = recorded_endpoints(roots, owner, &self.recorded_paths)?;
-        let check = |target: &TransactionPath| -> Result<(), String> {
+        let check = |target: &TransactionPath, returning: bool| -> Result<(), String> {
             if target.root != RootKind::Game {
                 return Ok(());
             }
             let absolute = target.resolve(roots)?;
             let actual = crate::game::resolve_existing_ancestor(&absolute)?;
             for previous in &recorded {
+                if returning
+                    && previous.missing
+                    && self.returning_dll.as_ref().is_some_and(|key| {
+                        inventory::key(&mods::canonical_dll_name(&previous.relative)) == *key
+                    })
+                {
+                    continue;
+                }
                 if overlaps_claim(&target.relative, &previous.relative)
                     || overlaps_claim(&actual.to_string_lossy(), &previous.path.to_string_lossy())
                 {
@@ -205,11 +237,13 @@ impl ManifestReplacement {
         };
         for change in changes {
             match &change.mutation {
-                Mutation::File(file) => check(&file.target)?,
-                Mutation::Tree(tree) => check(&tree.target)?,
+                Mutation::File(file) => {
+                    check(&file.target, self.returning_write(owner, change).is_some())?
+                }
+                Mutation::Tree(tree) => check(&tree.target, false)?,
                 Mutation::Move(move_) => {
-                    check(&move_.from)?;
-                    check(&move_.to)?;
+                    check(&move_.from, false)?;
+                    check(&move_.to, false)?;
                 }
             }
         }
@@ -223,12 +257,37 @@ impl Builder<'_> {
         owner: &str,
         payload: &Payload,
     ) -> Result<Option<ManifestReplacement>, String> {
-        if !payload.downloaded || payload.candidate.raw || payload.candidate.verification_pending {
+        if payload.candidate.raw || payload.candidate.verification_pending {
             return Ok(None);
         }
-        let Ok((repo, binding)) = self.release_repository(payload) else {
+        // A local preview has no Release binding. Only the already scanned, unclaimed
+        // installation can identify its old repository, never the archive's name.
+        let release = payload
+            .downloaded
+            .then(|| self.release_repository(payload).ok())
+            .flatten();
+        let repo = if let Some((repo, _)) = release {
+            repo
+        } else if owner.starts_with("preview:")
+            && payload
+                .manifest
+                .as_ref()
+                .is_some_and(archive::InstallManifest::is_manual)
+            && let Some(files) = self.session.trusted.files.get(owner)
+            && files.manifests.is_empty()
+            && let Some(repo) = self
+                .session
+                .trusted
+                .config
+                .repositories
+                .iter()
+                .find(|repo| Some(&repo.id) == files.summary.repository_id.as_ref())
+        {
+            repo
+        } else {
             return Ok(None);
         };
+        let channel = release.map_or(repo.channel, |(_, binding)| binding.channel);
         let Some(record) = self.records.exact_orphan(&repo.id, self.session) else {
             return Ok(None);
         };
@@ -236,11 +295,11 @@ impl Builder<'_> {
             .manifest
             .repository_binding
             .as_ref()
-            .is_some_and(|prior| !prior.matches_identity(repo) || prior.channel != binding.channel)
+            .is_some_and(|prior| !prior.matches_identity(repo) || prior.channel != channel)
             || self.records.bound_records().any(|(other, prior)| {
                 other.relative != record.relative
                     && prior.matches_identity(repo)
-                    && prior.channel == binding.channel
+                    && prior.channel == channel
             })
             || self
                 .session
@@ -287,17 +346,27 @@ impl Builder<'_> {
             .manifest_overwrite
             .as_ref()
             .filter(|intent| intent.repository_id == repo.id);
+        let primary = Self::primary_dll(payload, &repo.plugin_guid);
         let automatic = intent.is_none()
+            && primary.is_some()
             && recorded
                 .iter()
                 .all(|path| path.missing && within(&path.relative, mods::file_state::PLUGINS_DIR))
-            && self.can_reclaim_orphan(owner, payload, record, &registry);
-        let (confirmation, vacant_paths) = if automatic {
+            && self.can_reclaim_orphan(owner, repo, record, &registry);
+        let (confirmation, vacant_paths, returning_dll) = if automatic {
+            let returning = primary.filter(|(key, _)| {
+                record
+                    .manifest
+                    .files
+                    .iter()
+                    .any(|file| inventory::key(&mods::canonical_dll_name(file)) == *key)
+            });
             (
                 None,
                 recorded.into_iter().map(|path| path.relative).collect(),
+                returning.map(|(key, _)| key.to_owned()),
             )
-        } else {
+        } else if let Some((_, binding)) = release {
             (
                 Some(OverwriteConfirmation::new(
                     self,
@@ -313,10 +382,15 @@ impl Builder<'_> {
                     None,
                 )?),
                 BTreeSet::new(),
+                None,
             )
+        } else {
+            return Ok(None);
         };
         Ok(Some(ManifestReplacement {
+            repository_id: repo.id.clone(),
             relative: record.relative.clone(),
+            returning_dll,
             stamp,
             confirmation,
             recorded_paths: record.manifest.files.clone(),
@@ -327,17 +401,16 @@ impl Builder<'_> {
     fn can_reclaim_orphan(
         &self,
         owner: &str,
-        payload: &Payload,
+        repo: &ModRepositoryConfig,
         record: &InstallRecord,
         registry: &[crate::level_sets::RegisteredLevelSetPlugin],
     ) -> bool {
-        let Ok(core) = self.release_core(payload) else {
-            return false;
-        };
         let prior = &record.manifest;
         if prior.is_manual()
             || !prior.repository_binding.as_ref().is_some_and(|binding| {
-                core.matches_prior_binding(binding) && binding.tag == prior.release_tag
+                binding.is_valid()
+                    && binding.matches_repository(repo)
+                    && binding.tag == prior.release_tag
             })
             || !prior
                 .files
@@ -360,7 +433,7 @@ impl Builder<'_> {
                         .map(move |member| (node, candidate, member))
                 })
             })
-            .filter(|(_, _, member)| same_guid(&member.guid, &core.repo.plugin_guid));
+            .filter(|(_, _, member)| same_guid(&member.guid, &repo.plugin_guid));
         let Some((node, candidate, member)) = providers.next() else {
             return false;
         };
@@ -368,7 +441,7 @@ impl Builder<'_> {
             || node.id != owner
             || node.kind != NodeKind::Mod
             || !node.mutable
-            || candidate.source_id.as_ref() != Some(&core.repo.id)
+            || candidate.source_id.as_ref() != Some(&repo.id)
         {
             return false;
         }

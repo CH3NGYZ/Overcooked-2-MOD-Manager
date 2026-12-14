@@ -150,6 +150,15 @@ impl ReleaseTargetClaims {
         self.orphan_records.get(owner)
     }
 
+    pub(in crate::mod_changes::mutations) fn restores_path(&self, owner: &str, key: &str) -> bool {
+        self.missing_record(owner)
+            .is_some_and(|record| record.owns_previous_path(key))
+            || self
+                .orphan_record(owner)
+                .and_then(|record| record.returning_dll.as_deref())
+                == Some(key)
+    }
+
     pub(in crate::mod_changes::mutations) fn stage_historical_removals(
         &self,
         builder: &mut Builder<'_>,
@@ -454,7 +463,7 @@ impl ReleaseTargetClaims {
             }
         }
         for (owner, record) in &self.orphan_records {
-            record.verify_vacancy(owner, roots)?;
+            record.verify_vacancy(owner, roots, changes)?;
         }
         for record in self.historical.values() {
             for path in &record.vacant_paths {

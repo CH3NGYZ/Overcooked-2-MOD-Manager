@@ -662,10 +662,13 @@ impl Builder<'_> {
                 .session
                 .release_target_claims
                 .get(&node.id, &ownership_key);
-            let restoring_owned =
-                reinstall.is_some_and(|record| record.owns_previous_path(&ownership_key));
-            let restoring_missing =
-                reinstall.is_some_and(|record| record.expects_missing(&destination));
+            let claims = &self.session.release_target_claims;
+            let restoring_owned = claims.restores_path(&node.id, &ownership_key);
+            let restoring_missing = if let Some(record) = reinstall {
+                record.expects_missing(&destination)
+            } else {
+                restoring_owned
+            };
             let owners = self.ownership.get(&ownership_key);
             let unowned = owners.is_none();
             if loose.is_none()
@@ -770,6 +773,10 @@ impl Builder<'_> {
         }
         manifest.files = final_files;
         let orphan = self.session.release_target_claims.orphan_record(&node.id);
+        if let Some(record) = orphan {
+            // As for a path-matched local upgrade, keep the package ID but not the old Release tag.
+            manifest.repository_id.clone_from(&record.repository_id);
+        }
         let (manifest_target, expected) = match (reinstall, orphan) {
             (Some(record), _) => (
                 record.replacement.clone(),

@@ -377,7 +377,7 @@ async fn real_local_diylevel_zip_installs_mod_and_preserves_the_existing_map_tre
     }
 }
 
-fn stage_preview(fixture: &Fixture, asset: &str, bytes: &[u8]) -> String {
+pub(super) fn stage_preview(fixture: &Fixture, asset: &str, bytes: &[u8]) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     let preview = crate::mod_preview::staging::preview_root(&fixture.state)
         .join(&id)
@@ -386,7 +386,7 @@ fn stage_preview(fixture: &Fixture, asset: &str, bytes: &[u8]) -> String {
     format!("preview:{id}")
 }
 
-fn manual_request(node_id: String) -> PlanRequest {
+pub(super) fn manual_request(node_id: String) -> PlanRequest {
     PlanRequest {
         roots: vec![RootRequest {
             intent: RootIntent {

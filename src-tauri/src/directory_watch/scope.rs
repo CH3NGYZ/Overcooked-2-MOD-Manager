@@ -5,8 +5,8 @@ use notify::{
 use std::path::{Path, PathBuf};
 
 /// Filter nonrecursive ancestor watches to the names that can change a root.
-/// The logical name guards junction replacement; the resolved path observes
-/// content, and neither may register outside the verified game directory.
+/// For game paths, guard the logical name against junction replacement and
+/// observe the resolved content only inside the verified game directory.
 pub(crate) struct RootScope {
     pub(crate) root: PathBuf,
     pub(crate) logical: PathBuf,
@@ -45,6 +45,27 @@ impl RootScope {
         Self {
             root,
             logical,
+            boundaries,
+            guards,
+        }
+    }
+
+    /// User-selected folders have no game root. Watch only the nearest existing
+    /// parent, keeping missing intermediate names so their creation reattaches us.
+    pub(crate) fn for_directory(root: PathBuf) -> Self {
+        let mut boundaries = vec![(root.clone(), root.is_dir())];
+        let mut guards = Vec::new();
+        for parent in root.ancestors().skip(1) {
+            let present = parent.is_dir();
+            boundaries.push((parent.to_owned(), present));
+            if present {
+                guards.push(parent.to_owned());
+                break;
+            }
+        }
+        Self {
+            logical: root.clone(),
+            root,
             boundaries,
             guards,
         }

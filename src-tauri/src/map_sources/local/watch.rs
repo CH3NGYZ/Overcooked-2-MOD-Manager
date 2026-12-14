@@ -1,6 +1,7 @@
 //! The selected folder only signals a refresh. Metadata and ZIPs still use loopback HTTP.
-use crate::directory_watch::{DirectoryWatcher, relative_path};
+use crate::directory_watch::{DirectoryWatcher, RootScope};
 use crate::models::DeveloperSettings;
+use notify::Event;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -75,42 +76,19 @@ impl AssetWatcher {
             self.0.stop();
             return;
         }
-        let guards = roots
+        let scopes: Vec<_> = roots
             .iter()
-            .filter_map(|root| root.parent().map(Path::to_owned))
-            .collect::<Vec<_>>();
+            .cloned()
+            .map(RootScope::for_directory)
+            .collect();
+        let guards: Vec<_> = scopes.iter().flat_map(RootScope::guards).collect();
         // Project each notification to affected source IDs before the shared quiet window.
         self.0.watch(
             keys.clone(),
-            roots.clone(),
+            roots,
             &guards,
             None,
-            move |event| {
-                let mut hits = Vec::new();
-                for (root, (id, metadata)) in roots.iter().zip(&keys) {
-                    if event.need_rescan()
-                        || event
-                            .paths
-                            .iter()
-                            .any(|path| relative_path(root, path).is_some())
-                    {
-                        hits.push(PathBuf::new());
-                        hits.push(PathBuf::from(id));
-                    } else if event.paths.iter().any(|path| {
-                        relative_path(path, root).is_some()
-                            && (path
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-                                || path.file_name().is_some_and(|name| {
-                                    name.eq_ignore_ascii_case(std::ffi::OsStr::new(metadata))
-                                }))
-                    }) {
-                        hits.push(PathBuf::from(id));
-                    }
-                }
-                event.paths = hits;
-                !event.paths.is_empty()
-            },
+            move |event| project_event(event, &scopes, &keys),
             move |_, mut batch| {
                 let reattach = batch.iter().any(|path| path.as_os_str().is_empty());
                 batch.retain(|path| !path.as_os_str().is_empty());
@@ -124,4 +102,39 @@ impl AssetWatcher {
             },
         );
     }
+}
+
+pub(super) fn project_event(
+    event: &mut Event,
+    scopes: &[RootScope],
+    keys: &[(String, String)],
+) -> bool {
+    let mut hits = Vec::new();
+    for (scope, (id, metadata)) in scopes.iter().zip(keys) {
+        // Writing an unrelated file can also update its parent directory's timestamp.
+        if event.need_rescan()
+            || event
+                .paths
+                .iter()
+                .any(|path| scope.topology_changed(path, event.kind))
+        {
+            hits.push(PathBuf::new());
+            hits.push(PathBuf::from(id));
+        } else if event
+            .paths
+            .iter()
+            .filter_map(|p| scope.content(p))
+            .any(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                    || path.file_name().is_some_and(|name| {
+                        name.eq_ignore_ascii_case(std::ffi::OsStr::new(metadata))
+                    })
+            })
+        {
+            hits.push(PathBuf::from(id));
+        }
+    }
+    event.paths = hits;
+    !event.paths.is_empty()
 }

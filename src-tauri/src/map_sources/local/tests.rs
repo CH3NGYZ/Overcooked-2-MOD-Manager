@@ -15,6 +15,77 @@ fn source(origin: &str) -> DeveloperSource {
     }
 }
 
+#[test]
+fn asset_watch_filters_directory_noise_before_batching() {
+    use crate::directory_watch::RootScope;
+    use notify::{Event, EventKind, event::*};
+    use std::{fs, path::PathBuf};
+
+    let temp = tempfile::tempdir().unwrap();
+    let packs = temp.path().join("packs");
+    let other = temp.path().join("other.zip");
+    fs::create_dir(&packs).unwrap();
+    fs::create_dir(&other).unwrap();
+    let scopes = [packs.clone(), other.clone()].map(RootScope::for_directory);
+    let keys = [
+        ("A".into(), "hhm.txt".into()),
+        ("B".into(), "other.txt".into()),
+    ];
+    let project = |mut event: Event| {
+        watch::project_event(&mut event, &scopes, &keys);
+        event.paths
+    };
+    for kind in [
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
+    ] {
+        let noise = Event::new(kind)
+            .add_path(temp.path().to_owned())
+            .add_path(other.clone())
+            .add_path(other.join("ignored.log"));
+        assert!(project(noise.clone()).is_empty());
+        assert_eq!(
+            project(noise.add_path(packs.join("nested/map.ZIP"))),
+            [PathBuf::from("A")]
+        );
+    }
+    if !cfg!(windows) {
+        let replay = Event::new(EventKind::Create(CreateKind::Folder)).add_path(other.clone());
+        assert!(project(replay).is_empty());
+    }
+    let renamed = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+        .add_path(packs.join("stage.tmp"))
+        .add_path(other.join("other.txt"));
+    assert_eq!(project(renamed), [PathBuf::from("B")]);
+    let removed = Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(packs);
+    assert_eq!(project(removed), [PathBuf::new(), PathBuf::from("A")]);
+    let rescan = project(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+    assert!(rescan.contains(&PathBuf::new()));
+    assert!(rescan.contains(&PathBuf::from("A")) && rescan.contains(&PathBuf::from("B")));
+}
+
+#[test]
+fn asset_watch_reattaches_when_missing_directories_appear() {
+    use crate::directory_watch::RootScope;
+    use notify::{Event, EventKind, event::CreateKind};
+    use std::{fs, path::PathBuf};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("pending/packs");
+    for path in [root.parent().unwrap(), root.as_path()] {
+        let scope = RootScope::for_directory(root.clone());
+        assert_eq!(scope.guards().collect::<Vec<_>>(), [path.parent().unwrap()]);
+        fs::create_dir(path).unwrap();
+        let mut event = Event::new(EventKind::Create(CreateKind::Folder)).add_path(path.to_owned());
+        assert!(watch::project_event(
+            &mut event,
+            &[scope],
+            &[("A".into(), "hhm.txt".into())]
+        ));
+        assert_eq!(event.paths, [PathBuf::new(), PathBuf::from("A")]);
+    }
+}
+
 #[tokio::test]
 async fn developer_asset_watch_refreshes_only_affected_local_maps() {
     use crate::models::DeveloperSettings;
@@ -44,10 +115,16 @@ async fn developer_asset_watch_refreshes_only_affected_local_maps() {
             let (tx, rx) = mpsc::channel();
             let sync = |settings: &DeveloperSettings| {
                 let tx = tx.clone();
-                watcher.watch(settings, move |ids, _| tx.send(ids).unwrap());
+                watcher.watch(settings, move |ids, reattach| {
+                    tx.send((ids, reattach)).unwrap()
+                });
             };
             sync(&settings);
-            let receive = || rx.recv_timeout(Duration::from_secs(4)).unwrap();
+            let receive = || {
+                let (ids, reattach) = rx.recv_timeout(Duration::from_secs(4)).unwrap();
+                assert!(!reattach, "file changes must not restart the watcher");
+                ids
+            };
             fs::write(other.join("ignored.log"), b"log").unwrap();
             let file = packs.join("hhm_v2.zip");
             fs::write(&file, b"old").unwrap();

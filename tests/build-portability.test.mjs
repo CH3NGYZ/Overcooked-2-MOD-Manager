@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -30,6 +30,8 @@ test('the release workflow builds only Windows and both macOS architectures', ()
   const workflow = source('.github/workflows/build.yml')
   const declared = [...workflow.matchAll(/^\s+target: '([^']+)'$/gm)].map(match => match[1]).sort()
   assert.deepEqual(declared, targets)
+  const build = workflow.split('\n  build:\n')[1].split('\n  updater-manifest:')[0]
+  assert.match(build, /^    timeout-minutes: 120$/m)
   assert.doesNotMatch(workflow, /apt-get|libwebkit2gtk|libappindicator|libfuse/)
   const capabilities = JSON.parse(source('src-tauri/capabilities/default.json'))
   assert.deepEqual(capabilities.platforms.slice().sort(), ['macOS', 'windows'])
@@ -174,6 +176,44 @@ test('cache files exclude the shipped application and only restore compiler outp
   assert.equal(existsSync(context.scopes.release), false)
   assert.equal(hydrateCache(context), 4)
   assert.equal(readFileSync(join(context.scopes.release, 'deps/libdependency-123.rlib'), 'utf8'), 'deps/libdependency-123.rlib')
+})
+
+test('legacy caches validate the whole snapshot but restore only current dependencies', t => {
+  const root = mkdtempSync(join(tmpdir(), 'oc2-legacy-cache-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const context = cacheContext({ root, target: 'x86_64-apple-darwin', rustc: 'matching',
+    cargoHome: join(root, 'cargo'), npmCache: join(root, 'npm') })
+  const legacy = { ...context, cache: join(root, 'src-tauri/target/ci-build-cache') }
+  // v2.5.15 snapshot with four one-byte files. The budget includes both application outputs.
+  const entries = [
+    ['crates', 'registry/dependency.crate'],
+    ['release', 'deps/OC2ModManager-123.d'],
+    ['debug', 'deps/libdependency-123.rlib'],
+    ['debug', 'build/app/hash/out/acl-manifests.json'],
+  ].map(([scope, path]) => ({ scope, path, size: 1, mode: 0o644, mtime: 1700000000000 }))
+  const manifest = { format: 1, target: context.target, rustc: context.rustc, budgetBytes: 82376, entries }
+  for (const { scope, path } of entries) {
+    const file = join(legacy.cache, scope, path)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, 'x')
+  }
+  const save = () => writeFileSync(join(legacy.cache, 'manifest.json'), JSON.stringify(manifest))
+  save()
+  assert.equal(hydrateCache({ ...legacy, rustc: 'different' }), 1)
+  assert.equal(existsSync(context.scopes.debug), false)
+  assert.equal(hydrateCache(legacy), 2)
+  assert.equal(readFileSync(join(context.scopes.crates, 'registry/dependency.crate'), 'utf8'), 'x')
+  assert.equal(readFileSync(join(context.scopes.debug, 'deps/libdependency-123.rlib'), 'utf8'), 'x')
+  assert.equal(existsSync(join(context.scopes.debug, 'build/app')), false)
+  assert.equal(existsSync(context.scopes.release), false)
+
+  manifest.budgetBytes--
+  save()
+  assert.throws(() => hydrateCache(legacy), /budget does not match/)
+  manifest.budgetBytes++
+  save()
+  renameSync(legacy.cache, context.cache)
+  assert.throws(() => hydrateCache(context), /Invalid cache manifest entry/)
 })
 
 test('direct Cargo builds reject unsupported operating systems before generating app resources', () => {

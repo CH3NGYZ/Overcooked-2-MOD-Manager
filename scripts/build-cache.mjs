@@ -88,12 +88,14 @@ export function cacheContext({ root = process.cwd(), target, cargoHome = process
   }
 }
 
-function accepted(scope, path) {
+function accepted(scope, path, legacy = false) {
   if (typeof path !== 'string') return false
   if (['npm', 'crates', 'index', 'sources'].includes(scope)) return true
   const [directory, name] = path.split('/')
+  // Old Actions caches could include build/app and binaries named after the product.
+  const appOutput = legacy ? /^(lib)?app[-_.]/ : /^(?:lib)?(?:app|OC2ModManager)(?:$|[-_.])/i
   return ['deps', 'build', '.fingerprint'].includes(directory) && name
-    && !/^(?:lib)?(?:app|OC2ModManager)(?:$|[-_.])/i.test(name) && !path.endsWith('.lock')
+    && !appOutput.test(name) && !path.endsWith('.lock')
 }
 
 function filesIn(base, scope, path = '') {
@@ -152,7 +154,7 @@ export function snapshotCache(context, maxBytes = MAX_CACHE_BYTES) {
   return manifest
 }
 
-function checkedManifest(context) {
+function checkedManifest(context, legacy) {
   const file = join(context.cache, 'manifest.json')
   noLinks(context.root, file)
   if (!existsSync(file)) return undefined
@@ -165,7 +167,7 @@ function checkedManifest(context) {
   const seen = new Set()
   for (const entry of manifest.entries) {
     const identity = `${entry.scope}/${entry.path}`
-    if (!Object.hasOwn(context.scopes, entry.scope) || !accepted(entry.scope, entry.path)
+    if (!Object.hasOwn(context.scopes, entry.scope) || !accepted(entry.scope, entry.path, legacy)
       || !Number.isSafeInteger(entry.size) || entry.size < 0 || !Number.isFinite(entry.mtime)
       || !Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777
       || seen.has(identity)) throw new Error('Invalid cache manifest entry')
@@ -182,10 +184,13 @@ function checkedManifest(context) {
 }
 
 export function hydrateCache(context) {
-  const manifest = checkedManifest(context)
+  const legacy = context.cache === join(context.root, legacyDirectory)
+  const manifest = checkedManifest(context, legacy)
   if (!manifest) { console.log('No shared build cache; proceeding with a cold build'); return 0 }
   let restored = 0
   for (const entry of manifest.entries) {
+    // Validate and budget the original snapshot in full, then apply today's restore policy.
+    if (legacy && !accepted(entry.scope, entry.path)) continue
     if (!['npm', 'crates', 'index', 'sources'].includes(entry.scope) && manifest.rustc !== context.rustc) continue
     const source = entryPath(join(context.cache, entry.scope), entry.path)
     const destination = entryPath(context.scopes[entry.scope], entry.path)

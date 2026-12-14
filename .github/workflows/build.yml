@@ -57,7 +57,7 @@ jobs:
   build:
     needs: prepare
     if: ${{ !cancelled() && (inputs.mode == 'test' || needs.prepare.result == 'success') }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: write
       actions: write

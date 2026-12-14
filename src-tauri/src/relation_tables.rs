@@ -51,10 +51,16 @@ pub(crate) fn check_source_root(root: &toml_edit::Table, kind: &str) -> Result<(
 }
 
 pub(crate) fn check_note_tables(owner: &toml_edit::Table) -> Result<(), String> {
-    check_namespace(owner, MAP)
+    // oc2-info 的两个版本说明仅供作者使用，管理器的元数据模型会忽略它们。
+    check_fields(owner, MAP, true)
 }
 
+#[allow(dead_code)] // oc2-info 只校验声明块。
 pub(crate) fn check_namespace(owner: &toml_edit::Table, kind: &str) -> Result<(), String> {
+    check_fields(owner, kind, false)
+}
+
+fn check_fields(owner: &toml_edit::Table, kind: &str, note: bool) -> Result<(), String> {
     for key in [
         "repositories",
         MOD,
@@ -80,7 +86,7 @@ pub(crate) fn check_namespace(owner: &toml_edit::Table, kind: &str) -> Result<()
             "latest_mapset_version",
             "latest_info_version",
         ] {
-            if owner.contains_key(key) {
+            if (!note || key == "latest_version") && owner.contains_key(key) {
                 return Err(format!(
                     "不支持 {key}，请按从旧到新的顺序填写 asset_versions"
                 ));

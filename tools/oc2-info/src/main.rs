@@ -141,6 +141,8 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   --asset <模板>       资产名模板，必须含 ${version} 占位符
                        例：--asset "daxue_v${version}.zip"
                        不给则不写 asset 行（管理器退回源文档条目的 asset_rules）
+  --latest <地图包版本>  写入 latest_mapset_version，省略时不猜测包版本。
+                       latest_info_version 自动取自当前 info。管理器忽略这两个说明字段。
   --asset-version <地图包版本> <info版本>   向 asset_versions 追加一项，可重复
                        例：--asset-version 0.3.1 0.3.1 --asset-version 0.3.2 0.3.1
                        按输入顺序从旧到新，末项最新。未指定则不生成版本表。
@@ -199,6 +201,7 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   OC2_MAP_NOTE / OC2_MAP_NOTE_I18N_ZH_CN / _ZH_TW / _EN / _KO / _JA
      卡片说明（单语言与五语，可选）
   OC2_MAP_ASSET                                        资产名模板（含 ${version}）
+  OC2_MAP_LATEST_VERSION                               可选的地图包版本说明（--latest 优先）
   OC2_MAP_REQUIRES / OC2_MAP_COMPATIBLE / OC2_MAP_CONFLICTS
       JSON 对象，例如 {"dev.gua.overcooked.diylevel":">=0.10.0,<0.12.0"}
       对象值支持 version / prerelease / optional / location。旧 min_version 和 max_version 折成 version。
@@ -438,6 +441,7 @@ struct Overrides {
     notes: Vec<(&'static str, String)>,
     note: Option<String>,
     asset: Option<String>,
+    latest_mapset_version: Option<String>,
     asset_versions: Vec<toml::Value>,
     mapid: Option<String>,
     relations: Relations,
@@ -540,6 +544,15 @@ fn main() -> ExitCode {
                     return usage_error("--asset 后面缺少资产名模板");
                 };
                 overrides.asset = Some(value);
+            }
+            "--latest" => {
+                let Some(value) = arguments.next_if(|s| !s.starts_with("--") && s != "-h") else {
+                    return usage_error("--latest 后面缺少地图包版本号");
+                };
+                if value.trim().is_empty() {
+                    return content_error("--latest 的地图包版本号不能为空");
+                }
+                overrides.latest_mapset_version = Some(value.trim().to_owned());
             }
             "--asset-version" => {
                 let mut next_version = || arguments.next_if(|s| !s.starts_with("--") && s != "-h");
@@ -752,6 +765,7 @@ struct Declarations {
     notes: Vec<(&'static str, String)>,
     note: Option<String>,
     asset: Option<String>,
+    latest_mapset_version: Option<String>,
     asset_versions: Vec<toml::Value>,
     mapid: Option<String>,
     relations: Relations,
@@ -799,6 +813,7 @@ impl Declarations {
             notes,
             note: env_value("OC2_MAP_NOTE"),
             asset: env_value("OC2_MAP_ASSET"),
+            latest_mapset_version: env_value("OC2_MAP_LATEST_VERSION"),
             asset_versions: Vec::new(),
             mapid: None,
             relations,
@@ -831,6 +846,9 @@ impl Declarations {
         }
         if let Some(asset) = overrides.asset {
             self.asset = Some(asset);
+        }
+        if let Some(latest) = overrides.latest_mapset_version {
+            self.latest_mapset_version = Some(latest);
         }
         self.asset_versions = overrides.asset_versions;
         self.mapid = overrides.mapid;
@@ -1264,6 +1282,10 @@ fn render_block(
     if let Some(mapid) = declarations.mapid.as_deref() {
         lines.push(("mapid".into(), toml_string(mapid)));
     }
+    if let Some(version) = &declarations.latest_mapset_version {
+        lines.push(("latest_mapset_version".into(), toml_string(version)));
+    }
+    lines.push(("latest_info_version".into(), toml_string(&metadata.version)));
     if !declarations.asset_versions.is_empty() {
         lines.push((
             "asset_versions".into(),
@@ -1356,7 +1378,14 @@ struct ParsedBlock {
 fn is_block_string_key(key: &str) -> bool {
     matches!(
         key,
-        "level_set_name" | "level_set_name_zh" | "author" | "note" | "asset" | "mapid"
+        "level_set_name"
+            | "level_set_name_zh"
+            | "author"
+            | "note"
+            | "asset"
+            | "mapid"
+            | "latest_mapset_version"
+            | "latest_info_version"
     )
 }
 
@@ -1518,6 +1547,10 @@ fn print_json(
         Err(error) => return content_error(&error.to_string()),
     };
     let object = payload.as_object_mut().unwrap();
+    object.insert(
+        "latest_info_version".into(),
+        serde_json::json!(metadata.version),
+    );
     if let Some(mapid) = mapid {
         object.insert("mapid".into(), serde_json::json!(mapid));
     }
@@ -1635,6 +1668,7 @@ mod tests {
             notes: Vec::new(),
             note: None,
             asset: None,
+            latest_mapset_version: None,
             asset_versions: Vec::new(),
             mapid: None,
             relations: Relations::default(),
@@ -1978,6 +2012,8 @@ guid = "a.b"
                     "group_i18n.zh-CN",
                     "group_i18n.en",
                     "asset",
+                    "latest_mapset_version",
+                    "latest_info_version",
                     "asset_versions",
                 ]
                 .contains(&key.as_str()),
@@ -2260,8 +2296,8 @@ location = ["BepInEx/plugins"]"#
     #[test]
     fn print_rejects_legacy_fields_and_inline_rules() {
         for input in [
-            "latest_mapset_version = '1'",
-            "latest_info_version = '1'",
+            "latest_mapset_version = 1",
+            "latest_info_version = 1",
             "latest_version = '1'",
             "requires = { 'a.b' = '>=1' }",
             "compatible = { 'a.b' = '>=1' }",
@@ -2284,13 +2320,16 @@ location = ["BepInEx/plugins"]"#
     #[test]
     fn info_alone_never_invents_a_package() {
         let note = "<!-- oc2-map\nlevel_set_name = 'X'\n-->";
-        for block in [
-            render_block(&metadata(), &declarations()).unwrap(),
-            render_parsed(&parse_block(note).unwrap()),
-        ] {
-            assert!(!block.contains("asset_versions"));
-            assert!(!block.contains("latest_"));
-        }
+        let block = render_block(&metadata(), &declarations()).unwrap();
+        assert_eq!(
+            field(&block_fields(&block), "latest_info_version"),
+            r#""0.3.1""#
+        );
+        assert!(!block.contains("latest_mapset_version"));
+        assert!(!block.contains("asset_versions"));
+        let printed = render_parsed(&parse_block(note).unwrap());
+        assert!(!printed.contains("latest_"));
+        assert!(!printed.contains("asset_versions"));
     }
 
     #[test]
@@ -2530,6 +2569,7 @@ prerelease = true"#
     #[test]
     fn generated_asset_versions_and_default_rule_round_trip() {
         let mut declarations = declarations();
+        declarations.latest_mapset_version = Some("0.3.2".into());
         declarations.asset = Some("daxue_v${version}.zip".to_string());
         declarations
             .asset_versions

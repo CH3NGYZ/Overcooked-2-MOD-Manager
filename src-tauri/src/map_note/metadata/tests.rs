@@ -4,25 +4,21 @@ use super::super::test_support::body;
 use super::*;
 
 #[test]
-fn legacy_version_fields_are_rejected_even_with_asset_versions() {
-    for key in [
-        "latest_version",
-        "latest_mapset_version",
-        "latest_info_version",
-    ] {
-        let text = format!(
-            r#"level_set_name = "GAODA"
-asset_versions = [{{ mapset_version = "0.7", info_version = "0.69" }}]
-{key} = "0.42""#
-        );
-        assert!(parse_release_note(&body(&text, "")).is_err(), "{key}");
-    }
+fn tool_version_hints_do_not_create_a_version_table() {
+    let text = "level_set_name = 'GAODA'\nlatest_mapset_version = '9'\nlatest_info_version = '8'";
+    let note = parse_release_note(&body(text, "")).unwrap().unwrap();
+    assert!(note.metadata.asset_versions.is_empty());
+    assert!(
+        parse_release_note(&body("level_set_name = 'GAODA'\nlatest_version = '1'", "")).is_err()
+    );
 }
 
 #[test]
 fn publish_projection_keeps_the_author_order_and_the_last_info_version() {
     let text = body(
         r#"level_set_name = "GAODA"
+latest_mapset_version = "99"
+latest_info_version = "98"
 asset_versions = [
   { mapset_version = "0.69", info_version = "0.69" },
   { mapset_version = "0.7", info_version = "0.69-fix" },

@@ -23,6 +23,8 @@ rem    --zh / --zh-tw / --en /    display names (zh-CN / zh-TW / en / ko / ja).
 rem      --ko / --ja              omitted values fall back to the names inside `info`
 rem    --asset <template>         asset name template, must contain ${version}
 rem                               e.g. --asset "daxue_v${version}.zip"
+rem    --latest <package version>  optional latest_mapset_version for authors
+rem    latest_info_version is read from info. The manager ignores both hints.
 rem    --asset-version <package version> <info version>  repeat oldest to newest
 rem    --mapid <ID>               current map ID, before any rules
 rem    --requires / --compatible / --conflicts start one rule. Choose one target:
@@ -79,7 +81,7 @@ rem    .\oc2-info.bat --info "D:\x\info"
 rem
 rem  Environment variables (all optional, empty string = not set):
 rem    OC2_MAP_NAME_I18N_ZH_CN / _ZH_TW / _EN / _KO / _JA
-rem    OC2_MAP_ASSET
+rem    OC2_MAP_ASSET, OC2_MAP_LATEST_VERSION
 rem    OC2_MAP_REQUIRES / OC2_MAP_COMPATIBLE / OC2_MAP_CONFLICTS (legacy)
 rem    OC2_MAP_RELATIONS             unified relationship rows (JSON array)
 rem  A flag always wins over the same-named environment value.

@@ -36,6 +36,7 @@ oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操�
 | `--note-zh-tw <文字>` | 繁中卡片说明 | 同上 | 不写这一行 |
 | `--note-en <文字>` / `--note-ko` / `--note-ja` | 英/韩/日卡片说明 | 同上 | 不写这一行 |
 | `--asset <模板>` | 资产名模板，**必须含 `${version}`** | 例 `"daxue_v${version}.zip"` | 不写 `asset` 行（管理器退回源文档的 `asset_rules`） |
+| `--latest <地图包版本>` | 只写 `latest_mapset_version` 供作者核对 | `--latest 0.3.2` | 未设置环境变量时省略 |
 | `--asset-version <地图包版本> <info版本>` | 每次登记一项 `asset_versions`，从旧到新重复，末项最新 | `--asset-version 0.3.2 0.3.1` | 不写版本表，不猜包版本 |
 | `--mapid <ID>` | 为当前地图明确登记稳定关系 ID；同一地图所有版本保持一致 | 例 `community.breakfast` | 不写 `mapid`，其他地图不能按 ID 依赖它 |
 | `--relations-for <区间>` | 开始一组按**当前地图包版本**选择的完整关系覆盖 | 例 `">=1.0,<=2.0"` | 后续关系进入 `default` |
@@ -261,6 +262,7 @@ oc2-info --info .\info_x
 | `OC2_MAP_NOTE` | 卡片单语言说明（兜底） |
 | `OC2_MAP_NOTE_I18N_ZH_CN` / `_ZH_TW` / `_EN` / `_KO` / `_JA` | 各语言卡片说明 |
 | `OC2_MAP_ASSET` | 资产名模板，**必须含 `${version}`** |
+| `OC2_MAP_LATEST_VERSION` | 可选的地图包版本说明，可用 `--latest` 覆盖 |
 | `OC2_MAP_REQUIRES` | 依赖的 JSON 对象：`{"GUID": "version 表达式"}` 或 `{"GUID": {…}}` |
 | `OC2_MAP_COMPATIBLE` | 兼容关系，同上 |
 | `OC2_MAP_CONFLICTS` | GUID 排斥关系，支持 `version` / `prerelease` / `location`，也支持文件名键及 `{ "filepath": "…", "hash": "…" }` |
@@ -283,6 +285,7 @@ name_i18n.en          = "nono"
 note_i18n.zh-CN       = "共 3 张关卡。需要 DIYLevel 框架。"
 note_i18n.en          = "3 levels. Requires the DIYLevel framework."
 asset                 = "blni_v${version}.zip"
+latest_info_version   = "2.1"
 asset_versions        = [{ mapset_version = "2.1", info_version = "2.1" }]
 
 [[relations.default.rules]]
@@ -309,6 +312,8 @@ name_i18n.en          = "GAODA"
 group_i18n.zh-CN      = "GAODA"
 group_i18n.en         = "GAODA"
 asset                 = "daxue_v${version}.zip"
+latest_mapset_version = "0.3.2"
+latest_info_version   = "0.3.1"
 asset_versions        = [
   { mapset_version = "0.3.1", info_version = "0.3.1" },
   { mapset_version = "0.3.2", info_version = "0.3.1" },
@@ -339,12 +344,16 @@ prerelease = true
 
 `<!-- oc2-map` 与 `-->` 之间是 TOML。先写地图与资产字段，再写 `[[relations.default.rules]]`。同一个 GUID 的正式版与预发布条件可以拆成两段。
 
-## 版本表 `asset_versions`
+## 版本说明与版本表 `asset_versions`
+
+`--latest 0.3.2` 写入 `latest_mapset_version = "0.3.2"`，也可通过 `OC2_MAP_LATEST_VERSION` 指定，命令行优先。两者都省略时不写该字段。`latest_info_version` 自动取自当前 `info`，即使不传 `--latest` 也会输出。`--json` 中它与 `version` 相同。`--print` 只保留已有字段。
+
+这两个字段供作者核对。管理器忽略它们，仍按 `asset_versions` 的排列顺序判断最新版。`--latest` 不会添加或改写版本表。
 
 每个 `--asset-version` 后依次写地图包版本 `mapset_version` 和对应包内的 `info_version`。包版本看发布附件，info 版本可对每份文件运行 `oc2-info --info .\info_x --json` 查看 `version`。两个值可以不同。
 
 ```powershell
-oc2-info --info .\info_daxue --mapid community.daxue `
+oc2-info --info .\info_daxue --mapid community.daxue --latest 0.3.2 `
     --asset-version 0.3.1 0.3.1 `
     --asset-version 0.3.2 0.3.1
 ```

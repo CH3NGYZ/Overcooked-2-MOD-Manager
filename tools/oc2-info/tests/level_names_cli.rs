@@ -63,7 +63,8 @@ fn relations_for_rejects_missing_invalid_duplicate_and_empty_groups() {
 #[test]
 fn invalid_cli_options_fail_before_reading_info() {
     for args in [
-        &["--latest", "1"][..],
+        &["--latest"][..],
+        &["--latest", "--asset-version", "2", "1"],
         &["--asset-version", "2", "--requires", "--guid", "a.b"],
         &["--asset-version", "2", "1", "--json"],
         &["--mapid", "current", "--mapid", "other"],
@@ -197,6 +198,7 @@ fn real_chanmao_info_outputs_matching_bilingual_level_names() {
     assert_eq!(facts["name"], "chanmao");
     assert_eq!(facts["name_zh"], "“馋猫”早餐铺");
     assert_eq!(facts["version"], "3.1.1");
+    assert_eq!(facts["latest_info_version"], facts["version"]);
     assert!(facts.get("mapid").is_none());
     let explicit: Value =
         serde_json::from_str(&info_output(&path, &["--mapid", "Community.Cat", "--json"])).unwrap();
@@ -216,8 +218,19 @@ fn real_chanmao_info_outputs_matching_bilingual_level_names() {
             .arg(&path)
             .env("OC2_MAP_LATEST_VERSION", "999"),
     );
-    assert!(!note.contains("latest_"));
     let parsed = declaration_table(&note);
+    assert_eq!(parsed["latest_mapset_version"].as_str(), Some("999"));
+    assert_eq!(parsed["latest_info_version"].as_str(), Some("3.1.1"));
+    let explicit = stdout(
+        cli()
+            .arg("--info")
+            .arg(&path)
+            .env("OC2_MAP_LATEST_VERSION", "999")
+            .args(["--latest", "3.1.2"]),
+    );
+    let explicit = declaration_table(&explicit);
+    assert_eq!(explicit["latest_mapset_version"].as_str(), Some("3.1.2"));
+    assert_eq!(explicit["latest_info_version"].as_str(), Some("3.1.1"));
     assert!(!parsed.contains_key("mapid"));
     assert!(!parsed.contains_key("asset_versions"));
     assert_eq!(parsed["level_set_name"].as_str(), Some("chanmao"));

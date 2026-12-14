@@ -155,6 +155,8 @@ const REDIRECT: &str =
 async fn uses_author_order_and_only_real_assets() {
     let maps = run(vec![
         note(r#"asset = 'my pack_v${version}.zip'
+latest_mapset_version = '0.69'
+latest_info_version = 'outdated'
 asset_versions = [{ mapset_version = '0.69' }, { mapset_version = '2' }, { mapset_version = '0.7-fix', info_version = '42' }]
 [[relations.default.rules]]
 kind = 'requires'

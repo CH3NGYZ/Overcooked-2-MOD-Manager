@@ -135,6 +135,18 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   --note-en <文字>     英文说明
   --note-ko <文字>     韩文说明
   --note-ja <文字>     日文说明
+  --note-file-zh <路径>     从文件原样读取简中说明
+  --note-file-zh-tw <路径>  从文件原样读取繁中说明
+  --note-file-en <路径>     从文件原样读取英文说明
+  --note-file-ko <路径>     从文件原样读取韩文说明
+  --note-file-ja <路径>     从文件原样读取日文说明
+  --note-file-de <路径>     从文件原样读取德文说明
+  --note-file-fr <路径>     从文件原样读取法文说明
+  --note-file-it <路径>     从文件原样读取意大利文说明
+  --note-file-es-es <路径>  从文件原样读取西班牙文说明
+  --note-file-ru <路径>     从文件原样读取俄文说明
+  --note-file-pl <路径>     从文件原样读取波兰文说明
+  --note-file-pt-br <路径>  从文件原样读取巴西葡萄牙文说明
   不给就不写，管理器在卡片上显示「此地图暂无说明」。
 
 发布信息（info 里没有，必须由作者给）：
@@ -244,6 +256,22 @@ const NOTE_ENV_KEYS: [(&str, &str); 5] = [
     ("OC2_MAP_NOTE_I18N_EN", "en"),
     ("OC2_MAP_NOTE_I18N_KO", "ko"),
     ("OC2_MAP_NOTE_I18N_JA", "ja"),
+];
+
+/// 文件参数与语言键，前五项沿用原有说明的输出顺序。
+const NOTE_FILE_ARGS: [(&str, &str); 12] = [
+    ("--note-file-zh", "zh-CN"),
+    ("--note-file-zh-tw", "zh-TW"),
+    ("--note-file-en", "en"),
+    ("--note-file-ko", "ko"),
+    ("--note-file-ja", "ja"),
+    ("--note-file-de", "de"),
+    ("--note-file-fr", "fr"),
+    ("--note-file-it", "it"),
+    ("--note-file-es-es", "es-ES"),
+    ("--note-file-ru", "ru"),
+    ("--note-file-pl", "pl"),
+    ("--note-file-pt-br", "pt-BR"),
 ];
 
 /// 分组名：环境变量名 ↔ `group_i18n` 的语言键。
@@ -439,6 +467,7 @@ struct Overrides {
     names: Vec<(&'static str, String)>,
     groups: Vec<(&'static str, String)>,
     notes: Vec<(&'static str, String)>,
+    note_files: Vec<(&'static str, String)>,
     note: Option<String>,
     asset: Option<String>,
     latest_mapset_version: Option<String>,
@@ -532,6 +561,27 @@ fn main() -> ExitCode {
                     return usage_error(&format!("{argument} 后面缺少说明文字"));
                 };
                 overrides.notes.push((locale, value));
+            }
+            value
+                if NOTE_FILE_ARGS
+                    .iter()
+                    .any(|(argument, _)| *argument == value) =>
+            {
+                let locale = NOTE_FILE_ARGS
+                    .iter()
+                    .find(|(argument, _)| *argument == value)
+                    .map(|(_, locale)| *locale)
+                    .unwrap();
+                let Some(path) = arguments.next() else {
+                    return usage_error(&format!("{argument} 后面缺少说明文件路径"));
+                };
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        return content_error(&format!("读取说明文件失败：{path}：{error}"));
+                    }
+                };
+                overrides.note_files.push((locale, text));
             }
             "--note" => {
                 let Some(value) = arguments.next() else {
@@ -763,6 +813,8 @@ struct Declarations {
     groups: Vec<(&'static str, String)>,
     /// 卡片说明的多语言表与单语言镜像（都可选）。
     notes: Vec<(&'static str, String)>,
+    /// 从文件读取的卡片说明，保留首尾空白和换行。
+    note_files: Vec<(&'static str, String)>,
     note: Option<String>,
     asset: Option<String>,
     latest_mapset_version: Option<String>,
@@ -798,6 +850,7 @@ impl Declarations {
                 notes.push((locale, value));
             }
         }
+        let note_files = Vec::new();
         let mut relations = Relations::default();
         for kind in RelationKind::ALL {
             read_env_relations(&mut relations, kind)?;
@@ -811,6 +864,7 @@ impl Declarations {
             names,
             groups,
             notes,
+            note_files,
             note: env_value("OC2_MAP_NOTE"),
             asset: env_value("OC2_MAP_ASSET"),
             latest_mapset_version: env_value("OC2_MAP_LATEST_VERSION"),
@@ -839,6 +893,12 @@ impl Declarations {
             match self.notes.iter_mut().find(|(key, _)| *key == locale) {
                 Some(slot) => slot.1 = value,
                 None => self.notes.push((locale, value)),
+            }
+        }
+        for (locale, value) in overrides.note_files {
+            match self.note_files.iter_mut().find(|(key, _)| *key == locale) {
+                Some(slot) => slot.1 = value,
+                None => self.note_files.push((locale, value)),
             }
         }
         if let Some(note) = overrides.note {
@@ -873,6 +933,13 @@ impl Declarations {
 
     fn note_for(&self, locale: &str) -> Option<&str> {
         self.notes
+            .iter()
+            .find(|(key, _)| *key == locale)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn note_file_for(&self, locale: &str) -> Option<&str> {
+        self.note_files
             .iter()
             .find(|(key, _)| *key == locale)
             .map(|(_, value)| value.as_str())
@@ -1270,9 +1337,19 @@ fn render_block(
         lines.push(("note".to_string(), toml_string(note)));
     }
     for (_, locale) in NOTE_ENV_KEYS {
-        if let Some(note) = declarations.note_for(locale).map(str::trim)
+        if let Some(note) = declarations.note_file_for(locale) {
+            lines.push((format!("note_i18n.{locale}"), toml_string(note)));
+        } else if let Some(note) = declarations.note_for(locale).map(str::trim)
             && !note.is_empty()
         {
+            lines.push((format!("note_i18n.{locale}"), toml_string(note)));
+        }
+    }
+    for (_, locale) in NOTE_FILE_ARGS {
+        if NOTE_ENV_KEYS.iter().any(|(_, known)| *known == locale) {
+            continue;
+        }
+        if let Some(note) = declarations.note_file_for(locale) {
             lines.push((format!("note_i18n.{locale}"), toml_string(note)));
         }
     }
@@ -1666,6 +1743,7 @@ mod tests {
             names: Vec::new(),
             groups: Vec::new(),
             notes: Vec::new(),
+            note_files: Vec::new(),
             note: None,
             asset: None,
             latest_mapset_version: None,
@@ -1957,6 +2035,20 @@ guid = "a.b"
         assert_eq!(field(&fields, "note_i18n.zh-CN"), "\"共 2 张关卡。\"");
         assert_eq!(field(&fields, "note_i18n.en"), "\"2 levels.\"");
         assert!(fields.iter().all(|(key, _)| key != "note_i18n.ko"));
+    }
+
+    /// 文件说明保留首尾空白和换行，并按语言写入声明块。
+    #[test]
+    fn note_file_content_is_not_trimmed() {
+        let mut declarations = declarations();
+        declarations
+            .note_files
+            .push(("de", "  Erste Zeile  \nZweite Zeile\n".to_string()));
+        let block = render_block(&metadata(), &declarations).unwrap();
+        assert_eq!(
+            field(&block_fields(&block), "note_i18n.de"),
+            r#""  Erste Zeile  \nZweite Zeile\n""#
+        );
     }
 
     /// 单语言 `note` 排在多语言表前面：它只是兜底，具体语言是更准的那份。

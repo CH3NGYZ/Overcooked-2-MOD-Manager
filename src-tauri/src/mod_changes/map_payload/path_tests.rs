@@ -19,6 +19,25 @@ fn map_sandbox_refuses_the_game_root_even_with_different_windows_path_spellings(
 }
 
 #[test]
+fn map_sandbox_accepts_nested_sandbox_with_canonical_windows_parent() {
+    let mut f = fixture();
+    let data = f._temp.path().join("data");
+    let state = AppState::with_config(ConfigService::for_test(data.clone()));
+    f.session.staging = data.join("stage");
+
+    let asset = create_sandbox(
+        &state,
+        &f.session,
+        &f.session.staging.join("map-asset-test"),
+    )
+    .unwrap();
+    let game = create_sandbox(&state, &f.session, &asset.join("map-game")).unwrap();
+
+    assert!(game.is_dir());
+    assert!(game.starts_with(&asset));
+}
+
+#[test]
 fn map_sandbox_refuses_a_reparse_point_in_its_parent_chain() {
     let mut f = fixture();
     let other = f._temp.path().join("outside-data");

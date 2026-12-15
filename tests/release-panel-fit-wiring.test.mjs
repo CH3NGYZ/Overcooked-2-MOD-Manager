@@ -10,6 +10,7 @@ const mapsOnline = read('src/views/MapsOnlineView.vue')
 const mapReleaseDetail = read('src/composables/useMapReleaseDetail.ts')
 const fit = read('src/composables/useReleasePanelFit.ts')
 const pureFit = read('src/releasePanelFit.ts')
+const dependencyTable = read('src/components/DependencyTable.vue')
 
 test('release panel delegates DOM sizing and lifecycle to one composable', () => {
   assert.match(panel, /useReleasePanelFit\(/)
@@ -33,6 +34,13 @@ test('install-tab height fitting is removed from the info tab', () => {
   assert.match(fit, /activeTabValue\(\) === 'install' && fittedPanelHeight\.value/)
   assert.match(fit, /activeTabValue\(\) === 'install' && fittedPanelHeight\.value !== null/)
   assert.doesNotMatch(panel, /\.detail--fill \.detail-tabs :deep\(\.info-pane\)/)
+})
+
+test('MOD and map release details share all four dependency table columns', () => {
+  const columns = ['relationTarget', 'relation', 'requirement', 'status']
+    .map(key => dependencyTable.indexOf(`{{ t('tools.${key}') }}`))
+  assert(columns.every((index, position) => index >= 0 && index < (columns[position + 1] ?? Infinity)))
+  assert.doesNotMatch(dependencyTable, /v-if="showKind"/)
 })
 
 test('both online pages use the shared release panel through their domain adapters', () => {

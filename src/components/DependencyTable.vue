@@ -66,17 +66,7 @@ function clickStatus(row: DependencyRow, event?: Event) {
   navigation.request(() => props.rows.find(current => current.key === row.key))
 }
 
-/**
- * 关系列只在出现「不止依赖」的关系时出现。
- *
- * 地图的 `required_frameworks` 投影出来全是 `requires`，MOD 的多数仓库也
- * 只声明依赖；这种情况下多一列同样的字只会占宽度。出现冲突/兼容声明、
- * 或者关系限定了发布线时才需要这列来区分含义。
- */
-const showKind = computed(() =>
-  props.rows.some((row) => !!row.line || (!!row.kind && row.kind !== 'requires')))
-
-/** 关系列文案：依赖 / 排斥 / 兼容；没有关系信息时用 `-` 占位。 */
+/** 关系列文案：依赖 / 排斥 / 兼容；缺少关系信息时用 `-` 占位。 */
 function kindLabel(row: DependencyRow): string {
   if (!row.kind) return '-'
   if (row.kind === 'conflicts') return t('tools.relationConflicts')
@@ -98,7 +88,7 @@ function lineLabel(line: DependencyRow['line']): string {
         <thead>
           <tr>
             <th scope="col">{{ t('tools.relationTarget') }}</th>
-            <th v-if="showKind" scope="col" class="oc2-table-fit">{{ t('tools.relation') }}</th>
+            <th scope="col" class="oc2-table-fit">{{ t('tools.relation') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.requirement') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.status') }}</th>
           </tr>
@@ -108,7 +98,7 @@ function lineLabel(line: DependencyRow['line']): string {
             <td class="dep-name" :class="{ mono: monoName }" :title="row.name">
               <span class="dep-name-text">{{ row.name || '-' }}</span>
             </td>
-            <td v-if="showKind" class="dep-kind">
+            <td class="dep-kind">
               {{ kindLabel(row) }}
               <span v-if="row.line" class="dep-line">{{ lineLabel(row.line) }}</span>
             </td>

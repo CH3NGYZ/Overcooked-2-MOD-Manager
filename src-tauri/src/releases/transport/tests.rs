@@ -281,17 +281,17 @@ async fn release_api_429_stops_retries_on_the_current_target() {
 }
 
 #[tokio::test]
-async fn release_api_403_is_never_retried_even_after_an_ordinary_failure() {
-    let server = ApiTestServer::new(vec![
-        ("500 Internal Server Error", ""),
-        ("403 Forbidden", ""),
-    ]);
-    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Gitee, None, None);
-    let error = fetch_release_api_with_retries(&api_test_client(), target)
-        .await
-        .unwrap_err();
-    assert!(error.is_forbidden());
-    assert_eq!(server.requests().len(), 2);
+async fn release_api_403_and_429_stop_retries_on_the_current_target() {
+    for status in ["403 Forbidden", "429 Too Many Requests"] {
+        let server = ApiTestServer::new(vec![(status, ""); 3]);
+        let target =
+            RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None);
+        let error = fetch_release_api_with_retries(&api_test_client(), target)
+            .await
+            .unwrap_err();
+        assert!(error.should_advance_network_path(), "{status}: {error:?}");
+        assert_eq!(server.requests().len(), 1, "{status}");
+    }
 }
 
 #[tokio::test]

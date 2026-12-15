@@ -313,9 +313,9 @@ async fn fetch_tags_from_targets_with_expiry(
     cache_seconds: u32,
 ) -> Result<(Vec<(String, Option<String>)>, usize, i64), ReleaseError> {
     let mut last_error = None;
-    let mut skip_gitee_official = false;
+    let mut skip_official = false;
     for (index, (url, request_token)) in request_targets.into_iter().enumerate() {
-        if skip_gitee_official && url == official {
+        if skip_official && url == official {
             continue;
         }
         let target_kind = api_target_kind(official, &url, request_token);
@@ -342,8 +342,8 @@ async fn fetch_tags_from_targets_with_expiry(
                     target_kind,
                     release_error_kind(&error)
                 );
-                if repo.provider == Provider::Gitee && url == official && error.is_forbidden() {
-                    skip_gitee_official = true;
+                if url == official && error.should_advance_network_path() {
+                    skip_official = true;
                 }
                 record_target_error(&mut last_error, &repo.provider, error);
             }
@@ -444,9 +444,9 @@ async fn fetch_releases_from_targets_with_expiry(
     cache_seconds: u32,
 ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let mut last_error = None;
-    let mut skip_gitee_official = false;
+    let mut skip_official = false;
     for (index, (url, request_token)) in request_targets.into_iter().enumerate() {
-        if skip_gitee_official && url == official {
+        if skip_official && url == official {
             continue;
         }
         let target_kind = api_target_kind(official, &url, request_token);
@@ -490,12 +490,13 @@ async fn fetch_releases_from_targets_with_expiry(
                     target_kind,
                     release_error_kind(&error)
                 );
-                if repo.provider == Provider::Gitee && url == official && error.is_forbidden() {
+                if url == official && error.should_advance_network_path() {
                     log::debug!(
-                        "Gitee 官方 API 返回 403，跳过剩余官方目标并转 API 代理: repository_id={}",
-                        repo.id
+                        "官方 API 返回 403/429，跳过剩余官方目标并切换 network plan 路径: repository_id={} provider={:?}",
+                        repo.id,
+                        repo.provider
                     );
-                    skip_gitee_official = true;
+                    skip_official = true;
                 }
                 record_target_error(&mut last_error, &repo.provider, error);
             }
@@ -583,7 +584,7 @@ async fn fetch_default_branch_from_targets(
         match fetched {
             Ok((branch, _)) => return Ok(branch),
             Err(error) => {
-                if repo.provider == Provider::Gitee && url == official && error.is_forbidden() {
+                if url == official && error.should_advance_network_path() {
                     skip_official = true;
                 }
                 record_target_error(&mut last_error, &repo.provider, error);

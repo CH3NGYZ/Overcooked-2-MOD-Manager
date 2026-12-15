@@ -522,6 +522,98 @@ async fn all_providers_paginate_using_raw_response_counts_and_explicit_page_one(
 }
 
 #[tokio::test]
+async fn all_providers_advance_api_paths_after_403_or_429() {
+    for provider in [Provider::Github, Provider::Gitee, Provider::Gitcode] {
+        for status in ["403 Forbidden", "429 Too Many Requests"] {
+            for api in ["releases", "tags", "default-branch"] {
+                let official_response = match api {
+                    "default-branch" => r#"{"default_branch":"main"}"#,
+                    _ => "[]",
+                };
+                let failure_body = if status.starts_with("403") {
+                    "Permission denied"
+                } else {
+                    ""
+                };
+                let official =
+                    ApiTestServer::new(vec![(status, failure_body), ("200 OK", official_response)]);
+                let proxy_body = match api {
+                    "default-branch" => r#"{"default_branch":"main"}"#,
+                    _ => "[]",
+                };
+                let first_proxy = ApiTestServer::new(vec![(status, failure_body)]);
+                let next_proxy = ApiTestServer::new(vec![("200 OK", proxy_body)]);
+                let repo = RepositoryRequest {
+                    provider: provider.clone(),
+                    ..api_test_repository()
+                };
+                let targets = vec![
+                    (official.url.clone(), None),
+                    (official.url.clone(), Some("test-token")),
+                    (first_proxy.url.clone(), None),
+                    (next_proxy.url.clone(), None),
+                ];
+                let client = api_test_client();
+                let gate = ApiRateGate::default();
+                let result = match api {
+                    "releases" => {
+                        fetch_releases_from_targets(&client, &repo, &official.url, targets, &gate)
+                            .await
+                            .map(|_| ())
+                    }
+                    "tags" => fetch_tags_from_targets_with_expiry(
+                        &client,
+                        &repo,
+                        &official.url,
+                        targets,
+                        &gate,
+                        300,
+                    )
+                    .await
+                    .map(|_| ()),
+                    "default-branch" => fetch_default_branch_from_targets(
+                        &client,
+                        &repo,
+                        &official.url,
+                        targets,
+                        &gate,
+                        300,
+                    )
+                    .await
+                    .map(|_| ()),
+                    _ => unreachable!(),
+                };
+
+                assert!(result.is_ok(), "{provider:?} {status} {api}");
+                assert_eq!(official.requests().len(), 1, "{provider:?} {status} {api}");
+                assert_eq!(
+                    first_proxy.requests().len(),
+                    1,
+                    "{provider:?} {status} {api}"
+                );
+                assert_eq!(
+                    next_proxy.requests().len(),
+                    1,
+                    "{provider:?} {status} {api}"
+                );
+                assert!(
+                    first_proxy.requests()[0]
+                        .to_ascii_lowercase()
+                        .find("authorization:")
+                        .is_none()
+                );
+                assert!(
+                    next_proxy.requests()[0]
+                        .to_ascii_lowercase()
+                        .find("authorization:")
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn official_429_falls_back_to_next_network_path_for_gitcode_map_sources() {
     let official = ApiTestServer::new(vec![("429 Too Many Requests", ""), ("200 OK", "[]")]);
     let proxy = ApiTestServer::new(vec![("200 OK", "[{\"tag_name\":\"v1.0.0\"}]")]);

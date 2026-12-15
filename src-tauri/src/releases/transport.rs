@@ -214,7 +214,7 @@ pub(super) async fn fetch_api_with_retries<T>(
                 return Ok(result);
             }
             Err(ReleaseError::Cooldown) => return Err(ReleaseError::Cooldown),
-            Err(error) if error.is_forbidden() || error.is_too_many_requests() => {
+            Err(error) if error.should_advance_network_path() => {
                 if let ReleaseError::RateLimited { status, signal } = &error {
                     target.record_limit(*status, signal);
                 }

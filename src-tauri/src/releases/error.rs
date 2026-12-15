@@ -29,7 +29,17 @@ impl ReleaseError {
     }
 
     pub(super) fn is_too_many_requests(&self) -> bool {
-        matches!(self, Self::RateLimited { status, .. } if *status == StatusCode::TOO_MANY_REQUESTS)
+        matches!(
+            self,
+            Self::Status(status) if *status == StatusCode::TOO_MANY_REQUESTS
+        ) || matches!(
+            self,
+            Self::RateLimited { status, .. } if *status == StatusCode::TOO_MANY_REQUESTS
+        )
+    }
+
+    pub(super) fn should_advance_network_path(&self) -> bool {
+        self.is_forbidden() || self.is_too_many_requests()
     }
 }
 

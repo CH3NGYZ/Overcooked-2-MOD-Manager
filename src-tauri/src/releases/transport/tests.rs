@@ -258,12 +258,8 @@ async fn failed_api_requests_do_not_expose_query_credentials() {
 }
 
 #[tokio::test]
-async fn release_api_non_403_failures_try_three_times() {
-    for status in [
-        "404 Not Found",
-        "429 Too Many Requests",
-        "500 Internal Server Error",
-    ] {
+async fn release_api_non_rate_limit_failures_try_three_times() {
+    for status in ["404 Not Found", "500 Internal Server Error"] {
         let server = ApiTestServer::new(vec![(status, ""); 3]);
         let target =
             RepositoryApiTarget::new(&server.url, &server.url, &Provider::Gitee, None, None);
@@ -271,6 +267,17 @@ async fn release_api_non_403_failures_try_three_times() {
         assert!(result.is_err());
         assert_eq!(server.requests().len(), 3, "{status}");
     }
+}
+
+#[tokio::test]
+async fn release_api_429_stops_retries_on_the_current_target() {
+    let server = ApiTestServer::new(vec![("429 Too Many Requests", ""); 3]);
+    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None);
+    let error = fetch_release_api_with_retries(&api_test_client(), target)
+        .await
+        .unwrap_err();
+    assert_eq!(release_error_kind(&error), "rate_limited_429");
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]

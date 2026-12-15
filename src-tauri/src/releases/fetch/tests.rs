@@ -319,6 +319,33 @@ async fn release_api_fallback_gets_a_fresh_timeout_and_keeps_token_on_official_r
 }
 
 #[tokio::test]
+async fn rate_limited_official_403_locks_the_channel_and_falls_back_to_proxy() {
+    let official = ApiTestServer::new(vec![("403 Forbidden", "Rate Limit Exceeded")]);
+    let proxy = ApiTestServer::new(vec![("200 OK", "[]")]);
+    let gate = ApiRateGate::default();
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Gitee;
+    let (releases, received) = fetch_releases_from_targets(
+        &api_test_client(),
+        &repo,
+        &official.url,
+        vec![(official.url.clone(), None), (proxy.url.clone(), None)],
+        &gate,
+    )
+    .await
+    .unwrap();
+
+    assert!(releases.is_empty());
+    assert_eq!(received, 0);
+    assert_eq!(official.requests().len(), 1);
+    assert_eq!(proxy.requests().len(), 1);
+    assert!(
+        gate.check(&Provider::Gitee, crate::api_rate_gate::GateKind::Anonymous)
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn gitee_official_403_skips_token_and_proxy_success_stops_fallback() {
     let official = ApiTestServer::new(vec![("403 Forbidden", "")]);
     let proxy = ApiTestServer::new(vec![("500 Internal Server Error", ""), ("200 OK", "[]")]);
@@ -492,6 +519,37 @@ async fn all_providers_paginate_using_raw_response_counts_and_explicit_page_one(
             requests[1]
         );
     }
+}
+
+#[tokio::test]
+async fn official_429_falls_back_to_next_network_path_for_gitcode_map_sources() {
+    let official = ApiTestServer::new(vec![("429 Too Many Requests", ""), ("200 OK", "[]")]);
+    let proxy = ApiTestServer::new(vec![("200 OK", "[{\"tag_name\":\"v1.0.0\"}]")]);
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Gitcode;
+    repo.kind = crate::models::RepositoryKind::Map;
+    let gate = ApiRateGate::default();
+    let (releases, received) = fetch_releases_from_targets(
+        &api_test_client(),
+        &repo,
+        &official.url,
+        vec![(official.url.clone(), None), (proxy.url.clone(), None)],
+        &gate,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(received, 1);
+    assert_eq!(releases[0].tag_name, "v1.0.0");
+    assert_eq!(official.requests().len(), 1);
+    assert_eq!(proxy.requests().len(), 1);
+    assert!(
+        gate.check(
+            &Provider::Gitcode,
+            crate::api_rate_gate::GateKind::Anonymous
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test]

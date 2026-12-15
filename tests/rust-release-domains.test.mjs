@@ -54,7 +54,7 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(transport, /ReleaseError::Json\(e\.without_url\(\)\.to_string\(\)\)/)
   assert.match(read('error.rs'), /Self::Http\(error\.without_url\(\)\.to_string\(\)\)/)
   assert.match(transport, /for attempt in 0\.\.REPOSITORY_API_ATTEMPTS/)
-  assert.match(transport, /Err\(error\)\s+if error\.is_forbidden\(\)\s+\|\| \*provider == Provider::Gitcode && error\.is_too_many_requests\(\) =>/)
+  assert.match(transport, /Err\(error\)\s+if error\.should_advance_network_path\(\) =>/)
   assert.match(transport, /gate\.record_limit\(self\.provider, kind, status, signal\)/)
   const fetch = read('fetch.rs')
   assert.match(fetch, /fetch_releases_from_targets_with_expiry\(/)

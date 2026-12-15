@@ -445,12 +445,7 @@ fn create_sandbox(state: &AppState, session: &PlanSession, path: &Path) -> Resul
         .parent()
         .ok_or("archive.pathEscape")?
         .to_path_buf();
-    if !path.is_absolute()
-        || !path.starts_with(&data)
-        || !path.starts_with(&session.staging)
-        || path.starts_with(&session.trusted.game_root)
-        || Fingerprint::capture(path)? != Fingerprint::Missing
-    {
+    if !path.is_absolute() || Fingerprint::capture(path)? != Fingerprint::Missing {
         return Err("archive.pathEscape".into());
     }
     // The scanner returns canonical paths, including the Windows verbatim

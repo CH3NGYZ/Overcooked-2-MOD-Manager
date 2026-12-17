@@ -141,7 +141,7 @@ async function reviewPackage(release?: PackageReviewRelease, loadNote?: () => Pr
   try {
     const note = loadNote ? await loadNote() : null
     if (appUpdateBlocksOperations()) throw new Error('update.inProgress')
-    if (!localizedInstallNotes(note ? [note] : []).length && !release?.releases.some(entry => entry.prerelease || entry.body.trim())) return []
+    if (!release && !localizedInstallNotes(note ? [note] : []).length) return []
     return await new Promise<readonly InstallNote[] | null>(resolve => {
       settleReview = resolve
       packageReview.value = { show: true, release, note }

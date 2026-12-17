@@ -83,7 +83,17 @@ function mounted(t) {
   fixture.execution.clear(); fixture.calls = []; fixture.cancelDownload.value = false; fixture.installNotes.value = []; fixture.locale.value = 'zh-CN'
   fixture.packageReview.value = null; fixture.packageReviewNotes.value = []
   const root = { children: [] }, app = host.createApp(Dialog)
-  app.mount(root); t.after(() => app.unmount())
+  const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')
+  globalThis.IntersectionObserver = class {
+    constructor(callback) { this.report = ratio => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]) }
+    observe() { root.reviewEnd = this.report }
+    disconnect() {}
+  }
+  app.mount(root); t.after(() => {
+    app.unmount()
+    if (previousObserver) Object.defineProperty(globalThis, 'IntersectionObserver', previousObserver)
+    else delete globalThis.IntersectionObserver
+  })
   return root
 }
 
@@ -100,7 +110,7 @@ test('first install hides the entire plan while one five-second note window can 
   assert.match(text(modals[0]), /街机 MOD 稳定版.*前置/)
   assert.doesNotMatch(text(root), /确认并应用|Web 前置/)
   const [cancel, next] = find(root, node => node.tag === 'button')
-  assert.match(text(next), /\(5\)$/)
+  assert.equal(text(next), '滚动到底部以继续')
   assert.equal(next.props.disabled, true)
   next.props.onClick()
   assert.deepEqual(fixture.calls, [])
@@ -108,7 +118,7 @@ test('first install hides the entire plan while one five-second note window can 
   assert.deepEqual(fixture.calls, ['cancel'])
 })
 
-test('a package review renders the selected versions and prerelease marker without a countdown for release notes alone', async context => {
+test('a package review renders the selected versions and prerelease marker and waits for the end of the release notes', async context => {
   const root = mounted(context)
   fixture.state.value = null
   fixture.packageReview.value = { show: true, release: { name: 'Arcade', installedTag: 'v1', releases: [
@@ -129,6 +139,10 @@ test('a package review renders the selected versions and prerelease marker witho
   fixture.locale.value = 'en'; await nextTick()
   assert.match(markdown()[0], /<strong>English changes<\/strong>/)
   const advance = find(root, node => node.props?.['data-package-preflight-action'] === 'continue')[0]
+  assert.equal(advance.props.disabled, true)
+  root.reviewEnd(0.5); await nextTick()
+  assert.equal(advance.props.disabled, true)
+  root.reviewEnd(1); await nextTick()
   assert.equal(advance.props.disabled, false)
   assert.equal(text(advance), 'Continue')
   advance.props.onClick()
@@ -138,7 +152,7 @@ test('a package review renders the selected versions and prerelease marker witho
   assert.equal(find(root, node => node.tag === 'modal').length, 0)
 })
 
-test('a first-install note shares the package review and takes precedence over its release history', async context => {
+test('a first-install note shares the package review and is shown alongside its release history', async context => {
   const root = mounted(context)
   fixture.state.value = null
   fixture.packageReviewNotes.value = [{ id: 'arcade', name: 'Arcade', text: 'Read **before installing**.' }]
@@ -149,9 +163,9 @@ test('a first-install note shares the package review and takes precedence over i
   const modals = find(root, node => node.tag === 'modal')
   assert.equal(modals.length, 1)
   assert.equal(modals[0].props.title, '安装说明')
-  assert.equal(find(root, node => node.props?.['data-package-release-tag']).length, 0)
+  assert.equal(find(root, node => node.props?.['data-package-release-tag']).length, 1)
   const markdown = find(root, node => node.props?.class === 'markdown-body')
-  assert.deepEqual(markdown.map(node => node.props.innerHTML), ['<p>Read <strong>before installing</strong>.</p>\n'])
+  assert.deepEqual(markdown.map(node => node.props.innerHTML), ['<p>Read <strong>before installing</strong>.</p>\n', '<p>Release text</p>\n'])
   const advance = find(root, node => node.props?.['data-package-preflight-action'] === 'continue')[0]
   assert.equal(advance.props.disabled, true)
   const cancel = find(root, node => node.props?.['data-package-preflight-action'] === 'cancel')[0]
@@ -191,42 +205,29 @@ test('a first-plan duplicate shows one existing file and one planned candidate w
   assert.match(text(markers('data-evidence-projected-path')[0]), /BepInEx\/plugins\/New HostUtilities\/HostUtilities\.dll/)
 })
 
-test('read-and-apply reflects its exact plan and restarts the countdown when either changes', async t => {
+test('read-and-apply requires the end of the current plan and instructions', async t => {
   const root = mounted(t)
-  let now = 0
-  const intervals = new Map()
-  t.mock.method(performance, 'now', () => now)
-  t.mock.method(globalThis, 'setInterval', run => {
-    const token = Symbol()
-    intervals.set(token, run)
-    return token
-  })
-  t.mock.method(globalThis, 'clearInterval', token => intervals.delete(token))
   const notes = [{ id: 'one', name: '前置', text: 'Read this note.' }]
   const prepared = { ...plan, prepared: true }
   fixture.installNotes.value = notes
   fixture.state.value = { phase: 'reconfirming', applyReview: 'prepared', noteOnlyReview: true, plan: prepared, error: null }
   await nextTick()
   const button = () => find(root, node => node.tag === 'button')[1]
-  const advance = async milliseconds => {
-    now += milliseconds
-    for (const run of intervals.values()) run()
-    await nextTick()
-  }
-  assert.equal(text(button()), '已读并应用变更 (5)')
+  assert.equal(text(button()), '滚动到底部以继续')
   button().props.onClick()
   assert.deepEqual(fixture.calls, [])
-  await advance(5000)
+  root.reviewEnd(1); await nextTick()
   assert.equal(button().props.disabled, false)
   fixture.state.value = { ...fixture.state.value, plan: { ...prepared, plan_id: 'fresh' } }
   await nextTick()
   assert.equal(button().props.disabled, true)
-  await advance(4500)
+  const oldEnd = root.reviewEnd
   fixture.installNotes.value = [{ ...notes[0], text: 'New instructions.' }]
   await nextTick()
-  await advance(500)
+  oldEnd(1); await nextTick()
   assert.equal(button().props.disabled, true)
-  await advance(4500)
+  root.reviewEnd(1); await nextTick()
+  assert.equal(text(button()), '已读并应用变更')
   button().props.onClick()
   assert.deepEqual(fixture.calls, [['note-read', fixture.installNotes.value, 'fresh', true]])
 })

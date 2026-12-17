@@ -17,26 +17,31 @@ const props = withDefaults(defineProps<{
   applyOnRead?: boolean
 }>(), { show: true })
 const emit = defineEmits<{ continue: [notes: readonly InstallNote[]]; cancel: []; afterLeave: [] }>()
-const READ_SECONDS = 5
-const remaining = shallowRef(0)
+const endOfNotes = shallowRef<HTMLElement | null>(null)
+const reachedEnd = shallowRef(false)
 const target = computed(() => props.release?.releases.at(-1))
-const releaseNotes = computed(() => props.notes.length ? [] : (props.release?.releases ?? []).map(entry => ({
+const releaseNotes = computed(() => (props.release?.releases ?? []).map(entry => ({
   ...entry, body: packageReleaseBody(entry.body, locale.value),
 })))
+const reviewContent = computed(() => JSON.stringify([props.show, props.reviewKey, props.applyOnRead,
+  props.release?.name, props.release?.installedTag, props.notes.map(installNoteKey), releaseNotes.value, locale.value]))
 
-watch(() => JSON.stringify([props.show, props.reviewKey, props.applyOnRead, props.notes.map(installNoteKey)]), (_, __, onCleanup) => {
-  if (!props.show || !props.notes.length) { remaining.value = 0; return }
-  remaining.value = READ_SECONDS
-  const deadline = performance.now() + READ_SECONDS * 1000
-  const timer = setInterval(() => {
-    remaining.value = Math.max(0, Math.ceil((deadline - performance.now()) / 1000))
-    if (!remaining.value) clearInterval(timer)
-  }, 100)
-  onCleanup(() => clearInterval(timer))
-}, { immediate: true, flush: 'sync' })
+watch([endOfNotes, reviewContent], ([end], _, onCleanup) => {
+  reachedEnd.value = false
+  if (!props.show || !end) return
+  let active = true
+  const observer = new IntersectionObserver(entries => {
+    if (active && entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 1)) {
+      reachedEnd.value = true
+      observer.disconnect()
+    }
+  }, { threshold: 1 })
+  observer.observe(end)
+  onCleanup(() => { active = false; observer.disconnect() })
+}, { flush: 'post' })
 
 function continueReading() {
-  if (props.show && remaining.value === 0) emit('continue', props.notes)
+  if (props.show && reachedEnd.value) emit('continue', props.notes)
 }
 </script>
 
@@ -45,9 +50,9 @@ function continueReading() {
     max-width="min(640px, 94%)" max-height="90%" :mask-closable="false" card-class="package-review-modal"
     @update:show="(visible: boolean) => { if (!visible) emit('cancel') }" @after-leave="emit('afterLeave')">
     <div class="package-review" :data-package-preflight="preflight ? '' : undefined">
-      <div v-if="release && target" class="package-review-heading">
+      <div v-if="release" class="package-review-heading">
         <h3>{{ release.name }}</h3>
-        <div class="package-review-version">
+        <div v-if="target" class="package-review-version">
           <span v-if="release.installedTag && release.installedTag !== target.tag" class="muted">{{ release.installedTag }} →</span>
           <strong>{{ target.tag }}</strong>
           <NTag v-if="target.prerelease" size="small" type="warning" data-package-preflight-kind="prerelease">
@@ -66,12 +71,14 @@ function continueReading() {
           <p v-else class="muted">{{ t('dialogs.noReleaseNotesWereProvided') }}</p>
         </article>
       </section>
+      <p v-else-if="!notes.length" class="muted">{{ t('dialogs.noReleaseNotesWereProvided') }}</p>
+      <div ref="endOfNotes" class="package-review-end" aria-hidden="true"></div>
     </div>
     <template #footer>
       <div class="package-review-actions">
         <NButton data-package-preflight-action="cancel" @click="emit('cancel')">{{ t('common.action.cancel') }}</NButton>
-        <NButton type="primary" :disabled="remaining > 0" data-package-preflight-action="continue" @click="continueReading">
-          {{ t(applyOnRead ? 'modChanges.readAndApply' : 'dialogs.continueAfterReading') }}{{ remaining ? ` (${remaining})` : '' }}
+        <NButton type="primary" :disabled="!reachedEnd" data-package-preflight-action="continue" @click="continueReading">
+          {{ t(!reachedEnd ? 'dialogs.scrollToContinue' : applyOnRead ? 'modChanges.readAndApply' : 'dialogs.continueAfterReading') }}
         </NButton>
       </div>
     </template>
@@ -79,6 +86,7 @@ function continueReading() {
 </template>
 
 <style scoped>
+.package-review-end { height: 1px; }
 .package-review { min-width: 0; overflow-wrap: anywhere; }
 .package-review-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin-bottom: 12px; }
 .package-review-version { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }

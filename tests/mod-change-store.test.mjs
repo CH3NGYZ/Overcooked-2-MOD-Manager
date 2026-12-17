@@ -92,6 +92,19 @@ test('package review claims one slot during note lookup and leave, and cancellat
  assert.deepEqual(await store.reviewPackage(),[])
 })
 
+test('a selected package must be reviewed even when its release notes are missing', async () => {
+ const store=useModChanges()
+ for (const releases of [[], [{ tag: 'v2', body: '  ', prerelease: false }]]) {
+   const selected={ name: 'Package without notes', releases }
+   const review=store.reviewPackage(selected)
+   assert.deepEqual(store.packageReview.value.release,selected)
+   await assert.rejects(store.run(packageRequest),/modChanges\.busy/)
+   store.closePackageReview([])
+   await assert.rejects(store.run(packageRequest),/modChanges\.busy/)
+   store.finishPackageReview()
+   assert.deepEqual(await review,[])
+ }
+})
 test('localized root acknowledgment waits for close and prevents a second routine package window',async t=>{
  const store=useModChanges(),calls=[],preparationDone=deferred()
  const locale=i18n.global.locale,previousLocale=locale.value

@@ -28,10 +28,10 @@ export function useModRepositoryPreview(options: ModRepositoryPreviewOptions = {
     options.onBusyChange?.(repo.id, true)
     try {
       const installedTag = release && modsStatus.value === 'ready' ? installedModReleaseTag(repo, mods.value) : undefined
-      const selected = release ? {
+      const selected = {
         name: pickI18n(repo.name_i18n, repo.name), installedTag,
-        releases: packageReleaseNotes(repo.cached_releases, release, installedTag),
-      } : undefined
+        releases: release ? packageReleaseNotes(repo.cached_releases, release, installedTag) : [],
+      }
       const hasNote = repo.note?.trim() || Object.values(repo.note_i18n ?? {}).some(note => note.trim())
       const reviewed = await changes.reviewPackage(selected, hasNote ? () => api.previewModInstallNote(repo.id) : undefined)
       if (reviewed === null || options.gameBlocked?.()) return

@@ -9,6 +9,7 @@ import { common } from './common.ts'
  */
 export const dialogs: DomainMessages = {
   readModNoteFirst: { 'zh-CN': '安装说明', 'zh-TW': '安裝說明', en: 'Installation notes', ko: '설치 안내', ja: 'インストール説明', de: "Installationsangaben", fr: "Notes d'installation", it: "Note di installazione", 'es-ES': "Notas de instalación", ru: "Заметки об установке", pl: "Notatki instalacyjne", 'pt-BR': "Notas de instalação" },
+  scrollToContinue: { 'zh-CN': '滚动到底部以继续', 'zh-TW': '捲動到底部以繼續', en: 'Scroll to the bottom to continue', ko: '계속하려면 맨 아래로 스크롤하세요', ja: '続けるには一番下までスクロール', de: 'Zum Fortfahren nach unten scrollen', fr: 'Défiler jusqu’en bas pour continuer', it: 'Scorri fino in fondo per continuare', 'es-ES': 'Desplázate hasta el final para continuar', 'pt-BR': 'Role até o final para continuar', pl: 'Przewiń do końca, aby kontynuować', ru: 'Прокрутите до конца, чтобы продолжить' },
   packageReleaseNotes: { 'zh-CN': '更新日志', 'zh-TW': '更新日誌', en: 'Release notes', ko: '릴리스 노트', ja: '更新履歴', de: 'Versionshinweise', fr: 'Notes de version', it: 'Note di rilascio', 'es-ES': 'Notas de la versión', ru: 'Примечания к выпуску', pl: 'Informacje o wydaniu', 'pt-BR': 'Notas da versão' },
   continueAfterReading: { 'zh-CN': '继续', 'zh-TW': '繼續', en: 'Continue', ko: '계속', ja: '続行', de: "Weiterfahren", fr: "Continuer", it: "Continua", 'es-ES': "Continuar", ru: "Продолжать", pl: "Kontynuuj", 'pt-BR': "Continuar" },
   // 发现新版本

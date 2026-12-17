@@ -78,8 +78,8 @@ const createModTags = handlers('../src/components/ModStatusTags.vue', ['relation
   'status', 'mods', 'repositories', 'isRelationCardKey', 'dependencyRowFromStatus', 'useDependencyNavigation',
   'openDependencyJump', 'repositoryId', 'linkToModRepository', 't', 'pickI18n',
 ])
-const release = tag => ({ tag_name: tag, version: tag, name: tag, body: '', assets: [], prerelease: false, draft: false })
-const repo = (id, guid, tags) => ({ id, name: id, plugin_guid: guid, download_mode: 'release', cached_releases: tags.map(release) })
+const release = tag => ({ tag_name: tag, version: tag, name: tag, body: '', assets: [{ name: 'Mod.zip', download_url: 'https://example.invalid/Mod.zip' }], prerelease: false, draft: false })
+const repo = (id, guid, tags) => ({ id, name: id, plugin_guid: guid, download_mode: 'release', asset_rules: [{ type: 'exact', value: 'Mod.zip' }], cached_releases: tags.map(release) })
 const installed = (guid, version) => ({ guid, version, name: guid, dll_file: `${guid}.dll`, enabled: true,
   labels: [] })
 const needsAction = 'relation_needs_action'

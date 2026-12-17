@@ -17,7 +17,7 @@ import {
 import { levelSetSearchText, matchesLocalSearch, modSearchText } from '../localItemSearch'
 import { mapForLevelSet } from '../levelSetStatus'
 import { api } from '../services/tauri'
-import { isReplacementRepository, repositoryForMod, updateRepositoryForMod } from '../modStatus'
+import { repositoryForMod, updateRepositoryForMod } from '../modStatus'
 import { conflictRepairStatus, dependencyRepairStatus, dependencyTagFor, isRelationCardKey, relationJumpTarget, type RelationStatus } from '../modRelations'
 import { installedModTags, modUpdateVerdict } from '../statusTags'
 import {
@@ -563,12 +563,9 @@ function actionContext(labels: readonly string[] | undefined, mod: InstalledMod,
     case 'update':
       // 没有仓库或 RAW 仓库：点下去只会下载一份和本地一样的文件
       if (!repository || repository.download_mode === 'repository_file') return undefined
-      if (isReplacementRepository(mod, repository)) {
-        const verdict = modUpdateVerdict(mod, repositories.value)
-        return verdict.known && verdict.source === 'release' && verdict.updateAvailable
-          ? { action, repository, releaseTag: verdict.tag } : undefined
-      }
-      return { action, repository }
+      const verdict = modUpdateVerdict(mod, repositories.value)
+      return verdict.known && verdict.source === 'release' && verdict.updateAvailable
+        ? { action, repository, releaseTag: verdict.tag } : undefined
     case 'refresh':
       // 刷新针对仓库而不是某个 DLL，解析不出仓库就不给按钮
       if (!repository) return undefined

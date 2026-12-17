@@ -97,9 +97,6 @@ fn collect(
                 release,
                 asset_name,
             )?;
-            if asset.download_url.trim().is_empty() {
-                return None;
-            }
             // The declared primary provision is provisional. Downloaded DLL metadata
             // replaces it before a journal can be prepared, including package siblings.
             let guid = (!repo.plugin_guid.trim().is_empty())

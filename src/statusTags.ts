@@ -374,7 +374,7 @@ export function repositoryInstallAction(status: StatusTag, repo: ModRepository):
 }
 
 /** Only the core plugin can represent a Release; compare it with the current cache. */
-export function repositoryStatus(repo: ModRepository, installedMods: InstalledMod[]): StatusTag & { replacement?: { updateTag?: string } } {
+export function repositoryStatus(repo: ModRepository, installedMods: InstalledMod[]): StatusTag & { updateTag?: string; replacement?: { updateTag?: string } } {
   const tag = (key: keyof typeof STATUS_META): StatusTag => ({
     key,
     text: STATUS_META[key].text,
@@ -399,7 +399,8 @@ export function repositoryStatus(repo: ModRepository, installedMods: InstalledMo
   const verdict = installed && releaseUpdateVerdict(installed, repo)
   const status = tag(!verdict ? 'unknown' : verdict.updateAvailable ? 'update_available' : 'latest')
   const replacing = installed ? isReplacementRepository(installed, repo) : matches.some(mod => isReplacementRepository(mod, repo))
-  return replacing ? { ...status, replacement: { updateTag: verdict?.updateAvailable ? verdict.release.tag_name : undefined } } : status
+  const updateTag = verdict?.updateAvailable ? verdict.release.tag_name : undefined
+  return replacing ? { ...status, updateTag, replacement: { updateTag } } : updateTag ? { ...status, updateTag } : status
 }
 
 function boundInstallations(repo: ModRepository, mods: readonly InstalledMod[]): InstalledMod[] {
@@ -431,7 +432,7 @@ function releaseUpdateVerdict(mod: InstalledMod, repo: ModRepository) {
   if (!local || !acceptsReleaseBinding(repo, mod)) return undefined
   const binding = mod.repository_binding
   const replacing = isReplacementRepository(mod, repo)
-  const pinned = replacing && repo.pinned_version != null
+  const pinned = repo.pinned_version != null
   const pin = pinned ? cachedInstallRelease(repo.cached_releases, undefined, repo.pinned_version) : undefined
   const installedBeta = mod.prerelease ?? isPrereleaseVersion(binding?.tag ?? local)
   const channel = replacing ? repo.channel : binding?.channel ?? repo.channel
@@ -442,10 +443,8 @@ function releaseUpdateVerdict(mod: InstalledMod, repo: ModRepository) {
     return channel === 'all' ? !replacing || beta === installedBeta : beta === (channel === 'beta')
   })
   if (!release) return undefined
-  if (replacing) {
-    const [asset] = matchedReleaseAssets(release, repo.asset_rules)
-    if (!asset?.download_url.trim() || !asset.name.toLowerCase().endsWith('.zip')) return undefined
-  }
+  const [asset] = matchedReleaseAssets(release, repo.asset_rules)
+  if (!asset || (replacing && !asset.name.toLowerCase().endsWith('.zip'))) return { updateAvailable: false, release }
   const remote = binding ? release.tag_name : release.version || release.tag_name
   if (binding && remote === local) return { updateAvailable: false, release }
   const compared = compareVersions(remote, local)

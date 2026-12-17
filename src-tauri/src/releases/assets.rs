@@ -47,14 +47,16 @@ pub fn select_install_asset<'a>(
     asset_name: Option<&str>,
 ) -> Option<&'a ReleaseAsset> {
     release.assets.iter().find(|asset| {
-        !crate::community::is_source_archive(
-            &repo.provider,
-            repo.source_id.as_deref(),
-            &release.tag_name,
-            &asset.name,
-        ) && asset_name
-            .map(|name| asset.name == name)
-            .unwrap_or_else(|| asset_matches(asset, rules))
+        !asset.download_url.trim().is_empty()
+            && !crate::community::is_source_archive(
+                &repo.provider,
+                repo.source_id.as_deref(),
+                &release.tag_name,
+                &asset.name,
+            )
+            && asset_name
+                .map(|name| asset.name == name)
+                .unwrap_or_else(|| asset_matches(asset, rules))
     })
 }
 

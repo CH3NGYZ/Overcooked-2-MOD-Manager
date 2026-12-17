@@ -10,10 +10,10 @@ const {
 function repo(overrides = {}) {
   return {
     id: 'repo-1', name: 'Repo', provider: 'github', username: 'Owner', repository: 'Repo',
-    download_mode: 'release', branch: 'main', file_path: '', channel: 'all', asset_rules: [],
+    download_mode: 'release', branch: 'main', file_path: '', channel: 'all', asset_rules: [{ type: 'exact', value: 'Mod.zip' }],
     install_target: '', note: '', plugin_guid: '', local_product_name: '', local_original_filename: '',
     version_regex: '', max_release_count: 10, download_threads: 4, enabled: true, builtin: false,
-    cached_releases: [{ tag_name: 'v2.0.0', version: '2.0.0', name: '', body: '', prerelease: false, draft: false, assets: [] }],
+    cached_releases: [{ tag_name: 'v2.0.0', version: '2.0.0', name: '', body: '', prerelease: false, draft: false, assets: [{ name: 'Mod.zip', download_url: 'https://example.invalid/Mod.zip' }] }],
     ...overrides,
   }
 }
@@ -153,7 +153,7 @@ test('续接仅推荐首个规则命中的可下载 ZIP，不跳到第二个附�
     const candidate = { ...target, asset_rules, pinned_version,
       cached_releases: [{ ...release, assets }, { ...release, tag_name: 'v1.5.0', assets: [zip] }] }
     assert.equal(modUpdateAvailable(installed, [candidate]), false)
-    assert.equal(repositoryStatus(candidate, [installed]).key, 'unknown')
+    assert.equal(repositoryStatus(candidate, [installed]).key, 'latest')
     assert.deepEqual(repositoryStatus(candidate, [installed]).replacement, { updateTag: undefined })
   }
   const skippedDll = { ...target, asset_rules: [{ type: 'exact', value: zip.name }], pinned_version: release.tag_name,
@@ -569,8 +569,28 @@ test('线上真的发布更高版本时仍然提示更新', () => {
   })
   const newer = repo({
     cached_releases: [
-      { tag_name: 'v3.0.0', version: '3.0.0', name: '', body: '', prerelease: false, draft: false, assets: [] },
+      { tag_name: 'v3.0.0', version: '3.0.0', name: '', body: '', prerelease: false, draft: false, assets: [{ name: 'Mod.zip', download_url: 'https://example.invalid/Mod.zip' }] },
     ],
   })
   assert.equal(modUpdateAvailable(older, [newer]), true)
+})
+
+
+test('MOD update requires a downloadable asset on the selected release', () => {
+  const upstream = repo()
+  const [target] = upstream.cached_releases
+  const current = { ...target, tag_name: 'v1.0.0', version: '1.0.0' }
+  for (const repository_binding of [undefined, { provider: 'github', owner: 'Owner', repository: 'Repo', tag: current.tag_name, channel: 'all' }]) {
+    const local = mod({ repository_id: upstream.id, version: current.version, repository_binding, update_available: true })
+    const [asset] = target.assets
+    for (const assets of [[], [{ ...asset, name: 'source.zip' }], [{ ...asset, download_url: ' ' }], target.assets]) {
+      const cached = { ...upstream, cached_releases: [{ ...target, assets }, current] }
+      const available = assets === target.assets
+      const status = repositoryStatus(cached, [local])
+      assert.equal(status.key, available ? 'update_available' : 'latest')
+      assert.equal(status.updateTag, available ? target.tag_name : undefined)
+      assert.equal(modUpdateAvailable(local, [cached]), available)
+    }
+    assert.equal(repositoryStatus({ ...upstream, cached_releases: [target, current], pinned_version: current.tag_name }, [local]).key, 'latest')
+  }
 })

@@ -59,7 +59,7 @@ export function matchedReleaseAssets(
 ): ReleaseAsset[] {
   if (!release) return []
   return release.assets.filter((asset) =>
-    !!asset.download_url && rules.some((rule) => assetMatches(asset.name, rule)))
+    !!asset.download_url.trim() && rules.some((rule) => assetMatches(asset.name, rule)))
 }
 
 /**

@@ -137,17 +137,10 @@ pub(super) fn replacement_release<'a>(
             && repo.channel.allows_prerelease(prerelease)
             && (repo.channel != Channel::All || prerelease == installed.prerelease)
     };
-    let release = match repo.pinned_version.as_deref() {
+    match repo.pinned_version.as_deref() {
         Some(pin) => {
             releases::select_cached_release(&repo.cached_releases, None, Some(pin)).filter(on_line)
         }
         None => repo.cached_releases.iter().find(on_line),
-    }?;
-    let request = releases::RepositoryRequest::from(repo);
-    let asset = releases::select_install_asset(&request, &repo.asset_rules, release, None)?;
-    (!asset.download_url.trim().is_empty()
-        && std::path::Path::new(&asset.name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")))
-    .then_some(release)
+    }
 }

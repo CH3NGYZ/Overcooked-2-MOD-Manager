@@ -16,13 +16,13 @@ const { modUpdateAvailable } = await import('../src/statusTags.ts')
 
 const release = (version) => ({
   tag_name: `v${version}`, version, name: '', body: '',
-  prerelease: false, draft: false, assets: [],
+  prerelease: false, draft: false, assets: [{ name: 'Mod.zip', download_url: 'https://example.invalid/Mod.zip' }],
 })
 
 function repo(overrides = {}) {
   return {
     id: 'r1', name: 'r1', provider: 'github', username: 'u', repository: 'r1',
-    download_mode: 'release', source_id: 'src-a', enabled: true,
+    download_mode: 'release', source_id: 'src-a', enabled: true, asset_rules: [{ type: 'exact', value: 'Mod.zip' }],
     cached_releases: [release('1.0.0')], ...overrides,
   }
 }

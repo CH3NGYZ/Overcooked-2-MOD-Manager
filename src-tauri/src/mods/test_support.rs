@@ -49,7 +49,10 @@ pub(super) fn binding_repository() -> crate::models::ModRepositoryConfig {
         replaces: Vec::new(),
         replaces_revision: None,
         platform: None,
-        asset_rules: Vec::new(),
+        asset_rules: vec![
+            serde_json::from_value(serde_json::json!({"type": "exact", "value": "Mod.zip"}))
+                .unwrap(),
+        ],
         install_target: String::new(),
         note: String::new(),
         note_i18n: std::collections::BTreeMap::new(),
@@ -95,7 +98,7 @@ pub(super) fn high_cached_release() -> crate::models::ReleaseInfo {
         api_prerelease: None,
         prerelease: false,
         draft: false,
-        assets: Vec::new(),
+        assets: vec![serde_json::from_value(serde_json::json!({"name": "Mod.zip", "size": 1, "download_url": "https://example.invalid/Mod.zip"})).unwrap()],
     }
 }
 
@@ -174,11 +177,8 @@ pub(crate) fn repository(id: &str, mode: ModDownloadMode) -> ModRepositoryConfig
         "id": id, "name": id, "provider": "github",
         "username": "example", "repository": "mod", "download_mode": mode,
         "install_target": "BepInEx/plugins", "enabled": true, "builtin": false,
-        "cached_releases": [{
-            "tag_name": "v99.0.0", "version": "99.0.0", "name": "newer release",
-            "body": "", "published_at": null, "prerelease": false, "draft": false,
-            "assets": []
-        }]
+        "asset_rules": [{"type": "exact", "value": "Mod.zip"}],
+        "cached_releases": [high_cached_release()]
     }))
     .unwrap()
 }

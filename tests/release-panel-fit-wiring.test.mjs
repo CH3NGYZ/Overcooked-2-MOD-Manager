@@ -48,7 +48,7 @@ test('both online pages use the shared release panel through their domain adapte
   assert.match(repositoryDetail, /:initial-tab="initialTab"/)
   assert.match(repositoryDetail, /:dependencies="dependencyRows"/)
   assert.match(modsOnline, /import ModRepositoryDetail from '\.\.\/components\/ModRepositoryDetail\.vue'/)
-  assert.match(modsOnline, /openDetail\(repo\.id, 'install', replacement\?\.updateTag\)/)
+  assert.match(modsOnline, /openDetail\(repo\.id, 'install', updateTag\)/)
   assert.match(modsOnline, /@open="openDetail\(repo\.id\)"/)
   assert.match(modsOnline, /:initial-tab="detailRequest\?\.tab" :initial-tag="detailRequest\?\.tag"/)
   assert.match(modsOnline, /<n-drawer :show="!!detailRepo" width="min\(720px, 100%\)"/)

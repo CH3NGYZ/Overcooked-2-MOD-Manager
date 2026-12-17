@@ -18,7 +18,7 @@ test('source TOMLs are the barrier; a bound MOD concludes before unrelated API f
   const local = { dll_file: 'A.dll', version: '1.0.0', repository_id: 'bound', labels: ['latest'], enabled: true }
   const repos = ['bound', 'slow'].map(id => ({
     id, provider: 'github', username: 'u', repository: id, enabled: true,
-    download_mode: 'release', cached_releases: [],
+    download_mode: 'release', cached_releases: [], asset_rules: [{ type: 'exact', value: 'Mod.zip' }],
   }))
   const pipeline = runSourceReleaseRefresh({
     state, trigger: 'full',
@@ -37,7 +37,7 @@ test('source TOMLs are the barrier; a bound MOD concludes before unrelated API f
   await tick()
   assert.equal(state.preparingSources.value, false)
   assert.deepEqual(calls, ['bound', 'slow'])
-  bound.resolve([{ tag_name: 'v2.0.0', version: '2.0.0', assets: [] }])
+  bound.resolve([{ tag_name: 'v2.0.0', version: '2.0.0', assets: [{ name: 'Mod.zip', download_url: 'https://example.invalid/Mod.zip' }] }])
   await tick()
   const verdict = runtimeModStatus(local, [local], repos, {
     refreshing: state.refreshing.value, queued: state.queued.value,

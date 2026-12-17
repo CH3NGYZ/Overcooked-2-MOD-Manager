@@ -89,6 +89,18 @@ pub(crate) fn collect_update_status(
         .collect()
 }
 
+fn update_asset<'a>(
+    repo: &ModRepositoryConfig,
+    release: &'a ReleaseInfo,
+) -> Option<&'a ReleaseAsset> {
+    crate::releases::select_install_asset(
+        &crate::releases::RepositoryRequest::from(repo),
+        &repo.asset_rules,
+        release,
+        None,
+    )
+}
+
 fn replacement_update_state(
     repo: &ModRepositoryConfig,
     release: Option<&ReleaseInfo>,
@@ -100,7 +112,13 @@ fn replacement_update_state(
     let Some((release, local)) = release.zip(local_update_version(installed)) else {
         return (false, "unknown");
     };
-    if release.tag_name == local {
+    if release.tag_name == local
+        || !update_asset(repo, release).is_some_and(|asset| {
+            std::path::Path::new(&asset.name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        })
+    {
         return (false, "latest");
     }
     match crate::releases::compare_release_versions(&release.tag_name, local) {
@@ -114,12 +132,20 @@ pub(super) fn repository_remote_version(repo: &ModRepositoryConfig) -> Option<St
     if repo.download_mode == ModDownloadMode::RepositoryFile || repo.last_error.is_some() {
         return None;
     }
-    repo.cached_releases.first().and_then(|release| {
+    unbound_release(repo).map(|release| {
         release
             .version
             .clone()
-            .or_else(|| Some(release.tag_name.clone()))
+            .unwrap_or_else(|| release.tag_name.clone())
     })
+}
+
+fn unbound_release(repo: &ModRepositoryConfig) -> Option<&ReleaseInfo> {
+    crate::releases::select_cached_release(
+        &repo.cached_releases,
+        None,
+        repo.pinned_version.as_deref(),
+    )
 }
 
 pub(super) fn repository_update_state(
@@ -134,6 +160,11 @@ pub(super) fn repository_update_state(
     }
     if repo.last_error.is_some() {
         return (false, "repository_unavailable");
+    }
+    if installed_version.is_some()
+        && unbound_release(repo).is_some_and(|release| update_asset(repo, release).is_none())
+    {
+        return (false, "latest");
     }
     let remote = repository_remote_version(repo);
     match remote
@@ -154,7 +185,14 @@ pub(super) fn bound_release<'a>(
     if repo.last_error.is_some() || !binding.matches_repository(repo) {
         return None;
     }
+    let pin = repo.pinned_version.as_deref().map(|pin| {
+        crate::releases::select_cached_release(&repo.cached_releases, None, Some(pin))
+            .map(|release| release.tag_name.as_str())
+    });
     repo.cached_releases.iter().find(|release| {
+        if pin.is_some_and(|pin| pin != Some(release.tag_name.as_str())) {
+            return false;
+        }
         let prerelease = crate::releases::resolve_prerelease(
             release.api_prerelease,
             release.prerelease,
@@ -212,7 +250,7 @@ pub(super) fn binding_update_state(
     let Some(local) = local else {
         return (false, "unknown");
     };
-    if release.tag_name == local {
+    if release.tag_name == local || update_asset(repo, release).is_none() {
         return (false, "latest");
     }
     // Exact tags also work for non-SemVer releases; comparable versions must

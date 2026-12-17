@@ -166,8 +166,8 @@ function runCardAction(repo: ModRepository) {
     void refreshModRepository(repo)
     return
   }
-  const replacement = statusOf(repo).replacement
-  if (!replacement || replacement.updateTag) openDetail(repo.id, 'install', replacement?.updateTag)
+  const { replacement, updateTag } = statusOf(repo)
+  if (!replacement || updateTag) openDetail(repo.id, 'install', updateTag)
 }
 
 /** 卡片的主按钮（给共享卡片组件用）。 */
@@ -466,7 +466,7 @@ function downloadCount(repo: ModRepository) {
  * 卡片状态标签：统一走共享的 statusTags 模块（与 MOD 管理页同一套文案与配色）。
  * 已安装状态依据「已安装 MOD 的版本」与「仓库最新 Release 版本」比较。
  */
-interface RepoStatus { key: string; tone: StatusTone; text: string; replacement?: { updateTag?: string } }
+interface RepoStatus { key: string; tone: StatusTone; text: string; updateTag?: string; replacement?: { updateTag?: string } }
 function repoStatus(repo: ModRepository): RepoStatus {
   const status = repositoryStatus(repo, mods.value)
   return { ...status, text: t(status.text) }

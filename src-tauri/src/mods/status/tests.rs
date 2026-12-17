@@ -223,3 +223,38 @@ fn bound_channel_keeps_explicit_suffix_and_platform_numeric_promotion() {
         }
     }
 }
+
+#[test]
+fn no_update_until_the_selected_release_has_a_downloadable_asset() {
+    let mut repo = repository("release", ModDownloadMode::Release);
+    let target = repo.cached_releases[0].clone();
+    let mut current = target.clone();
+    current.tag_name = "v1.0.0".into();
+    current.version = Some("1.0.0".into());
+    let mut mismatched = target.assets[0].clone();
+    mismatched.name = "source.zip".into();
+    let mut unavailable = target.assets[0].clone();
+    unavailable.download_url = " ".into();
+    for (assets, expected) in [
+        (vec![], (false, "latest")),
+        (vec![mismatched], (false, "latest")),
+        (vec![unavailable], (false, "latest")),
+        (target.assets.clone(), (true, "update_available")),
+    ] {
+        let mut release = target.clone();
+        release.assets = assets;
+        repo.cached_releases = vec![release, current.clone()];
+        let mut local = installed("release", "latest");
+        local.version = current.version.clone();
+        for binding in [
+            None,
+            ModRepositoryBinding::from_release(&repo, &current.tag_name),
+        ] {
+            local.repository_binding = binding;
+            assert_eq!(mod_update_state(Some(&repo), &local), expected);
+            let status =
+                collect_update_status(&config(vec![repo.clone()]), std::slice::from_ref(&local));
+            assert_eq!(status[0].state, expected.1);
+        }
+    }
+}

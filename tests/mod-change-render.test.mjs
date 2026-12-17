@@ -45,7 +45,7 @@ registerHooks({
     if (url.endsWith('/src/modChanges/useModChangesLifecycle.ts')) return fake('export const useModChangesLifecycle=()=>{}')
     if (url.endsWith('/src/components/AppModal.vue')) return fake(`import{h,watch,nextTick}from'vue';export default{props:['show','title','cardClass','maxWidth','maxHeight','fill'],emits:['afterLeave'],
       setup:(p,{emit,slots})=>{watch(()=>p.show,(show,previous)=>{if(!show&&previous)void nextTick(()=>emit('afterLeave'))});
-      return()=>p.show?h('modal',{title:p.title,class:p.cardClass,maxWidth:p.maxWidth,maxHeight:p.maxHeight,fill:p.fill},[h('header',{},slots['header-extra']?.()),slots.default?.(),h('footer',{},slots.footer?.())]):null}}`)
+      return()=>p.show?h('modal',{title:p.title,class:p.cardClass,maxWidth:p.maxWidth,maxHeight:p.maxHeight,fill:p.fill},[h('header',{},slots['header-extra']?.()),h('scroll-container',{},slots.default?.()),h('footer',{},slots.footer?.())]):null}}`)
     if (url.endsWith('/src/i18n.ts')) return fake(`export const locale=globalThis.__changeRender.locale;
       export const pickI18n=(values,fallback)=>values?.[locale.value]??fallback;
       export const t=(key,args={})=>{const [domain,...path]=key.split('.');let text=globalThis.__changeRender.messages[domain]?.[path.join('.')]?.[locale.value]??key;for(const[k,v]of Object.entries(args))text=text.replaceAll('{'+k+'}',String(v));return text}`)
@@ -55,7 +55,20 @@ registerHooks({
 const { default: Dialog } = await import('../src/modChanges/ChangePlanDialog.vue')
 const { changeStatusKey } = await import('../src/modChanges/presentation.ts')
 const host = createRenderer({
-  createElement: tag => ({ tag, props: {}, children: [], focus() {}, querySelectorAll() { return [] } }), createText: text => ({ text }), createComment: () => ({}),
+  createElement: tag => ({
+    tag, props: {}, children: [], focus() {}, querySelectorAll() { return [] },
+    closest(selector) {
+      if (selector !== '[data-scroll-container]') return null
+      for (let node = this.parent; node; node = node.parent) if (node.tag === 'scroll-container') return node
+      return null
+    },
+    ...(tag === 'scroll-container' && {
+      clientHeight: 100, scrollHeight: 300, scrollTop: 0,
+      addEventListener(type, listener) { if (type === 'scroll') this.onScroll = listener },
+      removeEventListener(type, listener) { if (type === 'scroll' && this.onScroll === listener) delete this.onScroll },
+    }),
+  }),
+  createText: text => ({ text }), createComment: () => ({}),
   patchProp: (node, key, _, value) => { node.props[key] = value },
   insert(node, parent, anchor) {
     if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1)
@@ -83,21 +96,28 @@ function mounted(t) {
   fixture.execution.clear(); fixture.calls = []; fixture.cancelDownload.value = false; fixture.installNotes.value = []; fixture.locale.value = 'zh-CN'
   fixture.packageReview.value = null; fixture.packageReviewNotes.value = []
   const root = { children: [] }, app = host.createApp(Dialog)
-  const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver')
-  globalThis.IntersectionObserver = class {
-    constructor(callback) { this.report = ratio => callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }]) }
-    observe() { root.reviewEnd = this.report }
+  const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback }
+    observe(node) { if (node.tag === 'scroll-container') node.reportResize = this.callback }
     disconnect() {}
   }
   app.mount(root); t.after(() => {
     app.unmount()
-    if (previousObserver) Object.defineProperty(globalThis, 'IntersectionObserver', previousObserver)
-    else delete globalThis.IntersectionObserver
+    if (previousObserver) Object.defineProperty(globalThis, 'ResizeObserver', previousObserver)
+    else delete globalThis.ResizeObserver
   })
   return root
 }
 
-test('first install hides the entire plan while one five-second note window can be cancelled', async t => {
+const reviewScroll = root => find(root, node => node.tag === 'scroll-container')[0]
+function scrollReview(root, remaining) {
+  const scroll = reviewScroll(root)
+  scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - remaining
+  scroll.onScroll()
+}
+
+test('first install hides the entire plan while the note window can be cancelled', async t => {
   const root = mounted(t)
   fixture.installNotes.value = [
     { id: 'street', name: '街机 MOD 稳定版', text: 'Read before installing.' },
@@ -140,9 +160,9 @@ test('a package review renders the selected versions and prerelease marker and w
   assert.match(markdown()[0], /<strong>English changes<\/strong>/)
   const advance = find(root, node => node.props?.['data-package-preflight-action'] === 'continue')[0]
   assert.equal(advance.props.disabled, true)
-  root.reviewEnd(0.5); await nextTick()
+  scrollReview(root, 11); await nextTick()
   assert.equal(advance.props.disabled, true)
-  root.reviewEnd(1); await nextTick()
+  scrollReview(root, 10); await nextTick()
   assert.equal(advance.props.disabled, false)
   assert.equal(text(advance), 'Continue')
   advance.props.onClick()
@@ -216,17 +236,19 @@ test('read-and-apply requires the end of the current plan and instructions', asy
   assert.equal(text(button()), '滚动到底部以继续')
   button().props.onClick()
   assert.deepEqual(fixture.calls, [])
-  root.reviewEnd(1); await nextTick()
+  scrollReview(root, 0); await nextTick()
   assert.equal(button().props.disabled, false)
   fixture.state.value = { ...fixture.state.value, plan: { ...prepared, plan_id: 'fresh' } }
   await nextTick()
   assert.equal(button().props.disabled, true)
-  const oldEnd = root.reviewEnd
+  const scroll = reviewScroll(root)
+  const oldResize = scroll.reportResize
   fixture.installNotes.value = [{ ...notes[0], text: 'New instructions.' }]
   await nextTick()
-  oldEnd(1); await nextTick()
+  scroll.clientHeight = scroll.scrollHeight
+  oldResize(); await nextTick()
   assert.equal(button().props.disabled, true)
-  root.reviewEnd(1); await nextTick()
+  scroll.reportResize(); await nextTick()
   assert.equal(text(button()), '已读并应用变更')
   button().props.onClick()
   assert.deepEqual(fixture.calls, [['note-read', fixture.installNotes.value, 'fresh', true]])

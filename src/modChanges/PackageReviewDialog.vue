@@ -17,7 +17,8 @@ const props = withDefaults(defineProps<{
   applyOnRead?: boolean
 }>(), { show: true })
 const emit = defineEmits<{ continue: [notes: readonly InstallNote[]]; cancel: []; afterLeave: [] }>()
-const endOfNotes = shallowRef<HTMLElement | null>(null)
+const REVIEW_END_TOLERANCE_PX = 10
+const reviewBody = shallowRef<HTMLElement | null>(null)
 const reachedEnd = shallowRef(false)
 const target = computed(() => props.release?.releases.at(-1))
 const releaseNotes = computed(() => (props.release?.releases ?? []).map(entry => ({
@@ -26,18 +27,29 @@ const releaseNotes = computed(() => (props.release?.releases ?? []).map(entry =>
 const reviewContent = computed(() => JSON.stringify([props.show, props.reviewKey, props.applyOnRead,
   props.release?.name, props.release?.installedTag, props.notes.map(installNoteKey), releaseNotes.value, locale.value]))
 
-watch([endOfNotes, reviewContent], ([end], _, onCleanup) => {
+watch([reviewBody, reviewContent], ([body], _, onCleanup) => {
   reachedEnd.value = false
-  if (!props.show || !end) return
+  if (!props.show || !body) return
+  const scroll = body.closest<HTMLElement>('[data-scroll-container]')
+  if (!scroll) return
+
   let active = true
-  const observer = new IntersectionObserver(entries => {
-    if (active && entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 1)) {
+  const checkEnd = () => {
+    if (active && !reachedEnd.value && scroll.clientHeight > 0
+      && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= REVIEW_END_TOLERANCE_PX) {
       reachedEnd.value = true
-      observer.disconnect()
     }
-  }, { threshold: 1 })
-  observer.observe(end)
-  onCleanup(() => { active = false; observer.disconnect() })
+  }
+  scroll.addEventListener('scroll', checkEnd, { passive: true })
+  const observer = new ResizeObserver(checkEnd)
+  observer.observe(scroll)
+  observer.observe(body)
+  checkEnd()
+  onCleanup(() => {
+    active = false
+    scroll.removeEventListener('scroll', checkEnd)
+    observer.disconnect()
+  })
 }, { flush: 'post' })
 
 function continueReading() {
@@ -49,7 +61,7 @@ function continueReading() {
   <AppModal :show="show" :title="t(notes.length ? 'dialogs.readModNoteFirst' : 'dialogs.packageReleaseNotes')"
     max-width="min(640px, 94%)" max-height="90%" :mask-closable="false" card-class="package-review-modal"
     @update:show="(visible: boolean) => { if (!visible) emit('cancel') }" @after-leave="emit('afterLeave')">
-    <div class="package-review" :data-package-preflight="preflight ? '' : undefined">
+    <div ref="reviewBody" class="package-review" :data-package-preflight="preflight ? '' : undefined">
       <div v-if="release" class="package-review-heading">
         <h3>{{ release.name }}</h3>
         <div v-if="target" class="package-review-version">
@@ -72,7 +84,6 @@ function continueReading() {
         </article>
       </section>
       <p v-else-if="!notes.length" class="muted">{{ t('dialogs.noReleaseNotesWereProvided') }}</p>
-      <div ref="endOfNotes" class="package-review-end" aria-hidden="true"></div>
     </div>
     <template #footer>
       <div class="package-review-actions">
@@ -86,7 +97,6 @@ function continueReading() {
 </template>
 
 <style scoped>
-.package-review-end { height: 1px; }
 .package-review { min-width: 0; overflow-wrap: anywhere; }
 .package-review-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin-bottom: 12px; }
 .package-review-version { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }

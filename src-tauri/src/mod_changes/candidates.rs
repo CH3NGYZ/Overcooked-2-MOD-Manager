@@ -91,7 +91,7 @@ fn collect(
             if pin.is_some_and(|tag| tag != release.tag_name) {
                 return None;
             }
-            let asset = releases::select_install_asset(
+            releases::select_install_asset(
                 &releases::RepositoryRequest::from(repo),
                 &repo.asset_rules,
                 release,

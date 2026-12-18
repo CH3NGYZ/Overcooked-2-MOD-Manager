@@ -5,6 +5,7 @@ use super::storage::{
     ResetPaths, ResetPhase, ResetRecord, normalized, overlaps, reject_link_if_present,
 };
 use crate::mod_changes::transaction::{self, Fingerprint};
+use crate::user_paths::DATA_DIRECTORY;
 #[cfg(test)]
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -33,16 +34,12 @@ fn checked(path: &Path) -> Result<PathBuf, String> {
 fn validate_pair(paths: &ResetPaths, source: &Path, target: &Path) -> Result<(), String> {
     #[cfg(windows)]
     for root in [source, target] {
-        crate::user_paths::windows_data_root(root, false, true).map_err(|_| UNSAFE)?;
+        crate::user_paths::windows_data_root(root, true).map_err(|_| UNSAFE)?;
     }
     let source = checked(source)?;
     let target = checked(target)?;
-    if source
-        .file_name()
-        .is_none_or(|name| name != "OC2ModManager")
-        || target
-            .file_name()
-            .is_none_or(|name| name != "OC2ModManager")
+    if source.file_name().is_none_or(|name| name != DATA_DIRECTORY)
+        || target.file_name().is_none_or(|name| name != DATA_DIRECTORY)
         || overlaps(&source, &target)
         || overlaps(&target, &paths.parent)
         || overlaps(&source, &paths.parent)
@@ -85,7 +82,7 @@ pub(super) fn prepare(
         );
         return Err(UNSAFE.into());
     }
-    let target = parent.join("OC2ModManager");
+    let target = parent.join(DATA_DIRECTORY);
     check_step(
         "校验源与目标路径、启动控制目录和挂载",
         validate_pair(paths, &paths.root, &target),
@@ -157,7 +154,15 @@ fn finish_at(
 ) -> Result<(), String> {
     let result = (|| {
         validate_pair(paths, source, target)?;
-        let current = crate::user_paths::read_location_at(pointer, source)?;
+        #[cfg(windows)]
+        if record.data_root.as_deref().map(normalized) != Some(normalized(source))
+            || ![source, target]
+                .iter()
+                .any(|root| normalized(root) == normalized(&paths.root))
+        {
+            return Err(UNSAFE.into());
+        }
+        let current = crate::user_paths::read_location_at(pointer, &paths.root)?;
         if normalized(&current) != normalized(source) && normalized(&current) != normalized(target)
         {
             return Err(UNSAFE.into());

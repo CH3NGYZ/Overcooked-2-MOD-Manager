@@ -89,10 +89,12 @@ fn rw_zip() -> PathBuf {
 
 fn rw_fixture() -> (tempfile::TempDir, AppState, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
-    let data = temp.path().join("OC2ModManager");
+    let data = temp.path().join(crate::user_paths::DATA_DIRECTORY);
     assert_ne!(
         data,
-        fs::canonicalize(temp.path()).unwrap().join("OC2ModManager")
+        fs::canonicalize(temp.path())
+            .unwrap()
+            .join(crate::user_paths::DATA_DIRECTORY)
     );
     let game = fs::canonicalize(temp.path()).unwrap().join("game");
     let package = game.join(crate::framework::DIYLEVEL_DIR);
@@ -107,7 +109,6 @@ fn rw_fixture() -> (tempfile::TempDir, AppState, PathBuf) {
     crate::user_paths::freeze_root(crate::user_paths::DataRoot {
         path: data.clone(),
         custom: true,
-        documents_alias: None,
     })
     .unwrap();
     let state = AppState::with_config(ConfigService::for_test(data));
@@ -332,7 +333,7 @@ async fn real_young_info_requires_download_approval_to_adopt_disabled_standalone
         .expect("需要真实的 young 地图 info");
 
     let temp = tempfile::tempdir().unwrap();
-    let data = temp.path().join("OC2ModManager");
+    let data = temp.path().join(crate::user_paths::DATA_DIRECTORY);
     let game = fs::canonicalize(temp.path()).unwrap().join("game");
     let package = game.join(crate::framework::DIYLEVEL_DIR);
     let old_map = level_sets::disabled_root(&game).join("young");
@@ -371,7 +372,6 @@ async fn real_young_info_requires_download_approval_to_adopt_disabled_standalone
     crate::user_paths::freeze_root(crate::user_paths::DataRoot {
         path: data.clone(),
         custom: true,
-        documents_alias: None,
     })
     .unwrap();
     let state = AppState::with_config(ConfigService::for_test(data.clone()));

@@ -119,7 +119,7 @@ fn invalid_roots_are_rejected_for_both_read_and_write() {
         PathBuf::new(),
         PathBuf::from(DATA_DIRECTORY),
         fixture.base.join("other-name"),
-        raw_descendant(&fixture.base, "chosen/../chosen/OC2ModManager"),
+        raw_descendant(&fixture.base, &format!("chosen/../chosen/{DATA_DIRECTORY}")),
         fixture.base.join("BepInEx").join(DATA_DIRECTORY),
     ];
     for root in invalid {

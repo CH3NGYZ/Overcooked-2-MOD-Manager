@@ -1,17 +1,17 @@
 {
   "migrateDataTargetExists": {
-    "zh-CN": "目标「{path}」已存在。请选择一个尚未包含 OC2ModManager 子目录的父目录。",
-    "zh-TW": "目標「{path}」已存在。請選擇一個尚未包含 OC2ModManager 子目錄的上層目錄。",
-    "en": "“{path}” already exists. Choose a parent folder that does not already contain OC2ModManager.",
-    "ko": "대상 “{path}”이(가) 이미 있습니다. OC2ModManager 하위 폴더가 없는 상위 폴더를 선택하세요.",
-    "ja": "移動先「{path}」は既に存在します。OC2ModManager サブフォルダーのない親フォルダーを選んでください。",
-    "de": "„{path}“ ist bereits vorhanden. Wähle einen übergeordneten Ordner ohne Unterordner namens OC2ModManager.",
-    "fr": "« {path} » existe déjà. Choisissez un dossier parent qui ne contient pas encore de sous-dossier OC2ModManager.",
-    "it": "«{path}» esiste già. Scegli una cartella superiore che non contenga già una sottocartella OC2ModManager.",
-    "es-ES": "«{path}» ya existe. Elige una carpeta superior que aún no contenga una subcarpeta OC2ModManager.",
-    "ru": "Папка «{path}» уже существует. Выберите родительскую папку, в которой ещё нет подпапки OC2ModManager.",
-    "pl": "Folder „{path}” już istnieje. Wybierz folder nadrzędny, w którym nie ma jeszcze podfolderu OC2ModManager.",
-    "pt-BR": "A pasta “{path}” já existe. Escolha uma pasta que ainda não contenha a subpasta OC2ModManager."
+    "zh-CN": "目标「{path}」已存在。请选择其他父目录，以免覆盖已有数据。",
+    "zh-TW": "目標「{path}」已存在。請選擇其他上層目錄，以免覆寫現有資料。",
+    "en": "“{path}” already exists. Choose a different parent folder to avoid overwriting existing data.",
+    "ko": "대상 “{path}”이(가) 이미 있습니다. 기존 데이터를 덮어쓰지 않도록 다른 상위 폴더를 선택하세요.",
+    "ja": "移動先「{path}」は既に存在します。上書きを防ぐため、別の親フォルダーを選んでください。",
+    "de": "„{path}“ ist bereits vorhanden. Wähle einen anderen übergeordneten Ordner, um keine Daten zu überschreiben.",
+    "fr": "« {path} » existe déjà. Choisissez un autre dossier parent pour éviter d’écraser des données.",
+    "it": "«{path}» esiste già. Scegli un’altra cartella superiore per evitare di sovrascrivere i dati.",
+    "es-ES": "«{path}» ya existe. Elige otra carpeta superior para no sobrescribir los datos.",
+    "ru": "Папка «{path}» уже существует. Выберите другую родительскую папку, чтобы не перезаписать данные.",
+    "pl": "Folder „{path}” już istnieje. Wybierz inny folder nadrzędny, aby nie nadpisać danych.",
+    "pt-BR": "A pasta “{path}” já existe. Escolha outra pasta superior para não sobrescrever os dados."
   },
   "dataOperationFailed": {
     "zh-CN":"管理器数据操作未完成。","zh-TW":"管理器資料操作未完成。","en":"The manager could not complete the data operation.","ko":"관리자 데이터 작업을 완료하지 못했습니다.","ja":"マネージャーのデータ操作を完了できませんでした。",

@@ -15,35 +15,35 @@ impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
-        let selected = base.join("MovedDocuments").join("OC2ModManager");
+        let selected = base.join("replacement").join(user_paths::DATA_DIRECTORY);
         fs::create_dir_all(&selected).unwrap();
         Self {
             _temp: temp,
             location: base.join("bootstrap").join("data-location.json"),
-            source: base.join("Documents").join("OC2ModManager"),
+            source: base.join("previous").join(user_paths::DATA_DIRECTORY),
             selected,
         }
     }
 
-    fn shortcut() -> Self {
+    fn blocked_parent() -> Self {
         let fixture = Self::new();
-        fs::write(
-            fixture.source.parent().unwrap().with_extension("lnk"),
-            b"shortcut fixture",
-        )
-        .unwrap();
+        fs::write(fixture.source.parent().unwrap(), b"not a directory").unwrap();
         fixture
     }
 
     fn choose(&self, failure: Failure<'_>, confirmed_fresh: bool) -> Reselection {
         failure
-            .reselect(&self.location, &self.selected, confirmed_fresh, || {
-                Ok(self.source.clone())
-            })
+            .reselect(
+                &self.location,
+                &self.selected,
+                confirmed_fresh,
+                || Ok(self.source.clone()),
+                |_| Some(self.game_root()),
+            )
             .unwrap()
     }
 
-    fn choose_shortcut(&self) -> Reselection {
+    fn choose_blocked_parent(&self) -> Reselection {
         self.choose(
             Failure::Locate(&self.source, false, DirectoryProblem::NotDirectory),
             false,
@@ -128,8 +128,8 @@ impl Drop for DenyFileCreation<'_> {
 }
 
 #[test]
-fn shortcut_can_reselect_existing_config_without_moving_it() {
-    let fixture = Fixture::shortcut();
+fn blocked_parent_can_reselect_existing_config_without_moving_it() {
+    let fixture = Fixture::blocked_parent();
     let config = fixture.config();
     let file = fixture.selected.join("config.toml");
     fs::write(&file, &config).unwrap();
@@ -137,10 +137,10 @@ fn shortcut_can_reselect_existing_config_without_moving_it() {
     fs::create_dir(&recycle).unwrap();
     fs::write(recycle.join("keep"), b"existing recycle data").unwrap();
 
-    assert_eq!(fixture.choose_shortcut(), Reselection::Restart);
+    assert_eq!(fixture.choose_blocked_parent(), Reselection::Restart);
     let root = user_paths::locate_root_with_default(&fixture.location, || unreachable!()).unwrap();
     assert_eq!(root.path, fixture.selected);
-    assert!(root.custom && root.documents_alias.is_none());
+    assert!(root.custom);
     assert_eq!(fs::read_to_string(file).unwrap(), config);
     assert_eq!(
         fs::read(recycle.join("keep")).unwrap(),
@@ -151,27 +151,27 @@ fn shortcut_can_reselect_existing_config_without_moving_it() {
 
 #[test]
 fn rejecting_empty_or_invalid_configuration_does_not_publish_a_path() {
-    let fixture = Fixture::shortcut();
+    let fixture = Fixture::blocked_parent();
     let rejected = Reselection::Rejected(Issue::InvalidSelection);
-    assert_eq!(fixture.choose_shortcut(), rejected);
+    assert_eq!(fixture.choose_blocked_parent(), rejected);
     fs::write(fixture.selected.join("config.toml"), b"not valid TOML").unwrap();
     fs::write(
         fixture.selected.join("config.previous.toml"),
         fixture.config(),
     )
     .unwrap();
-    assert_eq!(fixture.choose_shortcut(), rejected);
+    assert_eq!(fixture.choose_blocked_parent(), rejected);
     assert!(!fixture.location.exists());
 }
 
 #[test]
 fn selecting_the_previous_config_does_not_create_a_replacement() {
-    let fixture = Fixture::shortcut();
+    let fixture = Fixture::blocked_parent();
     let config = fixture.config();
     let backup = fixture.selected.join("config.previous.toml");
     fs::write(&backup, &config).unwrap();
 
-    assert_eq!(fixture.choose_shortcut(), Reselection::Restart);
+    assert_eq!(fixture.choose_blocked_parent(), Reselection::Restart);
     assert!(!fixture.selected.join("config.toml").exists());
     assert_eq!(fs::read_to_string(backup).unwrap(), config);
     assert_eq!(
@@ -219,7 +219,8 @@ fn stale_selection_does_not_overwrite_a_new_location_or_a_restored_source() {
                 .selected
                 .parent()
                 .unwrap()
-                .join("other/OC2ModManager");
+                .join("other")
+                .join(user_paths::DATA_DIRECTORY);
             fs::create_dir_all(&other).unwrap();
             user_paths::write_location_at(&fixture.location, &other).unwrap();
         } else {
@@ -279,7 +280,13 @@ fn invalid_replacement_leaves_the_saved_location_unchanged() {
     fs::create_dir(&wrong_name).unwrap();
 
     let result = Failure::DataRoot(&root)
-        .reselect(&fixture.location, &wrong_name, false, || unreachable!())
+        .reselect(
+            &fixture.location,
+            &wrong_name,
+            false,
+            || unreachable!(),
+            |_| unreachable!(),
+        )
         .unwrap();
     assert_eq!(result, Reselection::Rejected(Issue::InvalidReplacement));
     assert_eq!(fs::read(&fixture.location).unwrap(), before);
@@ -355,11 +362,11 @@ fn readable_read_only_source_cannot_leave_its_transaction_behind() {
 #[test]
 fn reselecting_keeps_transactions_only_at_their_verified_root() {
     for moved in [false, true] {
-        let fixture = Fixture::shortcut();
+        let fixture = Fixture::blocked_parent();
         fs::write(fixture.selected.join("config.toml"), fixture.config()).unwrap();
         let base = fixture.location.parent().unwrap().parent().unwrap();
         let data_root = if moved {
-            base.join("original").join("OC2ModManager")
+            base.join("original").join(user_paths::DATA_DIRECTORY)
         } else {
             fixture.selected.clone()
         };
@@ -372,7 +379,7 @@ fn reselecting_keeps_transactions_only_at_their_verified_root() {
             fs::rename(transaction_root, &selected_transactions).unwrap();
         }
 
-        let result = fixture.choose_shortcut();
+        let result = fixture.choose_blocked_parent();
         if moved {
             assert_eq!(result, Reselection::Rejected(Issue::RecoveryBlocked));
             assert!(!fixture.location.exists());

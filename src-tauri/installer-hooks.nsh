@@ -15,10 +15,10 @@
   ${If} $OC2DeferredUpdate = 1
     Goto oc2_skip_install_language
   ${EndIf}
-  ; 数据根在用户「文档」下（程序用 Shell 已知文件夹 Documents 定位），
-  ; 安装语言标记必须写到同一处，首次启动才读得到。
-  CreateDirectory "$DOCUMENTS\OC2ModManager"
-  FileOpen $0 "$DOCUMENTS\OC2ModManager\install-language.txt" w
+  ; Keep the first-run language marker in the manager's default data root,
+  ; separate from the program directory and any pre-upgrade user files.
+  CreateDirectory "$LOCALAPPDATA\OC2ModManagerData"
+  FileOpen $0 "$LOCALAPPDATA\OC2ModManagerData\install-language.txt" w
   FileWrite $0 "$(OC2InstallLanguage)"
   FileClose $0
   oc2_skip_install_language:
@@ -41,8 +41,8 @@
         SetErrorLevel 1
         Return
       ${EndIf}
-      CreateDirectory "$DOCUMENTS\OC2ModManager\logs"
-      FileOpen $0 "$DOCUMENTS\OC2ModManager\logs\update.log" a
+      CreateDirectory "$LOCALAPPDATA\OC2ModManagerData\logs"
+      FileOpen $0 "$LOCALAPPDATA\OC2ModManagerData\logs\update.log" a
       FileWrite $0 "NSIS: installation succeeded; automatic launch failed.$\r$\n"
       FileClose $0
     ${EndIf}

@@ -1,4 +1,5 @@
 use super::{BUSY, UNSAFE, failed};
+use crate::user_paths::DATA_DIRECTORY;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -75,7 +76,10 @@ impl ResetPaths {
     }
 
     pub(super) fn with_control(root: &Path, control: &Path) -> Result<Self, String> {
-        if !root.is_absolute() || root.file_name().is_none_or(|name| name != "OC2ModManager") {
+        #[cfg(windows)]
+        crate::user_paths::windows_data_root(root, true).map_err(|_| UNSAFE)?;
+        #[cfg(target_os = "macos")]
+        if !root.is_absolute() || root.file_name().is_none_or(|name| name != DATA_DIRECTORY) {
             return Err(UNSAFE.into());
         }
         // Resolving first would hide a link at the destructive root boundary.
@@ -86,7 +90,7 @@ impl ResetPaths {
         let resolved = crate::game::resolve_existing_ancestor(root).map_err(failed)?;
         if resolved
             .file_name()
-            .is_none_or(|name| name != "OC2ModManager")
+            .is_none_or(|name| name != DATA_DIRECTORY)
         {
             return Err(UNSAFE.into());
         }
@@ -129,11 +133,7 @@ impl ResetPaths {
     }
 
     pub(super) fn record(&self) -> Result<Option<ResetRecord>, String> {
-        Self::read_record_at(&self.parent)
-    }
-
-    pub(super) fn read_record_at(control: &Path) -> Result<Option<ResetRecord>, String> {
-        let path = control.join(JOURNAL_FILE);
+        let path = self.journal();
         reject_link_if_present(&path)?;
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(failed),
@@ -180,6 +180,12 @@ impl ResetPaths {
         Ok(())
     }
 
+    #[cfg(windows)]
+    pub(super) fn validate_root(&self) -> Result<(), String> {
+        crate::user_paths::windows_data_root(&self.root, true).map_err(|_| UNSAFE.into())
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn validate_root(&self) -> Result<(), String> {
         crate::install_guard::validate_install_dir(&self.root).map_err(|_| UNSAFE)?;
         reject_link_if_present(&self.root)?;
@@ -216,11 +222,11 @@ impl ResetPaths {
         if let DataAction::Migrate { source, target } = &record.action {
             return super::migration::finish(self, record.clone(), source, target);
         }
-        if record
-            .data_root
-            .as_ref()
-            .is_some_and(|root| normalized(root) != normalized(&self.root))
-        {
+        let bound = match &record.data_root {
+            Some(root) => normalized(root) == normalized(&self.root),
+            None => cfg!(target_os = "macos"), // only the macOS legacy controller can omit it
+        };
+        if !bound {
             self.mark_failed(record, UNSAFE)?;
             return Err(UNSAFE.into());
         }

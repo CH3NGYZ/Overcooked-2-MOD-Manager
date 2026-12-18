@@ -22,9 +22,16 @@ fn unavailable(_: impl std::fmt::Display) -> String {
 
 /// 位置与当前数据根完全独立，卸载、迁移与清除数据都不删除它。
 pub(crate) fn bootstrap_dir() -> Result<PathBuf, String> {
-    let parent = dirs::config_local_dir()
-        .ok_or(ROOT_UNAVAILABLE)?
-        .join("OC2ModManager-bootstrap");
+    #[cfg(windows)]
+    let base = super::data_parent()?;
+    #[cfg(target_os = "macos")]
+    let base = dirs::config_local_dir().ok_or(ROOT_UNAVAILABLE)?;
+    bootstrap_dir_at(&base)
+}
+
+pub(crate) fn bootstrap_dir_at(base: &Path) -> Result<PathBuf, String> {
+    // The Windows data namespace also isolates old pointers, locks, journals and receipts.
+    let parent = base.join(super::BOOTSTRAP_DIRECTORY);
     validate_directory_chain(&parent)?;
     Ok(parent)
 }
@@ -107,9 +114,7 @@ fn validate_pointer_path(file: &Path) -> Result<(), String> {
 fn validate_root(root: &Path, require_exists: bool) -> Result<(), String> {
     validate_root_shape(root)?;
     #[cfg(windows)]
-    return super::windows_data_root(root, false, !require_exists)
-        .map(|_| ())
-        .map_err(|_| ROOT_UNAVAILABLE.into());
+    return super::windows_data_root(root, !require_exists).map_err(|_| ROOT_UNAVAILABLE.into());
     #[cfg(not(windows))]
     validate_root_on_macos(root, require_exists)
 }

@@ -61,8 +61,9 @@ export function useManagerDataOperations() {
 
   function showConfirmation(action: DataAction, directory: string, parentDirectory?: string) {
     const migrating = action === 'migrate'
-    // This is presentation only; the backend derives and validates the target.
-    const target = parentDirectory === undefined ? '' : `${parentDirectory.replace(/[\\/]+$/, '')}${parentDirectory.includes('\\') ? '\\' : '/'}OC2ModManager`
+    // The backend fixes the same platform-specific leaf on every root.
+    const folder = directory.split(/[\\/]/).pop()!
+    const target = parentDirectory === undefined ? '' : `${parentDirectory.replace(/[\\/]+$/, '')}${parentDirectory.includes('\\') ? '\\' : '/'}${folder}`
     const path = (value: string) => h('code', {
       style: { display: 'block', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' },
     }, value)
@@ -75,7 +76,7 @@ export function useManagerDataOperations() {
         actionError.value ? h(NAlert, { type: 'error', 'data-testid': 'manager-data-action-error', role: 'alert',
           style: { flexShrink: '0', overflowWrap: 'anywhere' } }, { default: () => actionError.value }) : null,
         h('div', { class: 'manager-data-confirm-body', style: { overflowY: 'auto', minHeight: '0' } }, [
-          h('p', t(migrating ? 'tools.migrateDataConfirm' : 'tools.clearAllConfigConfirm')),
+          h('p', migrating ? t('tools.migrateDataConfirm', { folder }) : t('tools.clearAllConfigConfirm')),
           h('p', t(migrating ? 'tools.migrateDataSource' : 'tools.managerDataDirectory')),
           path(directory),
           ...(migrating ? [h('p', t('tools.migrateDataTarget')), path(target)] : []),

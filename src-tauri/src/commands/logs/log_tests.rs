@@ -1,6 +1,76 @@
 use super::*;
 use std::fs;
 
+#[cfg(windows)]
+#[test]
+fn windows_data_root_starts_real_log_history_without_opening_old_logs() {
+    // The log history and data root are process-wide. Do not leak either into other tests.
+    let fixture = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(fixture.path()).unwrap();
+    let old = base.join("documents/OC2ModManager");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("logs"), b"broken old logs").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "commands::logs::log_tests::windows_data_root_log_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("OC2_LOG_FIXTURE", &base)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed; 0 failed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let root = base.join("Local/OC2ModManagerData");
+    assert!(root.join("config.toml").is_file());
+    assert_eq!(fs::read_dir(root.join("logs")).unwrap().count(), 3);
+    assert_eq!(fs::read(old.join("logs")).unwrap(), b"broken old logs");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "fixture-only log initialization child process"]
+fn windows_data_root_log_child() {
+    use crate::user_paths;
+    let base = std::path::PathBuf::from(std::env::var_os("OC2_LOG_FIXTURE").unwrap());
+    let local = base.join("Local");
+    fs::create_dir(&local).unwrap();
+    let pointer = user_paths::bootstrap_dir_at(&local)
+        .unwrap()
+        .join("data-location.json");
+    let root = user_paths::locate_root_with_default(&pointer, || {
+        Ok(local.join(user_paths::DATA_DIRECTORY))
+    })
+    .unwrap();
+    user_paths::freeze_root(root).unwrap();
+    let root = user_paths::root().unwrap();
+    let logs = user_paths::logs_dir().unwrap();
+    let _target = start(&logs, &root).unwrap();
+    let service = crate::config::ConfigService::new().unwrap();
+    assert_eq!(service.config_path(), root.join("config.toml"));
+    assert_eq!(
+        super::super::manager_data::get_manager_data_directory().unwrap(),
+        crate::display_path::display_path(&root)
+    );
+    with_history(|history| {
+        let entries = history.list(LogKind::Rust)?;
+        assert_eq!(entries.len(), 1);
+        assert!(
+            history
+                .read(LogKind::Rust, &entries[0].id)?
+                .content
+                .contains("OC2ModManagerData")
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn rust_session_header_survives_rollover_and_active_clear() {
     let temp = tempfile::tempdir().unwrap();

@@ -21,6 +21,7 @@ pub(super) enum Stage {
     OpenSessionLock,
     ReadCommittedRequest,
     WaitForSessionLock,
+    #[cfg(target_os = "macos")]
     CheckLegacyController,
     WaitForOwner,
     PersistOwnerWaitFailure,
@@ -138,7 +139,7 @@ mod tests {
     #[test]
     fn helper_failure_receipt_is_bounded_and_does_not_touch_the_journal() {
         let root = tempfile::tempdir().unwrap();
-        let paths = ResetPaths::new(&root.path().join("OC2ModManager")).unwrap();
+        let paths = ResetPaths::new(&root.path().join(crate::user_paths::DATA_DIRECTORY)).unwrap();
         let token = Uuid::new_v4();
         assert!(diagnostics(&paths.parent, None).is_none());
         let error = super::super::failed("fixture-secret (os error 5)");

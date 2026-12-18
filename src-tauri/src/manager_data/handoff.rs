@@ -159,8 +159,11 @@ pub(super) fn run_helper(
                 if record.token != token || !record.pending() {
                     return Ok(());
                 }
-                *stage = Stage::CheckLegacyController;
-                let _legacy = super::legacy::exclusive_for_request(paths, &record)?;
+                #[cfg(target_os = "macos")]
+                let _legacy = {
+                    *stage = Stage::CheckLegacyController;
+                    super::legacy::exclusive_for_request(paths, &record)?
+                };
                 *stage = Stage::WaitForOwner;
                 if let Err(error) = wait_for_owner(&record) {
                     *stage = Stage::PersistOwnerWaitFailure;
@@ -248,7 +251,7 @@ mod tests {
     #[test]
     fn cancelling_prepared_helper_stops_it_without_committing_or_clearing() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = ResetPaths::new(&temp.path().join("OC2ModManager")).unwrap();
+        let paths = ResetPaths::new(&temp.path().join(crate::user_paths::DATA_DIRECTORY)).unwrap();
         fs::create_dir(&paths.root).unwrap();
         fs::write(paths.root.join("config.toml"), b"preserve").unwrap();
         let child = Command::new(std::env::current_exe().unwrap())

@@ -42,7 +42,7 @@ mod tests {
     #[test]
     fn only_completed_native_reset_exposes_a_token() {
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("OC2ModManager");
+        let root = directory.path().join(crate::user_paths::DATA_DIRECTORY);
         let paths = ResetPaths::new(&root).unwrap();
         assert_eq!(completed_reset_token(None, &paths.root), None);
         let token = uuid::Uuid::new_v4();
@@ -72,7 +72,11 @@ mod tests {
                 (phase == ResetPhase::Completed).then_some(token)
             );
         }
-        let other = paths.parent.join("other").join("OC2ModManager");
+        let other = paths
+            .parent
+            .join("other")
+            .join(crate::user_paths::DATA_DIRECTORY);
+        std::fs::create_dir(other.parent().unwrap()).unwrap();
         let reselected = ResetPaths::with_control(&other, &paths.parent).unwrap();
         assert_eq!(
             completed_reset_token(reselected.record().unwrap().as_ref(), &reselected.root),

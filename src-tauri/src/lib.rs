@@ -113,6 +113,7 @@ pub fn run() {
             return;
         }
     };
+    #[cfg(target_os = "macos")]
     let skip_legacy_migration = _data_session.skip_legacy_migration;
     let data_startup = _data_session.startup_diagnostics.clone();
     let data_operation_completed = _data_session.completed_operation_diagnostics.clone();
@@ -172,8 +173,8 @@ pub fn run() {
     }
     builder
         .setup(move |app| {
-            // 旧版本把数据放在安装目录里；先搬走再建日志目录，
-            // 这样同一卷上一次 rename 就能完成迁移。
+            // Only macOS retains the historical install-directory migration.
+            #[cfg(target_os = "macos")]
             let migration = if skip_legacy_migration {
                 user_paths::LegacyMigration::None
             } else {
@@ -253,7 +254,7 @@ pub fn run() {
                     );
                 }
             });
-            // 迁移发生在日志插件初始化之前，结果在这里补记。
+            #[cfg(target_os = "macos")]
             match migration {
                 user_paths::LegacyMigration::Moved { legacy, target } => log::info!(
                     "已将旧数据目录迁移到新位置：旧={:?}，新={:?}",

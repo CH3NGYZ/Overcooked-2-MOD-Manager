@@ -79,6 +79,8 @@ const NON_TAG = new Set([
   'backup.ownership',
   // 安装交接暂存目录中的 MSI 包与签名文件名。
   'update.msi', 'update.signature',
+  // 更新目标与迁移测试中须保留的系统文件、WebView 数据目录，以及拒绝的快捷方式路径。
+  'desktop.ini', 'com.ch3ngyz.oc2.modmanager', 'shortcut.LNK',
   // 原生下载 DNS 标签校验的恶意域名反例，不是后端错误 tag。
   'gitee.com.evil.test',
   // 拍平测试里的随包资源文件名（作者真的这么命名，不是 tag）

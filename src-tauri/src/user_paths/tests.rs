@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
 fn temp_dir(label: &str) -> PathBuf {
     let path =
         std::env::temp_dir().join(format!("oc2-user-paths-{label}-{}", uuid::Uuid::new_v4()));
@@ -14,6 +15,13 @@ fn data_root_is_a_directory_beside_the_user_data_parent() {
     let root = default_root().unwrap();
     assert!(root.is_absolute());
     assert_eq!(root.file_name().unwrap(), DATA_DIRECTORY);
+    #[cfg(windows)]
+    assert_eq!(
+        root,
+        dirs::data_local_dir().unwrap().join("OC2ModManagerData")
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(root, dirs::data_dir().unwrap().join("OC2ModManager"));
     let executable = std::env::current_exe().unwrap();
     assert_ne!(root, executable);
     assert!(!root.starts_with(executable.parent().unwrap()));
@@ -27,8 +35,7 @@ fn data_directories_stay_inside_the_root() {
     }
 }
 
-/// 旧版本把数据放在安装目录里，升级后必须搬过来，否则用户的配置、
-/// 安装清单和回收站会凭空消失。
+#[cfg(target_os = "macos")]
 #[test]
 fn migrates_legacy_data_into_an_empty_target() {
     let base = temp_dir("migrate-empty");
@@ -49,6 +56,7 @@ fn migrates_legacy_data_into_an_empty_target() {
 }
 
 /// 安装器会先在新数据根写安装语言标记，迁移不能把它盖掉。
+#[cfg(target_os = "macos")]
 #[test]
 fn keeps_target_entries_and_still_moves_the_rest() {
     let base = temp_dir("migrate-merge");
@@ -72,6 +80,7 @@ fn keeps_target_entries_and_still_moves_the_rest() {
 }
 
 /// 新位置已经写过配置 → 旧目录只是残留，绝不覆盖正在用的数据。
+#[cfg(target_os = "macos")]
 #[test]
 fn skips_when_the_target_is_already_initialized() {
     let base = temp_dir("migrate-initialized");
@@ -91,6 +100,7 @@ fn skips_when_the_target_is_already_initialized() {
     fs::remove_dir_all(base).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn preserves_the_previous_config_before_loading_a_relocated_root() {
     let fixture = tempfile::tempdir().unwrap();
@@ -110,6 +120,7 @@ fn preserves_the_previous_config_before_loading_a_relocated_root() {
 }
 
 /// macOS 的旧路径上是一个**文件**（可执行文件本身），不能被当成目录搬走。
+#[cfg(target_os = "macos")]
 #[test]
 fn ignores_a_legacy_path_that_is_a_file() {
     let base = temp_dir("migrate-file");

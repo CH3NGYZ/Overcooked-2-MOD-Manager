@@ -126,5 +126,7 @@ test('native startup injects the reset before page modules and keeps the session
   const domain = readFileSync(new URL('../src-tauri/src/manager_data.rs', import.meta.url), 'utf8')
   assert.match(domain, /Err\(error\) => \(None, Some\(error\)\)/)
   assert.match(domain, /completed_reset_token\(record\.as_ref\(\), &paths\.root\)/)
-  assert.match(domain, /let skip_legacy_migration = [^;]+\|\| record_error\.is_some\(\);/)
+  assert.match(domain, /#\[cfg\(target_os = "macos"\)\]\s+let skip_legacy_migration = [^;]+\|\| record_error\.is_some\(\);/)
+  assert.match(domain, /#\[cfg\(target_os = "macos"\)\]\s+mod legacy;/)
+  assert.match(native, /#\[cfg\(target_os = "macos"\)\]\s+let migration = if skip_legacy_migration \{[^;]*user_paths::migrate_legacy_root\(\)/)
 })

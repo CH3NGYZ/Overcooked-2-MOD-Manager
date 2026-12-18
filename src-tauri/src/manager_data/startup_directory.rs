@@ -1,6 +1,6 @@
 use super::{
-    LOCK_TIMEOUT, UNSAFE, completed_reset_token, directory_prompt, legacy,
-    storage::{ResetPaths, ResetRecord, normalized, overlaps, wait_for_lock},
+    LOCK_TIMEOUT, UNSAFE, completed_reset_token, directory_prompt,
+    storage::{ResetPaths, ResetRecord, overlaps, wait_for_lock},
 };
 use crate::mod_changes::transaction;
 use crate::user_paths::{self, DataRoot, DataRootError, DirectoryProblem, windows_data_root};
@@ -10,9 +10,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn select(location: &Path) -> Result<Option<DataRoot>, String> {
+pub(super) fn select(
+    location: &Path,
+    default: impl Fn() -> Result<PathBuf, String>,
+) -> Result<Option<DataRoot>, String> {
     loop {
-        match user_paths::locate_root(location) {
+        match user_paths::locate_root_with_default(location, &default) {
             Ok(root) => return Ok(Some(root)),
             Err(DataRootError::Location(error)) => return Err(error),
             Err(DataRootError::Directory {
@@ -20,7 +23,7 @@ pub(super) fn select(location: &Path) -> Result<Option<DataRoot>, String> {
                 custom,
                 problem,
             }) => {
-                if !Failure::Locate(&requested, custom, problem).prompt(location)? {
+                if !Failure::Locate(&requested, custom, problem).prompt(location, &default)? {
                     return Ok(None);
                 }
             }
@@ -31,14 +34,13 @@ pub(super) fn select(location: &Path) -> Result<Option<DataRoot>, String> {
 pub(super) enum Failure<'a> {
     Locate(&'a Path, bool, DirectoryProblem),
     DataRoot(&'a DataRoot),
-    LegacyLock(&'a DataRoot),
 }
 
 impl Failure<'_> {
     fn source(&self) -> &Path {
         match self {
             Self::Locate(path, ..) => path,
-            Self::DataRoot(root) | Self::LegacyLock(root) => &root.path,
+            Self::DataRoot(root) => &root.path,
         }
     }
 
@@ -53,7 +55,11 @@ impl Failure<'_> {
         )
     }
 
-    pub(super) fn prompt(&self, location: &Path) -> Result<bool, String> {
+    pub(super) fn prompt(
+        &self,
+        location: &Path,
+        default: impl Fn() -> Result<PathBuf, String>,
+    ) -> Result<bool, String> {
         let mut issue = if self.unavailable() {
             Issue::Unavailable
         } else {
@@ -65,14 +71,21 @@ impl Failure<'_> {
                 Choice::Cancel => return Ok(false),
                 Choice::Retry => return Ok(true),
                 Choice::Directory(selected) => {
-                    let mut result =
-                        self.reselect(location, &selected, false, user_paths::default_root)?;
+                    let reselect = |confirmed| {
+                        self.reselect(
+                            location,
+                            &selected,
+                            confirmed,
+                            &default,
+                            crate::game::detect_game_root,
+                        )
+                    };
+                    let mut result = reselect(false)?;
                     if result == Reselection::ConfirmFresh {
                         if !directory_prompt::confirm_fresh(&selected) {
                             continue;
                         }
-                        result =
-                            self.reselect(location, &selected, true, user_paths::default_root)?;
+                        result = reselect(true)?;
                     }
                     match result {
                         Reselection::Restart => return Ok(true),
@@ -113,15 +126,6 @@ impl Failure<'_> {
                 let cleared = root.is_ok_and(|root| completed_reset_token(record, &root).is_some());
                 Ok(not_writable(&current, cleared))
             }
-            (Self::LegacyLock(prior), Ok(current)) if **prior == current => {
-                let paths =
-                    ResetPaths::with_control(&current.path, location.parent().ok_or(UNSAFE)?)?;
-                match legacy::session(&paths) {
-                    Err(error) if is_unavailable(&error) => Ok(true),
-                    Err(error) => Err(error),
-                    Ok(_) => Ok(false),
-                }
-            }
             _ => Ok(false),
         }
     }
@@ -132,6 +136,7 @@ impl Failure<'_> {
         selected: &Path,
         confirmed_fresh: bool,
         default: impl Fn() -> Result<PathBuf, String>,
+        detect_game: impl Fn(&crate::models::GameConfig) -> Option<PathBuf>,
     ) -> Result<Reselection, String> {
         let invalid = Reselection::Rejected(if self.unavailable() {
             Issue::InvalidReplacement
@@ -139,7 +144,7 @@ impl Failure<'_> {
             Issue::InvalidSelection
         });
         let blocked = Reselection::Rejected(Issue::RecoveryBlocked);
-        if windows_data_root(selected, false, false).is_err() {
+        if windows_data_root(selected, false).is_err() {
             return Ok(invalid);
         }
         let paths = ResetPaths::with_control(selected, location.parent().ok_or(UNSAFE)?)?;
@@ -157,17 +162,12 @@ impl Failure<'_> {
         if overlaps(&paths.root, self.source()) {
             return Ok(invalid);
         }
-        let Some(empty) = check_selection(&paths, selected, self.unavailable()) else {
+        let Some(empty) = check_selection(&paths, selected, self.unavailable(), &detect_game)
+        else {
             return Ok(invalid);
         };
         if confirmed_fresh && !empty {
             return Ok(invalid);
-        }
-        let Ok(_legacy_lock) = legacy::exclusive(&paths) else {
-            return Ok(blocked);
-        };
-        if !legacy::needs_import(&paths).is_ok_and(|needed| !needed) {
-            return Ok(blocked);
         }
         if !transaction::list_recoveries(&paths.root.join(transaction::DIRECTORY_NAME), None)
             .is_ok_and(|entries| entries.iter().all(|entry| entry.scope_known))
@@ -177,61 +177,30 @@ impl Failure<'_> {
         if !self.still_failing(location, &default, record.as_ref())? {
             return Ok(Reselection::Restart);
         }
-        if !self.can_leave(&paths, default) {
+        if !self.can_leave() {
             return Ok(blocked);
         }
         if empty && !confirmed_fresh {
             return Ok(Reselection::ConfirmFresh);
         }
-        if check_selection(&paths, selected, self.unavailable()) != Some(empty) {
+        if check_selection(&paths, selected, self.unavailable(), &detect_game) != Some(empty) {
             return Ok(invalid);
         }
         user_paths::write_location_at(location, selected)?;
         Ok(Reselection::Restart)
     }
 
-    fn can_leave(
-        &self,
-        target: &ResetPaths,
-        default: impl Fn() -> Result<PathBuf, String>,
-    ) -> bool {
+    fn can_leave(&self) -> bool {
         let source = self.source();
-        let previous = match windows_data_root(source, true, true) {
-            Ok((physical, _)) => Some(physical),
-            Err(DirectoryProblem::NotDirectory) => None,
-            Err(DirectoryProblem::Unavailable)
-                if self.unavailable()
-                    && fs::symlink_metadata(source).is_err_and(missing_or_offline) =>
-            {
-                None
+        match windows_data_root(source, true) {
+            Ok(()) => transaction::has_retained_material(&source.join(transaction::DIRECTORY_NAME))
+                .is_ok_and(|retained| !retained),
+            Err(DirectoryProblem::NotDirectory) => true,
+            Err(DirectoryProblem::Unavailable) => {
+                self.unavailable() && fs::symlink_metadata(source).is_err_and(missing_or_offline)
             }
-            Err(_) => return false,
-        };
-        if previous.as_ref().is_some_and(|root| {
-            overlaps(&target.root, root)
-                || !transaction::has_retained_material(&root.join(transaction::DIRECTORY_NAME))
-                    .is_ok_and(|retained| !retained)
-        }) {
-            return false;
+            Err(DirectoryProblem::Unsafe) => false,
         }
-        let physical = previous.as_deref().unwrap_or(source);
-        let is_default = match self {
-            Self::Locate(_, custom, _) => !custom,
-            Self::DataRoot(root) | Self::LegacyLock(root) => !root.custom,
-        } || default().ok().is_some_and(|default| {
-            normalized(&default) == normalized(source)
-                || windows_data_root(&default, true, true)
-                    .is_ok_and(|(path, _)| normalized(&path) == normalized(physical))
-        });
-        !is_default
-            || physical
-                .parent()
-                .is_some_and(|parent| match fs::metadata(parent) {
-                    Ok(metadata) if metadata.is_dir() => ResetPaths::read_record_at(parent)
-                        .is_ok_and(|record| record.is_none_or(|record| !record.pending())),
-                    Ok(_) => true,
-                    Err(error) => missing_or_offline(error),
-                })
     }
 }
 
@@ -255,23 +224,6 @@ enum Reselection {
     ConfirmFresh,
 }
 
-pub(super) fn is_unavailable(error: &str) -> bool {
-    use winapi::shared::winerror::{
-        ERROR_ACCESS_DENIED, ERROR_DEVICE_NOT_CONNECTED, ERROR_NOT_READY, ERROR_PATH_NOT_FOUND,
-        ERROR_WRITE_PROTECT,
-    };
-    super::notice::diagnostic_os_code(error).is_some_and(|code| {
-        matches!(
-            code as u32,
-            ERROR_ACCESS_DENIED
-                | ERROR_DEVICE_NOT_CONNECTED
-                | ERROR_NOT_READY
-                | ERROR_PATH_NOT_FOUND
-                | ERROR_WRITE_PROTECT
-        )
-    })
-}
-
 pub(super) fn not_writable(root: &DataRoot, cleared: bool) -> bool {
     (root.custom && !cleared && !root.path.is_dir()) || probe_writable(&root.path).is_err()
 }
@@ -285,8 +237,13 @@ fn probe_writable(path: &Path) -> io::Result<()> {
     tempfile::NamedTempFile::new_in(writable)?.close()
 }
 
-fn check_selection(paths: &ResetPaths, selected: &Path, allow_empty: bool) -> Option<bool> {
-    windows_data_root(selected, false, false).ok()?;
+fn check_selection(
+    paths: &ResetPaths,
+    selected: &Path,
+    allow_empty: bool,
+    detect_game: impl FnOnce(&crate::models::GameConfig) -> Option<PathBuf>,
+) -> Option<bool> {
+    windows_data_root(selected, false).ok()?;
     if fs::canonicalize(selected).ok()? != paths.root {
         return None;
     }
@@ -312,7 +269,7 @@ fn check_selection(paths: &ResetPaths, selected: &Path, allow_empty: bool) -> Op
     if !game.path.trim().is_empty() {
         paths.protect(Path::new(&game.path)).ok()?;
     }
-    if let Some(detected) = crate::game::detect_game_root(&game) {
+    if let Some(detected) = detect_game(&game) {
         paths.protect(&detected).ok()?;
     }
     probe_writable(selected).ok()?;

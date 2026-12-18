@@ -14,11 +14,11 @@ test('unavailable directory copy distinguishes retrying, using existing data and
   for (const locale of LOCALE_CODES) {
     assert.notEqual(messages.chooseAnother[locale], messages.retry[locale])
     assert.notEqual(messages.invalidReplacementBody[locale], messages.invalidBody[locale])
-    assert.match(messages.unavailableBody[locale], /OC2ModManager/)
-    assert.match(messages.invalidReplacementBody[locale], /OC2ModManager/)
+    assert.match(messages.unavailableBody[locale], /OC2ModManagerData/)
+    assert.match(messages.invalidReplacementBody[locale], /OC2ModManagerData/)
   }
-  assert.match(messages.unavailableBody['zh-CN'], /恢复访问后重试。\n\n.*名为 OC2ModManager.*原配置.*空文件夹.*默认设置.*不会移动或删除原有数据/)
-  assert.match(messages.invalidReplacementBody['zh-CN'], /名为 OC2ModManager.*可写.*原配置.*为空.*不要选择快捷方式/)
+  assert.match(messages.unavailableBody['zh-CN'], /恢复访问后重试。\n\n.*名为 OC2ModManagerData.*原配置.*空文件夹.*默认设置.*不会移动或删除原有数据/)
+  assert.match(messages.invalidReplacementBody['zh-CN'], /名为 OC2ModManagerData.*可写.*原配置.*为空.*不要选择快捷方式/)
 })
 
 test('fresh configuration confirmation distinguishes new settings from unchanged files', () => {

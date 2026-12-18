@@ -142,7 +142,7 @@ fn persisted_migration_diagnostics_correlate_the_pointer_without_error_payload()
 #[test]
 fn simultaneous_notifiers_only_claim_one_and_persist_reported() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = ResetPaths::new(&temp.path().join("OC2ModManager")).unwrap();
+    let paths = ResetPaths::new(&temp.path().join(crate::user_paths::DATA_DIRECTORY)).unwrap();
     let record = legacy_failure();
     paths.write_record(&record).unwrap();
     let barrier = Barrier::new(2);
@@ -164,7 +164,7 @@ fn simultaneous_notifiers_only_claim_one_and_persist_reported() {
 #[test]
 fn stale_token_cannot_claim_or_replace_new_failure() {
     let temp = tempfile::tempdir().unwrap();
-    let paths = ResetPaths::new(&temp.path().join("OC2ModManager")).unwrap();
+    let paths = ResetPaths::new(&temp.path().join(crate::user_paths::DATA_DIRECTORY)).unwrap();
     let previous = legacy_failure();
     let current = legacy_failure();
     paths.write_record(&previous).unwrap();

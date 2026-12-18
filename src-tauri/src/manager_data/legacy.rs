@@ -16,7 +16,7 @@ fn legacy_paths_at(paths: &ResetPaths, default: &Path) -> Result<Option<ResetPat
     let same_spelling = normalized(&paths.root) == normalized(default);
     let default = match crate::game::resolve_existing_ancestor(default) {
         Ok(default) => default,
-        // A custom root must remain usable when redirected Documents is offline.
+        // A custom root must remain usable when the default volume is offline.
         // Resolve reachable aliases first so they still share the old controller.
         Err(_) if !same_spelling => return Ok(None),
         Err(error) => return Err(error),
@@ -213,8 +213,6 @@ mod tests {
         let fixture = migration_fixture(false);
         let parent_file = fixture.default.parent().unwrap().join("unavailable");
         fs::write(&parent_file, b"not a directory").unwrap();
-        // Windows may report a missing child beneath a file as NotFound and let
-        // ancestor resolution succeed. Invalid input also exercises its Err arm.
         let invalid = fixture.default.parent().unwrap().join("unavailable\0");
         let defaults = [
             parent_file.join("OC2ModManager"),
@@ -232,26 +230,6 @@ mod tests {
         assert!(fixture.source.join("config.toml").is_file());
     }
 
-    #[cfg(unix)]
-    fn directory_alias(alias: &Path, target: &Path) {
-        std::os::unix::fs::symlink(target, alias).unwrap();
-    }
-
-    #[cfg(windows)]
-    fn directory_alias(alias: &Path, target: &Path) {
-        let output = std::process::Command::new("cmd.exe")
-            .args(["/d", "/c", "mklink", "/J"])
-            .arg(alias)
-            .arg(target)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
     #[test]
     fn reachable_default_alias_still_uses_the_same_legacy_controller() {
         let fixture = migration_fixture(true);
@@ -261,7 +239,7 @@ mod tests {
             .parent()
             .unwrap()
             .join("documents-alias");
-        directory_alias(&alias, fixture.source.parent().unwrap());
+        std::os::unix::fs::symlink(fixture.source.parent().unwrap(), &alias).unwrap();
         let legacy = legacy_paths_at(&fixture.paths, &alias.join("OC2ModManager"))
             .unwrap()
             .unwrap();

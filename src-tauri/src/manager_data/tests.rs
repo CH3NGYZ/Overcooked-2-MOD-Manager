@@ -5,6 +5,10 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 #[cfg(windows)]
+#[path = "windows_startup_tests.rs"]
+mod windows_startup;
+
+#[cfg(windows)]
 #[test]
 #[ignore = "requires interactive Windows desktop and an isolated startup fixture directory"]
 fn startup_reselection_native_fixture() {
@@ -30,7 +34,7 @@ fn startup_reselection_native_fixture() {
     let root = |name: &str| {
         let parent = base.join(name);
         fs::create_dir(&parent).unwrap();
-        let dir = parent.join("OC2ModManager");
+        let dir = parent.join(crate::user_paths::DATA_DIRECTORY);
         fs::create_dir(&dir).unwrap();
         dir
     };
@@ -60,14 +64,14 @@ fn startup_reselection_native_fixture() {
     fs::rename(source.parent().unwrap(), &offline).unwrap();
     let original_pointer = fs::read(&location).unwrap();
 
-    let session = super::initialize_at(&location).unwrap();
+    let session = super::initialize_at(&location, || unreachable!()).unwrap();
     let (root, configured_game_path) = if case == "cancel" {
         assert!(session.is_none());
         assert_eq!(fs::read(&location).unwrap(), original_pointer);
         (None, None)
     } else {
         let expected = if case == "existing" { existing } else { empty };
-        assert!(session.as_ref().unwrap().skip_legacy_migration);
+        assert!(session.is_some());
         let root = user_paths::root().unwrap();
         assert_eq!(fs::canonicalize(&root).unwrap(), expected);
         let config = config::ConfigService::new().unwrap();
@@ -81,7 +85,12 @@ fn startup_reselection_native_fixture() {
         (Some(root), Some(game_path))
     };
     assert_eq!(
-        fs::read_to_string(offline.join("OC2ModManager").join("keep.txt")).unwrap(),
+        fs::read_to_string(
+            offline
+                .join(crate::user_paths::DATA_DIRECTORY)
+                .join("keep.txt")
+        )
+        .unwrap(),
         original
     );
     let output = fs::OpenOptions::new()
@@ -102,12 +111,12 @@ fn startup_reselection_native_fixture() {
 
 fn fixture() -> (tempfile::TempDir, ResetPaths) {
     let temp = tempfile::tempdir().unwrap();
-    let paths = ResetPaths::new(&temp.path().join("OC2ModManager")).unwrap();
+    let paths = ResetPaths::new(&temp.path().join(crate::user_paths::DATA_DIRECTORY)).unwrap();
     fs::create_dir_all(&paths.root).unwrap();
     (temp, paths)
 }
 
-fn request() -> ResetRecord {
+fn request(paths: &ResetPaths) -> ResetRecord {
     ResetRecord {
         token: uuid::Uuid::new_v4(),
         owner_pid: u32::MAX,
@@ -119,7 +128,7 @@ fn request() -> ResetRecord {
         failed_from: None,
         action: storage::DataAction::Clear,
         fingerprint: None,
-        data_root: None,
+        data_root: Some(paths.root.clone()),
     }
 }
 
@@ -143,7 +152,7 @@ fn clears_every_data_kind_without_touching_game_or_parent_files() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"old data").unwrap();
     }
-    let record = request();
+    let record = request(&paths);
     paths.write_record(&record).unwrap();
     paths.finish(record).unwrap();
     assert!(!paths.root.exists());
@@ -162,7 +171,7 @@ fn clears_every_data_kind_without_touching_game_or_parent_files() {
 fn empty_missing_root_is_success_and_completed_record_cannot_reset_new_data() {
     let (_temp, paths) = fixture();
     fs::remove_dir(&paths.root).unwrap();
-    let record = request();
+    let record = request(&paths);
     paths.write_record(&record).unwrap();
     paths.finish(record).unwrap();
     fs::create_dir(&paths.root).unwrap();
@@ -178,7 +187,7 @@ fn empty_missing_root_is_success_and_completed_record_cannot_reset_new_data() {
 fn interrupted_delete_only_resumes_its_owned_quarantine() {
     let (_temp, paths) = fixture();
     fs::write(paths.root.join("old"), b"pending").unwrap();
-    let mut record = request();
+    let mut record = request(&paths);
     record.phase = ResetPhase::Deleting;
     let quarantine = paths
         .parent
@@ -193,7 +202,7 @@ fn interrupted_delete_only_resumes_its_owned_quarantine() {
 #[test]
 fn deleting_without_quarantine_preserves_rebuilt_root_and_stops_retrying() {
     let (_temp, paths) = fixture();
-    let mut record = request();
+    let mut record = request(&paths);
     record.phase = ResetPhase::Deleting;
     // The old delete completed, then the process died before recording Completed.
     fs::remove_dir(&paths.root).unwrap();
@@ -214,7 +223,7 @@ fn deleting_without_quarantine_preserves_rebuilt_root_and_stops_retrying() {
 fn deleting_with_quarantine_only_removes_old_data_and_preserves_rebuilt_root() {
     let (_temp, paths) = fixture();
     fs::write(paths.root.join("old-config.toml"), b"old session").unwrap();
-    let mut record = request();
+    let mut record = request(&paths);
     record.phase = ResetPhase::Deleting;
     let quarantine = paths
         .parent
@@ -239,7 +248,7 @@ fn deleting_with_quarantine_only_removes_old_data_and_preserves_rebuilt_root() {
 fn failed_reset_keeps_original_data_and_does_not_retry() {
     let (_temp, paths) = fixture();
     fs::write(paths.root.join("old"), b"preserve").unwrap();
-    let record = request();
+    let record = request(&paths);
     let quarantine = paths
         .parent
         .join(format!(".OC2ModManager-clearing-{}", record.token));
@@ -400,20 +409,21 @@ fn wait_until(ready: impl Fn() -> bool) {
 #[ignore = "fixture-only child process entry"]
 fn reset_lock_child() {
     let base = std::env::var_os("OC2_RESET_FIXTURE").expect("test fixture only");
-    let paths = ResetPaths::new(&Path::new(&base).join("OC2ModManager")).unwrap();
+    let paths = ResetPaths::new(&Path::new(&base).join(crate::user_paths::DATA_DIRECTORY)).unwrap();
     fs::write(paths.parent.join("child-started"), b"ready").unwrap();
     let lock = paths.open_lock().unwrap();
     wait_for_lock(&lock, false, Duration::from_secs(8)).unwrap();
     fs::write(paths.parent.join("child-exclusive"), b"held").unwrap();
     wait_until(|| paths.parent.join("child-proceed").exists());
-    let record = request();
+    let record = request(&paths);
     paths.write_record(&record).unwrap();
     paths.finish(record).unwrap();
 }
 
 #[test]
 fn owner_identity_reuse_does_not_wait_for_unrelated_pid() {
-    let mut record = request();
+    let (_temp, paths) = fixture();
+    let mut record = request(&paths);
     record.owner_pid = std::process::id();
     record.owner_started = u64::MAX;
     handoff::wait_for_owner(&record).unwrap();
@@ -421,7 +431,7 @@ fn owner_identity_reuse_does_not_wait_for_unrelated_pid() {
 
 #[test]
 fn owner_exit_after_first_live_refresh_does_not_wait_for_cached_process() {
-    let (temp, _paths) = fixture();
+    let (temp, paths) = fixture();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -438,7 +448,7 @@ fn owner_exit_after_first_live_refresh_does_not_wait_for_cached_process() {
     let mut system = sysinfo::System::new();
     let pid = sysinfo::Pid::from_u32(child.id());
     assert!(system.refresh_process(pid));
-    let mut record = request();
+    let mut record = request(&paths);
     record.owner_pid = child.id();
     record.owner_started = system.process(pid).unwrap().start_time();
     let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -481,11 +491,11 @@ fn root_symlink_is_rejected_and_child_symlink_never_reaches_game() {
     fs::remove_file(&paths.root).unwrap();
     fs::create_dir(&paths.root).unwrap();
     symlink(&game, paths.root.join("game-link")).unwrap();
-    let record = request();
+    let record = request(&paths);
     paths.write_record(&record).unwrap();
     paths.finish(record).unwrap();
     assert_eq!(fs::read(game.join("mod.dll")).unwrap(), b"keep");
-    let record = request();
+    let record = request(&paths);
     let quarantine = paths
         .parent
         .join(format!(".OC2ModManager-clearing-{}", record.token));
@@ -525,11 +535,11 @@ fn root_junction_is_rejected_and_child_junction_never_reaches_game() {
     fs::remove_dir(&paths.root).unwrap();
     fs::create_dir(&paths.root).unwrap();
     junction(&paths.root.join("game-link"), &game);
-    let record = request();
+    let record = request(&paths);
     paths.write_record(&record).unwrap();
     paths.finish(record).unwrap();
     assert_eq!(fs::read(game.join("mod.dll")).unwrap(), b"keep");
-    let record = request();
+    let record = request(&paths);
     let quarantine = paths
         .parent
         .join(format!(".OC2ModManager-clearing-{}", record.token));

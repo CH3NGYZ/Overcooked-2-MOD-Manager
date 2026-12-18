@@ -1,6 +1,5 @@
 use super::*;
 use crate::display_path::display_path;
-use crate::mod_changes::transaction::recovery_control::DOCUMENTS_ALIAS_FOR_TEST;
 use std::os::windows::fs::FileTypeExt;
 
 const MANIFEST: &str = "installed.toml";
@@ -63,32 +62,15 @@ impl RedirectedDocuments {
         assert!(output.status.success(), "{output:?}");
     }
 
-    fn register_alias(&self, target: &Path) {
-        DOCUMENTS_ALIAS_FOR_TEST.set(Some((
-            self.workspace.roots.data_root.clone(),
-            target.to_path_buf(),
-        )));
-    }
-
     fn entry(&self) -> RecoveryEntry {
         let mut entries = list_recoveries(&self.transaction_root, Some(&self.roots)).unwrap();
         assert_eq!(entries.len(), 1);
         entries.pop().unwrap()
     }
-
-    fn assert_recovered(&self) {
-        assert_eq!(self.workspace.read("a.dll"), b"old dll");
-        assert_eq!(
-            fs::read(self.roots.data_root.join(MANIFEST)).unwrap(),
-            b"old manifest"
-        );
-        assert!(!has_retained_material(&self.transaction_root).unwrap());
-    }
 }
 
 impl Drop for RedirectedDocuments {
     fn drop(&mut self) {
-        DOCUMENTS_ALIAS_FOR_TEST.set(None);
         let old_root = &self.workspace.roots.data_root;
         if fs::symlink_metadata(old_root)
             .is_ok_and(|metadata| metadata.file_type().is_symlink_dir())
@@ -99,42 +81,35 @@ impl Drop for RedirectedDocuments {
 }
 
 #[test]
-fn verified_documents_alias_recovers_paused_transaction_from_the_same_directory() {
+fn retry_does_not_rebind_a_paused_transaction_from_redirected_documents() {
     let fixture = RedirectedDocuments::new(true);
     let before = fs::read(&fixture.journal).unwrap();
     assert!(!fixture.entry().scope_known);
-    fixture.register_alias(&fixture.roots.data_root);
-    assert!(!fixture.entry().scope_known);
     fixture.link();
-
     let entry = fixture.entry();
     assert_eq!(entry.state, RecoveryDecisionState::Paused);
-    assert!(entry.scope_known);
+    assert!(!entry.scope_known);
     assert!(
-        entry
-            .paths
-            .iter()
-            .any(|path| path.path == fixture.roots.data_root.join(MANIFEST))
+        retry_recovery(
+            &fixture.transaction_root,
+            &fixture.roots,
+            &entry.id,
+            &entry.revision,
+        )
+        .is_err()
     );
     assert_eq!(fs::read(&fixture.journal).unwrap(), before);
-    let result = retry_recovery(
-        &fixture.transaction_root,
-        &fixture.roots,
-        &entry.id,
-        &entry.revision,
-    )
-    .unwrap();
-    assert_eq!(result.recovered, [entry.id]);
-    fixture.assert_recovered();
+    assert_eq!(fixture.workspace.read("a.dll"), b"new dll");
+    assert_eq!(
+        fs::read(fixture.roots.data_root.join(MANIFEST)).unwrap(),
+        b"new manifest"
+    );
 }
 
 #[test]
-fn automatic_recovery_requires_the_registered_documents_target() {
+fn automatic_recovery_does_not_adopt_a_redirected_documents_journal() {
     let fixture = RedirectedDocuments::new(false);
     fixture.link();
-    let other_root = fixture.roots.data_root.with_file_name("another-directory");
-    fs::create_dir(&other_root).unwrap();
-    fixture.register_alias(&other_root);
     let entry = fixture.entry();
     assert_eq!(entry.state, RecoveryDecisionState::Automatic);
     assert!(!entry.scope_known);
@@ -148,9 +123,6 @@ fn automatic_recovery_requires_the_registered_documents_target() {
         b"new manifest"
     );
 
-    fixture.register_alias(&fixture.roots.data_root);
-    let result = recover();
-    assert!(result.blocked.is_empty());
-    assert_eq!(result.recovered, [entry.id]);
-    fixture.assert_recovered();
+    assert_eq!(recover().blocked, [entry.id]);
+    assert_eq!(fs::read(&fixture.journal).unwrap(), before);
 }

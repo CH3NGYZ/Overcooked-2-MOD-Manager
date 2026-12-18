@@ -13,8 +13,8 @@ struct Fixture {
 fn fixture() -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(temp.path()).unwrap();
-    let source = base.join("old/OC2ModManager");
-    let target = base.join("new/OC2ModManager");
+    let source = base.join("old").join(DATA_DIRECTORY);
+    let target = base.join("new").join(DATA_DIRECTORY);
     fs::create_dir_all(source.join("logs")).unwrap();
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     fs::write(source.join("logs/rust.log"), b"complete logs").unwrap();
@@ -117,6 +117,94 @@ fn existing_target_error(target: &Path) -> String {
     )
 }
 
+#[cfg(windows)]
+#[test]
+fn migration_and_reset_keep_installation_webview_and_legacy_data_untouched() {
+    let f = fixture();
+    let local = f.source.parent().unwrap();
+    let program = local.join("OC2ModManager");
+    let webview = local.join("com.ch3ngyz.oc2.modmanager");
+    let old = program.join("OC2ModManager");
+    let old_control = local.join("OC2ModManager-bootstrap");
+    let control = local.join("OC2ModManagerData-bootstrap");
+    let state = crate::app_state::AppState::with_config(crate::config::ConfigService::for_test(
+        f.source.clone(),
+    ));
+    let protected = [&program, &webview, &old, &old_control, &control];
+    for directory in protected {
+        fs::create_dir_all(directory).unwrap();
+        fs::write(directory.join("keep"), b"original").unwrap();
+        assert!(ResetPaths::with_control(directory, &f.paths.parent).is_err());
+        assert!(validate_pair(&f.paths, &f.source, directory).is_err());
+        assert!(
+            prepare(
+                &f.paths,
+                directory,
+                &state,
+                &program.join("OC2ModManager.exe")
+            )
+            .is_err()
+        );
+        assert!(crate::user_paths::write_location_at(&f.pointer, directory).is_err());
+    }
+    let executable = program.join("OC2ModManager.exe");
+    fs::write(&executable, b"program").unwrap();
+    let selected = prepare(&f.paths, f.target.parent().unwrap(), &state, &executable).unwrap();
+    assert_eq!(selected, f.target);
+    f.paths.finish(f.record.clone()).unwrap();
+    let migrated = ResetPaths::with_control(&f.target, &f.paths.parent).unwrap();
+    let clear = ResetRecord {
+        action: DataAction::Clear,
+        token: uuid::Uuid::new_v4(),
+        data_root: Some(f.target.clone()),
+        ..f.record
+    };
+    migrated.write_record(&clear).unwrap();
+    migrated.finish(clear).unwrap();
+    assert!(!f.target.exists());
+    assert_eq!(
+        crate::user_paths::read_location_at(&f.pointer, &f.source).unwrap(),
+        f.target
+    );
+    assert_eq!(fs::read(&executable).unwrap(), b"program");
+    for directory in protected {
+        assert_eq!(fs::read(directory.join("keep")).unwrap(), b"original");
+        assert!(!directory.join(DATA_DIRECTORY).exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn pending_migration_rejects_an_unrelated_source_or_an_installation_disguised_as_data() {
+    let f = fixture();
+    let unrelated = f
+        .source
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join(DATA_DIRECTORY);
+    fs::create_dir(&unrelated).unwrap();
+    fs::write(unrelated.join("config.toml"), b"keep").unwrap();
+    let mut record = f.record.clone();
+    record.data_root = Some(unrelated.clone());
+    record.action = DataAction::Migrate {
+        source: unrelated.clone(),
+        target: f.target.clone(),
+    };
+    assert!(f.paths.finish(record).is_err());
+    assert_eq!(fs::read(unrelated.join("config.toml")).unwrap(), b"keep");
+    fs::write(f.source.join("OC2ModManager.exe"), b"program").unwrap();
+    assert!(f.paths.finish(f.record).is_err());
+    assert!(f.paths.validate_root().is_err());
+    assert!(!f.target.exists());
+    assert!(!f.pointer.exists());
+    assert_eq!(
+        fs::read(f.source.join("OC2ModManager.exe")).unwrap(),
+        b"program"
+    );
+}
+
 #[test]
 fn existing_destination_is_never_overwritten_even_when_empty() {
     let f = fixture();
@@ -140,10 +228,10 @@ fn rejects_self_nested_bepinex_control_and_relative_destinations() {
     let f = fixture();
     for target in [
         f.source.clone(),
-        f.source.join("child/OC2ModManager"),
-        f.paths.parent.join("OC2ModManager"),
-        f.target.with_file_name("BepInEx").join("OC2ModManager"),
-        PathBuf::from("relative/OC2ModManager"),
+        f.source.join(DATA_DIRECTORY),
+        f.paths.parent.join(DATA_DIRECTORY),
+        f.target.with_file_name("BepInEx").join(DATA_DIRECTORY),
+        PathBuf::from("relative").join(DATA_DIRECTORY),
     ] {
         assert!(
             validate_pair(&f.paths, &f.source, &target).is_err(),

@@ -24,6 +24,16 @@ test('the interactive NSIS selector exposes all 12 languages, independent of the
   assert.match(installer, /!insertmacro MUI_LANGDLL_DISPLAY/)
 })
 
+test('installer language and launch diagnostics use the Windows data root, not the legacy location', () => {
+  const paths = source('src-tauri/src/user_paths.rs')
+  const root = paths.match(/#\[cfg\(windows\)\]\s+pub\(crate\) const DATA_DIRECTORY: &str = "([^"]+)"/)?.[1]
+  assert.equal(root, 'OC2ModManagerData')
+  assert.doesNotMatch(hooks, /\$DOCUMENTS/i)
+  for (const file of ['install-language.txt', 'logs\\update.log']) {
+    assert.ok(hooks.includes(`FileOpen $0 "$LOCALAPPDATA\\${root}\\${file}"`))
+  }
+})
+
 const makensis = join(process.env.LOCALAPPDATA ?? '', 'tauri', 'NSIS', 'makensis.exe')
 const probeAvailable = process.platform === 'win32' && existsSync(makensis)
 
@@ -37,8 +47,8 @@ test('each NSIS language hands the manager the expected fresh-install locale wit
   const script = join(directory, 'language-probe.nsi')
   const hooksPath = fileURLToPath(new URL('../src-tauri/installer-hooks.nsh', import.meta.url))
   const postInstall = hooks.match(/^!macro NSIS_HOOK_POSTINSTALL\n([\s\S]*?)\n!macroend$/m)?.[1]
-  assert.ok(postInstall?.includes('$DOCUMENTS\\OC2ModManager'))
-  const isolated = postInstall.replaceAll('$DOCUMENTS\\OC2ModManager', '$EXEDIR\\probe-data')
+  assert.ok(postInstall?.includes('$LOCALAPPDATA\\OC2ModManagerData'))
+  const isolated = postInstall.replaceAll('$LOCALAPPDATA\\OC2ModManagerData', '$EXEDIR\\probe-data')
   assert.doesNotMatch(isolated, /\$(?:DOCUMENTS|INSTDIR|APPDATA|LOCALAPPDATA)|\b(?:WriteReg\w*|Exec\w*)\b/i)
   const quote = text => text.replaceAll('$', '$$').replaceAll('"', '$\\"')
   writeFileSync(script, `Unicode true

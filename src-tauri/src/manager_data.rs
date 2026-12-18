@@ -10,6 +10,7 @@ use std::time::Duration;
 #[cfg(windows)]
 mod directory_prompt;
 mod handoff;
+#[cfg(target_os = "macos")]
 mod legacy;
 mod migration;
 mod notice;
@@ -42,7 +43,9 @@ fn failed(reason: impl std::fmt::Display) -> String {
 pub(crate) struct DataSession {
     // The OS closes this on process exit, after configuration/log writers stop.
     _lock: File,
+    #[cfg(target_os = "macos")]
     _legacy_lock: Option<File>,
+    #[cfg(target_os = "macos")]
     pub(crate) skip_legacy_migration: bool,
     pub(crate) completed_reset_token: Option<uuid::Uuid>,
     pub(crate) startup_diagnostics: String,
@@ -86,60 +89,61 @@ fn completed_reset_token(record: Option<&storage::ResetRecord>, root: &Path) -> 
 /// Shared startup ownership preserves the existing single-instance plugin:
 /// ordinary secondary launches still reach its callback instead of silently exiting.
 pub(crate) fn initialize() -> Result<Option<DataSession>, String> {
-    initialize_at(&crate::user_paths::location_file()?)
+    initialize_at(
+        &crate::user_paths::location_file()?,
+        crate::user_paths::default_root,
+    )
 }
 
-fn initialize_at(location: &Path) -> Result<Option<DataSession>, String> {
+fn initialize_at(
+    location: &Path,
+    default: impl Fn() -> Result<std::path::PathBuf, String>,
+) -> Result<Option<DataSession>, String> {
     loop {
         #[cfg(windows)]
-        let Some(directory) = startup_directory::select(location)? else {
+        let Some(directory) = startup_directory::select(location, &default)? else {
             return Ok(None);
         };
         #[cfg(not(windows))]
-        let directory = crate::user_paths::locate_root(location)?;
+        let directory = crate::user_paths::locate_root_with_default(location, &default)?;
         let paths =
             storage::ResetPaths::with_control(&directory.path, location.parent().ok_or(UNSAFE)?)?;
         let lock = paths.open_lock()?;
         storage::wait_for_lock(&lock, true, LOCK_TIMEOUT)?;
-        let legacy_lock = match legacy::session(&paths) {
-            Ok(lock) => lock,
-            #[cfg(windows)]
-            Err(error) if startup_directory::is_unavailable(&error) => {
-                drop(lock);
-                if startup_directory::Failure::LegacyLock(&directory).prompt(location)? {
-                    continue;
-                }
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        if !crate::user_paths::locate_root(location).is_ok_and(|current| current == directory) {
+        #[cfg(target_os = "macos")]
+        let legacy_lock = legacy::session(&paths)?;
+        if !crate::user_paths::locate_root_with_default(location, &default)
+            .is_ok_and(|current| current == directory)
+        {
             continue;
         }
         let (record, record_error) = match paths.record() {
             Ok(record) => (record, None),
             Err(error) => (None, Some(error)),
         };
-        if record_error.is_none()
-            && (record.as_ref().is_some_and(storage::ResetRecord::pending)
-                || legacy::needs_import(&paths)?)
-        {
+        let pending = record.as_ref().is_some_and(storage::ResetRecord::pending);
+        #[cfg(target_os = "macos")]
+        let pending = pending || (record_error.is_none() && legacy::needs_import(&paths)?);
+        if pending {
             // A helper or this startup can win exclusive ownership; both re-read
             // the journal, so a second launch never deletes newly initialized data.
+            #[cfg(target_os = "macos")]
             drop(legacy_lock);
             drop(lock);
             let exclusive = paths.open_lock()?;
             storage::wait_for_lock(&exclusive, false, LOCK_TIMEOUT)?;
+            #[cfg(target_os = "macos")]
             legacy::import(&paths)?;
             if let Some(record) = paths.record()?.filter(storage::ResetRecord::pending) {
                 let token = record.token;
-                let result = match legacy::exclusive_for_request(&paths, &record) {
-                    Ok(_legacy) => match handoff::wait_for_owner(&record) {
+                let result = (|| {
+                    #[cfg(target_os = "macos")]
+                    let _legacy = legacy::exclusive_for_request(&paths, &record)?;
+                    match handoff::wait_for_owner(&record) {
                         Ok(()) => paths.finish(record),
                         Err(error) => paths.mark_failed(record, &error),
-                    },
-                    Err(error) => Err(error),
-                };
+                    }
+                })();
                 if let Err(error) = result
                     && !paths
                         .record()?
@@ -156,9 +160,8 @@ fn initialize_at(location: &Path) -> Result<Option<DataSession>, String> {
         let root_dir = directory.custom.then(|| directory.path.is_dir());
         #[cfg(windows)]
         if startup_directory::not_writable(&directory, completed_reset_token.is_some()) {
-            drop(legacy_lock);
             drop(lock);
-            if startup_directory::Failure::DataRoot(&directory).prompt(location)? {
+            if startup_directory::Failure::DataRoot(&directory).prompt(location, &default)? {
                 continue;
             }
             return Ok(None);
@@ -198,19 +201,14 @@ fn initialize_at(location: &Path) -> Result<Option<DataSession>, String> {
                 "不存在"
             },
         );
-        let startup_diagnostics = if let Some(original) = &directory.documents_alias {
-            format!(
-                "{startup_diagnostics}，已解析系统文档目录：原路径={:?}",
-                log_path(original)
-            )
-        } else {
-            startup_diagnostics
-        };
+        #[cfg(target_os = "macos")]
         let skip_legacy_migration = directory.custom || record.is_some() || record_error.is_some();
         crate::user_paths::freeze_root(directory)?;
         return Ok(Some(DataSession {
             _lock: lock,
+            #[cfg(target_os = "macos")]
             _legacy_lock: legacy_lock,
+            #[cfg(target_os = "macos")]
             skip_legacy_migration,
             completed_reset_token,
             startup_diagnostics,

@@ -48,7 +48,7 @@ impl ConfigService {
         fs::create_dir_all(&root).map_err(|e| {
             log::error!("创建配置目录失败：目录={:?}，原因={e}", log_path(&root));
             // 带上完整路径：数据根已经不在安装目录里，用户需要知道到底是
-            // 哪个位置不可写（OneDrive 占位、只读的文档目录等）。
+            // 哪个位置不可写（例如数据盘不可用或自选目录只读）。
             ConfigError::Directory(format!("{}: {e}", root.display()))
         })?;
         Self::open(root)

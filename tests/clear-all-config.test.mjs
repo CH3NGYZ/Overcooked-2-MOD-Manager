@@ -10,7 +10,7 @@ import { LOCALE_CODES } from '../src/locale/types.ts'
 // are replaced. No cleanup command reaches Tauri or the user's data directory.
 const boundary = globalThis.__clearAllConfigBoundary = {
   calls: [], dialogs: [], notices: [],
-  directory: async () => 'D:\\Redirected Documents\\OC2ModManager',
+  directory: async () => 'D:\\AppData\\Local\\OC2ModManagerData',
   openDirectory: async () => {},
   clear: async () => {},
   choose: async () => null,
@@ -75,7 +75,7 @@ const confirmationBody = confirmation => confirmation.content().children.find(no
 const confirmationError = confirmation => confirmation.content().children.find(node => node?.props?.role === 'alert')
 function mounted(t, overrides = {}, lifecycle = {}) {
   boundary.calls.length = boundary.dialogs.length = boundary.notices.length = 0
-  boundary.directory = async () => 'D:\\Redirected Documents\\OC2ModManager'
+  boundary.directory = async () => 'D:\\AppData\\Local\\OC2ModManagerData'
   boundary.openDirectory = async () => {}
   boundary.clear = async () => {}
   boundary.choose = async () => null
@@ -122,16 +122,16 @@ test('opening only reads the actual directory once and cancellation does not cle
   await state.confirmClearAllConfig()
   assert.deepEqual(boundary.calls, [['directory']])
   assert.equal(boundary.dialogs.length, 0)
-  read.resolve('Z:\\User Documents\\OC2ModManager')
+  read.resolve('Z:\\User Data\\OC2ModManagerData')
   await first
-  assert.equal(state.managerDataDescription, 'Z:\\User Documents\\OC2ModManager')
+  assert.equal(state.managerDataDescription, 'Z:\\User Data\\OC2ModManagerData')
   const confirmation = boundary.dialogs[0]
   assert.equal(confirmation.maskClosable, false)
   assert.equal(confirmation.positiveButtonProps.type, 'error')
   assert.equal(confirmationBody(confirmation).props.style.overflowY, 'auto')
   const lines = confirmationBody(confirmation).children.map(child => child.children)
   assert.deepEqual(lines, ['tools.clearAllConfigConfirm', 'tools.managerDataDirectory',
-    'Z:\\User Documents\\OC2ModManager', 'tools.clearAllConfigPreservesGame', 'tools.clearAllConfigExit'])
+    'Z:\\User Data\\OC2ModManagerData', 'tools.clearAllConfigPreservesGame', 'tools.clearAllConfigExit'])
   confirmation.onAfterLeave()
   assert.equal(state.managerDataBusy, false)
   assert.deepEqual(boundary.calls, [['directory']])
@@ -190,7 +190,7 @@ test('cleanup preparation failure restores cancellation and permits explicit ret
 test('mount displays the actual data root without opening dialogs or writing configuration', async t => {
   const state = mounted(t)
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(state.managerDataDescription, 'D:\\Redirected Documents\\OC2ModManager')
+  assert.equal(state.managerDataDescription, 'D:\\AppData\\Local\\OC2ModManagerData')
   assert.equal(state.managerDataBusy, false)
   assert.deepEqual(boundary.calls, [['directory']])
   assert.deepEqual(boundary.dialogs, [])
@@ -198,9 +198,9 @@ test('mount displays the actual data root without opening dialogs or writing con
 })
 
 test('opening the data root delegates to the backend without sending a path or changing data', async t => {
-  const state = mounted(t, { directory: async () => 'E:\\Moved Data\\OC2ModManager' })
+  const state = mounted(t, { directory: async () => 'E:\\Moved Data\\OC2ModManagerData' })
   await state.openManagerDataDirectory()
-  assert.equal(state.managerDataDescription, 'E:\\Moved Data\\OC2ModManager')
+  assert.equal(state.managerDataDescription, 'E:\\Moved Data\\OC2ModManagerData')
   assert.deepEqual(boundary.calls, [['directory'], ['open']])
   assert.deepEqual(boundary.dialogs, [])
   assert.deepEqual(boundary.notices, [])
@@ -241,8 +241,8 @@ test('directory selection, confirmation and execution share a gate with clear co
   assert.equal(confirmation.positiveButtonProps.type, 'warning')
   assert.equal(confirmation.maskClosable, false)
   assert.deepEqual(confirmationBody(confirmation).children.map(child => child.children), [
-    'tools.migrateDataConfirm', 'tools.migrateDataSource', 'D:\\Redirected Documents\\OC2ModManager',
-    'tools.migrateDataTarget', 'E:\\Manager Data\\OC2ModManager',
+    'tools.migrateDataConfirm', 'tools.migrateDataSource', 'D:\\AppData\\Local\\OC2ModManagerData',
+    'tools.migrateDataTarget', 'E:\\Manager Data\\OC2ModManagerData',
     'tools.migrateDataPreservesGame', 'tools.migrateDataExit',
   ])
   await state.confirmClearAllConfig()
@@ -279,7 +279,8 @@ test('clear confirmation and execution prevent migration from opening the native
 })
 
 test('cancelling migration confirmation releases the gate and invalidates its old callback', async t => {
-  const state = mounted(t, { choose: async () => '/Users/example/Data/' })
+  const state = mounted(t, { directory: async () => '/Users/example/Library/Application Support/OC2ModManager',
+    choose: async () => '/Users/example/Data/' })
   await state.confirmMigrateManagerData()
   const confirmation = boundary.dialogs[0]
   assert.equal(confirmationBody(confirmation).children[4].children, '/Users/example/Data/OC2ModManager')
@@ -292,13 +293,14 @@ test('cancelling migration confirmation releases the gate and invalidates its ol
 })
 
 test('filesystem root selection and forward-slash Windows paths show the fixed child folder', async t => {
-  const state = mounted(t, { choose: async () => '/' })
-  await state.confirmMigrateManagerData()
+  const mac = mounted(t, { directory: async () => '/Users/example/Library/Application Support/OC2ModManager',
+    choose: async () => '/' })
+  await mac.confirmMigrateManagerData()
   assert.equal(confirmationBody(boundary.dialogs[0]).children[4].children, '/OC2ModManager')
   boundary.dialogs[0].onAfterLeave()
-  boundary.choose = async () => 'E:/'
-  await state.confirmMigrateManagerData()
-  assert.equal(confirmationBody(boundary.dialogs[1]).children[4].children, 'E:/OC2ModManager')
+  const windows = mounted(t, { choose: async () => 'E:/' })
+  await windows.confirmMigrateManagerData()
+  assert.equal(confirmationBody(boundary.dialogs[0]).children[4].children, 'E:/OC2ModManagerData')
 })
 
 test('native picker errors are translated and release both operation gates', async t => {
@@ -328,7 +330,7 @@ test('unsafe, busy and preparation errors keep migration confirmation cancellabl
   const state = mounted(t, { choose: async () => 'E:\\Data' })
   await state.confirmMigrateManagerData()
   const confirmation = boundary.dialogs[0]
-  for (const error of ['tools.migrateDataUnsafe', 'tools.clearAllConfigBusy', 'tools.migrateDataTargetExists?path=E:\\Data\\OC2ModManager']) {
+  for (const error of ['tools.migrateDataUnsafe', 'tools.clearAllConfigBusy', 'tools.migrateDataTargetExists?path=E:\\Data\\OC2ModManagerData']) {
     boundary.migrate = async () => { throw error }
     assert.equal(await confirmation.onPositiveClick(), false)
     assert.equal(state.migratingData, false)
@@ -371,7 +373,8 @@ test('the reset domain covers every supported locale and retains irreversible-da
   assert.match(toolsUiDataReset.clearAllConfigPreservesGame['zh-CN'], /不会被删除/)
   assert.match(toolsUiDataReset.clearAllConfigExit['zh-CN'], /退出.*下次启动.*默认设置/)
   for (const text of Object.values(toolsUiDataReset.migrateDataFailed)) assert.match(text, /\{reason\}/)
-  assert.match(toolsUiDataReset.migrateDataConfirm['zh-CN'], /整个.*设置.*安装清单.*缓存.*备份.*回收站.*OC2ModManager.*子目录已存在.*取消迁移/)
+  for (const text of Object.values(toolsUiDataReset.migrateDataConfirm)) assert.match(text, /\{folder\}/)
+  assert.match(toolsUiDataReset.migrateDataConfirm['zh-CN'], /整个.*设置.*安装清单.*缓存.*备份.*回收站.*\{folder\}.*子目录已存在.*取消迁移/)
   assert.match(toolsUiDataReset.migrateDataPreservesGame['zh-CN'], /游戏目录.*不会被移动/)
   assert.match(toolsUiDataReset.migrateDataExit['zh-CN'], /退出.*迁移.*手动启动.*新路径/)
 })
@@ -400,7 +403,7 @@ test('a mandatory update closes unconfirmed data actions and ignores a late dire
   assert.equal(confirming.destroyed, undefined)
   inProgress.reject('update.inProgress')
   selection.resolve('E:\\Manager Data')
-  directory.resolve('D:\\OC2ModManager')
+  directory.resolve('D:\\OC2ModManagerData')
   await Promise.all([nextTick(), migration, openingClear, completingMigration])
   assert.equal(clear.destroyed, true)
   assert.equal(confirming.destroyed, true)

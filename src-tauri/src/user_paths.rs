@@ -1,18 +1,26 @@
+#[cfg(target_os = "macos")]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 mod location;
+#[cfg(all(test, windows))]
+pub(crate) use location::bootstrap_dir_at;
 pub(crate) use location::{bootstrap_dir, location_file, read_location_at, write_location_at};
 #[cfg(windows)]
-mod windows_documents;
+mod windows_data;
 #[cfg(windows)]
-pub(crate) use windows_documents::{
-    Problem as DirectoryProblem, resolve_root as windows_data_root,
-};
+pub(crate) use windows_data::{Problem as DirectoryProblem, validate as windows_data_root};
 
-/// 数据目录名。
-const DATA_DIRECTORY: &str = "OC2ModManager";
+// Windows 安装目录也是 LocalAppData 下的 OC2ModManager，绝不能作为数据根。
+#[cfg(windows)]
+pub(crate) const DATA_DIRECTORY: &str = "OC2ModManagerData";
+#[cfg(target_os = "macos")]
+pub(crate) const DATA_DIRECTORY: &str = "OC2ModManager";
+#[cfg(windows)]
+const BOOTSTRAP_DIRECTORY: &str = "OC2ModManagerData-bootstrap";
+#[cfg(target_os = "macos")]
+const BOOTSTRAP_DIRECTORY: &str = "OC2ModManager-bootstrap";
 
 /// 数据根定位失败时返回的 tag（`config` 域：配置目录不可用）。
 const ROOT_UNAVAILABLE: &str = "config.directoryUnavailable";
@@ -21,7 +29,6 @@ const ROOT_UNAVAILABLE: &str = "config.directoryUnavailable";
 pub(crate) struct DataRoot {
     pub(crate) path: PathBuf,
     pub(crate) custom: bool,
-    pub(crate) documents_alias: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -49,7 +56,7 @@ static SESSION_ROOT: OnceLock<DataRoot> = OnceLock::new();
 
 /// 管理器自身可执行文件所在目录。
 ///
-/// 只用于定位旧版本（1.3.x 及更早）留在安装目录里的数据，**不再作为数据根**。
+/// 用于防止用户选中程序目录；只在 macOS 上兼容旧版安装目录数据。
 /// 历史上把数据根写成 `install_dir()/OC2ModManager` 在 macOS 上是致命的：
 /// `.app` 里的可执行文件恰好也叫 `OC2ModManager`（没有 `.exe` 扩展名），
 /// 于是「数据根」等于可执行文件本身，`create_dir_all` 只会得到
@@ -62,14 +69,10 @@ pub(crate) fn install_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "migrate.exeDirectoryUnknown".into())
 }
 
-/// 数据根所在父目录。
-///
-/// Windows 取系统「文档」已知文件夹，macOS 取 `~/Library/Application Support`。
-/// 两者都走系统 API 而不是拼 `%USERPROFILE%\Documents`：Windows 的文档可能被
-/// 重定向到 OneDrive 或别的盘符，硬拼路径会写到一个用户根本找不到的地方。
+/// Windows 不查询「文档」，也不读取旧版安装目录或定位文件。
 #[cfg(windows)]
 fn data_parent() -> Result<PathBuf, String> {
-    windows_documents::default_documents()
+    dirs::data_local_dir().ok_or_else(|| ROOT_UNAVAILABLE.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -77,7 +80,7 @@ fn data_parent() -> Result<PathBuf, String> {
     dirs::data_dir().ok_or_else(|| ROOT_UNAVAILABLE.to_string())
 }
 
-/// 数据根：`<文档|Application Support>/OC2ModManager`。
+/// 数据根：Windows LocalAppData/OC2ModManagerData，macOS Application Support/OC2ModManager。
 ///
 /// 数据与程序彻底分开：
 ///   · 管理器更新（macOS 是整包替换 `.app`）不会带走配置、清单、备份；
@@ -121,32 +124,21 @@ pub(crate) fn locate_root_with_default(
         .map_or_else(default, Ok)
         .map_err(DataRootError::Location)?;
     #[cfg(windows)]
-    let (path, documents_alias) = {
-        let (path, redirected) =
-            windows_data_root(&requested, !custom, true).map_err(|problem| {
-                DataRootError::Directory {
-                    requested: requested.clone(),
-                    custom,
-                    problem,
-                }
-            })?;
-        (path, redirected.then_some(requested))
-    };
-    #[cfg(not(windows))]
-    let (path, documents_alias) = (requested, None);
-    Ok(DataRoot {
-        path,
+    windows_data_root(&requested, true).map_err(|problem| DataRootError::Directory {
+        requested: requested.clone(),
         custom,
-        documents_alias,
+        problem,
+    })?;
+    Ok(DataRoot {
+        path: requested,
+        custom,
     })
 }
 
 pub(crate) fn accessible_default_root() -> Result<PathBuf, String> {
     let root = default_root()?;
     #[cfg(windows)]
-    let root = windows_data_root(&root, true, true)
-        .map_err(|_| ROOT_UNAVAILABLE.to_string())?
-        .0;
+    windows_data_root(&root, true).map_err(|_| ROOT_UNAVAILABLE.to_string())?;
     Ok(root)
 }
 
@@ -158,11 +150,6 @@ pub(crate) fn freeze_root(root: DataRoot) -> Result<(), String> {
         Err(candidate) if SESSION_ROOT.get() == Some(&candidate) => Ok(()),
         Err(_) => Err(ROOT_UNAVAILABLE.into()),
     }
-}
-
-pub(crate) fn data_directory_alias() -> Option<(&'static Path, &'static Path)> {
-    let root = SESSION_ROOT.get()?;
-    Some((root.documents_alias.as_deref()?, root.path.as_path()))
 }
 
 pub(crate) fn logs_dir() -> Result<PathBuf, String> {
@@ -177,6 +164,7 @@ pub(crate) fn updates_dir() -> Result<PathBuf, String> {
     Ok(root()?.join("cache/updates"))
 }
 
+#[cfg(target_os = "macos")]
 /// 旧版本数据根：安装目录下的 `OC2ModManager/`。
 fn legacy_root() -> Result<PathBuf, String> {
     Ok(install_dir()?.join(DATA_DIRECTORY))
@@ -186,6 +174,7 @@ fn legacy_root() -> Result<PathBuf, String> {
 ///
 /// 迁移发生在日志插件初始化之前（要先搬走旧目录，再在新数据根里建日志目录），
 /// 所以这里只返回结果，由调用方在日志可用后补记。
+#[cfg(target_os = "macos")]
 pub(crate) enum LegacyMigration {
     /// 没有旧数据，或新位置早就在用。
     None,
@@ -202,6 +191,7 @@ pub(crate) enum LegacyMigration {
 /// 把旧版本留在安装目录里的数据搬到新数据根，启动时调用一次。
 ///
 /// 迁移失败不能让管理器起不来：最坏情况是用户重新配置一遍，而不是打不开程序。
+#[cfg(target_os = "macos")]
 pub(crate) fn migrate_legacy_root() -> LegacyMigration {
     let (Ok(legacy), Ok(target)) = (legacy_root(), root()) else {
         return LegacyMigration::None;
@@ -221,6 +211,7 @@ pub(crate) fn migrate_legacy_root() -> LegacyMigration {
 ///
 /// 只搬目标里不存在的条目：安装器可能已经在目标写过 `install-language.txt`，
 /// 那份比旧值新，不能被覆盖。
+#[cfg(target_os = "macos")]
 fn migrate_between(legacy: &Path, target: &Path) -> std::io::Result<bool> {
     if legacy == target || !legacy.is_dir() {
         return Ok(false);
@@ -249,6 +240,7 @@ fn migrate_between(legacy: &Path, target: &Path) -> std::io::Result<bool> {
 }
 
 /// 移动一个条目：同一卷用 `rename`（瞬时），跨卷退化为复制后删除。
+#[cfg(target_os = "macos")]
 fn move_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     if fs::rename(source, target).is_ok() {
         return Ok(());
@@ -257,6 +249,7 @@ fn move_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     remove_entry(source)
 }
 
+#[cfg(target_os = "macos")]
 fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     if fs::symlink_metadata(source)?.is_dir() {
         fs::create_dir_all(target)?;
@@ -270,6 +263,7 @@ fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn remove_entry(path: &Path) -> std::io::Result<()> {
     if path.is_dir() {
         fs::remove_dir_all(path)

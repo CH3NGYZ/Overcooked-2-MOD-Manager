@@ -45,6 +45,7 @@ async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historic
         .unwrap();
     assert_eq!(old.region.as_deref(), Some("global"));
     old.region = None;
+    old.repository_group = None;
 
     let temp = tempfile::tempdir().unwrap();
     let state = AppState::with_config(ConfigService::for_test(temp.path().join("data")));
@@ -144,6 +145,54 @@ async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historic
         assert_eq!(pins.len(), count, "{tag}");
     }
     assert!(regional_mirror_digests(&github, "4.2.0").unwrap().is_none());
+    let mut legacy = gitee.clone();
+    legacy.release_asset_digests.clear();
+    let pins = regional_mirror_digests(&legacy, "4.2.0").unwrap().unwrap();
+    assert_eq!(pins.len(), 3);
+    let mut tampered = gitee.clone();
+    tampered
+        .release_asset_digests
+        .insert("4.2.0".into(), pins.clone());
+    *tampered
+        .release_asset_digests
+        .get_mut("4.2.0")
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap() = "0".repeat(64);
+    assert!(regional_mirror_digests(&tampered, "4.2.0").is_err());
+
+    // Both legacy flat entries and new groups work. No guessing between
+    // independent declarations, even with a matching source and primary GUID.
+    let mut paired = config.clone();
+    for repo in &mut paired.repositories {
+        if repo.plugin_guid == GUID {
+            repo.repository_group = Some("fixture-pair".into());
+        }
+    }
+    let target = unique_mod_repository_by_id(&paired, &gitee.id)
+        .unwrap()
+        .clone();
+    assert!(regional_mirror_binding(&paired, &target, &github_binding));
+    let mut duplicate = github.clone();
+    duplicate.id = "duplicate".into();
+    paired.repositories.push(duplicate);
+    assert!(!regional_mirror_binding(&paired, &target, &github_binding));
+    paired.repositories.pop();
+    for group in [None, Some("different".into())] {
+        paired
+            .repositories
+            .iter_mut()
+            .find(|repo| repo.id == github.id)
+            .unwrap()
+            .repository_group = group;
+        assert!(!regional_mirror_binding(&paired, &target, &github_binding));
+    }
+    for repo in &mut paired.repositories {
+        repo.repository_group = None;
+    }
+    legacy.repository_group = None;
+    assert!(regional_mirror_binding(&paired, &legacy, &github_binding));
 
     config.replacement_sources.clear();
     assert!(!official_regional_mirror_target(&config, &gitee));

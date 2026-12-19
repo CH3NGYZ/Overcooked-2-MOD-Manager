@@ -22,7 +22,7 @@ import { developerBusy, developerMaps, developerNodes, refreshDeveloperMap, refr
 import { createSourceTreeState, replaceScopedItems, sourceActivity, sourceDescendantIds } from '../sourceTreeState'
 import { createRefreshState, type RefreshOutcome, type RefreshTrigger } from '../refreshState'
 import { prioritizeByIds, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
-import { backendMessageOf } from '../locale/backend'
+import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { useNotify, type Notify } from '../useNotify'
 import { useLevelSetScan } from './useLevelSetScan'
 import type { LevelSetRefreshingHint } from '../levelSetStatus'
@@ -269,7 +269,7 @@ function replaceMap(mapId: string, snapshot: MapInfo) {
   if (index < 0) return
   mapsRevision += 1
   const next = maps.value.slice()
-  next[index] = snapshot
+  next[index] = next[index].region_alternative ? { ...snapshot, region_alternative: true } : snapshot
   maps.value = next
 }
 
@@ -297,6 +297,7 @@ async function refreshReleases(
     passId?: string
     /** This action already expanded release-tags from its repository snapshot. */
     sourcePrepared?: boolean
+    boundIds?: ReadonlySet<string>
   } = {},
 ): Promise<RefreshOutcome> {
   if (demoActive.value) return { trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
@@ -310,14 +311,15 @@ async function refreshReleases(
     useLevelSetScan().levelSets.value.flatMap(set => mapSourcesForInstalledMap(set, maps.value).map(map => map.id)),
   )
   const passId = options.passId ?? newPassId()
-  const available = list.filter((map) => !isDemoId(map.id) && !installing.value[map.id])
-  // Source expansion has already published these cards' declarations, versions
-  // and errors. Do not fan them out into a second IPC or reactive write queue.
-  const prepared = options.sourcePrepared ? available.filter(map => map.release_derived) : []
+  const explicit = options.trigger === 'single' && !options.sourcePrepared && list.length === 1
+  const available = list.filter((map) => !isDemoId(map.id) && !installing.value[map.id]
+    && (!map.region_alternative || explicit || options.boundIds?.has(map.id)))
+  // The normal source pass has not refreshed the other region's release-tags tree.
+  const prepared = options.sourcePrepared ? available.filter(map => map.release_derived && !map.region_alternative) : []
   const result = await runReleaseBatch<MapInfo, MapInfo>({
     state,
     // 正在安装的不能同时刷：安装要替换目录，刷新会读它的元数据
-    items: available.filter(map => !options.sourcePrepared || !map.release_derived),
+    items: available.filter(map => !options.sourcePrepared || !map.release_derived || map.region_alternative),
     ...mapReleaseSpec(passId, options.force),
     trigger: options.trigger ?? 'partial',
     prioritize: priorityIds && priorityIds.size
@@ -451,9 +453,35 @@ async function refreshBoundMaps(options: { countUpdated?: () => number } = {}): 
     prepare: () => prepareMapSources(passId),
     refresh: () => refreshReleases(maps.value.filter(map => installed.some(set => mapSourcesForInstalledMap(set, [map]).length > 0)), {
       trigger: 'single', passId, sourcePrepared: true, ...options,
+      boundIds: new Set(installed.flatMap(set => !set.error && set.installed_repository_id ? [set.installed_repository_id] : [])),
     }),
   })
   return { refreshed: result.refreshed, updated: result.updated, errors: result.errors }
+}
+
+/** Explicit lookup only. A provider change or a more recent catalog write wins. */
+async function discoverSources(map: MapInfo) {
+  if (demoActive.value || isDemoId(map.id) || !map.source_id || map.source_id.startsWith('dev-')
+    || !map.enabled || anyRefreshing.value || installing.value[map.id]) return
+  const ticket = state.generation.value
+  const revision = ++mapsRevision
+  const current = () => ticket === state.generation.value && revision === mapsRevision && !demoActive.value
+  await state.runSource(map.source_id, async () => {
+    try {
+      const previous = new Set(maps.value.filter(item => item.region_alternative).map(item => item.id))
+      const result = await api.discoverMapSources(map.id, newPassId())
+      if (current()) {
+        maps.value = result
+        mapsGeneration.value = ticket
+        if (!result.some(item => item.region_alternative && !previous.has(item.id))) {
+          message?.info(translateBackendMessage('mapVersion.noNewSources'), { duration: 3500 })
+        }
+      }
+    } catch (reason) {
+      if (current()) message?.error(backendMessageOf(reason))
+    }
+    return []
+  })
 }
 
 async function refreshSource(node: { id: string }) {
@@ -520,6 +548,7 @@ export function useMapSources() {
     anyRefreshing: computed(() => !demoActive.value && anyRefreshing.value), refreshingHint,
     outcome: computed(() => demoActive.value ? null : outcome.value),
     loadMaps,
+    discoverSources,
     refreshAll,
     invalidateRefresh: state.invalidate, whenIdle: state.whenIdle,
     refreshSource,

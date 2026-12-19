@@ -1,5 +1,5 @@
 import type { RelationSubject } from './modRelations'
-import { aggregateLevelSetVersion, boundMapSourceId, exactMapSourceMatches, isMapSourceSwitch, isSameLevelSet,
+import { aggregateLevelSetVersion, boundMapSourceId, compatibleMapIds, exactMapSourceMatches, isMapSourceSwitch, isSameLevelSet,
   mapSourceCanDownload, mapsForLevelSet, mapVersionRef, type MapRefreshHint, type MapVersionRef } from './mapVersion.ts'
 export { aggregateLevelSetVersion, exactMapSourcesForLevelSet, isSameLevelSet, mapsForLevelSet, mapUpdateState, type MapVersionRef, type MapVersionOrder } from './mapVersion.ts'
 import {
@@ -151,15 +151,13 @@ export function mapVersionRefs(maps: readonly MapInfo[]): MapVersionRef[] {
  * 集名为空（解析失败）时不做匹配：空字符串会与所有空名条目串在一起。
  */
 export function mapForLevelSet(
-  set: Pick<LevelSetInfo, 'name' | 'author'> & { name_zh?: string | null },
+  set: Pick<LevelSetInfo, 'name' | 'author' | 'mapid' | 'installed_repository_id' | 'map_id'> & { name_zh?: string | null },
   maps: readonly MapInfo[],
 ): MapInfo | undefined {
   if (!set.name.trim()) return undefined
-  return maps.find((map) =>
-    isSameLevelSet(
-      { name: set.name, author: set.author, nameZh: set.name_zh },
-      { name: map.level_set_name, author: map.author, nameZh: map.level_set_name_zh },
-    ))
+  const bound = boundMapSourceId(set)
+  const matching = mapsForLevelSet(set, maps)
+  return matching.find(map => map.id === bound) ?? matching.find(map => !map.region_alternative) ?? matching[0]
 }
 
 /**
@@ -170,12 +168,12 @@ export function mapForLevelSet(
  * 地图声明的地图名为空时同样不匹配（解析失败的地图不能认领任意空名集）。
  */
 export function levelSetForMap(
-  map: Pick<MapInfo, 'level_set_name' | 'author'> & { level_set_name_zh?: string },
+  map: Pick<MapInfo, 'level_set_name' | 'author' | 'mapid'> & { level_set_name_zh?: string },
   sets: readonly LevelSetInfo[],
 ): LevelSetInfo | undefined {
   if (!map.level_set_name.trim()) return undefined
   return sets.find(set => exactMapSourceMatches(set, map)) ?? sets.find((set) =>
-    isSameLevelSet(
+    compatibleMapIds(set, map) && isSameLevelSet(
       { name: map.level_set_name, author: map.author, nameZh: map.level_set_name_zh },
       { name: set.name, author: set.author, nameZh: set.name_zh },
     ))

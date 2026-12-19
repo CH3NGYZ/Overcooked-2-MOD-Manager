@@ -514,6 +514,125 @@ async fn explicit_map_source_switch_and_dependency_mirror_share_one_transaction(
 }
 
 #[tokio::test]
+async fn cross_region_choice_retains_local_directory_and_binding_on_failure() {
+    let f = setup(vec![], vec![]);
+    let directory = installed_map(&f).with_file_name("RegionalMap");
+    install_from_source(&f, &directory, MAP_NAME, "home");
+    let mut config = f.state.config.load().unwrap();
+    let mut local = map_release(
+        "home",
+        MAP_NAME,
+        "cn",
+        "v1.0.0",
+        "1.0.0",
+        serde_json::from_value(serde_json::json!({
+            "name": "home.zip", "size": 1, "download_url": "https://example.invalid/home.zip"
+        }))
+        .unwrap(),
+        vec![],
+    );
+    local.mapid = Some(format!("FIXTURE.{MAP_NAME}"));
+    let mirror = map_release(
+        "mirror",
+        MAP_NAME,
+        "global",
+        "v2.0.0",
+        "2.0.0",
+        serde_json::from_value(serde_json::json!({
+            "name": "mirror.zip", "size": 1, "download_url": "https://example.invalid/mirror.zip"
+        }))
+        .unwrap(),
+        vec![],
+    );
+    config.map_repositories = vec![local, mirror];
+    f.state
+        .config
+        .save_with_selection(&mut config, Some("cn"), None)
+        .unwrap();
+    let before = snapshot(&f);
+    let request = switch_request(&f, &directory, "mirror");
+    let plan = planning::create(&f.state, request.clone()).unwrap();
+    let prepared = ready(prepare(&f, &plan).await);
+    assert!(
+        prepared
+            .result
+            .notices
+            .iter()
+            .any(|n| n.starts_with("mapVersion.sourceSwitchPlan?"))
+    );
+    let mut session = take(&f, &prepared);
+    let roots = super::super::super::mutations::transaction_roots(&f.state, &session).unwrap();
+    let transaction = crate::mod_changes::transaction::prepare(
+        &journal_root(&f),
+        &roots,
+        session
+            .mutations
+            .take()
+            .unwrap()
+            .into_iter()
+            .map(|owned| owned.mutation)
+            .collect(),
+    )
+    .unwrap();
+    let installed = || {
+        let snapshots = archive::read_map_relation_snapshots(&f.state.config.manifests_dir());
+        crate::level_sets::installed_repository_id(&snapshots, MAP_NAME, Some(CN_NAME), AUTHOR)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(installed(), "home");
+    let failure = transaction
+        .apply_checked(
+            || false,
+            || Ok(()),
+            || {
+                assert_eq!(installed(), "mirror");
+                Err("injected cross-region failure".into())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(failure, "injected cross-region failure");
+    assert_eq!(installed(), "home");
+    assert_eq!(snapshot(&f)[..2], before[..2]);
+    let plan = planning::create(&f.state, request).unwrap();
+    let prepared = ready(prepare(&f, &plan).await);
+    execution::commit(&f.state, &mut take(&f, &prepared), |_| {}).unwrap();
+    assert_eq!(installed(), "mirror");
+    assert_eq!(fs::read(directory.join("scene")).unwrap(), SCENE);
+}
+
+#[test]
+fn explicit_map_switch_rejects_conflicting_installed_mapid_even_after_source_is_withdrawn() {
+    let f = setup(vec![], vec![]);
+    let directory = installed_map(&f).with_file_name("OldDirectory");
+    install_from_source(&f, &directory, MAP_NAME, "withdrawn");
+    let manifests = f.state.config.manifests_dir();
+    let mut snapshots = archive::read_map_relation_snapshots(&manifests);
+    snapshots
+        .entries
+        .get_mut(&format!("installed:{MAP_NAME}"))
+        .unwrap()
+        .mapid = Some("com.example.other.author".into());
+    archive::write_map_relation_snapshots(&manifests, &snapshots).unwrap();
+    let mut config = f.state.config.load().unwrap();
+    config.map_repositories.push(serde_json::from_value(serde_json::json!({
+        "id": "new", "region": "global", "level_set_name": MAP_NAME, "level_set_name_zh": CN_NAME,
+        "author": AUTHOR, "mapid": format!("fixture.{MAP_NAME}"),
+    })).unwrap());
+    f.state
+        .config
+        .save_with_selection(&mut config, Some("global"), None)
+        .unwrap();
+    let before = snapshot(&f);
+    assert_eq!(
+        planning::create(&f.state, switch_request(&f, &directory, "new")).unwrap_err(),
+        "modChanges.targetChanged"
+    );
+    assert_eq!(snapshot(&f), before);
+}
+
+#[tokio::test]
 async fn explicit_map_source_switch_rejects_wrong_region_identity_and_directory() {
     let f = setup(vec![], vec![]);
     let directory = crate::level_sets::disabled_root(&f.game).join("CustomDisabledMap");

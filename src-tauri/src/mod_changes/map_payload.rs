@@ -570,8 +570,11 @@ fn validate_origin<'metadata, 'source>(
                 &map.author,
             )
         });
-        crate::map_sources::map_is_available(map, &config.region)
-            && map.mapid == origin.mapid
+        crate::map_sources::alternatives::map_is_selectable(config, map)
+            && crate::map_sources::alternatives::same_mapid(
+                map.mapid.as_deref(),
+                origin.mapid.as_deref(),
+            )
             && matches(
                 &map.level_set_name,
                 Some(&map.level_set_name_zh),

@@ -90,8 +90,15 @@ impl ReplacedModRepository {
     }
 }
 
+pub(crate) type ReleaseAssetDigests = BTreeMap<String, BTreeMap<String, String>>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModRepositoryConfig {
+    /// One explicit [[mods]] declaration, independent of display group and repository ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_group: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) release_asset_digests: ReleaseAssetDigests,
     #[serde(rename = "type", default)]
     pub kind: RepositoryKind,
     #[serde(default, skip_serializing_if = "NetworkPlanSelection::is_empty")]
@@ -222,6 +229,12 @@ pub struct ModRepositoryConfig {
 }
 
 impl ModRepositoryConfig {
+    pub(crate) fn in_repository_group(&self, source: Option<&str>, group: Option<&str>) -> bool {
+        self.source_id.as_deref() == source
+            && group.is_some_and(|id| !id.trim().is_empty())
+            && self.repository_group.as_deref() == group
+    }
+
     pub(crate) fn clear_replacements(&mut self) {
         self.replaces.clear();
         self.replaces_revision = None;
@@ -230,6 +243,10 @@ impl ModRepositoryConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModRepositoryExport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_group: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) release_asset_digests: ReleaseAssetDigests,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub release_prerelease_metadata: BTreeMap<String, bool>,
     #[serde(rename = "type", default)]

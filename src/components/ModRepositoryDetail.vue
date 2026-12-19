@@ -27,6 +27,9 @@ const props = withDefaults(defineProps<{
   repo: ModRepository | null
   initialTab?: 'info' | 'install'
   initialTag?: string
+  switchingSource?: boolean
+  needsReleases?: boolean
+  refreshing?: boolean
   installing?: boolean
   gameBlocked?: boolean
   /**
@@ -50,7 +53,7 @@ const props = withDefaults(defineProps<{
   repositories: () => [],
 })
 /** install 携带选中的 tag 与资产（未选则用最新 / 按资产规则自动选）。 */
-const emit = defineEmits<{ close: []; install: [tag?: string, asset?: string]; back: [] }>()
+const emit = defineEmits<{ close: []; install: [tag?: string, asset?: string]; refresh: []; back: [] }>()
 
 /** 依赖表里的跳转：与卡片上的「缺依赖」标签同一个入口（安装页 + `focus` 高亮）。 */
 const { linkToModRepository } = useModRepositoryLink()
@@ -152,10 +155,10 @@ function selectVersion(value: string) {
   guided.value = false
   selectedTagOverride.value = value
 }
-const exactTagMissing = computed(() => props.repo?.download_mode === 'release' && !selectedRelease.value
+const exactTagMissing = computed(() => !props.needsReleases && props.repo?.download_mode === 'release' && !selectedRelease.value
   && (selectedTagOverride.value !== null || props.repo.pinned_version != null))
 function installSelected(tag?: string, asset?: string) {
-  if (exactTagMissing.value) return
+  if (exactTagMissing.value || props.needsReleases || props.refreshing) return
   emit('install', tag, asset)
 }
 
@@ -200,7 +203,9 @@ const selectedReleaseIsPrerelease = computed(() => {
     :published-at="selectedRelease?.published_at ?? null" :prerelease="selectedReleaseIsPrerelease"
     :release-notes="releaseNotes"
     :assets="matchedAssets" :asset-value="primaryAsset?.name ?? null" :file-label="fileLabel"
-    :disabled-label="disabledLabel" :installing="installing" :game-blocked="gameBlocked"
+    :disabled-label="disabledLabel" :installing="installing || refreshing" :game-blocked="gameBlocked"
+    :primary-action="needsReleases ? 'refresh' : 'install'" :refreshing="refreshing" @refresh="emit('refresh')"
+    :install-label="switchingSource ? t('mapVersion.switchSource') : undefined"
     :install-guide="guided ? installGuide : undefined" :guide-ready="guideReady" :action-disabled="exactTagMissing"
     :action-hint="exactTagMissing ? t(guided ? 'tools.dependencyTargetUnavailable' : 'modsOnline.requestedReleaseUnavailable') : ''"
     @update:version="selectVersion"

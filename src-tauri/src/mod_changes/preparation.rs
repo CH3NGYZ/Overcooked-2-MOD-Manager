@@ -245,6 +245,8 @@ async fn prepare_session(
                 state,
                 RepositoryDownloadRequest {
                     repository_id,
+                    explicit_root: matches!(session.request.roots.as_slice(), [root]
+                        if root.node_id == node_id && root.candidate_id.as_ref() == Some(&candidate.id)),
                     tag: candidate.tag.as_deref(),
                     asset_name: asset_name.as_deref(),
                     ..Default::default()

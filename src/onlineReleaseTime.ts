@@ -38,10 +38,11 @@ export function modVersionTime(repo: ModRepository): OnlineVersionTime | null {
   return null
 }
 
-export function sortOnlineModsByTime(repositories: readonly ModRepository[]) {
-  return repositories.map(repo => ({ repo, time: modVersionTime(repo) })).sort((left, right) =>
-    Number(left.repo.download_mode === 'repository_file') - Number(right.repo.download_mode === 'repository_file')
-      || compareVersionTimes(left.time, right.time),
+export function sortOnlineModsByTime(repositories: readonly ModRepository[],
+  groupOf?: (repo: ModRepository) => { time: OnlineVersionTime | null; members: readonly ModRepository[] }) {
+  const rawOnly = (repo: ModRepository) => (groupOf?.(repo).members ?? [repo]).every(item => item.download_mode === 'repository_file')
+  return repositories.map(repo => ({ repo, time: groupOf ? groupOf(repo).time : modVersionTime(repo) })).sort((left, right) =>
+    Number(rawOnly(left.repo)) - Number(rawOnly(right.repo)) || compareVersionTimes(left.time, right.time),
   )
 }
 export function mapVersionTime(map: Pick<MapInfo, 'latest_package_uploaded_at' | 'latest_release' | 'cached_releases' | 'latest_tag'>): OnlineVersionTime | null {

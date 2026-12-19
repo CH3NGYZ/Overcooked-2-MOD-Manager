@@ -285,6 +285,8 @@ pub fn save_mod_repository(
         etag: None,
         cached_releases: Vec::new(),
         cached_releases_complete: false,
+        repository_group: None,
+        release_asset_digests: Default::default(),
         release_prerelease_metadata: Default::default(),
         releases_cached_at: None,
         releases_cache_expires_at: None,
@@ -303,6 +305,14 @@ pub fn save_mod_repository(
             && item.download_mode == existing.download_mode
         {
             item.release_prerelease_metadata = existing.release_prerelease_metadata.clone();
+            if item.channel == existing.channel
+                && item.region == existing.region
+                && item.plugin_guid == existing.plugin_guid
+                && item.install_target == existing.install_target
+            {
+                item.repository_group = existing.repository_group.clone();
+                item.release_asset_digests = existing.release_asset_digests.clone();
+            }
         }
         let old_github = existing.github_token.clone();
         let old_gitee = existing.gitee_token.clone();

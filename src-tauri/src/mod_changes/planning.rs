@@ -465,6 +465,32 @@ fn attach_exact_root(
     root: &RootRequest,
     duplicate_upgrade_data_root: Option<&Path>,
 ) -> Result<(), String> {
+    if let Some(repo_id) = root.intent.node_id.strip_prefix("mod:")
+        && root.intent.candidate_id.is_some()
+        && let Some(repo) = trusted.config.repositories.iter().find(|r| r.id == repo_id)
+        && !crate::config::mod_repository_is_available(
+            &trusted.config,
+            repo,
+            &trusted.config.region,
+        )
+    {
+        // Only the single selected Release enters this plan, never the shared inventory.
+        if duplicate_upgrade_data_root.is_none()
+            || !crate::config::explicit_repository::selectable(&trusted.config, repo)
+        {
+            return Err("source.repositoryUnavailableForInstall".into());
+        }
+        if !trusted.files.contains_key(&root.intent.node_id)
+            && !duplicate_release::has_copies(trusted, repo_id)
+        {
+            append_vacant_repository(
+                &mut trusted.inventory,
+                &mut trusted.files,
+                repo,
+                &trusted.config,
+            );
+        }
+    }
     if let Some(data_root) = duplicate_upgrade_data_root
         && duplicate_release::attach_root(trusted, root, data_root)?
     {

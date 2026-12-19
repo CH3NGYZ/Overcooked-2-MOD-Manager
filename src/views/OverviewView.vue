@@ -33,6 +33,7 @@ import { useMapSources } from '../composables/useMapSources'
 import { useLevelSetScan } from '../composables/useLevelSetScan'
 import { api } from '../services/tauri'
 import { modRepositoryIsAvailable } from '../repositoryAvailability'
+import { onlineModGroups } from '../onlineSourceGroups'
 import { t } from '../i18n'
 import { runtimeModStatus } from '../modRuntimeStatus'
 import { collectLocalModPackages } from '../localModGroups'
@@ -218,14 +219,19 @@ function openLocalItems(name: 'mods-local' | 'levels', action: ReturnType<typeof
  * 当前地区可见的仓库 —— 口径与 MOD 安装页的「共 N 个仓库」一致
  * （都用 `modRepositoryIsAvailable`），只是这里不带搜索过滤。
  */
-const onlineRepositories = computed(() =>
-  (config.value?.repositories ?? []).filter(
-    (repo) => modRepositoryIsAvailable(repo, config.value?.repository_sources, config.value?.region, config.value?.platform),
-  ))
+const onlineRepositories = computed(() => {
+  const current = config.value
+  const available = (current?.repositories ?? []).filter(repo =>
+    modRepositoryIsAvailable(repo, current?.repository_sources, current?.region, current?.platform))
+  return onlineModGroups(available, current, [])
+})
 
-/** 其中刷新报错的那些。隐藏的仓库不算，它们本来就不参与刷新。 */
-const failedRepositories = computed(() =>
-  onlineRepositories.value.filter((repo) => repo.last_error))
+/** 失败按卡片计数，保留实际失败的本区仓库 ID 供跨页定位。 */
+const failedRepositories = computed(() => onlineRepositories.value.flatMap(group => {
+  const failed = group.members.find(repo => repo.last_error && modRepositoryIsAvailable(
+    repo, config.value?.repository_sources, config.value?.region, config.value?.platform))
+  return failed ? [failed] : []
+}))
 
 /**
  * 卡片副标题：主数值是在线仓库总数；有失败时只追加失败数量。

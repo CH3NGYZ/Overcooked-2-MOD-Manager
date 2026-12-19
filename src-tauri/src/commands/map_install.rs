@@ -258,7 +258,8 @@ pub async fn stage_map_release(
         redact_text(&format!("{tag:?}")),
         redact_text(&format!("{asset_name:?}")),
     );
-    let snapshot = state.config.load_or_default();
+    let selection = state.config.data_selection();
+    let snapshot = state.config.load().map_err(|error| error.to_string())?;
     let policy = snapshot
         .network_policy
         .clone()
@@ -307,8 +308,15 @@ pub async fn stage_map_release(
                 locale.as_deref(),
             ),
         )
-        .await?
-        .into_path();
+        .await?;
+        // Leave the download temporary until the selection is revalidated so
+        // an obsolete request drops its file instead of staging stale data.
+        if selection != state.config.data_selection() {
+            return Err("source.addressMismatch".into());
+        }
+        let latest = state.config.load().map_err(|error| error.to_string())?;
+        crate::map_sources::alternatives::check_selection(&config, &latest, &map_id)?;
+        let temp = temp.into_path();
 
         let file_name = asset.name.clone();
         let source = Some((map.clone(), release.tag_name.clone()));

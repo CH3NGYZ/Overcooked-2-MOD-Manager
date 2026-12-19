@@ -9,10 +9,10 @@ import { pickI18n } from '../i18n'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { useDashboard } from './useDashboardStore'
 import { prioritizeInstalledModRepositories } from '../modRepositoryPriority'
-import { updateRepositoryForMod } from '../modStatus'
+import { matchesRepositoryIdentity, updateRepositoryForMod } from '../modStatus'
 import { demoActive, isDemoId } from '../tutorial/demo'
 import {
-  modRepositoryIsAvailable, sourceMatchesRegion,
+  modRepositoryIsAvailable, repositoryGroupKey, sourceMatchesRegion,
 } from '../repositoryAvailability'
 import type { ModRepository, ModRepositoryReleaseSnapshot, PublicConfig, RepositorySource } from '../types'
 
@@ -292,9 +292,18 @@ async function refreshBoundRepositories(): Promise<BoundRefreshSummary> {
       if (dashboardStore.modBindingCurrent.value) for (const mod of mods.value) {
         if (mod.is_dependency || mod.release_companion) continue
         const repo = updateRepositoryForMod(repositories.value, mod)
-        if (repo?.download_mode === 'release' && modRepositoryIsAvailable(repo, sources.value, region.value, platform.value)) {
-          targets.set(repo.id, repo)
+        if (repo?.download_mode !== 'release') continue
+        const available = modRepositoryIsAvailable(repo, sources.value, region.value, platform.value)
+        if (!available) {
+          const key = repositoryGroupKey(repo)
+          const binding = mod.repository_binding
+          if (!key || mod.package_id !== repo.id || mod.repository_id !== repo.id || !binding?.tag?.trim()
+            || binding.channel !== repo.channel || !matchesRepositoryIdentity(repo, binding)
+            || !modRepositoryIsAvailable(repo, sources.value, repo.region, platform.value)
+            || !repositories.value.some(peer => peer.id !== repo.id && repositoryGroupKey(peer) === key
+              && modRepositoryIsAvailable(peer, sources.value, region.value, platform.value))) continue
         }
+        targets.set(repo.id, repo)
       }
       return runRepositoryBatch([...targets.values()], { trigger: 'single' })
     },

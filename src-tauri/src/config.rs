@@ -10,6 +10,7 @@ pub(crate) use crate::repository_sources::regional_mirrors::{
 mod availability;
 mod bundle;
 mod defaults;
+pub(crate) mod explicit_repository;
 mod identity;
 mod metadata;
 mod migrations;
@@ -42,6 +43,7 @@ pub(crate) use identity::export_key;
 pub(crate) use identity::repo_key;
 pub(crate) use identity::repository_address_key;
 pub(crate) use identity::repository_id_is_configured;
+pub(crate) use identity::same_repository_group;
 pub(crate) use identity::source_repository_key;
 pub(crate) use identity::unique_mod_repository_by_id;
 pub(crate) use metadata::localized_map_name;
@@ -50,7 +52,9 @@ pub(crate) use metadata::normalize_repository_i18n;
 pub(crate) use sources::{sync_developer_mod_sources, synchronize_builtin_repository_sources};
 pub(crate) use validation::check_version_spec;
 pub(crate) use validation::validate_bundled_plugin_guids;
-pub(crate) use validation::{validate_map_relation, validate_mod_repository};
+pub(crate) use validation::{
+    validate_map_relation, validate_mod_repository, validate_release_asset_digests,
+};
 
 /// 配置读写失败。
 ///

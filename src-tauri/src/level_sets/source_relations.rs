@@ -81,7 +81,10 @@ pub(crate) fn matching_maps<'a>(
         .map_repositories
         .iter()
         .filter(|map| !crate::models::is_developer_source(map.source_id.as_deref()))
-        .filter(move |map| map.enabled && matches_map(name, name_zh, author, map))
+        .filter(move |map| {
+            crate::map_sources::map_is_available(map, &config.region)
+                && matches_map(name, name_zh, author, map)
+        })
 }
 
 pub(super) fn matches_map(

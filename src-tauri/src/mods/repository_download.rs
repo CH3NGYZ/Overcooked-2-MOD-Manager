@@ -22,6 +22,7 @@ pub struct ModRepositoryInstallOutcome {
 #[derive(Default)]
 pub(crate) struct RepositoryDownloadRequest<'a> {
     pub(crate) repository_id: &'a str,
+    pub(crate) explicit_root: bool,
     pub(crate) tag: Option<&'a str>,
     pub(crate) asset_name: Option<&'a str>,
     pub(crate) asset_proxy_mode: Option<ProxyMode>,
@@ -203,6 +204,7 @@ pub(crate) async fn download_repository_asset(
 ) -> Result<RepositoryAssetDownload, String> {
     let RepositoryDownloadRequest {
         repository_id,
+        explicit_root,
         tag,
         asset_name,
         asset_proxy_mode,
@@ -238,8 +240,12 @@ pub(crate) async fn download_repository_asset(
             .iter()
             .find(|repo| repo.id == repository_id)
             .ok_or("source.repositoryMissing")?;
-        // 安装要求仓库在当前地区可用；隐藏/地区不匹配的仓库不能作为安装入口
-        if !crate::config::mod_repository_is_available(&config, repo, &config.region) {
+        let available = if explicit_root {
+            crate::config::explicit_repository::selectable(&config, repo)
+        } else {
+            crate::config::mod_repository_is_available(&config, repo, &config.region)
+        };
+        if !available {
             return Err("source.repositoryUnavailableForInstall".into());
         }
         /*

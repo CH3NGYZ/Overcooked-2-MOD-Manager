@@ -497,46 +497,7 @@ pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
         {
             continue;
         }
-        let id = format!("mod:{}", repo.id);
-        let candidates = super::candidates::for_repository(repo, None, false, &config);
-        inventory.nodes.push(ChangeNode {
-            id: id.clone(),
-            kind: NodeKind::Mod,
-            current: None,
-            enabled: false,
-            mutable: true,
-            candidates,
-            candidates_complete: repo.cached_releases_complete
-                && repo.last_error.is_none()
-                && repo.releases_cached_at.is_some(),
-        });
-        files.insert(
-            id.clone(),
-            NodeFiles {
-                summary: NodeSummary {
-                    node_id: id,
-                    label: repo.name.clone(),
-                    name_i18n: repo.name_i18n.clone(),
-                    map_name_zh: None,
-                    kind: NodeKind::Mod,
-                    presentation_kind: None,
-                    enabled: false,
-                    repository_id: Some(repo.id.clone()),
-                    package_id: None,
-                    dll_files: vec![],
-                    members: vec![],
-                    bundle_parent_node_id: None,
-                    map_dir_name: None,
-                    map_id: None,
-                    subject_tag: None,
-                    candidates: vec![],
-                },
-                manifests: vec![],
-                map_path: None,
-                map_metadata: None,
-                file_conflicts: Vec::new(),
-            },
-        );
+        append_vacant_repository(&mut inventory, &mut files, repo, &config);
     }
     toggle_unbound_nodes.extend(super::inventory_maps::append(
         state,
@@ -579,6 +540,54 @@ pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
         duplicate_releases: DuplicateReleases::default(),
         map_release_members: BTreeMap::new(),
     })
+}
+
+pub(super) fn append_vacant_repository(
+    inventory: &mut Inventory,
+    files: &mut BTreeMap<String, NodeFiles>,
+    repo: &ModRepositoryConfig,
+    config: &AppConfig,
+) {
+    let id = format!("mod:{}", repo.id);
+    let candidates = super::candidates::for_repository(repo, None, false, config);
+    inventory.nodes.push(ChangeNode {
+        id: id.clone(),
+        kind: NodeKind::Mod,
+        current: None,
+        enabled: false,
+        mutable: true,
+        candidates,
+        candidates_complete: repo.cached_releases_complete
+            && repo.last_error.is_none()
+            && repo.releases_cached_at.is_some(),
+    });
+    files.insert(
+        id.clone(),
+        NodeFiles {
+            summary: NodeSummary {
+                node_id: id,
+                label: repo.name.clone(),
+                name_i18n: repo.name_i18n.clone(),
+                map_name_zh: None,
+                kind: NodeKind::Mod,
+                presentation_kind: None,
+                enabled: false,
+                repository_id: Some(repo.id.clone()),
+                package_id: None,
+                dll_files: vec![],
+                members: vec![],
+                bundle_parent_node_id: None,
+                map_dir_name: None,
+                map_id: None,
+                subject_tag: None,
+                candidates: vec![],
+            },
+            manifests: vec![],
+            map_path: None,
+            map_metadata: None,
+            file_conflicts: Vec::new(),
+        },
+    );
 }
 
 fn mod_label(

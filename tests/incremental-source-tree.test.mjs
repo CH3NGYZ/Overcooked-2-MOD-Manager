@@ -187,6 +187,38 @@ test('MOD absence needs all current catalog documents and a matching local rebin
   assert.equal(label(), 'unlisted')
 })
 
+test('bound checks follow a deliberately installed regional repository, not a matching GUID or a stale package ID', async () => {
+  const source = { id: 'regional', nickname: 'Author', url: 'author.toml', enabled: true }
+  const common = { repository_group: 'fixture', plugin_guid: 'oc2.web', channel: 'all', install_target: 'BepInEx/plugins' }
+  const original = { ...repo('author', source.id), ...common, region: 'global' }
+  const mirror = { ...repo('mirror', source.id), ...common, region: 'cn', provider: 'gitee' }
+  const local = { dll_file: 'Web.dll', version: '1.0', guid: common.plugin_guid, labels: [], enabled: true,
+    repository_id: original.id, package_id: original.id,
+    repository_binding: { provider: 'github', owner: 'u', repository: original.repository, channel: 'all', tag: 'v1.0' } }
+  const config = { repositories: [original, mirror], repository_sources: [source], region: 'cn', platform: 'windows' }
+  const calls = []
+  globalThis.__loadingApi = {
+    dashboard: async () => ({ config: structuredClone(config), game: { kitchen_running: false } }),
+    config: async () => structuredClone(config),
+    localMods: async () => ({ generation: 41, mods: [structuredClone(local)] }),
+    modUpdates: async () => [], importRepositorySource: async () => ({ access_error: null }),
+    rebindLocalMods: async mods => mods,
+    refreshModRepository: async id => { calls.push(id); return { cached_releases: [], release_prerelease_metadata: {} } },
+  }
+  const dashboard = useDashboard(), engine = useModRepositoryRefresh()
+  await dashboard.load()
+  assert.equal((await engine.refreshBoundRepositories()).targets, 1)
+  assert.deepEqual(calls, ['author'])
+  local.package_id = 'stale'
+  await dashboard.load()
+  assert.equal((await engine.refreshBoundRepositories()).targets, 0)
+  local.package_id = original.id
+  mirror.enabled = false
+  await dashboard.load()
+  assert.equal((await engine.refreshBoundRepositories()).targets, 0)
+  assert.deepEqual(calls, ['author'])
+})
+
 test('first bound check refreshes the replacement after catalog import and local rebind', async () => {
   const source = { id: 'moves', nickname: 'Moves', url: 'moves.toml' }
   const old = { ...repo('old', source.id), provider: 'gitee' }

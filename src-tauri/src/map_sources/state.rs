@@ -68,6 +68,7 @@ pub(crate) fn same_release_binding(
     right: &MapRepositoryConfig,
 ) -> bool {
     left.release_derived == right.release_derived
+        && super::alternatives::same_mapid(left.mapid.as_deref(), right.mapid.as_deref())
         && crate::level_sets::installed_map_identity_matches(
             &left.level_set_name,
             Some(&left.level_set_name_zh),
@@ -159,6 +160,10 @@ pub fn map_is_available(map: &MapRepositoryConfig, current_region: &str) -> bool
     {
         return false;
     }
+    matches_region(map, current_region)
+}
+
+pub(super) fn matches_region(map: &MapRepositoryConfig, current_region: &str) -> bool {
     crate::config::region_matches(map.region.as_deref(), current_region)
         && map
             .source_regions
@@ -168,13 +173,14 @@ pub fn map_is_available(map: &MapRepositoryConfig, current_region: &str) -> bool
             .all(|region| crate::config::region_matches(Some(region), current_region))
 }
 
-/// 从配置里取出当前地区可用的全部地图。
+/// 当前地区可用的地图，以及只有显式选择才可用的同组地区镜像。
 pub fn available_maps(config: &AppConfig, current_region: &str) -> Vec<MapRepositoryConfig> {
+    let catalog = super::alternatives::Catalog::new(&config.map_repositories, current_region);
     config
         .map_repositories
         .iter()
         .filter(|map| !crate::models::is_developer_source(map.source_id.as_deref()))
-        .filter(|map| map_is_available(map, current_region))
+        .filter(|map| map_is_available(map, current_region) || catalog.anchor(map).is_some())
         .cloned()
         .collect()
 }

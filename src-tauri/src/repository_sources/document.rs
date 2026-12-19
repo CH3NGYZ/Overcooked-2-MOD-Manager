@@ -113,30 +113,28 @@ pub(crate) fn source_address_key(url: &str, region: Option<&str>) -> (String, St
     )
 }
 
+mod repositories;
+
 /// Both the catalog and the bundled mirror digest reader consume the same MOD tables.
-pub(super) fn decode_mod_source<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+pub(super) fn decode_mod_source(
+    text: &str,
+    location: &SourceLocation,
+) -> Result<RepositorySourceDocument, String> {
     let syntax: toml_edit::Document = text
         .parse()
         .map_err(|e: toml_edit::TomlError| e.to_string())?;
     let root = syntax.as_table();
     relation_tables::check_source_root(root, relation_tables::MOD)?;
-    if let Some(mods) = root.get("mods") {
-        for entry in mods.as_array_of_tables().ok_or("mods 必须使用数组表")? {
-            relation_tables::check_namespace(entry, relation_tables::MOD)?;
-        }
-    }
+    repositories::check_tables(root)?;
     let mut table: toml::Table = toml_edit::de::from_document(syntax).map_err(|e| e.to_string())?;
-    if let Some(toml::Value::Array(mods)) = table.get_mut("mods") {
-        for entry in mods {
-            let toml::Value::Table(entry) = entry else {
-                return Err("mods 必须使用数组表".into());
-            };
-            relation_tables::unpack(entry, relation_tables::MOD)?;
-        }
-    }
-    toml::Value::Table(table)
+    let mods = table.remove("mods");
+    let mut document: RepositorySourceDocument = toml::Value::Table(table)
         .try_into()
-        .map_err(|e: toml::de::Error| e.to_string())
+        .map_err(|e: toml::de::Error| e.to_string())?;
+    if let Some(toml::Value::Array(mods)) = mods {
+        document.repositories = repositories::expand(mods, location)?;
+    }
+    Ok(document)
 }
 
 pub(crate) fn parse_document(
@@ -157,7 +155,7 @@ pub(crate) fn parse_document(
         );
         return Err(ConfigError::Invalid("source.tooLarge".into()));
     }
-    let mut document: RepositorySourceDocument = decode_mod_source(text).map_err(|error| {
+    let mut document = decode_mod_source(text, location).map_err(|error| {
         ConfigError::Invalid(crate::locale_tag::with_params(
             "source.tomlInvalid",
             &[("reason", &error)],

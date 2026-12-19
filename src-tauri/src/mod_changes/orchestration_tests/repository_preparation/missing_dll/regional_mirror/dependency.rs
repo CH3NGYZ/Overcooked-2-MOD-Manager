@@ -72,7 +72,7 @@ impl RegionalDependency {
         let mut incoming = regional_repo(china);
         incoming.cached_releases[1].assets = vec![served(&server, 0, ASSET, &bytes)];
         let binding = ModRepositoryBinding::from_release(&incoming, TAG).unwrap();
-        let fixture = versioned_fixture(incoming);
+        let fixture = regional_fixture(incoming);
         let mut config = fixture.state.config.load().unwrap();
         let old_repo = regional_repo(!china);
         config.repositories.push(old_repo.clone());

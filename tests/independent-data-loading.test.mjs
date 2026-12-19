@@ -25,7 +25,7 @@ registerHooks({
         export const watchLevelSetScan = async () => () => {}`,
     }
     if (url.endsWith('/src/locale/backend.ts')) return {
-      format: 'module', shortCircuit: true, source: 'export const backendMessageOf = String',
+      format: 'module', shortCircuit: true, source: 'export const backendMessageOf = String; export const translateBackendMessage = String',
     }
     if (url.endsWith('/src/useNotify.ts')) return {
       format: 'module', shortCircuit: true, source: 'export const useNotify = () => ({error: () => {}})',
@@ -140,6 +140,29 @@ test('map engine honors cache on cards/checks, forces only full refresh, and upd
   requests.length = 0
   await engine.refreshBoundMaps()
   assert.deepEqual(requests.map(r => r.slice(0, 2)), [['source', false], ['fast', false]])
+})
+
+test('bound map refresh checks only the selected region alternative and never a merely browsed peer', async () => {
+  const engine = useMapSources()
+  const local = { name: 'Map', name_zh: '地图', author: 'Author', installed_repository_id: 'chosen', mapid: 'selected' }
+  const target = { id: 'chosen', level_set_name: local.name, level_set_name_zh: local.name_zh, author: local.author,
+    mapid: local.mapid, enabled: true, region_alternative: true, release_derived: true, cached_releases: [] }
+  const items = [{ ...target, id: 'cn', region_alternative: false }, target, { ...target, id: 'other' }]
+  const calls = []
+  globalThis.__loadingApi = {
+    localMods: async () => ({ generation: 7, mods: [], diy_level_target: 'fixture' }),
+    config: async () => ({ repositories: [], repository_sources: [] }),
+    levelSets: async () => [local],
+    refreshMapSources: async () => ({ nodes: [], maps: items, excluded_map_identities: [] }),
+    refreshMapReleases: async id => { calls.push(id); return { ...target } },
+    syncDependencySnapshots: async () => {},
+  }
+  await useLevelSetScan().scanLevelSets()
+  await engine.refreshBoundMaps()
+  assert.deepEqual(calls, ['chosen'])
+  calls.length = 0
+  await engine.refreshAll()
+  assert.deepEqual(calls, [])
 })
 
 test('checking updates discovers exact mirrors even when no source is currently bound', async () => {

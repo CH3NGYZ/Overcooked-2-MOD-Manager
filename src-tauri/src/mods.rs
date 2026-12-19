@@ -9,6 +9,7 @@ pub(crate) mod plugin_target;
 mod relations;
 mod replacements;
 pub(crate) mod repository_download;
+pub(crate) mod repository_releases;
 mod scan;
 pub(crate) mod snapshot;
 pub(crate) mod status;

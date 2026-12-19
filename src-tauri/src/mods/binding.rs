@@ -411,8 +411,8 @@ pub(super) fn match_repository<'a>(
         .repositories
         .iter()
         .filter(|repo| {
-            crate::config::mod_repository_is_available(config, repo, &config.region)
-                && if let Some(binding) = binding {
+            if crate::config::mod_repository_is_available(config, repo, &config.region) {
+                if let Some(binding) = binding {
                     binding.matches_repository(repo)
                 } else {
                     repository_matches_mod(
@@ -423,6 +423,9 @@ pub(super) fn match_repository<'a>(
                         installed_version,
                     )
                 }
+            } else {
+                crate::config::explicit_repository::bound(config, repo, source_id, binding)
+            }
         })
         .collect::<Vec<_>>();
     let repository = if let Some(binding) = binding {

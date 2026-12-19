@@ -61,7 +61,9 @@ import { useMapReleaseDetail } from '../composables/useMapReleaseDetail'
 import { cachedInstallRelease } from '../repositoryAssets'
 import { sortMapTreeEntries } from '../mapSorting'
 import { useOnlineSortMode } from '../composables/useOnlineSortMode'
-import { compareMapVersionTimes, mapVersionTime, recentAccentMix } from '../onlineReleaseTime'
+import { compareMapVersionTimes, recentAccentMix } from '../onlineReleaseTime'
+import { onlineMapGroups } from '../onlineSourceGroups'
+import { useOnlineSourceCards } from '../composables/useOnlineSourceCards'
 import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
 
 /**
@@ -134,7 +136,7 @@ const { linkToModRepository } = useModRepositoryLink()
  */
 const {
   onlineMaps: realMaps, onlineSourceNodes: realSourceNodes, loading, refreshing, queued, preparingSources, refreshingSources, installing, refreshingAll, anyRefreshing,
-  loadMaps, refreshAll, refreshSource, refreshReleases, setFlag,
+  loadMaps, discoverSources, refreshAll, refreshSource, refreshReleases, setFlag,
 } = useMapSources()
 /**
  * 教程期间地图列表整体换成内置示例数据（与 MOD 安装页同一套 `withDemo*`，
@@ -218,9 +220,16 @@ const mapSortOptions = computed(() => [
   { label: t('levelSet.sortByName'), value: 'name' },
   { label: t('levelSet.sortByTime'), value: 'time' },
 ])
-const filteredMaps = computed(() => query.value
-  ? maps.value.filter(map => matchesOnlineMap(map, query.value, mapName(map)))
-  : maps.value)
+const sourceGroups = computed(() => onlineMapGroups(maps.value, sets.value))
+const { visible: filteredMaps, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
+  sourceGroups,
+  map => !query.value || matchesOnlineMap(map, query.value, mapName(map))
+    || mapSourceName(map).toLowerCase().includes(query.value.toLowerCase()),
+  mapSourceName, map => map.latest_tag,
+)
+function mapSourceName(map: MapInfo) {
+  return pickI18n(map.source_name_i18n, map.source_name ?? '') || mapName(map)
+}
 
 /** 页头计数：有搜索词时是过滤后的数量（与 MOD 安装页同一口径）。 */
 const visibleCount = computed(() => filteredMaps.value.length)
@@ -248,17 +257,20 @@ const emptyDescription = computed(() =>
  * - 没有「社区源」这一层特例，所有源都正常显示分类标题。
  */
 const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() => {
-  const entries = filteredMaps.value.map(map => ({
-    sourceId: map.source_id ?? '',
-    sourceLabel: pickI18n(map.source_name_i18n, map.source_name ?? ''),
-    group: map.group ?? '',
-    groupLabel: pickI18n(map.group_i18n, map.group ?? '') || t('common.other'),
-    item: map,
-  }))
-  return mapSortMode.value === 'name' ? sortMapTreeEntries(entries, mapName) : entries
+  const entries = filteredMaps.value.map(map => {
+    const { anchor } = groupOf(map)
+    return {
+      sourceId: anchor.source_id ?? '',
+      sourceLabel: pickI18n(anchor.source_name_i18n, anchor.source_name ?? ''),
+      group: anchor.group ?? '',
+      groupLabel: pickI18n(anchor.group_i18n, anchor.group ?? '') || t('common.other'),
+      item: map,
+    }
+  })
+  return mapSortMode.value === 'name' ? sortMapTreeEntries(entries, map => mapName(groupOf(map).anchor)) : entries
 })
 
-const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } = useSourceGroupTree(
+const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, revealItem } = useSourceGroupTree(
   () => treeEntries.value,
   () => ({
     order: sourceNodes.value.map(node => ({ id: node.id, parentId: node.parent_id,
@@ -269,9 +281,13 @@ const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded } =
   () => !!query.value,
 )
 
+followFocus(highlightId, map => {
+  search.value = ''
+  if (mapSortMode.value === 'name') revealItem(item => item.id === map.id)
+})
 const timeCards = computed(() => filteredMaps.value.map(map => ({
   map,
-  time: mapVersionTime(map),
+  time: groupOf(map).time,
 })).sort((left, right) => compareMapVersionTimes(left.time, right.time)))
 
 
@@ -462,8 +478,9 @@ function actionOf(map: MapInfo): CardAction {
 
 
 
-/** 刷新一张地图的 Release（用户主动点刷新 → 绕过缓存）。 */
+/** 单图由用户明确触发，沿用引擎缓存；仅全量刷新强制重拉。 */
 async function refresh(map: MapInfo) {
+  if (isRefreshing(map) || isInstalling(map)) return
   const result = await refreshReleases([map], { trigger: 'single' })
   if (result.errors.length) message.error(result.errors[0])
 }
@@ -548,7 +565,9 @@ function sourceRefreshing(node: SourceGroupSource<MapInfo>): boolean {
  */
 async function refreshGroup(group: SourceGroupLeaf<MapInfo>) {
   if (refreshingAll.value || groupRefreshing(group)) return
-  const result = await refreshReleases(group.items)
+  const targets = group.items.filter(map => !map.region_alternative)
+  if (!targets.length) return
+  const result = await refreshReleases(targets)
   if (result.errors.length) message.error(result.errors[0])
 }
 
@@ -592,7 +611,10 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     <div v-else-if="mapSortMode === 'time'" class="online-time-list" data-tutorial="maps-online-page">
       <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
       <div class="online-card-grid">
-        <OnlineCard v-for="{ map, time } in timeCards" :key="map.id" :data-focus-id="map.id"
+        <OnlineCard v-for="{ map, time } in timeCards" :key="groupOf(map).key" :data-focus-id="map.id"
+          :source-choice="sourceChoice(map)" @select-source="selectSource" @refresh-source="refresh(map)"
+          :can-discover="!demoActive && !!map.source_id && !map.source_id.startsWith('dev-')"
+          :discovery-busy="anyRefreshing" @discover="discoverSources(map)"
           :provider="map.provider" :owner="map.username" :title="mapName(map)" :custom-source="map.source_id?.startsWith('dev-')" :note="mapNote(map)"
           :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
           :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
@@ -617,7 +639,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     <n-tag size="tiny" :bordered="false">{{ group.items.length }}</n-tag>
                     <!-- 分类刷新：只刷新本分类内的地图，不影响其它分类 -->
                     <n-button size="tiny" quaternary class="group-refresh"
-                      :loading="groupRefreshing(group)" :disabled="anyRefreshing"
+                      :loading="groupRefreshing(group)" :disabled="anyRefreshing || group.items.every(map => map.region_alternative)"
                       :title="t('common.action.refresh')" @click.stop="refreshGroup(group)">
                       <template #icon><RefreshOutline width="12" height="12" /></template>
                     </n-button>
@@ -627,7 +649,10 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
               <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" :group-key="group.key" v-slot="{ group }">
                 <div class="online-card-grid">
                   <!-- 卡片就是 MOD 安装页那张：只把数据换成地图的 -->
-                  <OnlineCard v-for="map in group.items" :key="map.id" :data-focus-id="map.id"
+                  <OnlineCard v-for="map in group.items" :key="groupOf(map).key" :data-focus-id="map.id"
+                    :source-choice="sourceChoice(map)" @select-source="selectSource" @refresh-source="refresh(map)"
+                    :can-discover="!demoActive && !!map.source_id && !map.source_id.startsWith('dev-')"
+                    :discovery-busy="anyRefreshing" @discover="discoverSources(map)"
                     :provider="map.provider" :owner="map.username" :title="mapName(map)" :custom-source="map.source_id?.startsWith('dev-')"
                     :note="mapNote(map)"
                     :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
@@ -638,7 +663,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     :downloads="downloadCount(map)"
                     :action="actionOf(map)"
                     :error="map.last_error"
-                    :recent-highlight="recentAccentMix(mapVersionTime(map), onlineTime)"
+                    :recent-highlight="recentAccentMix(groupOf(map).time, onlineTime)"
                     :active="detailId === map.id"
                     :focus-flash="highlightId === map.id"
                     @open="openDetail(map.id)"

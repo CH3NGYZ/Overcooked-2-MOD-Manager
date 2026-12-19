@@ -35,8 +35,24 @@ pub(in crate::mod_changes) fn regional_release_source<'a>(
     next: &ModRepositoryConfig,
     manifest: &'a archive::InstallManifest,
 ) -> Option<&'a ModRepositoryBinding> {
-    source_binding(config, next, manifest)
-        .filter(|binding| crate::config::regional_mirror_binding(config, next, binding))
+    let binding = source_binding(config, next, manifest)?;
+    if next.repository_group.is_some() {
+        let previous = unique_mod_repository_by_id(config, &manifest.repository_id)?;
+        if !crate::config::explicit_repository::same_members(next, previous)
+            || !binding.matches_repository(previous)
+            || binding.channel != previous.channel
+        {
+            return None;
+        }
+        if !crate::config::mod_repository_is_available(config, next, &config.region) {
+            // Reverse the *same* trusted pair; never switch the process region or
+            // grant a custom source the official mirror's file takeover rights.
+            return (crate::config::explicit_repository::selectable(config, next)
+                && crate::config::official_regional_mirror_target(config, previous))
+            .then_some(binding);
+        }
+    }
+    crate::config::regional_mirror_binding(config, next, binding).then_some(binding)
 }
 
 pub(in crate::mod_changes) fn related_release_source(
@@ -60,6 +76,8 @@ pub(in crate::mod_changes) fn related_release_source(
     };
     let old_region = previous.region.as_deref().unwrap_or(&config.region);
     if !binding.matches_repository(previous)
+        || ((previous.repository_group.is_some() || next.repository_group.is_some())
+            && !crate::config::explicit_repository::same_members(next, previous))
         || previous.source_id.as_deref() != Some(source_id)
         || !previous.username.eq_ignore_ascii_case(&next.username)
         || next.plugin_guid.trim().is_empty()

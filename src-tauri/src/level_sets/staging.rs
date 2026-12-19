@@ -16,7 +16,7 @@ pub(crate) async fn download_map_release(
     asset: &ReleaseAsset,
     locale: Option<&str>,
 ) -> Result<DownloadedRelease, String> {
-    if !crate::map_sources::map_is_available(map, &config.region) {
+    if !crate::map_sources::alternatives::map_is_selectable(config, map) {
         return Err("mapSource.mapMissing".into());
     }
     let assets = release_download::asset_set(asset, &release.assets)?;

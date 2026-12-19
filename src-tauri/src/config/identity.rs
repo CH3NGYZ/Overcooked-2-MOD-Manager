@@ -50,8 +50,21 @@ pub(crate) fn repository_address_key(
     )
 }
 
+/// Explicit membership only. It does not grant installation or source-switch authority.
+pub(crate) fn same_repository_group(
+    left: &ModRepositoryConfig,
+    right: &ModRepositoryConfig,
+) -> bool {
+    left.in_repository_group(
+        right.source_id.as_deref(),
+        right.repository_group.as_deref(),
+    )
+}
+
 pub(crate) fn repo_key(repo: &ModRepositoryConfig) -> String {
     let export = ModRepositoryExport {
+        repository_group: None,
+        release_asset_digests: Default::default(),
         release_prerelease_metadata: repo.release_prerelease_metadata.clone(),
         network_plan: repo.network_plan.clone(),
         kind: repo.kind,
@@ -125,6 +138,8 @@ pub(crate) fn mod_repository_from_export(
     builtin: bool,
 ) -> ModRepositoryConfig {
     ModRepositoryConfig {
+        repository_group: repo.repository_group.clone(),
+        release_asset_digests: repo.release_asset_digests.clone(),
         network_plan: repo.network_plan.clone(),
         kind: repo.kind,
         id,

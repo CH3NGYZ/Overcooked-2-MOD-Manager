@@ -20,6 +20,18 @@ test('Release failures are counted once per identity and are distinct from incom
   assert.deepEqual(mapCatalogCount(maps, true), { count: 2, failed: 1, complete: true })
 })
 
+test('online totals honour distinct explicit IDs and ignore stray regional alternatives', () => {
+  const record = (id, mapid, extra = {}) => map(highSchool, { id, mapid, enabled: true,
+    author: 'GAODA', level_set_name: 'GAODA', level_set_name_zh: '胡闹糕中', ...extra })
+  const a = record('a', 'school'), b = record('b', 'SCHOOL'), old = record('legacy')
+  const other = record('other', 'another-school')
+  assert.deepEqual(mapCatalogCount([a, b, old], true), { count: 1, failed: 0, complete: true })
+  assert.equal(mapCatalogCount([a, b, other, old], true).count, 3)
+  assert.equal(mapCatalogCount([a, record('off', 'other', { enabled: false })], true).count, 1)
+  assert.deepEqual(mapCatalogCount([record('foreign', 'school', { region_alternative: true })], true),
+    { count: 0, failed: 0, complete: true })
+})
+
 test('unread, partial empty, missing identity, and verified empty snapshots differ', () => {
   assert.deepEqual(mapCatalogCount([], false), { count: null, failed: 0, complete: false })
   assert.deepEqual(mapCatalogCount([], true), { count: 0, failed: 0, complete: true })

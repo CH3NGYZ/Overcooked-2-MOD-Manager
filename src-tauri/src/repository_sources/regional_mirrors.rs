@@ -1,12 +1,13 @@
 //! Pair ordinary Release entries in the official catalog by plugin identity.
 use super::{SourceLocation, package_document_path, replacements};
-use crate::config::{mod_repository_is_available, normalize_repository_region, repo_key};
+use crate::config::{
+    mod_repository_is_available, normalize_repository_region, repo_key, same_repository_group,
+};
 use crate::mod_changes::evaluate::same_guid;
 use crate::models::{
     AppConfig, ModDownloadMode, ModRepositoryBinding, ModRepositoryConfig, ModRepositoryExport,
     Provider, RepositorySource,
 };
-use serde::Deserialize;
 use std::{collections::BTreeMap, sync::OnceLock};
 
 const WLOADER_SOURCE: &str = "mods/mods-guojia99.toml";
@@ -80,7 +81,16 @@ fn counterpart<'a>(
     }
     let current = current?;
     let opposite = opposite?;
+    // Never bridge an explicit group to a different declaration. Keep the
+    // unique GUID-based pairing only for two legacy, ungrouped entries.
+    if current.repository_group != repo.repository_group
+        || ((current.repository_group.is_some() || opposite.repository_group.is_some())
+            && !same_repository_group(current, opposite))
+    {
+        return None;
+    }
     (current.id == repo.id
+        && opposite.id != current.id
         && current.provider == repo.provider
         && current.username.eq_ignore_ascii_case(&repo.username)
         && current.repository.eq_ignore_ascii_case(&repo.repository)
@@ -110,51 +120,25 @@ pub(crate) fn regional_mirror_binding(
         })
 }
 
-#[derive(Deserialize)]
-struct BundledEndpoint {
-    #[serde(flatten)]
-    repository: ModRepositoryExport,
-    #[serde(default)]
-    release_asset_digests: BTreeMap<String, AssetDigests>,
-}
-
-fn bundled_wloader() -> Result<&'static [BundledEndpoint], String> {
-    #[derive(Deserialize)]
-    struct Document {
-        mods: Vec<BundledEndpoint>,
-    }
-
-    static WLOADER: OnceLock<Result<Vec<BundledEndpoint>, String>> = OnceLock::new();
+// Older saved WLoader installations have no digest field. Retain the original
+// built-in pins and historical ID migration for both source document formats.
+fn bundled_wloader() -> Result<&'static [ModRepositoryExport], String> {
+    static WLOADER: OnceLock<Result<Vec<ModRepositoryExport>, String>> = OnceLock::new();
     WLOADER
         .get_or_init(|| {
             let text = include_str!("../../resources/mods/mods-guojia99.toml");
-            let document: Document = super::document::decode_mod_source(text)?;
-            let endpoints = document
-                .mods
-                .into_iter()
-                .filter(|endpoint| {
-                    same_guid(
-                        &endpoint.repository.plugin_guid,
-                        crate::mods::plugin_target::RUNTIME_WLOADER_GUID,
-                    )
-                })
-                .collect::<Vec<_>>();
-            if endpoints.iter().any(|endpoint| {
-                endpoint.release_asset_digests.iter().any(|(tag, digests)| {
-                    tag.trim().is_empty()
-                        || tag.chars().any(char::is_control)
-                        || digests.is_empty()
-                        || digests.iter().any(|(name, digest)| {
-                            name.trim().is_empty()
-                                || name.contains(['/', '\\'])
-                                || name.chars().any(char::is_control)
-                                || crate::archive::normalize_sha256(digest).is_none()
-                        })
-                })
-            }) {
-                return Err("invalid bundled Release asset digest".into());
+            let location = SourceLocation::Bundled(WLOADER_SOURCE.into());
+            let mut document = super::document::decode_mod_source(text, &location)?;
+            document.repositories.retain(|repo| {
+                same_guid(
+                    &repo.plugin_guid,
+                    crate::mods::plugin_target::RUNTIME_WLOADER_GUID,
+                )
+            });
+            for repo in &document.repositories {
+                crate::config::validate_release_asset_digests(repo).map_err(|e| e.to_string())?;
             }
-            Ok(endpoints)
+            Ok(document.repositories)
         })
         .as_ref()
         .map(Vec::as_slice)
@@ -176,22 +160,45 @@ fn matches_bundled_endpoint(repo: &ModRepositoryConfig, endpoint: &ModRepository
             == normalize_repository_region(endpoint.region.as_deref())
 }
 
-pub(crate) fn regional_mirror_digests(
-    repo: &ModRepositoryConfig,
+pub(crate) fn regional_mirror_digests<'a>(
+    repo: &'a ModRepositoryConfig,
     tag: &str,
-) -> Result<Option<&'static AssetDigests>, String> {
+) -> Result<Option<&'a AssetDigests>, String> {
+    if repo.download_mode != ModDownloadMode::Release {
+        return Ok(None);
+    }
+    let declared = repo.release_asset_digests.get(tag);
     if repo.provider != Provider::Gitee
         || !same_guid(
             &repo.plugin_guid,
             crate::mods::plugin_target::RUNTIME_WLOADER_GUID,
         )
     {
-        return Ok(None);
+        return Ok(declared);
     }
-    Ok(bundled_wloader()?
+    let mut matches = bundled_wloader()?
         .iter()
-        .find(|endpoint| matches_bundled_endpoint(repo, &endpoint.repository))
-        .and_then(|endpoint| endpoint.release_asset_digests.get(tag)))
+        .filter(|endpoint| matches_bundled_endpoint(repo, endpoint));
+    let pinned = matches
+        .next()
+        .and_then(|endpoint| endpoint.release_asset_digests.get(tag));
+    // A source or restored backup must not replace or partially shadow a built-in pin.
+    if matches.next().is_some() {
+        return Err("download.checksumFailed".into());
+    }
+    if let (Some(pins), Some(actual)) = (pinned, declared) {
+        if pins.len() != actual.len() {
+            return Err("download.checksumFailed".into());
+        }
+        for (name, digest) in pins {
+            let hex = actual
+                .get(name)
+                .and_then(|value| crate::archive::normalize_sha256(value))
+                .ok_or("download.checksumFailed")?;
+            crate::archive::validate_download_digest(hex, digest)?;
+        }
+    }
+    Ok(pinned.or(declared))
 }
 
 pub(super) fn historical_primary_repo_key(repo: &ModRepositoryConfig) -> Option<String> {
@@ -199,7 +206,7 @@ pub(super) fn historical_primary_repo_key(repo: &ModRepositoryConfig) -> Option<
         || !bundled_wloader()
             .ok()?
             .iter()
-            .any(|endpoint| matches_bundled_endpoint(repo, &endpoint.repository))
+            .any(|endpoint| matches_bundled_endpoint(repo, endpoint))
     {
         return None;
     }

@@ -120,7 +120,7 @@ impl WLoaderFixture {
             .map(|(index, (name, contents))| served(&server, index, name, contents))
             .collect();
         let next = ModRepositoryBinding::from_release(&repository, tag).unwrap();
-        let fixture = versioned_fixture(repository);
+        let fixture = regional_fixture(repository);
         let service = &fixture.state.config;
         let mut config = service.load().unwrap();
         service

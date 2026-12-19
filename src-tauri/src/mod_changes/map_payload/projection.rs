@@ -268,6 +268,54 @@ pub(super) fn merge(
             });
             let same_source = installed_source == Some(source.id.as_str());
             let switching = previous.is_some() && installed_source.is_some() && !same_source;
+            if switching || replacement_path.is_some() {
+                let recorded = installed_sources
+                    .iter()
+                    .flat_map(|snapshots| &snapshots.entries)
+                    .filter(|(key, entry)| {
+                        key.starts_with(level_sets::INSTALLED_PREFIX)
+                            && !entry.repository_id.is_empty()
+                            && level_sets::installed_map_identity_matches(
+                                &metadata.name,
+                                metadata.name_zh.as_deref(),
+                                &metadata.author,
+                                &entry.level_set_name,
+                                Some(&entry.level_set_name_zh),
+                                &entry.author,
+                            )
+                    });
+                let current_id = matches.first().and_then(|(id, _)| {
+                    session
+                        .trusted
+                        .inventory
+                        .nodes
+                        .iter()
+                        .find(|node| &node.id == id)
+                        .and_then(|node| node.current.as_ref()?.mapid.as_deref())
+                });
+                let mut ids = recorded
+                    .map(|(_, entry)| entry.mapid.as_deref().or(current_id))
+                    .peekable();
+                if ids.peek().is_none() {
+                    if !crate::map_sources::alternatives::installed_id_matches(
+                        &session.trusted.config,
+                        source,
+                        current_id,
+                    ) {
+                        return Err("modChanges.targetChanged".into());
+                    }
+                } else if installed_source.is_none()
+                    || !ids.all(|id| {
+                        crate::map_sources::alternatives::installed_id_matches(
+                            &session.trusted.config,
+                            source,
+                            id,
+                        )
+                    })
+                {
+                    return Err("modChanges.targetChanged".into());
+                }
+            }
             if dependency.is_some() {
                 switching
             } else if let Some(expected) = replacement_path.take() {

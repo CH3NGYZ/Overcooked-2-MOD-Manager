@@ -12,6 +12,8 @@ impl ConfigService {
         for repo in &mut repositories {
             repo.github_token.clear();
             repo.gitee_token.clear();
+            // Download integrity data stays on the backend, unlike the display group key.
+            repo.release_asset_digests.clear();
         }
         PublicConfig {
             schema_version: config.schema_version,

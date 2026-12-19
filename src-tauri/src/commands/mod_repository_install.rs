@@ -32,6 +32,7 @@ pub async fn install_mod_repository(
             state.inner().clone(),
             RepositoryDownloadRequest {
                 repository_id: &repository_id,
+                explicit_root: true,
                 tag: tag.as_deref(),
                 asset_name: asset_name.as_deref(),
                 asset_proxy_mode,

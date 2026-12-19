@@ -256,5 +256,22 @@ export function useSourceGroupTree<T>(
   const groupsExpanded = computed(() =>
     expandedNames(groupKeysOf(tree.value), openGroups.value, searching()),
   )
-  return { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded }
+  /** 定位合卡内的非默认来源时，同时展开实际展示该卡的目录。 */
+  function revealItem(matches: (item: T) => boolean) {
+    const node = tree.value.find(source => source.groups.some(group => group.items.some(matches)))
+    if (!node) return
+    if (openSources.value !== null) {
+      const ids = new Set(openSources.value)
+      const visited = new Set<string>()
+      for (let id: string | null | undefined = node.id; id && !visited.has(id);) {
+        visited.add(id)
+        ids.add(id)
+        id = tree.value.find(source => source.id === id)?.parentId
+      }
+      setOpenSources([...ids])
+    }
+    const group = node.groups.find(group => group.items.some(matches))
+    if (group && openGroups.value !== null) setOpenGroups([...new Set([...openGroups.value, group.key])])
+  }
+  return { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, revealItem }
 }

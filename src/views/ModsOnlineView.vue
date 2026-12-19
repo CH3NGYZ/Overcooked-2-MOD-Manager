@@ -44,7 +44,9 @@ import {
 } from '../composables/useSourceGroupTree'
 import type { ModRepository, RepositorySource } from '../types'
 import { demoActive, withDemoConfig, withDemoMods, withDemoRepositories, withDemoSources } from '../tutorial/demo'
-import { modVersionTime, onlineModRelease, recentAccentMix, sortOnlineModsByTime } from '../onlineReleaseTime'
+import { onlineModRelease, recentAccentMix, sortOnlineModsByTime } from '../onlineReleaseTime'
+import { onlineModGroups } from '../onlineSourceGroups'
+import { useOnlineSourceCards } from '../composables/useOnlineSourceCards'
 import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
 import { useOnlineSortMode } from '../composables/useOnlineSortMode'
 
@@ -141,7 +143,7 @@ watch(demoActive, active => { if (!active) void ensureLoaded() })
  * 用户对着同一个位置点一次就能重试。
  */
 function installActionOf(repo: ModRepository): InstallAction | 'refresh' {
-  if (statusOf(repo).key === 'refresh_failed') return 'refresh'
+  if (statusOf(repo).key === 'refresh_failed' || needsReleases(repo)) return 'refresh'
   return repositoryInstallAction(statusOf(repo), repo)
 }
 
@@ -151,8 +153,16 @@ const INSTALL_LABELS: Record<InstallAction | 'refresh', string> = {
   update: 'common.action.update',
   refresh: 'common.action.refresh',
 }
+function needsReleases(repo: ModRepository) {
+  return repo.download_mode === 'release' && !repo.cached_releases.length && groupOf(repo).members.length > 1
+}
+function switchingSource(repo: ModRepository) {
+  const { installed } = groupOf(repo)
+  return !!installed.length && !installed.some(item => item.id === repo.id)
+}
 function installLabel(repo: ModRepository) {
-  return t(INSTALL_LABELS[installActionOf(repo)])
+  const action = installActionOf(repo)
+  return action !== 'refresh' && switchingSource(repo) ? t('mapVersion.switchSource') : t(INSTALL_LABELS[action])
 }
 
 
@@ -184,32 +194,29 @@ function cardAction(repo: ModRepository): CardAction {
 
 /** 单仓刷新：与批量刷新共用引擎，只更新这一条仓库的缓存。 */
 async function refreshModRepository(repo: ModRepository) {
-  // 用户主动点刷新 → 强制请求，不吃 5 分钟 Release 缓存
+  // 单条刷新复用未到期缓存；只有整批刷新会强制重读。
+  if (isRefreshing(repo) || installing.value[repo.id] || repo.download_mode === 'repository_file') return
   const error = await engine.refreshOne(repo)
   if (error) message.error(error)
 }
 
 /** 该仓库是否有已安装的本地 MOD（决定状态标签能否跳到 MOD 管理）。 */
+function localRepository(repo: ModRepository) {
+  return switchingSource(repo) ? groupOf(repo).installed[0] : repo
+}
 function hasLocalInstall(repo: ModRepository) {
-  return modsForRepository(mods.value, repo).length > 0
+  return modsForRepository(mods.value, localRepository(repo)).length > 0
 }
 
 /** 点击状态标签：跳到 MOD 管理页并高亮绑定该仓库的 MOD 卡片。 */
 function openInLocalMods(repo: ModRepository) {
-  if (hasLocalInstall(repo)) linkToLocalMods(repo.id)
+  if (hasLocalInstall(repo)) linkToLocalMods(localRepository(repo).id)
 }
 
 const currentRegion = computed(() => config.value?.region)
 
 /** 仅保留当前下载渠道适用的仓库。 */
-/**
- * 安装页展示的仓库：只保留「在当前地区真实存在」的那些。
- *
- * 判定统一走 `modRepositoryIsAvailable`（enabled + 仓库地区 + 所属源地区），
- * 与刷新排队、MOD 绑定、后端更新状态用同一套规则。
- * 地区不匹配的仓库不只是不显示：它也不会被刷新，
- * 所以不会出现「看不见的仓库刷新失败」这种无处处理的报错。
- */
+/** 当前地区能独立显示的仓库。只有它们声明的同组仓库才可作为跨区选项。 */
 /*
  * 教程期间这两个列表整体换成内置示例源（`withDemo*`）：教程讲的是固定的
  * 「源分组 → 卡片 → 详情」路径，真实配置为空、或首启连不上源时那几步没有
@@ -231,7 +238,10 @@ const repositories = computed<ModRepository[]>(() =>
     ),
   ),
 )
-const detailRepo = computed(() => repositories.value.find((repo) => repo.id === detailId.value) ?? null)
+const sourceGroups = computed(() => onlineModGroups(repositories.value.filter(repo => !isDuplicateOfOfficial(repo)),
+  demoActive.value ? undefined : config.value, mods.value))
+const candidates = computed(() => sourceGroups.value.flatMap(group => group.members))
+const detailRepo = computed(() => candidates.value.find(repo => repo.id === detailId.value) ?? null)
 
 // 两种排序共用卡片图标，按仓库列表批量预取并去重。
 watch(repositories, (list) => { void prefetchAvatars(list) }, { immediate: true })
@@ -281,7 +291,7 @@ function repoNote(repo: ModRepository) {
 /** 在线卡头也汇总本地副本；详情表才展示选中的在线版本。 */
 function repoRelationTag(repo: ModRepository) {
   const localMods = mods.value
-  const installed = modsForRepository(localMods, repo).filter(mod => !mod.is_dependency)
+  const installed = modsForRepository(localMods, localRepository(repo)).filter(mod => !mod.is_dependency)
   return dependencyTagFor(installed.flatMap(mod => relationStatusesForSubject({ dll_file: mod.dll_file }, localMods)), installed.length > 0)
 }
 
@@ -300,7 +310,7 @@ function cardDependency(repo: ModRepository): CardDependencyTag | null {
  */
 function jumpToRelationRepository(repo: ModRepository) {
   dependencyNavigation.request(() => {
-    const current = repositories.value.find(entry => entry.id === repo.id)
+    const current = candidates.value.find(entry => entry.id === repo.id)
     const tag = current && repoRelationTag(current)
     return tag?.clickable ? dependencyRow(tag.dependency) : undefined
   })
@@ -319,6 +329,9 @@ function matches(repo: ModRepository) {
   const haystack = [
     repoName(repo),
     repo.name,
+    ...Object.values(repo.name_i18n ?? {}),
+    ...Object.values(repo.group_i18n ?? {}),
+    repo.plugin_guid,
     repo.note,
     ...Object.values(repo.note_i18n ?? {}),
     repoGroup(repo),
@@ -330,9 +343,11 @@ function matches(repo: ModRepository) {
   return haystack.includes(query.value)
 }
 
-const visibleRepositories = computed(() => repositories.value.filter(repo => matches(repo) && !isDuplicateOfOfficial(repo)))
+const { visible: visibleRepositories, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
+  sourceGroups, matches, repoName, repo => onlineModRelease(repo)?.tag_name,
+)
 const visibleCount = computed(() => visibleRepositories.value.length)
-const timeCards = computed(() => modSortMode.value === 'time' ? sortOnlineModsByTime(visibleRepositories.value) : [])
+const timeCards = computed(() => modSortMode.value === 'time' ? sortOnlineModsByTime(visibleRepositories.value, groupOf) : [])
 
 /* ===== 分组树 ===== */
 
@@ -351,8 +366,8 @@ const treeEntries = computed<SourceGroupEntry<ModRepository>[]>(() =>
     sourceId: repo.source_id ?? '',
     // 源名在源列表上，交给下面的 order；条目这一级不重复翻译
     sourceLabel: '',
-    group: repo.group ?? '',
-    groupLabel: repoGroup(repo),
+    group: groupOf(repo).anchor.group ?? '',
+    groupLabel: repoGroup(groupOf(repo).anchor),
     item: repo,
   })),
 )
@@ -376,6 +391,7 @@ const {
   setOpenGroups,
   sourcesExpanded,
   groupsExpanded,
+  revealItem,
 } = useSourceGroupTree(
   () => treeEntries.value,
   () => ({
@@ -395,27 +411,19 @@ const normalTree = computed(() => tree.value.filter((node) => !COMMUNITY_IDS.has
 const communityTree = computed(() => tree.value.filter((node) => COMMUNITY_IDS.has(node.id)))
 const hasCommunity = computed(() => communityTree.value.length > 0)
 
+function revealRepository(repo: ModRepository) {
+  search.value = ''
+  if (modSortMode.value === 'name') revealItem(item => item.id === repo.id)
+}
+followFocus(highlightId, revealRepository)
+
 /** 普通 focus 只定位；依赖修复额外携带精确版本，准备现有详情抽屉。 */
 const { target: installGuide, cancel: cancelInstallGuide } = useDependencyInstallGuide({
-  repositories: () => repositories.value.filter(repo => !isDuplicateOfOfficial(repo)),
+  repositories: () => candidates.value,
   loading: () => loading.value || repositoriesLoading.value,
   reveal: repo => {
-    search.value = ''
-    if (modSortMode.value === 'time') return
-    const node = tree.value.find(source => source.groups.some(group => group.items.some(item => item.id === repo.id)))
-    if (!node) return
-    const sourceIds = new Set(sourcesExpanded.value)
-    sourceIds.add(node.id)
-    const visited = new Set([node.id])
-    for (let parent = node.parentId; parent;) {
-      if (visited.has(parent)) break
-      visited.add(parent)
-      sourceIds.add(parent)
-      parent = tree.value.find(source => source.id === parent)?.parentId
-    }
-    setOpenSources([...sourceIds])
-    const group = node.groups.find(group => group.items.some(item => item.id === repo.id))
-    if (group) setOpenGroups([...new Set([...groupsExpanded.value, group.key])])
+    selectSource(repo.id)
+    revealRepository(repo)
   },
   focus: focusRepository,
   open: id => {
@@ -468,6 +476,9 @@ function downloadCount(repo: ModRepository) {
  */
 interface RepoStatus { key: string; tone: StatusTone; text: string; updateTag?: string; replacement?: { updateTag?: string } }
 function repoStatus(repo: ModRepository): RepoStatus {
+  if (switchingSource(repo) && !repo.last_error) {
+    return { key: 'installed', tone: 'accent', text: t('modsLocal.installed') }
+  }
   const status = repositoryStatus(repo, mods.value)
   return { ...status, text: t(status.text) }
 }
@@ -475,7 +486,7 @@ function repoStatus(repo: ModRepository): RepoStatus {
 /** 每个仓库只算一次状态，模板与筛选共用。 */
 const statusByRepo = computed(() => {
   const map = new Map<string, RepoStatus>()
-  for (const repo of repositories.value) map.set(repo.id, repoStatus(repo))
+  for (const repo of visibleRepositories.value) map.set(repo.id, repoStatus(repo))
   return map
 })
 function statusOf(repo: ModRepository): RepoStatus {
@@ -570,8 +581,9 @@ defineExpose({ refreshAll, visibleCount })
       <div v-if="modSortMode === 'time'" class="online-time-list">
         <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
         <div class="online-card-grid">
-          <OnlineCard v-for="{ repo, time } in timeCards" :key="repo.id" :data-focus-id="repo.id"
+          <OnlineCard v-for="{ repo, time } in timeCards" :key="groupOf(repo).key" :data-focus-id="repo.id"
             :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
+            :source-choice="sourceChoice(repo)" @select-source="selectSource" @refresh-source="refreshModRepository(repo)"
             :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')" :unverified-source="isCommunityRepo(repo)"
             :note="repoNote(repo) || repo.repository" :status-text="statusOf(repo).text"
             :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
@@ -607,8 +619,9 @@ defineExpose({ refreshAll, visibleCount })
                 </template>
                 <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" :group-key="group.key" v-slot="{ group }">
                   <div class="online-card-grid">
-                    <OnlineCard v-for="repo in group.items" :key="repo.id" :data-focus-id="repo.id"
+                    <OnlineCard v-for="repo in group.items" :key="groupOf(repo).key" :data-focus-id="repo.id"
                       :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
+                      :source-choice="sourceChoice(repo)" @select-source="selectSource" @refresh-source="refreshModRepository(repo)"
                       :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')"
                       :note="repoNote(repo) || repo.repository"
                       :status-text="statusOf(repo).text" :status-tone="statusOf(repo).tone"
@@ -620,7 +633,7 @@ defineExpose({ refreshAll, visibleCount })
                       :action="cardAction(repo)"
                       :error="repo.last_error" :active="detailId === repo.id"
                       :focus-flash="highlightId === repo.id"
-                       :recent-highlight="recentAccentMix(modVersionTime(repo), onlineTime)"
+                       :recent-highlight="recentAccentMix(groupOf(repo).time, onlineTime)"
                       @open="openDetail(repo.id)"
                       @status-click="openInLocalMods(repo)"
                       @dependency-click="jumpToRelationRepository(repo)"
@@ -669,7 +682,7 @@ defineExpose({ refreshAll, visibleCount })
                   :action="cardAction(repo)"
                   :error="repo.last_error" :active="detailId === repo.id"
                   :focus-flash="highlightId === repo.id"
-                   :recent-highlight="recentAccentMix(modVersionTime(repo), onlineTime)"
+                   :recent-highlight="recentAccentMix(groupOf(repo).time, onlineTime)"
                   @open="openDetail(repo.id)"
                   @status-click="openInLocalMods(repo)"
                   @dependency-click="jumpToRelationRepository(repo)"
@@ -708,6 +721,8 @@ defineExpose({ refreshAll, visibleCount })
       <ModRepositoryDetail :repo="detailRepo" :installing="!!installing[detailRepo.id]" :game-blocked="false"
         :mods="mods" :repositories="repositories" :install-guide="installGuide" :guide-ready="detailReady"
         :initial-tab="detailRequest?.tab" :initial-tag="detailRequest?.tag"
+        :switching-source="switchingSource(detailRepo)" :refreshing="isRefreshing(detailRepo)"
+        :needs-releases="needsReleases(detailRepo)" @refresh="refreshModRepository(detailRepo)"
         @close="closeDetail" @install="(tag?: string, asset?: string) => installFromDetail(tag, asset)" />
     </n-drawer-content>
   </n-drawer>

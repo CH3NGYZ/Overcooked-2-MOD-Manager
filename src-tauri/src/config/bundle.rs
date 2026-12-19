@@ -97,8 +97,14 @@ fn serialize_repository_bundle(bundle: &ModRepositoryBundle) -> Result<String, C
         append_toml_field(&mut text, "network_plan", &repo.network_plan)?;
         append_toml_field(&mut text, "group", &repo.group)?;
         append_toml_translations(&mut text, "group_i18n", &repo.group_i18n)?;
+        if let Some(group) = &repo.repository_group {
+            append_toml_field(&mut text, "repository_group", group)?;
+        }
         if let Some(region) = &repo.region {
             append_toml_field(&mut text, "region", region)?;
+        }
+        if let Some(platform) = &repo.platform {
+            append_toml_field(&mut text, "platform", platform)?;
         }
         append_toml_field(&mut text, "username", &repo.username)?;
         append_toml_field(&mut text, "repository", &repo.repository)?;
@@ -123,9 +129,19 @@ fn serialize_repository_bundle(bundle: &ModRepositoryBundle) -> Result<String, C
                 append_toml_field(&mut text, "max_release_count", &repo.max_release_count)?;
                 text.push_str("\n# 版本资产规则\n");
                 append_toml_field(&mut text, "asset_rules", &repo.asset_rules)?;
+                if !repo.release_asset_digests.is_empty() {
+                    append_toml_field(
+                        &mut text,
+                        "release_asset_digests",
+                        &repo.release_asset_digests,
+                    )?;
+                }
             }
             ModDownloadMode::RepositoryFile => {
                 text.push_str("\n# 仓库文件参数\n");
+                if repo.channel != Channel::All {
+                    append_toml_field(&mut text, "channel", &repo.channel)?;
+                }
                 append_toml_field(&mut text, "branch", &repo.branch)?;
                 text.push_str("\n# 仓库资产规则（仅支持具体文件）\n");
                 append_toml_field(&mut text, "file_path", &repo.file_path)?;
@@ -200,6 +216,8 @@ impl ConfigService {
             })
             .map(|repo| ModRepositoryExport {
                 replaces: Vec::new(),
+                repository_group: repo.repository_group.clone(),
+                release_asset_digests: repo.release_asset_digests.clone(),
                 release_prerelease_metadata: repo.release_prerelease_metadata.clone(),
                 network_plan: repo.network_plan.clone(),
                 kind: repo.kind,
@@ -375,6 +393,10 @@ impl ConfigService {
             }
             let same_name = config.repositories.iter().any(|repo| {
                 !crate::community::is_repository(repo)
+                    && !repo.in_repository_group(
+                        item.source_id.as_deref(),
+                        item.repository_group.as_deref(),
+                    )
                     && repo.channel == item.channel
                     && repo
                         .name_i18n
@@ -487,7 +509,10 @@ impl ConfigService {
                     == normalize_repository_region(item.region.as_deref())
             };
             let same_name = |repo: &ModRepositoryConfig, name: &str| {
-                repo.channel == item.channel
+                !repo.in_repository_group(
+                    item.source_id.as_deref(),
+                    item.repository_group.as_deref(),
+                ) && repo.channel == item.channel
                     && repo
                         .name_i18n
                         .get("zh-CN")

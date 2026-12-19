@@ -29,9 +29,13 @@ fn collect(
     config: &AppConfig,
     asset_name: Option<&str>,
 ) -> Vec<Candidate> {
-    if (!explicit_root && is_developer_source(repo.source_id.as_deref()))
-        || !crate::config::mod_repository_is_available(config, repo, &config.region)
-    {
+    let available = if explicit_root {
+        crate::config::explicit_repository::selectable(config, repo)
+    } else {
+        !is_developer_source(repo.source_id.as_deref())
+            && crate::config::mod_repository_is_available(config, repo, &config.region)
+    };
+    if !available {
         return vec![];
     }
     if repo.download_mode == ModDownloadMode::RepositoryFile {

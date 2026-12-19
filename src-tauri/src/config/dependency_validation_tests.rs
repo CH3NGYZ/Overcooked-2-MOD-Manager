@@ -4,6 +4,8 @@ use crate::models::*;
 fn base_export(relations: Vec<RepositoryRelation>) -> ModRepositoryExport {
     ModRepositoryExport {
         replaces: Vec::new(),
+        repository_group: None,
+        release_asset_digests: Default::default(),
         release_prerelease_metadata: Default::default(),
         network_plan: Default::default(),
         kind: Default::default(),

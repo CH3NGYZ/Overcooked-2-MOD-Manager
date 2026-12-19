@@ -12,6 +12,7 @@ import { conflictRepairStatus, dependencyRepairStatus, dependencyTagFor, isRelat
   relationJumpTarget, relationStatusesForSubject } from '../src/modRelations.ts'
 import { runtimeModStatus } from '../src/modRuntimeStatus.ts'
 import { isReplacementRepository, modsForRepository, updateRepositoryForMod } from '../src/modStatus.ts'
+import { onlineModGroups } from '../src/onlineSourceGroups.ts'
 import { modUpdateVerdict } from '../src/statusTags.ts'
 import { evaluationSnapshot, clearEvaluation } from './helpers/mod-change-evaluations.mjs'
 import { statusActionFor } from '../src/statusActions.ts'
@@ -71,8 +72,8 @@ const createOnlineMap = handlers('../src/views/MapsOnlineView.vue', [
 ], ['maps', 'sets', 'mods', 'repositories', 'gameProbed', 'levelSetForMap', 'levelSetRelationStatuses',
   'dependencyTagFor', 'dependencyTagTitle', 'dependencyRowFromStatus', 'useDependencyNavigation', 'linkToModRepository', 't', 'pickI18n'])
 const createOnlineMod = handlers('../src/views/ModsOnlineView.vue', [
-  'repoRelationTag', 'dependencyRow', 'cardDependency', 'jumpToRelationRepository', 'openDependencyJump',
-], ['mods', 'repositories', 'dependencyTagFor', 'modsForRepository', 'relationStatusesForSubject',
+  'switchingSource', 'localRepository', 'repoRelationTag', 'dependencyRow', 'cardDependency', 'jumpToRelationRepository', 'openDependencyJump',
+], ['mods', 'repositories', 'candidates', 'groupOf', 'dependencyTagFor', 'modsForRepository', 'relationStatusesForSubject',
   'dependencyTagTitle', 'dependencyRowFromStatus', 'useDependencyNavigation', 'focusRepository', 't', 'pickI18n'])
 const createModTags = handlers('../src/components/ModStatusTags.vue', ['relationRow', 'activate'], [
   'status', 'mods', 'repositories', 'isRelationCardKey', 'dependencyRowFromStatus', 'useDependencyNavigation',
@@ -126,6 +127,8 @@ function fixture(t, currentVersion = '4.0', targetVersion = 'v3.10.2', issueStat
     openDependencyJump: row => jumps.push([row.jump.id, row.jump.targetVersion]),
   }))
   const onlineEnvironment = { ...environment, levelSetForMap, modsForRepository, relationStatusesForSubject, dependencyTagTitle,
+    candidates: repositories, groupOf: item => onlineModGroups([...new Set([...repositories.value, item])], null, mods.value)
+      .find(group => group.members.includes(item)),
     focusRepository: (...args) => jumps.push(args) }
   const onlineMap = scope.run(() => createOnlineMap(onlineEnvironment)), onlineMod = scope.run(() => createOnlineMod(onlineEnvironment))
   t.after(() => { scope.stop(); cancel(); leave(); clearEvaluation() })

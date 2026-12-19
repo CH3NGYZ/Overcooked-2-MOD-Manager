@@ -11,9 +11,20 @@ pub(crate) fn collect_update_status(
     config
         .repositories
         .iter()
-        // 不可用的仓库不产生更新状态：它不刷新，缓存的 Release 也就不再可信
         .filter(|repo| !is_developer_source(repo.source_id.as_deref()))
-        .filter(|repo| crate::config::mod_repository_is_available(config, repo, &config.region))
+        .filter(|repo| {
+            crate::config::mod_repository_is_available(config, repo, &config.region)
+                || (repo.repository_group.is_some()
+                    && installed.iter().any(|item| {
+                        item.repository_id.as_ref() == Some(&repo.id)
+                            && crate::config::explicit_repository::bound(
+                                config,
+                                repo,
+                                item.package_id.as_deref(),
+                                item.repository_binding.as_ref(),
+                            )
+                    }))
+        })
         .map(|repo| {
             let representative = installed
                 .iter()

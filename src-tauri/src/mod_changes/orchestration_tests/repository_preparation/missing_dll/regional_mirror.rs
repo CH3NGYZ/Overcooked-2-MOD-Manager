@@ -4,6 +4,8 @@ use super::*;
 mod declared_replacement;
 #[path = "regional_mirror/dependency.rs"]
 mod dependency;
+#[path = "regional_mirror/explicit_repository.rs"]
+mod explicit_repository;
 #[path = "regional_mirror/recovery_scope.rs"]
 mod recovery_scope;
 #[path = "regional_mirror/wloader.rs"]
@@ -22,6 +24,25 @@ struct RegionalFixture {
     old: archive::InstallManifest,
     binding: ModRepositoryBinding,
     target: &'static str,
+}
+
+fn regional_fixture(mut repo: ModRepositoryConfig) -> Fixture {
+    // Count one GET per loopback asset, independent of bundled HEAD/range policies.
+    let direct = PlanReference::Override(PlanOverride {
+        release: Some(RouteOverride {
+            route: Some(vec![PlanStep::Direct]),
+            download_threads: Some(1),
+            max_parallelism: Some(1),
+            race: Some(false),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    repo.network_plan = NetworkPlanSelection {
+        mainland: Some(direct.clone()),
+        international: Some(direct),
+    };
+    versioned_fixture(repo)
 }
 
 fn setup_mirrors() -> RegionalFixture {
@@ -68,7 +89,7 @@ fn setup_switch(
         cn.relations.push(conflicts_with(true));
     }
     let binding = ModRepositoryBinding::from_release(&cn, TAG).unwrap();
-    let fixture = versioned_fixture(cn);
+    let fixture = regional_fixture(cn);
     let service = &fixture.state.config;
     let mut config = service.load().unwrap();
     let url = config

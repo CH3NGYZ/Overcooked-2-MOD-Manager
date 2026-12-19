@@ -178,6 +178,17 @@ pub async fn load_map_tree(
     provider: crate::models::DataProvider,
     ctx: &MapSourceContext<'_>,
 ) -> Result<Vec<MapRepositoryConfig>, ConfigError> {
+    load_regional_tree(region, provider, ctx, false).await
+}
+
+// Explicit discovery walks a separate directory. Its observer must never replace
+// the current region's source registry, progress or ordering.
+pub(super) async fn load_regional_tree(
+    region: &str,
+    provider: crate::models::DataProvider,
+    ctx: &MapSourceContext<'_>,
+    alternatives_only: bool,
+) -> Result<Vec<MapRepositoryConfig>, ConfigError> {
     let index = SourceLocation::parse(&provider.document(BUILTIN_MAP_INDEX))?;
     let root_builtin = matches!(index, SourceLocation::Bundled(_));
     log::info!(
@@ -236,12 +247,21 @@ pub async fn load_map_tree(
         ctx,
     )
     .await?;
+    if alternatives_only {
+        // Shared release-tags were already loaded by the current catalog. Do not
+        // force a second API pass on them, nor discover user/developer sources.
+        deferred.retain(|target| {
+            !target.label.matches_region(&ctx.config.region)
+                && !crate::models::is_developer_source(Some(&target.label.id))
+                && !crate::community::is_source(&target.label.id)
+        });
+    }
     load_deferred(deferred, &mut collected, ctx, region).await;
     /*
      * 社区发现的地图源排在官方源之后：官方索引是人工维护的权威条目，
      * 身份撞车时保留官方那份（见 `append_community_map_maps` 的去重）。
      */
-    if crate::community::DISCOVERY_ENABLED {
+    if !alternatives_only && crate::community::DISCOVERY_ENABLED {
         super::community::append_community_map_maps(&mut collected, &index, ctx).await;
     }
     if let Some(observer) = ctx.observer {

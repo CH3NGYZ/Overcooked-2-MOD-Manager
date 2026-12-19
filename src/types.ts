@@ -164,6 +164,8 @@ export type PublishConflictSpec = PublishGuidSpec | Omit<MapFileConflict, 'filen
 
 export interface ModRepository {
   id: string
+  /** 同一个 [[mods]] 下显式声明的仓库共享此标识；与展示分组无关。 */
+  repository_group?: string
   name: string
   name_i18n?: Record<string, string>
   group?: string
@@ -860,6 +862,8 @@ export interface LevelName {
  * 不是 `plugin_guid`。共用的是卡片外观与下载流水线。
  */
 export interface MapInfo {
+  /** Explicitly discovered mirror outside the active region; never auto-refresh. */
+  region_alternative?: boolean
   file_conflicts?: MapFileConflict[]
   /** True only for maps generated from a release-tags source's API snapshot. */
   release_derived?: boolean

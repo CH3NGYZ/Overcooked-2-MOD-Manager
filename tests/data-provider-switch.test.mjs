@@ -25,7 +25,7 @@ registerHooks({
       format: 'module', shortCircuit: true, source: 'export const backendMessageOf = String; export const translateBackendMessage = String',
     }
     if (url.endsWith('/src/useNotify.ts')) return {
-      format: 'module', shortCircuit: true, source: 'export const useNotify = () => ({error: message => globalThis.__providerErrors.push(message)})',
+      format: 'module', shortCircuit: true, source: 'export const useNotify = () => ({error: message => globalThis.__providerErrors.push(message), info: message => globalThis.__providerInfo.push(message)})',
     }
     if (url.endsWith('/src/i18n.ts')) return {
       format: 'module', shortCircuit: true, source: 'export const pickI18n = (_messages, fallback) => fallback',
@@ -51,8 +51,9 @@ function setup() {
     data_provider: 'github', region: 'international', platform: 'windows',
     repository_sources: [source('root')], repositories: [], network_policy: { id: 'old-plan' }, github_proxies: { id: 'old-proxies' },
   }
-  const calls = [], errors = [], packageReady = deferred()
+  const calls = [], errors = [], info = [], packageReady = deferred()
   globalThis.__providerErrors = errors
+  globalThis.__providerInfo = info
   const api = globalThis.__providerApi = {
     dashboard: async () => ({ config: structuredClone(config), game: { kitchen_running: false } }),
     config: async () => structuredClone(config),
@@ -89,8 +90,53 @@ function setup() {
     refreshMapReleases: async (id, force) => { calls.push(['map-release', id, force]); return { ...map(id), latest_tag: 'new' } },
     syncDependencySnapshots: async () => {},
   }
-  return { calls, errors, packageReady, api, get config() { return config }, set config(value) { config = value } }
+  return { calls, errors, info, packageReady, api, get config() { return config }, set config(value) { config = value } }
 }
+
+test('map discovery is explicit, respects the region switch and keeps cross-region releases out of bulk refresh', async () => {
+  const f = setup(), maps = useMapSources(), dashboard = useDashboard()
+  await dashboard.loadBase()
+  await maps.loadMaps()
+  const original = map('trusted-map')
+  const mirror = { ...map('mirror'), source_id: 'alternate', region_alternative: true }
+  const pending = deferred()
+  let requests = 0
+  f.api.discoverMapSources = async (id, passId) => {
+    assert.equal(id, original.id)
+    assert.ok(passId)
+    requests++
+    return pending.promise
+  }
+  const result = maps.discoverSources(original)
+  assert.equal(maps.anyRefreshing.value, true)
+  await maps.discoverSources(original)
+  assert.equal(requests, 1)
+  maps.invalidateRefresh()
+  pending.resolve([original, mirror])
+  await result
+  assert.deepEqual(maps.maps.value.map(item => item.id), [original.id])
+  assert.equal(maps.anyRefreshing.value, false)
+  await maps.discoverSources(original)
+  assert.deepEqual(maps.maps.value.map(item => item.id), [original.id, mirror.id])
+  assert.deepEqual(f.info, [])
+  await maps.discoverSources(original)
+  assert.deepEqual(f.info, ['mapVersion.noNewSources'])
+  assert.equal(f.calls.length, 0)
+  f.api.refreshMapSources = async () => ({ nodes: [node('maps-child')], maps: [original, mirror], excluded_map_identities: [] })
+  await maps.refreshAll()
+  assert.deepEqual(f.calls.filter(([key]) => key === 'map-release').map(([, id]) => id), [original.id])
+  f.calls.length = 0
+  await maps.refreshReleases([original, mirror])
+  assert.deepEqual(f.calls.filter(([key]) => key === 'map-release').map(([, id]) => id), [original.id])
+  await maps.refreshReleases([mirror], { trigger: 'single' })
+  assert.deepEqual(f.calls.filter(([key]) => key === 'map-release').map(([, id]) => id), [original.id, mirror.id])
+  assert.equal(maps.maps.value.find(item => item.id === mirror.id).region_alternative, true)
+  f.api.discoverMapSources = async () => { throw new Error('offline') }
+  await maps.discoverSources(original)
+  assert.deepEqual(maps.maps.value.map(item => item.id), [original.id, mirror.id])
+  assert.equal(maps.anyRefreshing.value, false)
+  assert.match(f.errors.at(-1), /offline/)
+})
 
 test('a provider switch downloads one package before both real source engines rebuild their roots and children without force', async () => {
   const f = setup(), dashboard = useDashboard(), maps = useMapSources(), mods = useModRepositoryRefresh()

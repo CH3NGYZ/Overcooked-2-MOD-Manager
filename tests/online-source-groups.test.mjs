@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import test from 'node:test'
+import { parse } from '@vue/compiler-sfc'
+import ts from 'typescript'
+import { computed, effectScope, nextTick, ref, shallowRef } from 'vue'
+import { onlineMapGroups, onlineModGroups, selectedSource } from '../src/onlineSourceGroups.ts'
+import { matchesOnlineMap } from '../src/mapSearch.ts'
+import { mapCardActionLabel, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
+import { onlineModRelease, sortOnlineModsByTime } from '../src/onlineReleaseTime.ts'
+import { modRepositoryIsAvailable } from '../src/repositoryAvailability.ts'
+import { repositoryInstallAction, repositoryStatus } from '../src/statusTags.ts'
+import { useSourceGroupTree } from '../src/composables/useSourceGroupTree.ts'
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith('.') && !specifier.endsWith('.ts')) return next(`${specifier}.ts`, context)
+    return next(specifier, context)
+  },
+  load(url, context, next) {
+    if (url.endsWith('/src/i18n.ts')) return { format: 'module', shortCircuit: true, source: 'export const t = key => key' }
+    return next(url, context)
+  },
+})
+const { useOnlineSourceCards } = await import('../src/composables/useOnlineSourceCards.ts')
+
+const release = (tag, date) => ({ tag_name: tag, version: tag, tag_created_at: date, assets: [] })
+const repo = (id, props = {}) => ({
+  id, name: id, source_id: 'official', repository_group: 'web', plugin_guid: 'oc2.web',
+  bundled_plugin_guids: ['oc2.extension'], enabled: true, region: 'cn', platform: 'windows',
+  provider: 'gitcode', username: 'owner', repository: id, channel: 'stable', download_mode: 'release',
+  install_target: 'plugins', asset_rules: [], cached_releases: [release('v2.0', '2026-01-01')], ...props,
+})
+const mirror = (props = {}) => repo('global', { region: 'global', provider: 'github',
+  cached_releases: [release('v1.0', '2026-12-01')], ...props })
+const configFor = (repositories, sources = [{ id: 'official' }]) => ({
+  region: 'cn', platform: 'windows', repositories, repository_sources: sources,
+})
+const modGroups = (config, installed = []) => onlineModGroups(config.repositories.filter(item =>
+  modRepositoryIsAvailable(item, config.repository_sources, config.region, config.platform)), config, installed)
+const map = (id, props = {}) => ({
+  id, source_id: id, enabled: true, name: id, provider: 'gitee', username: 'author', repository: id,
+  author: 'Author', level_set_name: 'Map', level_set_name_zh: '地图', latest_tag: 'r1', cached_releases: [], ...props,
+})
+const local = { author: 'Author', name: 'Map', name_zh: '地图', installed_repository_id: 'foreign', enabled: false }
+const ids = list => list.map(item => item.id)
+const members = groups => groups.map(group => ids(group.members))
+
+test('explicit mirrors need the same source, nonempty group, primary GUID, channel, members, mode and target', () => {
+  const current = repo('cn')
+  assert.deepEqual(members(modGroups(configFor([mirror({ plugin_guid: ' OC2.Web ' }), current]))), [['cn', 'global']])
+  for (const invalid of [{ source_id: 'other' }, { repository_group: 'other' }, { repository_group: '  ' },
+    { plugin_guid: '' }, { plugin_guid: 'oc2.different' }, { bundled_plugin_guids: [] }, { channel: 'beta' },
+    { install_target: 'other' }, { download_mode: 'repository_file' }, { platform: 'macos' }, { enabled: false }]) {
+    const config = configFor([current, mirror(invalid)], [{ id: 'official' }, { id: 'other' }])
+    assert.deepEqual(members(modGroups(config)), [['cn']], JSON.stringify(invalid))
+  }
+  for (const fields of [{ repository_group: undefined }, { repository_group: '' }, { plugin_guid: '' }, { source_id: undefined }]) {
+    assert.deepEqual(members(modGroups(configFor([repo('one', fields), repo('two', fields)]))), [['one'], ['two']])
+  }
+  assert.deepEqual(members(modGroups(configFor([current, repo('two')]))), [['cn', 'two']])
+})
+
+test('no cross-region back door through missing, duplicate or region-restricted declarations', () => {
+  const current = repo('cn'), foreign = mirror()
+  assert.deepEqual(modGroups(configFor([foreign])), [])
+  assert.deepEqual(onlineModGroups([], configFor([current, foreign]), []), [])
+  assert.deepEqual(members(modGroups(configFor([current, foreign, foreign]))), [['cn']])
+  for (const sources of [[{ id: 'official' }, { id: 'official' }], [{ id: 'official', region: 'cn' }],
+    [{ id: 'official', parent_id: 'root' }, { id: 'root', region: 'cn' }]]) {
+    assert.deepEqual(members(modGroups(configFor([current, foreign], sources))), [['cn']])
+  }
+})
+
+test('binding wins over replacement/possible IDs; grouped time uses all members, not the selected release', () => {
+  const current = repo('cn'), foreign = mirror(), other = repo('middle', { repository_group: 'other',
+    cached_releases: [release('v12', '2026-06-01')] })
+  const config = configFor([other, current, foreign])
+  const mod = { repository_id: 'cn', repository_ids: ['cn', 'global'], replacement_repository_id: 'cn',
+    repository_binding: { provider: 'github', owner: 'Owner', repository: 'GLOBAL', channel: 'stable', tag: 'v1.0' } }
+  const groups = modGroups(config, [mod])
+  const group = groups[1]
+  assert.deepEqual(ids(group.installed), ['global'])
+  assert.equal(selectedSource(group), foreign)
+  assert.equal(selectedSource(group, current.id), current)
+  assert.equal(selectedSource(group, 'stale'), foreign)
+  assert.equal(selectedSource(modGroups(config, [{ repository_ids: ['global'] }])[1]), current)
+  for (const item of [current, foreign]) {
+    const rows = sortOnlineModsByTime([other, item], target => groups.find(g => g.members.includes(target)))
+    assert.deepEqual(ids(rows.map(row => row.repo)), [item.id, 'middle'])
+    assert.equal(rows[0].time.timestamp, Date.parse('2026-12-01'))
+    assert.equal(onlineModRelease(rows[0].repo).tag_name, item === current ? 'v2.0' : 'v1.0')
+  }
+})
+
+test('mapid is ASCII-insensitive; conflicting identities and ambiguous triples never bridge distinct mapids', () => {
+  const a = map('a', { mapid: 'First' }), b = map('b', { mapid: ' first ', level_set_name_zh: '' })
+  const c = map('c', { mapid: 'Second' }), legacy = map('legacy', { author: ' author ' })
+  assert.deepEqual(members(onlineMapGroups([a, b, legacy], [])), [['a', 'b', 'legacy']])
+  assert.deepEqual(members(onlineMapGroups([a, c, legacy, b], [])), [['a', 'b'], ['c'], ['legacy']])
+  assert.deepEqual(members(onlineMapGroups([legacy, c, b, a], [])), [['legacy'], ['c'], ['b', 'a']])
+  for (const conflict of [{ author: 'other' }, { level_set_name: 'other' }, { level_set_name_zh: '别名' }]) {
+    assert.deepEqual(members(onlineMapGroups([a, b, map('bad', { mapid: 'First', ...conflict })], [])), [['a'], ['b'], ['bad']])
+  }
+  for (const missing of ['level_set_name_zh', 'author', 'level_set_name']) {
+    const rows = ['a', 'b'].map(id => map(id, { [missing]: ' ' }))
+    assert.deepEqual(members(onlineMapGroups(rows, [])), [['a'], ['b']])
+  }
+  assert.deepEqual(members(onlineMapGroups([legacy, map('old')], [])), [['legacy', 'old']])
+})
+
+test('installed map or local anchor by default; no orphan or disabled alternative; browsing does not rebind or infer a release update', () => {
+  const other = map('foreign', { region_alternative: true, latest_package_uploaded_at: 100 })
+  const here = map('here', { latest_package_uploaded_at: 200 })
+  const rows = [other, here, map('disabled', { enabled: false })]
+  const [group] = onlineMapGroups(rows, [local])
+  assert.deepEqual(ids(group.members), ['foreign', 'here'])
+  assert.equal(selectedSource(group), other)
+  assert.equal(selectedSource(onlineMapGroups(rows, [])[0]), here)
+  assert.equal(selectedSource(group, 'here'), here)
+  assert.equal(group.time.timestamp, 200)
+  assert.equal(mapCardActionLabel(here, [local], rows), 'mapVersion.switchSource')
+  assert.equal(mapCardSwitchTarget(here, [local]), local)
+  assert.equal(local.installed_repository_id, 'foreign')
+  assert.deepEqual(onlineMapGroups([other], [local]), [])
+})
+
+test('searches any member once, resolves late focus in collapsed directories and preserves manual selection across refresh', async t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const catalog = shallowRef([]), focus = ref('foreign'), query = ref('')
+  const [cards, tree] = scope.run(() => {
+    const groups = computed(() => onlineMapGroups(catalog.value, []))
+    const cards = useOnlineSourceCards(groups, item => matchesOnlineMap(item, query.value, item.name), item => item.name, item => item.latest_tag)
+    const tree = useSourceGroupTree(() => cards.visible.value.map(item => ({ item, sourceId: 'child', sourceLabel: 'Child', group: 'A', groupLabel: 'A' })),
+      () => ({ order: [{ id: 'root', label: 'Root' }, { id: 'child', parentId: 'root', label: 'Child' }], ungrouped: { id: 'none', label: 'None' } }), () => false)
+    tree.setOpenSources([]); tree.setOpenGroups([])
+    cards.followFocus(focus, item => tree.revealItem(row => row.id === item.id))
+    return [cards, tree]
+  })
+  const current = map('here'), foreign = map('foreign', { region_alternative: true, provider: 'github', latest_tag: 'v14', level_names: [{ name: 'Needle' }] })
+  catalog.value = [current, foreign]
+  await nextTick()
+  assert.deepEqual(ids(cards.visible.value), ['foreign'])
+  assert.deepEqual(tree.sourcesExpanded.value.sort(), ['child', 'root'])
+  assert.deepEqual(tree.groupsExpanded.value, ['child::group:a'])
+  cards.selectSource('here')
+  query.value = 'needle'
+  assert.deepEqual(ids(cards.visible.value), ['here'])
+  const choice = cards.sourceChoice(current)
+  assert.equal(choice.options.length, 2)
+  assert.match(choice.options[0].label, /Gitee.*r1.*here/)
+  assert.match(choice.options[1].label, /GitHub.*v14.*foreign/)
+  catalog.value = [current, { ...foreign, latest_tag: 'v15' }]
+  await nextTick()
+  assert.equal(cards.visible.value[0], current)
+  assert.match(cards.sourceChoice(current).options[1].label, /v15/)
+  query.value = 'no match'
+  assert.deepEqual(cards.visible.value, [])
+  query.value = ''
+  cards.selectSource('foreign')
+  catalog.value = [current]
+  assert.equal(cards.visible.value[0], current)
+  assert.equal(cards.sourceChoice(current), undefined)
+})
+
+// Read production handlers rather than duplicating the switch/refresh decision in a fixture.
+function handlers(view, names, environment) {
+  const source = readFileSync(new URL(`../src/views/${view}OnlineView.vue`, import.meta.url), 'utf8')
+  const script = parse(source).descriptor.scriptSetup.content
+  const ast = ts.createSourceFile('view.ts', script, ts.ScriptTarget.Latest, true)
+  const functions = names.map(name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name.text === name).getText(ast))
+  return new Function(...Object.keys(environment), `${stripTypeScriptTypes(functions.join('\n'))}\nreturn {${names.join(',')}}`)(...Object.values(environment))
+}
+
+test('ordinary MOD refresh targets only the selected repository; switching bypasses the automatic replacement verdict, not confirmation', async () => {
+  const cn = repo('cn'), foreign = mirror()
+  const mods = { value: [{ repository_id: 'cn', replacement_repository_id: 'global', version: 'v9' }] }
+  const [group] = modGroups(configFor([cn, foreign]), mods.value)
+  const refreshes = [], details = [], previews = []
+  const env = { groupOf: () => group, mods, repositoryStatus, repositoryInstallAction, t: key => key,
+    isRefreshing: () => false, installing: { value: {} }, engine: { refreshOne: async (...args) => { refreshes.push(args) } },
+    openDetail: (...args) => details.push(args), previewModRepository: (...args) => previews.push(args), closeDetail() {},
+    detailRepo: { value: foreign }, INSTALL_LABELS: { refresh: 'common.action.refresh' }, statusOf: item => actions.repoStatus(item) }
+  const actions = handlers('Mods', ['repoStatus', 'switchingSource', 'needsReleases', 'installLabel', 'installActionOf',
+    'runCardAction', 'refreshModRepository', 'installFromDetail'], env)
+  assert.equal(actions.installLabel(foreign), 'mapVersion.switchSource')
+  actions.runCardAction(foreign)
+  assert.deepEqual(details, [['global', 'install', undefined]])
+  assert.deepEqual(previews, [])
+  await actions.installFromDetail('v1.0', 'selected.zip')
+  assert.deepEqual(previews, [[foreign, 'v1.0', 'selected.zip']])
+  assert.equal(mods.value[0].repository_id, 'cn')
+  const uncached = { ...foreign, cached_releases: [] }
+  assert.equal(actions.installLabel(uncached), 'common.action.refresh')
+  actions.runCardAction(uncached)
+  assert.deepEqual(refreshes, [[uncached]])
+})
+
+test('map group refresh excludes cross-region choices but explicit single refresh takes exactly the selected item', async () => {
+  const here = map('here'), foreign = map('foreign', { region_alternative: true })
+  const calls = []
+  const actions = handlers('Maps', ['refresh', 'refreshGroup'], {
+    refreshingAll: { value: false }, groupRefreshing: () => false, isRefreshing: () => false, isInstalling: () => false,
+    refreshReleases: async (...args) => { calls.push(args); return { errors: [] } },
+  })
+  await actions.refreshGroup({ items: [here, foreign] })
+  await actions.refreshGroup({ items: [foreign] })
+  await actions.refresh(foreign)
+  assert.deepEqual(calls, [[[here]], [[foreign], { trigger: 'single' }]])
+})

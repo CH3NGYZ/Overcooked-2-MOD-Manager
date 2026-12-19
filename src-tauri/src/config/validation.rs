@@ -69,6 +69,15 @@ pub(crate) fn validate_mod_repository(repo: &ModRepositoryExport) -> Result<(), 
             &[("repo", &repo.name.to_string())],
         )));
     }
+    if repo.repository_group.as_deref().is_some_and(|group| {
+        group.trim().is_empty() || group.len() > 128 || group.chars().any(char::is_control)
+    }) {
+        return Err(ConfigError::Invalid(crate::locale_tag::with_params(
+            "source.tomlInvalid",
+            &[("reason", "repository_group 无效")],
+        )));
+    }
+    validate_release_asset_digests(repo)?;
     validate_bundled_plugin_guids(&repo.name, &repo.plugin_guid, &repo.bundled_plugin_guids)?;
     validate_repository_replacements(repo)?;
     validate_mod_relations(&repo.relations, repo)?;
@@ -76,6 +85,34 @@ pub(crate) fn validate_mod_repository(repo: &ModRepositoryExport) -> Result<(), 
     for entry in &repo.release_relations {
         validate_release_override(&entry.version, &repo.name)?;
         validate_mod_relations(&entry.relations, repo)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_release_asset_digests(
+    repo: &ModRepositoryExport,
+) -> Result<(), ConfigError> {
+    if !repo.release_asset_digests.is_empty()
+        && (repo.download_mode != ModDownloadMode::Release
+            || repo.release_asset_digests.iter().any(|(tag, digests)| {
+                tag.trim().is_empty()
+                    || tag.chars().any(char::is_control)
+                    || digests.is_empty()
+                    || digests.iter().any(|(name, digest)| {
+                        name.trim().is_empty()
+                            || name.contains(['/', '\\'])
+                            || name.chars().any(char::is_control)
+                            || crate::archive::normalize_sha256(digest).is_none()
+                    })
+            }))
+    {
+        return Err(ConfigError::Invalid(crate::locale_tag::with_params(
+            "source.tomlInvalid",
+            &[(
+                "reason",
+                "release_asset_digests 需要有效的 Release 标签、附件名和 SHA-256",
+            )],
+        )));
     }
     Ok(())
 }

@@ -20,8 +20,9 @@
  * 插槽里会被渲染两份：既进图标槽、又作为文字前缀再渲染一次，loading 时就是
  * 「spinner + SVG 并存」。
  */
-import { NButton, NTag } from 'naive-ui'
-import { ArrowUpCircleOutline, DownloadOutline, RefreshOutline } from '@vicons/ionicons5'
+import type { OnlineSourceChoice } from '../composables/useOnlineSourceCards'
+import { NButton, NSelect, NTag } from 'naive-ui'
+import { ArrowUpCircleOutline, DownloadOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5'
 import { buttonColorFor, tagColorFor, tagColorForAny, type TagTone } from '../theme'
 import { t } from '../i18n'
 import { translateBackendMessage } from '../locale/backend'
@@ -50,6 +51,9 @@ export interface CardDependencyTag {
 
 const props = defineProps<{
   provider: Provider
+  sourceChoice?: OnlineSourceChoice
+  canDiscover?: boolean
+  discoveryBusy?: boolean
   owner?: string
   title: string
   /** 简介（调用方已做 markdown 摘要与长度处理）。 */
@@ -88,6 +92,9 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (event: 'select-source', id: string): void
+  (event: 'refresh-source'): void
+  (event: 'discover'): void
   (event: 'open'): void
   (event: 'status-click'): void
   (event: 'dependency-click'): void
@@ -151,6 +158,11 @@ function runAction() {
         {{ t(dependency.text) }}
       </n-tag>
       <span class="card-title">{{ title }}</span>
+      <n-button v-if="canDiscover" size="tiny" quaternary circle class="source-discover"
+        :title="t('mapVersion.findSources')" :aria-label="t('mapVersion.findSources')"
+        :disabled="discoveryBusy || action.loading" @click.stop="emit('discover')">
+        <template #icon><SearchOutline width="14" height="14" /></template>
+      </n-button>
       <span class="stat stat-status">
         <n-tag size="tiny" :bordered="false" class="state-tag"
           :color="tagColorForAny(statusTone)" :class="{ 'state-tag--link': statusClickable }"
@@ -164,6 +176,17 @@ function runAction() {
       {{ note }}
     </div>
 
+    <div v-if="sourceChoice" class="source-choice" @click.stop>
+      <n-select size="tiny" :value="sourceChoice.id" :options="sourceChoice.options"
+        :input-props="{ 'aria-label': t('modsOnline.browseSource') }" :disabled="action.loading"
+        :title="sourceChoice.options.find(option => option.value === sourceChoice?.id)?.label"
+        :consistent-menu-width="false" :virtual-scroll="false"
+        @update:value="(id: string) => emit('select-source', id)" />
+      <n-button size="tiny" quaternary circle :title="t('common.action.refresh')" :aria-label="t('common.action.refresh')"
+        :loading="refreshing" :disabled="refreshing || action.loading" @click="emit('refresh-source')">
+        <template #icon><RefreshOutline width="13" height="13" /></template>
+      </n-button>
+    </div>
     <div class="card-foot">
       <span class="stat stat-version">
         <span class="muted">{{ versionLabel || t('dialogs.latestVersion') }}</span>
@@ -287,6 +310,9 @@ function runAction() {
   overflow: hidden;
   min-height: 37px;
 }
+.source-choice { display: flex; align-items: center; gap: 4px; min-width: 0; cursor: default; }
+.source-choice .n-select { flex: 1; min-width: 0; }
+.source-discover { flex: none; }
 .card-foot {
   /*
    * 单行 flex：版本号 → 下载量 → 按钮，从左到右。

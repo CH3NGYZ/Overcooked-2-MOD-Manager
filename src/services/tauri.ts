@@ -349,6 +349,8 @@ export const api = {
    */
   /** 列出当前地区可用的地图（只读，不联网）。 */
   maps: () => invoke<MapInfo[]>('get_maps'),
+  discoverMapSources: (mapId: string, passId: string, force = false) =>
+    invoke<MapInfo[]>('discover_map_sources', { mapId, passId, force }),
   /**
    * 刷新地图源或分支。Channel 用于逐步展示；命令成功返回已提交的源树、
    * 下载列表和本轮查到的过滤身份，后者只用于确认收录情况。

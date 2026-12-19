@@ -49,6 +49,7 @@ pub(crate) fn map_to_info(map: &MapRepositoryConfig) -> MapInfo {
             })
             .collect();
     MapInfo {
+        region_alternative: false,
         release_derived: map.release_derived,
         shared_release_notes: super::identity::map_tag(map).is_some(),
         id: map.id.clone(),

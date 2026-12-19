@@ -82,7 +82,7 @@ pub(crate) fn preview(
         .iter()
         .find(|repo| repo.id == repository_id)
         .ok_or("source.repositoryMissing")?;
-    if !mod_repository_is_available(&config, repo, &config.region) {
+    if !crate::config::explicit_repository::selectable(&config, repo) {
         return Err("source.repositoryUnavailableInRegion".into());
     }
     if !has_note(repo) {
@@ -144,7 +144,9 @@ pub(super) fn for_plan(
             continue;
         };
         if let Some(source) = &candidate.source_id {
-            if let Some(repo) = repositories.iter().find(|repo| &repo.id == source) {
+            if let Some(repo) = config.repositories.iter().find(|repo| &repo.id == source)
+                && crate::config::explicit_repository::selectable(config, repo)
+            {
                 add(repo);
             }
             continue;

@@ -128,6 +128,14 @@ export function modRepositoryIsAvailable(
   return !!source && sourceMatchesRegion(source, currentRegion, sources)
 }
 
+/** Same declaration, plugin identity and installation footprint. No GUID-only cross-region fallback. */
+export function repositoryGroupKey(repo: ModRepository) {
+  const group = repo.repository_group
+  const guid = repo.plugin_guid?.trim().toLowerCase()
+  if (!group?.trim() || !repo.source_id?.trim() || !guid) return
+  return JSON.stringify([repo.source_id, group, guid, repo.download_mode, repo.channel, repo.install_target, repo.bundled_plugin_guids ?? []])
+}
+
 /** Locate the same loaded card the online MOD page can show, without a refresh
  * or a cached-release requirement. Navigation does not perform installation. */
 export function modRepositoryForGuid(

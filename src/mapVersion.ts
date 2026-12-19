@@ -1,5 +1,6 @@
 import { compareVersions } from './modStatus.ts'
 import { cachedInstallRelease, matchedReleaseAssets } from './repositoryAssets.ts'
+import { mapIdentityKey } from './relationTarget.ts'
 import type { AssetVersionEntry, LevelSetInfo, MapInfo } from './types'
 
 export type MapVersionOrder = 'latest' | 'update_available' | 'ahead' | 'unknown'
@@ -20,19 +21,26 @@ export interface MapRefreshHint {
 }
 export type MapIdentity = { name: string; author: string; nameZh?: string | null }
 
-type MapSourceIdentity = Pick<MapInfo, 'level_set_name' | 'level_set_name_zh' | 'author'>
+type MapSourceIdentity = Pick<MapInfo, 'level_set_name' | 'level_set_name_zh' | 'author'> & { mapid?: string | null }
+
+export function compatibleMapIds(set: { mapid?: string | null }, map: { mapid?: string | null }): boolean {
+  const left = mapIdentityKey(set.mapid)
+  const right = mapIdentityKey(map.mapid)
+  return !left || !right || left === right
+}
 
 /** Match the backend's installed-map identity, including an empty Chinese name. */
 export function exactMapSourceMatches(
-  set: Pick<LevelSetInfo, 'name' | 'author' | 'name_zh'>,
+  set: Pick<LevelSetInfo, 'name' | 'author' | 'name_zh' | 'mapid'>,
   map: MapSourceIdentity,
 ): boolean {
   const normalize = (value?: string | null) => (value ?? '').trim().replace(/[A-Z]/g, ch => ch.toLowerCase())
+  if (!compatibleMapIds(set, map)) return false
   return !!set.name.trim() && normalize(set.name) === normalize(map.level_set_name)
     && normalize(set.author) === normalize(map.author) && normalize(set.name_zh) === normalize(map.level_set_name_zh)
 }
 
-/** The backend has already region-filtered the catalog. */
+/** Includes only enabled source choices for the installed map. */
 export function exactMapSourcesForLevelSet(set: LevelSetInfo, maps: readonly MapInfo[]): MapInfo[] {
   return maps.filter(map => !set.error && map.enabled !== false && exactMapSourceMatches(set, map))
 }
@@ -66,14 +74,14 @@ export function isSameLevelSet(left: MapIdentity, right: MapIdentity): boolean {
   const rightZh = norm(right.nameZh ?? '')
   return !leftZh || !rightZh || leftZh === rightZh
 }
-export function mapsForLevelSet<T extends Pick<MapInfo, 'level_set_name' | 'level_set_name_zh' | 'author'>>(
-  set: Pick<LevelSetInfo, 'name' | 'author' | 'name_zh'>,
+export function mapsForLevelSet<T extends MapSourceIdentity>(
+  set: Pick<LevelSetInfo, 'name' | 'author' | 'name_zh' | 'mapid'>,
   maps: readonly T[],
 ): T[] {
   if (!set.name.trim()) return []
   // Every candidate is anchored to the local identity. A missing Chinese name
   // cannot bridge two distinct GAODA maps through a third online declaration.
-  return maps.filter(map => isSameLevelSet(
+  return maps.filter(map => compatibleMapIds(set, map) && isSameLevelSet(
     { name: set.name, author: set.author, nameZh: set.name_zh },
     { name: map.level_set_name, author: map.author, nameZh: map.level_set_name_zh },
   ))
@@ -221,7 +229,13 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
       : { order, evidence: order === 'unknown' ? 'unknown' as const : 'release' as const }
     return { map, mapId: map.id, tag: ref.tag, infoVersion, targetVersion, ...result }
   })
-  const updates = candidates.filter(candidate => candidate.order === 'update_available')
+  // A choice in the online catalog is not an installation. Keep the bound
+  // source as the default while it is usable; alternatives stay selectable.
+  const bound = boundMapSourceId(set)
+  const active = bound && candidates.find(item => item.mapId === bound)
+  const defaults = active && (isPending(active.map) || mapSourceCanDownload(active.map) || active.evidence === 'release')
+    ? [active] : candidates.filter(item => !item.map.region_alternative || item.mapId === bound)
+  const updates = defaults.filter(candidate => candidate.order === 'update_available')
   // A partial order is not a sort comparator. Keep all maximal targets, then
   // apply the deterministic source/id preference only to incomparable maxima.
   const maxima = updates.filter(candidate => !updates.some(other => other !== candidate
@@ -231,8 +245,8 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
   // global evidence, even when every pair of complete tables looked consistent.
   const order = primaryTarget ? 'update_available' : updates.length ? 'unknown' : pending ? 'refreshing'
     : !matching.length ? 'unbound'
-      : candidates.some(candidate => candidate.order === 'unknown') ? 'unknown'
-        : candidates.some(candidate => candidate.order === 'latest') ? 'latest' : 'ahead'
-  return { order, evidence: primaryTarget?.evidence ?? (candidates.find(candidate => candidate.order === order)?.evidence ?? 'unknown'),
+      : !defaults.length || defaults.some(candidate => candidate.order === 'unknown') ? 'unknown'
+        : defaults.some(candidate => candidate.order === 'latest') ? 'latest' : 'ahead'
+  return { order, evidence: primaryTarget?.evidence ?? (defaults.find(candidate => candidate.order === order)?.evidence ?? 'unknown'),
     candidates, updateCandidates: updates, primaryTarget, pending, failed }
 }

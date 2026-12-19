@@ -215,8 +215,9 @@ function chefContextAction(key: string | number) {
   else if (key === 'hat') openHat(chefId)
   else if (key === 'delete') deleteContextChef(chefId)
 }
-function applyHat(chefId: string, hat: HatReference) {
-  editor.changeHat(hatScope.value === 'all' ? snapshot.value?.chefs.map(chef => chef.id) ?? [] : chefId, hat)
+function applyHat(chefId: string, hat: HatReference | null, privacy: ReadonlyMap<string, boolean>) {
+  const chefIds = hat && hatScope.value === 'all' ? snapshot.value?.chefs.map(chef => chef.id) ?? [] : chefId
+  editor.changeHat(chefIds, hat, privacy)
 }
 function more(key: string) {
   if (key === 'undo') editor.undo()
@@ -274,19 +275,20 @@ onBeforeUnmount(() => window.removeEventListener('keydown', saveShortcut))
     <ModNotInstalled v-else-if="opened?.status === 'not_installed'" guid="dev.gua.overcooked.diychef" name="DIYChef" />
     <template v-if="snapshot && state && projection">
       <ConfigProblems :problems="problems" :frozen="!editable" @remove="editor.removeProblem" @hat="openHat" />
+      <p v-if="!demonstrating" class="chef-privacy-note">{{ t(snapshot.target.supports_privacy === true ? 'diychef.hatPrivacyShared' : 'diychef.privacyUnsupportedVersion') }}</p>
       <ChefGrid data-tutorial="diychef-grid" :items="projection.enabled" :session-id="snapshot.session_id" enabled :filtered="projection.filtered" :frozen="!editable"
         :bulk-disabled="!projection.defaultId"
         :reorderable="reorderable" :dragging-id="draggingId" :dragging-ids="draggingIds" :selected-ids="selection.selectedIds.value" :over-enabled="overEnabled"
-        @select="selectChef" @hat="openHat" @drag="startDrag" @contextmenu="onChefContextMenu" @contextmenu-key="onChefContextMenuKey" @bulk-disable="bulkDisable" @bulk-enable="bulkEnable" />
+        @privacy="editor.togglePrivacy" @select="selectChef" @hat="openHat" @drag="startDrag" @contextmenu="onChefContextMenu" @contextmenu-key="onChefContextMenuKey" @bulk-disable="bulkDisable" @bulk-enable="bulkEnable" />
       <ChefGrid :items="projection.disabled" :session-id="snapshot.session_id" :enabled="false" :filtered="projection.filtered" :frozen="!editable"
         :bulk-disabled="!canEnableAll"
         :reorderable="reorderable" :dragging-id="draggingId" :dragging-ids="draggingIds" :selected-ids="selection.selectedIds.value" :over-enabled="overEnabled"
-        @select="selectChef" @hat="openHat" @drag="startDrag" @contextmenu="onChefContextMenu" @contextmenu-key="onChefContextMenuKey" @bulk-disable="bulkDisable" @bulk-enable="bulkEnable" />
+        @privacy="editor.togglePrivacy" @select="selectChef" @hat="openHat" @drag="startDrag" @contextmenu="onChefContextMenu" @contextmenu-key="onChefContextMenuKey" @bulk-disable="bulkDisable" @bulk-enable="bulkEnable" />
       <div v-if="selection.rectangle.value" class="chef-selection-rect" :style="selection.rectangleStyle.value" aria-hidden="true" />
       <ContentState v-if="!projection.enabled.length && !projection.disabled.length" :description="t('diychef.noResults')">
         <template #extra><n-button size="small" @click="clearFilters">{{ t('diychef.clearFilters') }}</n-button></template>
       </ContentState>
-      <HatDialog v-model:show="hatOpen" :snapshot="snapshot" :chef="hatChef" :hat="currentHat" :enabled="hatChefEnabled" :scope="hatScope" :frozen="!editable" @apply="applyHat" />
+      <HatDialog v-model:show="hatOpen" :snapshot="snapshot" :chef="hatChef" :hat="currentHat" :enabled="hatChefEnabled" :scope="hatScope" :frozen="!editable" :private-hat-ids="state.draft.private_hat_ids" @apply="applyHat" />
     </template>
     <n-dropdown v-model:show="contextMenuOpen" trigger="manual" placement="bottom-start" :x="contextMenuX" :y="contextMenuY" :options="contextOptions" @clickoutside="closeChefContextMenu" @select="chefContextAction" />
     <SaveChangesDialog :show="changesOpen" :changes="changes" @resolve="confirmation.resolveChanges" />
@@ -298,6 +300,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', saveShortcut))
 <style scoped>
 .diychef-page { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .chef-more-trigger { display: inline-flex; }
+.chef-privacy-note { margin: 0 0 8px; color: var(--oc2-text-3); font-size: 12px; }
 .chef-live { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .chef-selection-rect { position: fixed; z-index: 25; pointer-events: none; border: 1px solid var(--oc2-accent); background: color-mix(in srgb, var(--oc2-accent) 12%, transparent); }
 :global(.chef-context-danger) { color: var(--oc2-danger, #e5484d); }

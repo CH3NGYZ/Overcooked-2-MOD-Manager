@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { t } from '../../i18n'
 import type { ChefTileItem } from '../../diychef/projection'
+import type { ChefPrivacyKind } from '../../diychef/draft'
 import ChefTile from './ChefTile.vue'
 
 const props = defineProps<{
@@ -10,6 +11,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   select: [chefId: string]; hat: [chefId: string]; drag: [event: PointerEvent, chefId: string]; contextmenu: [event: MouseEvent, chefId: string]; contextmenuKey: [event: KeyboardEvent, chefId: string]; bulkEnable: []; bulkDisable: []
+  privacy: [kind: ChefPrivacyKind, id: string, makePrivate: boolean]
 }>()
 const groups = computed(() => props.enabled
   ? [{ key: 'enabled', items: props.items }]
@@ -32,6 +34,7 @@ const groups = computed(() => props.enabled
       <div class="chef-grid">
       <ChefTile v-for="item in group.items" :key="item.chef.id" :item="item" :session-id="sessionId"
         :frozen="frozen" :reorderable="reorderable" :dragging="draggingIds?.has(item.chef.id) || draggingId === item.chef.id" :selected="selectedIds?.has(item.chef.id)"
+        @privacy="(kind, id, makePrivate) => emit('privacy', kind, id, makePrivate)"
         @select="emit('select', $event)" @hat="emit('hat', $event)" @drag="(event, id) => emit('drag', event, id)" @contextmenu="(event, id) => emit('contextmenu', event, id)" @contextmenu-key="(event, id) => emit('contextmenuKey', event, id)" />
       </div>
     </div>

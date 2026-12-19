@@ -107,7 +107,7 @@ export function useChefSelection(options: SelectionOptions) {
   function start(event: PointerEvent) {
     if (!options.enabled.value || event.button !== 0 || !event.isPrimary) return
     const target = event.target as Element
-    const control = target.closest('button, input, label, a, .n-checkbox, .chef-select, .chef-section-heading')
+    const control = target.closest('button, input, label, a, .n-checkbox, .chef-select, .chef-privacy-control, .chef-section-heading')
     // The model surface is also the hat button. Ctrl/Meta reserves that surface
     // for selection while its ordinary click keeps opening the hat editor.
     if (control && !control.classList.contains('chef-tile-main')) return

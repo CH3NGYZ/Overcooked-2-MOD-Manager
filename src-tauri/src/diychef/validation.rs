@@ -22,9 +22,13 @@ pub(crate) fn validate(
     c: &Catalog,
     draft: &ChefDraft,
     supports_custom_default: bool,
+    supports_privacy: bool,
 ) -> Result<ChefValidation, String> {
     let projected = prefer::project(draft);
     let draft = &projected;
+    if supports_privacy {
+        prefer::check_privacy(draft, c)?;
+    }
     for (chef_id, hat) in &draft.hat_bindings {
         if !c.chefs.iter().any(|chef| chef.id == *chef_id) {
             return Err("diychef.invalidDraft".into());
@@ -134,7 +138,7 @@ pub(crate) fn validate(
     // Historical drafts remain readable with an actionable diagnostic. The TXT
     // planner independently rejects the same invalid final state before output.
     let changes = if has_native {
-        prefer::plan(doc, draft, c)?.1
+        prefer::plan(doc, draft, c, supports_privacy)?.1
     } else {
         vec![]
     };

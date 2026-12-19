@@ -1,4 +1,4 @@
-import type { ChefDraft, ChefEditorSnapshot, ChefEntry, ChefReference, HatReference } from './types.ts'
+import type { ChefDraft, ChefEditorSnapshot, ChefEntry, ChefHat, ChefItem, ChefReference, HatReference } from './types.ts'
 
 export interface ChefEditState {
   draft: ChefDraft
@@ -19,10 +19,49 @@ export function createChefDraft(snapshot: ChefEditorSnapshot): ChefDraft {
     hat_bindings: copyBindings(snapshot.selection.hat_bindings ?? Object.fromEntries(snapshot.selection.entries.flatMap((entry) =>
       entry.chef_ref.kind === 'known' ? [[entry.chef_ref.chef_id, entry.hat_ref]] : []))),
     lobby_switch: snapshot.selection.lobby_switch,
+    private_chef_ids: [...(snapshot.selection.private_chef_ids ?? [])],
+    private_hat_ids: [...(snapshot.selection.private_hat_ids ?? [])],
     removed_problem_row_ids: [],
     acknowledged_change_ids: [],
     reset_intent: null,
   }
+}
+
+export type ChefPrivacyKind = 'chef' | 'hat'
+
+export function supportsChefPrivacy(chef: ChefItem, hasWritableRow: boolean): boolean {
+  return hasWritableRow && chef.source_kind === 'custom' && chef.resource_state === 'valid'
+}
+
+export function persistableHatIds(hats: readonly ChefHat[]): ReadonlySet<string> {
+  // PRIVATE_HAT matches case-insensitively without one optional Hat_ prefix.
+  // A key shared by two catalog IDs does not identify either one uniquely.
+  const byKey = new Map<string, string | null>()
+  for (const hat of hats) {
+    if (hat.kind !== 'custom' || hat.resource_state !== 'valid') continue
+    const key = hat.config_value.toLowerCase().replace(/^hat_/, '')
+    if (['', '@default', 'none', 'fancy', 'santa', 'festive', 'baseballcap', 'baseball'].includes(key)) continue
+    byKey.set(key, byKey.has(key) ? null : hat.id)
+  }
+  return new Set([...byKey.values()].filter(id => id !== null))
+}
+
+export function changeResourcePrivacy(state: ChefEditState, snapshot: ChefEditorSnapshot, kind: ChefPrivacyKind, changes: ReadonlyMap<string, boolean>): ChefEditState {
+  if (snapshot.target.supports_privacy !== true || !changes.size) return state
+  const key = kind === 'chef' ? 'private_chef_ids' : 'private_hat_ids'
+  const eligible = kind === 'chef'
+    ? new Set(snapshot.chefs.filter(chef => supportsChefPrivacy(chef, !!entryForChef(state.draft, chef.id))).map(chef => chef.id))
+    : persistableHatIds(snapshot.hats)
+  const privateIds = new Set(state.draft[key])
+  let changed = false
+  for (const [id, makePrivate] of changes) {
+    if (!eligible.has(id) || privateIds.has(id) === makePrivate) continue
+    if (makePrivate) privateIds.add(id)
+    else privateIds.delete(id)
+    changed = true
+  }
+  if (!changed) return state
+  return { draft: { ...state.draft, [key]: [...privateIds], acknowledged_change_ids: [] } }
 }
 
 export function copyEntry(entry: ChefEntry): ChefEntry {
@@ -40,6 +79,8 @@ export function copyEditState(state: ChefEditState): ChefEditState {
       entries: state.draft.entries.map(copyEntry),
       hat_bindings: copyBindings(state.draft.hat_bindings),
       removed_problem_row_ids: [...state.draft.removed_problem_row_ids],
+      private_chef_ids: [...state.draft.private_chef_ids],
+      private_hat_ids: [...state.draft.private_hat_ids],
       acknowledged_change_ids: [...state.draft.acknowledged_change_ids],
     },
   }
@@ -57,6 +98,8 @@ export function draftSignature(draft: ChefDraft): string {
     bindings: Object.entries(draft.hat_bindings).filter(([, hat]) => hat.kind !== 'known' || hat.hat_id !== 'hat:')
       .sort(([left], [right]) => left.localeCompare(right)).map(([id, hat]) => [id, referenceValue(hat)]),
     lobby: draft.lobby_switch,
+    privateChefs: [...new Set(draft.private_chef_ids)].sort(),
+    privateHats: [...new Set(draft.private_hat_ids)].sort(),
     removed: [...draft.removed_problem_row_ids].sort(),
     reset: draft.reset_intent,
   })
@@ -107,6 +150,11 @@ export function entryForChef(draft: ChefDraft, chefId: string): ChefEntry | unde
   return draft.entries.find((entry) => entry.chef_ref.kind === 'known' && entry.chef_ref.chef_id === chefId)
 }
 
+function keepEnabledChefPrivacy(draft: ChefDraft) {
+  // A chef privacy flag lives on its enabled row; hats have global records.
+  draft.private_chef_ids = draft.private_chef_ids.filter(id => entryForChef(draft, id))
+}
+
 export function autoHat(snapshot: ChefEditorSnapshot): HatReference {
   const hat = snapshot.hats.find((item) => item.kind === 'auto')
   if (!hat) throw new Error('diychef.catalogUnavailable')
@@ -136,6 +184,7 @@ export function toggleChef(state: ChefEditState, snapshot: ChefEditorSnapshot, c
   next.draft.acknowledged_change_ids = []
   if (selected) {
     next.draft.entries = next.draft.entries.filter((entry) => entry.entry_id !== selected.entry_id)
+    keepEnabledChefPrivacy(next.draft)
   } else {
     next.draft.entries.push(newEntry(state, snapshot, chefId))
   }
@@ -233,6 +282,7 @@ export function disableChefs(state: ChefEditState, snapshot: ChefEditorSnapshot,
   if (error) return { error }
   const notice = nativeEntries(next.draft, snapshot).some(entry => entry.chef_ref.kind === 'known' && ids.has(entry.chef_ref.chef_id))
     ? 'nativeFallbackRetained' as const : undefined
+  keepEnabledChefPrivacy(next.draft)
   promoteDefault(next, snapshot)
   if (draftSignature(next.draft) === draftSignature(state.draft)) return { state, notice }
   next.draft.acknowledged_change_ids = []
@@ -255,6 +305,7 @@ export function disableAllChefs(state: ChefEditState, snapshot: ChefEditorSnapsh
   const keep = new Set([current.entry_id, nativeEntries(state.draft, snapshot)[0]!.entry_id])
   const next = copyEditState(state)
   next.draft.entries = next.draft.entries.filter(entry => keep.has(entry.entry_id) || entry.chef_ref.kind !== 'known')
+  keepEnabledChefPrivacy(next.draft)
   if (draftSignature(next.draft) === draftSignature(state.draft)) return { state }
   next.draft.acknowledged_change_ids = []
   return { state: next }
@@ -279,6 +330,7 @@ export function removeProblemRow(state: ChefEditState, snapshot: ChefEditorSnaps
   if (!usableEntries(next.draft, snapshot).length) return { error: 'lastChef' }
   if (nativeEntries(state.draft, snapshot).length && !nativeEntries(next.draft, snapshot).length) return { error: nativeFallbackError(next.draft, snapshot)! }
   promoteDefault(next, snapshot)
+  keepEnabledChefPrivacy(next.draft)
   next.draft.removed_problem_row_ids = [...new Set([...next.draft.removed_problem_row_ids, rowId])]
   next.draft.acknowledged_change_ids = []
   return { state: next }
@@ -289,6 +341,7 @@ export function resetChefDraft(state: ChefEditState, snapshot: ChefEditorSnapsho
   if (!blackCat) throw new Error('diychef.catalogUnavailable')
   const next = copyEditState(state)
   next.draft.entries = [{ ...newEntry(state, snapshot, blackCat.id), hat_ref: autoHat(snapshot) }]
+  keepEnabledChefPrivacy(next.draft)
   next.draft.lobby_switch = mode === 'restore_default' || state.draft.lobby_switch
   next.draft.removed_problem_row_ids = snapshot.document_rows.filter((row) => row.category !== 'blank').map((row) => row.row_id)
   next.draft.acknowledged_change_ids = []

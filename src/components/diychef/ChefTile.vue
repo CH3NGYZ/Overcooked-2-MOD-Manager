@@ -2,9 +2,11 @@
 import { computed } from 'vue'
 import { NCheckbox } from 'naive-ui'
 import { t } from '../../i18n'
-import { isUsableResource } from '../../diychef/draft'
+import { isUsableResource, type ChefPrivacyKind } from '../../diychef/draft'
+import { hatLabel } from '../../diychef/hatLabels'
 import type { ChefTileItem } from '../../diychef/projection'
 import PreviewImage from './PreviewImage.vue'
+import PrivacyLock from './PrivacyLock.vue'
 
 const props = defineProps<{
   item: ChefTileItem
@@ -20,6 +22,7 @@ const emit = defineEmits<{
   drag: [event: PointerEvent, chefId: string]
   contextmenu: [event: MouseEvent, chefId: string]
   contextmenuKey: [event: KeyboardEvent, chefId: string]
+  privacy: [kind: ChefPrivacyKind, id: string, makePrivate: boolean]
 }>()
 const draggable = computed(() => props.reorderable && isUsableResource(props.item.chef.resource_state))
 const selectable = computed(() => isUsableResource(props.item.chef.resource_state))
@@ -39,6 +42,13 @@ function onContextMenuKey(event: KeyboardEvent) {
       @click="emit('hat', item.chef.id)" @keydown="onContextMenuKey">
       <PreviewImage :session-id="sessionId" :chef-id="item.chef.id" :hat-id="item.hat.kind === 'known' ? item.hat.hat_id : null" :name="item.chef.display_name" />
     </button>
+    <span v-if="item.privacy" class="chef-tile-privacy">
+      <PrivacyLock v-if="item.chef.source_kind === 'custom'" kind="chef" show-kind :name="item.chef.display_name"
+        :private="item.privacy.chef" :frozen="frozen" @toggle="emit('privacy', 'chef', item.chef.id, $event)" />
+      <PrivacyLock kind="hat" show-kind :name="item.privacy.hat ? hatLabel(item.privacy.hat.item) : ''"
+        :private="item.privacy.hat?.private ?? null" :frozen="frozen"
+        @toggle="item.privacy.hat && emit('privacy', 'hat', item.privacy.hat.item.id, $event)" />
+    </span>
     <span class="chef-select" @pointerdown.stop @click.stop>
       <n-checkbox :checked="selected" :disabled="frozen || !selectable" :aria-label="t('diychef.select', { name: item.chef.display_name })"
         :title="!selectable ? t('diychef.unavailable') : t('diychef.select', { name: item.chef.display_name })"
@@ -55,6 +65,7 @@ function onContextMenuKey(event: KeyboardEvent) {
 .chef-tile-main { width: 100%; min-width: 0; min-height: 0; flex: 1; display: flex; align-items: center; justify-content: center; padding: 8px 6px; background: transparent; border: 0; border-radius: inherit; font: inherit; color: var(--oc2-text-1); cursor: pointer; }
 .chef-tile :deep(.chef-portrait) { width: 100%; height: 100%; max-height: none; aspect-ratio: auto; }
 .chef-tile :deep(.chef-motion-image) { width: 100%; height: 100%; object-fit: contain; }
+.chef-tile-privacy { position: absolute; top: 7px; left: 7px; z-index: 1; display: flex; gap: 3px; }
 .chef-select { position: absolute; top: 7px; right: 7px; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; background: transparent; opacity: .24; transition: opacity 160ms ease; }
 .chef-select :deep(.n-checkbox) { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 .chef-tile:hover .chef-select, .chef-tile:focus-within .chef-select, .chef-tile.is-selected .chef-select { opacity: 1; }

@@ -31,7 +31,7 @@ function buildSnapshot(): ChefEditorSnapshot {
   })
   return {
     session_id: SESSION_ID,
-    target: { id: `${DEMO_ID_PREFIX}diychef.target`, guid: 'dev.gua.overcooked.diychef', version: '2.2.0', display_path: '', enabled: true, generation: 0, compatibility: 'fastinit_2_2', supports_custom_default: true },
+    target: { id: `${DEMO_ID_PREFIX}diychef.target`, guid: 'dev.gua.overcooked.diychef', version: '2.2.0', display_path: '', enabled: true, generation: 0, compatibility: 'fastinit_2_2', supports_custom_default: true, supports_privacy: false },
     source: { state: 'present', filename: 'prefer.txt', revision: SESSION_ID, encoding: 'utf8', newline: 'crlf' },
     catalog_revision: SESSION_ID,
     chefs: [
@@ -52,6 +52,8 @@ function buildSnapshot(): ChefEditorSnapshot {
       })),
       hat_bindings: Object.fromEntries([diyChefDemoIds.blackCat, diyChefDemoIds.fox].map(id => [id, { kind: 'known' as const, hat_id: 'hat:' }])),
       lobby_switch: true,
+      private_chef_ids: [],
+      private_hat_ids: [],
     },
     diagnostics: [],
   }

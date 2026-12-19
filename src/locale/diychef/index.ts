@@ -4,6 +4,7 @@ import { diychefEditor } from './editor.ts'
 import { diychefErrors } from './errors.ts'
 import { diychefBackend } from './backend.ts'
 import { diychefMigration } from './migration.ts'
+import { diychefPrivacy } from './privacy.ts'
 
 export const diychef: DomainMessages = {
   ...diychefEditor,
@@ -11,4 +12,5 @@ export const diychef: DomainMessages = {
   ...diychefErrors,
   ...diychefBackend,
   ...diychefMigration,
+  ...diychefPrivacy,
 }

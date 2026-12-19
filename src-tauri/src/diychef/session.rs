@@ -163,6 +163,8 @@ pub(super) fn baseline_draft(s: &Session) -> ChefDraft {
         target_generation: s.target.generation,
         entries: selection.entries,
         hat_bindings: selection.hat_bindings,
+        private_chef_ids: selection.private_chef_ids,
+        private_hat_ids: selection.private_hat_ids,
         lobby_switch: selection.lobby_switch,
         removed_problem_row_ids: vec![],
         acknowledged_change_ids: vec![],
@@ -174,6 +176,8 @@ pub(crate) fn view(s: &Session) -> Result<ChefEditorSnapshot, String> {
     let mut selection = ChefSelection {
         entries: draft.entries.clone(),
         hat_bindings: draft.hat_bindings.clone(),
+        private_chef_ids: draft.private_chef_ids.clone(),
+        private_hat_ids: draft.private_hat_ids.clone(),
         lobby_switch: draft.lobby_switch,
     };
     if s.stored.source.state == "missing" {
@@ -192,6 +196,7 @@ pub(crate) fn view(s: &Session) -> Result<ChefEditorSnapshot, String> {
         &s.catalog,
         &draft,
         s.target.supports_custom_default,
+        s.target.supports_privacy,
     )?
     .diagnostics;
     Ok(ChefEditorSnapshot {
@@ -227,6 +232,7 @@ pub(crate) fn validate(
         &s.catalog,
         d,
         s.target.supports_custom_default,
+        s.target.supports_privacy,
     )
 }
 #[derive(Clone, Debug)]

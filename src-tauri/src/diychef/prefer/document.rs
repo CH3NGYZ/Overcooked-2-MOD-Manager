@@ -1,13 +1,84 @@
 use crate::diychef::catalog::Catalog;
 use crate::models::*;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    ops::Range,
+};
+
+pub(super) const PRIVATE_HAT: &str = "PRIVATE_HAT=";
+
+pub(super) fn fields(text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    text.split([' ', '\t'])
+        .scan(0, |index, token| {
+            let span = *index..*index + token.len();
+            *index = span.end + 1;
+            Some((span, token))
+        })
+        .filter(|(_, token)| !token.is_empty())
+}
+
+pub(super) fn hat_field(token: &str) -> Option<&str> {
+    token.trim().strip_prefix("HAT=")
+}
+
+pub(super) fn private_field(token: &str) -> bool {
+    token.trim().eq_ignore_ascii_case("PRIVATE")
+}
+
+fn hat_alias(name: &str) -> &str {
+    match name {
+        "Festive" => "Santa",
+        "Baseball" => "Baseballcap",
+        _ => name,
+    }
+}
+
+pub(super) fn private_hat_name(name: &str) -> &str {
+    if name
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Hat_"))
+    {
+        &name[4..]
+    } else {
+        name
+    }
+}
+
+/// Resolve the runtime name, not the catalog display name or ID.
+pub(super) fn private_hat<'a>(catalog: &'a Catalog, value: &str) -> Option<&'a ChefHat> {
+    let name = private_hat_name(value).to_lowercase();
+    if matches!(
+        name.as_str(),
+        "" | "@default" | "none" | "fancy" | "santa" | "festive" | "baseballcap" | "baseball"
+    ) {
+        return None;
+    }
+    let mut matches = catalog.hats.iter().filter(|hat| {
+        hat.kind == "custom"
+            && hat.resource_state == "valid"
+            && crate::diychef::catalog::token(&hat.config_value)
+            && private_hat_name(&hat.config_value).to_lowercase() == name
+    });
+    let hat = matches.next()?;
+    matches.next().is_none().then_some(hat)
+}
+
+pub(super) fn private_chef(chef: &ChefItem) -> bool {
+    chef.source_kind == "custom" && chef.resource_state == "valid"
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum LineKind {
     Blank,
     Switch,
+    Opaque,
+    PrivateHat {
+        value: String,
+    },
     Chef {
         key: String,
         hat: String,
+        private: bool,
         duplicate: bool,
     },
 }
@@ -95,30 +166,43 @@ impl Document {
     }
 
     fn line(text: &str, ending: &str, seen: &mut HashSet<String>, lines: &mut Vec<Line>) {
-        let tokens: Vec<_> = text.split([' ', '\t']).filter(|s| !s.is_empty()).collect();
-        let kind = if text.contains(super::SWITCH_LINE) {
+        let trimmed = text.trim();
+        let mut tokens = fields(text).map(|(_, token)| token);
+        let kind = if let Some((_, value)) = trimmed
+            .split_once('=')
+            .filter(|(key, _)| key.eq_ignore_ascii_case("PRIVATE_HAT"))
+        {
+            LineKind::PrivateHat {
+                value: value.trim().into(),
+            }
+        } else if text.contains(super::SWITCH_LINE) {
             LineKind::Switch
-        } else if tokens.is_empty() {
-            LineKind::Blank
+        } else if let Some(key) = tokens.next().map(str::trim) {
+            if key.contains('=')
+                || (key.eq_ignore_ascii_case("PRIVATE_HAT")
+                    && trimmed.split_once('=').is_some_and(|(name, _)| {
+                        name.trim_end().eq_ignore_ascii_case("PRIVATE_HAT")
+                    }))
+                || trimmed.starts_with(['#', ';'])
+                || trimmed.starts_with("//")
+            {
+                LineKind::Opaque
+            } else {
+                let mut hat = None;
+                let mut private = false;
+                for token in tokens {
+                    hat = hat.or_else(|| hat_field(token).filter(|value| !value.is_empty()));
+                    private |= private_field(token);
+                }
+                LineKind::Chef {
+                    duplicate: !seen.insert(key.into()),
+                    key: key.into(),
+                    hat: hat_alias(hat.unwrap_or("")).into(),
+                    private,
+                }
+            }
         } else {
-            let key = tokens[0].trim().to_string();
-            let hat = tokens
-                .get(1)
-                .map(|s| s.trim())
-                .and_then(|s| s.strip_prefix("HAT="))
-                .unwrap_or("");
-            let hat = match hat {
-                "Festive" => "Santa",
-                "Baseball" => "Baseballcap",
-                x => x,
-            }
-            .to_string();
-            let duplicate = !seen.insert(key.clone());
-            LineKind::Chef {
-                key,
-                hat,
-                duplicate,
-            }
+            LineKind::Blank
         };
         lines.push(Line {
             id: format!("row:{}", lines.len()),
@@ -131,12 +215,20 @@ impl Document {
         let mut entries = vec![];
         let mut hat_bindings = BTreeMap::new();
         let mut lobby_switch = false;
+        let mut private_chef_ids = BTreeSet::new();
+        let mut private_hat_ids = BTreeSet::new();
         for l in &self.lines {
             match &l.kind {
                 LineKind::Switch => lobby_switch = true,
+                LineKind::PrivateHat { value } => {
+                    if let Some(hat) = private_hat(catalog, value) {
+                        private_hat_ids.insert(hat.id.clone());
+                    }
+                }
                 LineKind::Chef {
                     key,
                     hat,
+                    private,
                     duplicate: false,
                 } => {
                     let chef_ref = catalog
@@ -175,6 +267,14 @@ impl Document {
                     {
                         continue;
                     }
+                    if *private
+                        && catalog
+                            .chefs
+                            .iter()
+                            .any(|chef| chef.id == *chef_id && private_chef(chef))
+                    {
+                        private_chef_ids.insert(chef_id.clone());
+                    }
                     hat_bindings.insert(chef_id.clone(), hat_ref.clone());
                     entries.push(ChefEntry {
                         entry_id: l.id.clone(),
@@ -189,6 +289,8 @@ impl Document {
         ChefSelection {
             entries,
             hat_bindings,
+            private_chef_ids: private_chef_ids.into_iter().collect(),
+            private_hat_ids: private_hat_ids.into_iter().collect(),
             lobby_switch,
         }
     }
@@ -199,6 +301,8 @@ impl Document {
                 let (category, group) = match &l.kind {
                     LineKind::Blank => ("blank", None),
                     LineKind::Switch => ("switch", None),
+                    LineKind::Opaque => ("opaque", None),
+                    LineKind::PrivateHat { .. } => ("private_hat", None),
                     LineKind::Chef { key, duplicate, .. } => (
                         if *duplicate { "duplicate" } else { "chef" },
                         Some(key.clone()),

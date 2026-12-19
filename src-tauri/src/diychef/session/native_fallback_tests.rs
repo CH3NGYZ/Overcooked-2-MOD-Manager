@@ -52,7 +52,13 @@ fn imported_custom_only_selection_is_readable_but_save_and_txt_generation_are_ha
             .save_blocking
     );
     assert_eq!(
-        prefer::plan(&session.stored.document, &draft, &session.catalog).unwrap_err(),
+        prefer::plan(
+            &session.stored.document,
+            &draft,
+            &session.catalog,
+            session.target.supports_privacy
+        )
+        .unwrap_err(),
         validation::NATIVE_FALLBACK_REQUIRED
     );
     assert_eq!(

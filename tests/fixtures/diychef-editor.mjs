@@ -52,7 +52,10 @@ function snapshot(missing = false) {
     source: { state: missing ? 'missing' : 'present', filename: 'prefer.txt', revision: missing ? 'missing' : 'initial', encoding: 'utf8', newline: 'crlf' },
     catalog_revision: 'catalog', chefs: [chef('cat', 'native'), chef('fox', 'custom'), chef('owl', 'custom')],
     hats: [{ id: 'hat:', kind: 'auto', config_value: '', display_name: 'auto', resource_state: 'known_name', preview_state: 'pending' },
-      { id: 'hat:None', kind: 'none', config_value: 'None', display_name: 'none', resource_state: 'known_name', preview_state: 'pending' }],
+      { id: 'hat:None', kind: 'none', config_value: 'None', display_name: 'none', resource_state: 'known_name', preview_state: 'pending' },
+      { id: 'hat:Fancy', kind: 'native', config_value: 'Fancy', display_name: 'Fancy', resource_state: 'known_name', preview_state: 'pending' },
+      { id: 'hat:Wizardhat', kind: 'custom', config_value: 'Wizardhat', display_name: 'Wizard hat', resource_state: 'valid', preview_state: 'pending' },
+      { id: 'hat:Broken', kind: 'custom', config_value: 'Broken', display_name: 'Broken', resource_state: 'invalid', preview_state: 'pending' }],
     document_rows: [], selection: { entries: [{ entry_id: missing ? 'default' : 'row0', row_id: missing ? null : 'row0', chef_ref: { kind: 'known', chef_id: 'cat' }, hat_ref: { kind: 'known', hat_id: 'hat:' } }], lobby_switch: false }, diagnostics: [],
   }
 }
@@ -70,7 +73,7 @@ async function setup(t, { missing = false, running = false, target = {}, api = {
     diyChefOpen: async () => ({ status: 'ready', candidates: [initial.target], snapshot: current }),
     diyChefInitialize: async () => ({ ...snapshot(), target: initial.target, source: { ...snapshot().source, revision: 'initialized' } }),
     diyChefValidate: async () => valid(),
-    diyChefSave: async (_session, draft) => { current = { ...current, source: { ...current.source, revision: 'saved' }, selection: { entries: structuredClone(draft.entries), hat_bindings: structuredClone(draft.hat_bindings), lobby_switch: draft.lobby_switch } }; return current },
+    diyChefSave: async (_session, draft) => { current = { ...current, source: { ...current.source, revision: 'saved' }, selection: { entries: structuredClone(draft.entries), hat_bindings: structuredClone(draft.hat_bindings), lobby_switch: draft.lobby_switch, private_chef_ids: [...draft.private_chef_ids], private_hat_ids: [...draft.private_hat_ids] } }; return current },
     ...api,
   }
   const dashboard = useDashboard()

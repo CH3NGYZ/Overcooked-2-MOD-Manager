@@ -7,7 +7,7 @@ import { backendMessageOf } from '../locale/backend'
 import { ignoredLegacyTargets, legacyTargetSignature } from '../diychef/migration'
 import type { ChefChange, ChefEditorOpen, ChefEditorSnapshot, ChefValidation, HatReference, ChefFilesChanged } from '../diychef/types'
 import {
-  changeChefHat, copyEditState, createChefDraft, draftSignature, moveChef,
+  changeChefHat, changeResourcePrivacy, copyEditState, createChefDraft, draftSignature, moveChef, type ChefPrivacyKind,
   rebaseInitializedDraft, removeProblemRow, resetChefDraft, setDefaultChef, toggleChef, placeChef, disableChefs, enableAllChefs, disableAllChefs,
   type ChefEditResult, type ChefEditState,
 } from '../diychef/draft'
@@ -336,8 +336,13 @@ export function useDiyChefEditor(options: EditorOptions) {
   function disableAll() {
     if (editable.value && state.value && snapshot.value) applyResult(disableAllChefs(state.value, snapshot.value))
   }
-  function changeHat(chefIds: string | readonly string[], hat: HatReference) {
-    if (state.value) edit(changeChefHat(state.value, chefIds, hat))
+  function changeHat(chefIds: string | readonly string[], hat: HatReference | null, privacy: ReadonlyMap<string, boolean> = new Map()) {
+    if (!state.value || !snapshot.value) return
+    const next = changeResourcePrivacy(state.value, snapshot.value, 'hat', privacy)
+    edit(hat ? changeChefHat(next, chefIds, hat) : next)
+  }
+  function togglePrivacy(kind: ChefPrivacyKind, id: string, makePrivate: boolean) {
+    if (state.value && snapshot.value) edit(changeResourcePrivacy(state.value, snapshot.value, kind, new Map([[id, makePrivate]])))
   }
   function setLobby(value: boolean) {
     if (!state.value) return
@@ -447,6 +452,6 @@ export function useDiyChefEditor(options: EditorOptions) {
     gameRunning, saveBlockedByGame, readOnly, stale, busy, editable, dirty, canSave, demonstrating,
     legacyTargets, migrationVisible, canMigrate, ignoreMigration, migrate,
     canUndo: computed(() => !!undoState.value && editable.value),
-    open, save, applySnapshot, reportOperationFailure, toggle, setDefault, move, place, disable, enableAll, disableAll, changeHat, setLobby, removeProblem, reset, undo,
+    open, save, applySnapshot, reportOperationFailure, toggle, setDefault, move, place, disable, enableAll, disableAll, changeHat, togglePrivacy, setLobby, removeProblem, reset, undo,
   }
 }

@@ -178,12 +178,14 @@ fn deletion_plan(s: &Session, chef_id: &str) -> Result<(ChefDraft, Vec<u8>), Str
         |entry| !matches!(&entry.chef_ref, ChefReference::Known { chef_id: id } if id == chef_id),
     );
     draft.hat_bindings.remove(chef_id);
+    draft.private_chef_ids.retain(|id| id != chef_id);
 
     let checked = validation::validate(
         &s.stored.document,
         &s.catalog,
         &draft,
         s.target.supports_custom_default,
+        s.target.supports_privacy,
     )?;
     if checked.save_blocking {
         if checked.diagnostics.iter().any(|problem| {
@@ -199,7 +201,12 @@ fn deletion_plan(s: &Session, chef_id: &str) -> Result<(ChefDraft, Vec<u8>), Str
         return Err("diychef.invalidDraft".into());
     }
 
-    let (bytes, _) = prefer::plan(&s.stored.document, &draft, &s.catalog)?;
+    let (bytes, _) = prefer::plan(
+        &s.stored.document,
+        &draft,
+        &s.catalog,
+        s.target.supports_privacy,
+    )?;
     Ok((draft, bytes))
 }
 fn recheck_target(state: &AppState, s: &Session) -> Result<(), String> {
@@ -213,6 +220,7 @@ fn recheck_target(state: &AppState, s: &Session) -> Result<(), String> {
         || selected.version != s.target.version
         || selected.enabled != s.target.enabled
         || selected.supports_live_save != s.target.supports_live_save
+        || selected.supports_privacy != s.target.supports_privacy
         || target::mod_root(&s.game_root, &selected)? != s.mod_root
     {
         return Err("diychef.targetChanged".into());
@@ -408,7 +416,8 @@ pub(crate) fn save(
     {
         return Err("diychef.confirmChanges".into());
     }
-    let (bytes, _) = crate::diychef::prefer::plan(&s.stored.document, d, &s.catalog)?;
+    let (bytes, _) =
+        crate::diychef::prefer::plan(&s.stored.document, d, &s.catalog, s.target.supports_privacy)?;
     let _operation = state.operation.lock().map_err(|e| e.to_string())?;
     crate::mod_changes::guard::ensure_recovered(state)?;
     check_live(state, &s)?;
@@ -495,6 +504,6 @@ pub(super) fn initialization_plan(
     draft.hat_bindings = selection.hat_bindings;
     draft.lobby_switch = selection.lobby_switch;
     let default = prefer::Document::parse(prefer::DEFAULT_CONTENT)?;
-    let (bytes, _) = prefer::plan(&default, &draft, &s.catalog)?;
+    let (bytes, _) = prefer::plan(&default, &draft, &s.catalog, s.target.supports_privacy)?;
     Ok((bytes, draft.hat_bindings))
 }

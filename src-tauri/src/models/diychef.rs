@@ -22,6 +22,8 @@ pub struct ChefTarget {
     pub supports_custom_default: bool,
     #[serde(default)]
     pub supports_live_save: bool,
+    #[serde(default)]
+    pub supports_privacy: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChefSource {
@@ -75,6 +77,10 @@ pub struct ChefSelection {
     pub entries: Vec<ChefEntry>,
     #[serde(default)]
     pub hat_bindings: BTreeMap<String, HatReference>,
+    #[serde(default)]
+    pub private_chef_ids: Vec<String>,
+    #[serde(default)]
+    pub private_hat_ids: Vec<String>,
     pub lobby_switch: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -114,6 +120,10 @@ pub struct ChefDraft {
     pub entries: Vec<ChefEntry>,
     #[serde(default)]
     pub hat_bindings: BTreeMap<String, HatReference>,
+    #[serde(default)]
+    pub private_chef_ids: Vec<String>,
+    #[serde(default)]
+    pub private_hat_ids: Vec<String>,
     pub lobby_switch: bool,
     #[serde(default)]
     pub removed_problem_row_ids: Vec<String>,

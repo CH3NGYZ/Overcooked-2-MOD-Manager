@@ -1,5 +1,5 @@
-import type { ChefDiagnostic, ChefDocumentRow, ChefEditorSnapshot, ChefEntry, ChefItem, HatReference } from './types.ts'
-import { hatForChef, hasValidDefault, usableEntries, type ChefEditState } from './draft.ts'
+import type { ChefDiagnostic, ChefDocumentRow, ChefEditorSnapshot, ChefEntry, ChefHat, ChefItem, HatReference } from './types.ts'
+import { hatForChef, hasValidDefault, persistableHatIds, supportsChefPrivacy, usableEntries, type ChefEditState } from './draft.ts'
 
 export interface ChefFilters {
   query: string
@@ -14,6 +14,7 @@ export interface ChefTileItem {
   identityConflict: boolean
   entry: ChefEntry | null
   hat: HatReference
+  privacy: { chef: boolean | null; hat: { item: ChefHat; private: boolean } | null } | null
 }
 export interface ChefIdentityConflictGroup {
   customId: number
@@ -66,11 +67,21 @@ export function projectChefs(snapshot: ChefEditorSnapshot, state: ChefEditState,
     if (filters.statuses.length && !filters.statuses.includes(enabled ? 'enabled' : 'disabled')) return false
     return !query || [chef.display_name, chef.config_name, chef.head_name].some((text) => text.toLocaleLowerCase().includes(query))
   }
+  const privacySupported = snapshot.target.supports_privacy === true
+  const privacyHats = persistableHatIds(snapshot.hats)
+  const hatById = new Map(privacySupported ? snapshot.hats.filter(hat => privacyHats.has(hat.id)).map(hat => [hat.id, hat]) : [])
+  const privateChefs = new Set(state.draft.private_chef_ids)
+  const privateHats = new Set(state.draft.private_hat_ids)
   const tile = (chef: ChefItem, entry: ChefEntry | null): ChefTileItem => {
+    const hat = hatForChef(state, snapshot, chef.id)
+    const privacyHat = hat.kind === 'known' ? hatById.get(hat.hat_id) : undefined
     return {
-    chef, catalogOrder: snapshot.chefs.indexOf(chef), entry, enabled: !!entry, isDefault: chef.id === defaultId,
-    identityConflict: identityConflictIds.has(chef.id),
-    hat: hatForChef(state, snapshot, chef.id),
+      chef, catalogOrder: snapshot.chefs.indexOf(chef), entry, enabled: !!entry, isDefault: chef.id === defaultId,
+      identityConflict: identityConflictIds.has(chef.id), hat,
+      privacy: privacySupported ? {
+        chef: supportsChefPrivacy(chef, !!entry) ? privateChefs.has(chef.id) : null,
+        hat: privacyHat ? { item: privacyHat, private: privateHats.has(privacyHat.id) } : null,
+      } : null,
     }
   }
   const enabled = knownEntries.flatMap((entry) => {

@@ -2,7 +2,7 @@
 mod document;
 mod edit;
 pub(crate) use document::{Document, LineKind, decode};
-pub(crate) use edit::plan;
+pub(crate) use edit::{check_privacy, plan};
 
 /// Known-chef hats are always derived from the complete binding map.
 /// A missing binding deliberately means automatic, never an old row value.
@@ -20,6 +20,10 @@ pub(crate) fn project(draft: &crate::models::ChefDraft) -> crate::models::ChefDr
                 });
         }
     }
+    projected.private_chef_ids.sort_unstable();
+    projected.private_chef_ids.dedup();
+    projected.private_hat_ids.sort_unstable();
+    projected.private_hat_ids.dedup();
     projected
 }
 

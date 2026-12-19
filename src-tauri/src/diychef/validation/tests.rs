@@ -67,6 +67,8 @@ fn historical_invalid_chef_does_not_reserve_id_or_head_for_new_usable_chef() {
             target_generation: 1,
             entries: selection.entries,
             hat_bindings: selection.hat_bindings,
+            private_chef_ids: selection.private_chef_ids,
+            private_hat_ids: selection.private_hat_ids,
             lobby_switch: false,
             removed_problem_row_ids: vec![],
             acknowledged_change_ids: vec![],
@@ -82,7 +84,7 @@ fn historical_invalid_chef_does_not_reserve_id_or_head_for_new_usable_chef() {
                 hat_id: "hat:".into(),
             },
         });
-        let result = validate(&doc, &c, &d, false).unwrap();
+        let result = validate(&doc, &c, &d, false, false).unwrap();
         assert!(
             !result.save_blocking,
             "plugin skips broken registration first: {:?}",
@@ -92,7 +94,7 @@ fn historical_invalid_chef_does_not_reserve_id_or_head_for_new_usable_chef() {
             result.diagnostics.is_empty(),
             "unsupported historical rows are discarded"
         );
-        let (bytes, _) = prefer::plan(&doc, &d, &c).unwrap();
+        let (bytes, _) = prefer::plan(&doc, &d, &c, false).unwrap();
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
             "Chef_Black_cat\nFox\n",
@@ -116,7 +118,7 @@ fn historical_invalid_chef_does_not_reserve_id_or_head_for_new_usable_chef() {
                 },
             },
         );
-        let actual_conflict = validate(&doc, &usable, &conflicting, false).unwrap();
+        let actual_conflict = validate(&doc, &usable, &conflicting, false, false).unwrap();
         assert!(actual_conflict.save_blocking);
         assert!(
             actual_conflict
@@ -159,6 +161,8 @@ fn native_default_fixture(text: &[u8]) -> (Document, Catalog, ChefDraft) {
         target_generation: 1,
         entries: selection.entries,
         hat_bindings: selection.hat_bindings,
+        private_chef_ids: selection.private_chef_ids,
+        private_hat_ids: selection.private_hat_ids,
         lobby_switch: selection.lobby_switch,
         removed_problem_row_ids: vec![],
         acknowledged_change_ids: vec![],
@@ -171,12 +175,12 @@ fn native_default_fixture(text: &[u8]) -> (Document, Catalog, ChefDraft) {
 fn custom_defaults_are_allowed_only_for_capable_targets_and_empty_still_blocks() {
     for input in [b"Fox\nChef_Black_cat\n".as_slice()] {
         let (doc, c, d) = native_default_fixture(input);
-        assert!(!validate(&doc, &c, &d, true).unwrap().save_blocking);
-        assert!(validate(&doc, &c, &d, false).unwrap().save_blocking);
-        assert_eq!(prefer::plan(&doc, &d, &c).unwrap().0, input);
+        assert!(!validate(&doc, &c, &d, true, false).unwrap().save_blocking);
+        assert!(validate(&doc, &c, &d, false, false).unwrap().save_blocking);
+        assert_eq!(prefer::plan(&doc, &d, &c, false).unwrap().0, input);
     }
     let (doc, c, d) = native_default_fixture(b"Fox\n");
-    let result = validate(&doc, &c, &d, true).unwrap();
+    let result = validate(&doc, &c, &d, true, false).unwrap();
     assert!(result.save_blocking);
     assert!(
         result
@@ -185,13 +189,13 @@ fn custom_defaults_are_allowed_only_for_capable_targets_and_empty_still_blocks()
             .any(|problem| problem.code == NATIVE_FALLBACK_REQUIRED)
     );
     assert_eq!(
-        prefer::plan(&doc, &d, &c).unwrap_err(),
+        prefer::plan(&doc, &d, &c, false).unwrap_err(),
         NATIVE_FALLBACK_REQUIRED
     );
     assert_eq!(doc.encode(&doc.text()), b"Fox\n");
     for input in [b"".as_slice(), b"Broken\n", b"UNKNOWN\n"] {
         let (doc, c, d) = native_default_fixture(input);
-        let result = validate(&doc, &c, &d, true).unwrap();
+        let result = validate(&doc, &c, &d, true, false).unwrap();
         assert!(result.save_blocking);
         assert!(
             result
@@ -211,7 +215,7 @@ fn custom_defaults_are_allowed_only_for_capable_targets_and_empty_still_blocks()
 #[test]
 fn custom_opening_chef_blocks_even_when_an_enabled_native_follows() {
     let (doc, c, d) = native_default_fixture(b"Fox\nChef_Black_cat\n");
-    let result = validate(&doc, &c, &d, false).unwrap();
+    let result = validate(&doc, &c, &d, false, false).unwrap();
     assert!(result.save_blocking);
     let problem = result
         .diagnostics
@@ -226,14 +230,18 @@ fn custom_opening_chef_blocks_even_when_an_enabled_native_follows() {
     );
     let mut corrected = d.clone();
     corrected.entries.swap(0, 1);
-    assert!(!validate(&doc, &c, &corrected, false).unwrap().save_blocking);
+    assert!(
+        !validate(&doc, &c, &corrected, false, false)
+            .unwrap()
+            .save_blocking
+    );
 }
 
 #[test]
 fn no_usable_native_or_empty_selection_requires_a_native_default() {
     for input in [b"Fox\n".as_slice(), b"Broken\n", b"UNKNOWN\n", b""] {
         let (doc, c, d) = native_default_fixture(input);
-        let result = validate(&doc, &c, &d, false).unwrap();
+        let result = validate(&doc, &c, &d, false, false).unwrap();
         assert!(result.save_blocking, "{input:?}");
         assert!(
             result
@@ -244,7 +252,7 @@ fn no_usable_native_or_empty_selection_requires_a_native_default() {
     }
     let (doc, mut c, d) = native_default_fixture(b"Chef_Black_cat\nFox\n");
     c.chefs[0].resource_state = "invalid".into();
-    let invalidated = validate(&doc, &c, &d, false).unwrap();
+    let invalidated = validate(&doc, &c, &d, false, false).unwrap();
     assert!(invalidated.save_blocking);
     assert!(
         invalidated
@@ -253,7 +261,7 @@ fn no_usable_native_or_empty_selection_requires_a_native_default() {
             .any(|problem| problem.code == NATIVE_FALLBACK_REQUIRED)
     );
     assert_eq!(
-        prefer::plan(&doc, &d, &c).unwrap_err(),
+        prefer::plan(&doc, &d, &c, false).unwrap_err(),
         NATIVE_FALLBACK_REQUIRED
     );
 }
@@ -261,7 +269,7 @@ fn no_usable_native_or_empty_selection_requires_a_native_default() {
 #[test]
 fn historical_unknown_and_broken_rows_do_not_displace_the_first_usable_native() {
     let (doc, c, d) = native_default_fixture(b"UNKNOWN\nBroken\nChef_Black_cat\nFox\n");
-    let result = validate(&doc, &c, &d, false).unwrap();
+    let result = validate(&doc, &c, &d, false, false).unwrap();
     assert!(!result.save_blocking, "{:?}", result.diagnostics);
     assert!(
         !result
@@ -276,7 +284,7 @@ fn validation_of_a_historical_custom_default_preserves_its_order_and_original_by
     let original = b"  Fox  EXTRA\r\nUNKNOWN\r\nChef_Black_cat\r\n";
     let (doc, c, d) = native_default_fixture(original);
     let before = d.clone();
-    let result = validate(&doc, &c, &d, false).unwrap();
+    let result = validate(&doc, &c, &d, false, false).unwrap();
     assert!(result.save_blocking);
     assert!(
         matches!(&d.entries[0].chef_ref, ChefReference::Known { chef_id } if chef_id == "custom:Fox")
@@ -285,7 +293,7 @@ fn validation_of_a_historical_custom_default_preserves_its_order_and_original_by
         serde_json::to_value(&d).unwrap(),
         serde_json::to_value(&before).unwrap()
     );
-    let (bytes, changes) = prefer::plan(&doc, &d, &c).unwrap();
+    let (bytes, changes) = prefer::plan(&doc, &d, &c, false).unwrap();
     assert_eq!(bytes, b"  Fox  EXTRA\r\nChef_Black_cat\r\n");
     assert_eq!(
         doc.encode(&doc.text()),
@@ -318,9 +326,9 @@ fn disabled_invalid_catalog_chefs_accept_bulk_bindings_without_generating_rows()
             },
         );
     }
-    let result = validate(&doc, &c, &d, false).unwrap();
+    let result = validate(&doc, &c, &d, false, false).unwrap();
     assert!(!result.save_blocking);
-    let (bytes, _) = prefer::plan(&doc, &d, &c).unwrap();
+    let (bytes, _) = prefer::plan(&doc, &d, &c, false).unwrap();
     assert_eq!(bytes, b"Chef_Black_cat HAT=None\n");
     assert_eq!(d.hat_bindings.len(), c.chefs.len());
 }

@@ -16,6 +16,16 @@ fn supports_live_save(version: Option<&str>) -> bool {
         .and_then(|value| mods::compare_mod_versions(value, "2.4.0"))
         .is_some_and(|order| order != std::cmp::Ordering::Less)
 }
+fn supports_privacy(version: Option<&str>) -> bool {
+    version.is_some_and(|v| match mods::compare_mod_versions(v, "2.6.0") {
+        Some(std::cmp::Ordering::Greater) => true,
+        // The public 2.6.0 beta still has the old preference parser.
+        Some(std::cmp::Ordering::Equal) => {
+            !v.trim().split('+').next().unwrap_or_default().contains('-')
+        }
+        _ => false,
+    })
+}
 pub(crate) fn candidates(mods: &[InstalledMod], generation: u64) -> Vec<ChefTarget> {
     mods::plugin_target::candidates(mods, GUID)
         .into_iter()
@@ -33,6 +43,7 @@ pub(crate) fn candidates(mods: &[InstalledMod], generation: u64) -> Vec<ChefTarg
             compatibility: "editable".into(),
             supports_custom_default: supports_custom_default(m.version.as_deref()),
             supports_live_save: supports_live_save(m.version.as_deref()),
+            supports_privacy: supports_privacy(m.version.as_deref()),
         })
         .collect()
 }
@@ -106,6 +117,7 @@ mod tests {
             compatibility: "read_only".into(),
             supports_custom_default: supports_custom_default(v),
             supports_live_save: supports_live_save(v),
+            supports_privacy: supports_privacy(v),
         }
     }
     #[test]
@@ -160,6 +172,38 @@ mod tests {
         for version in [None, Some(""), Some("unknown"), Some("2.3.9")] {
             assert!(!supports_live_save(version), "{version:?}");
         }
+    }
+    #[test]
+    fn privacy_requires_a_supported_diychef_release() {
+        for (version, expected) in [
+            (None, false),
+            (Some("unknown"), false),
+            (Some("2.5.9"), false),
+            (Some("v2.6.0-beta.1"), false),
+            (Some("v2.6.0"), true),
+            (Some("2.6.1"), true),
+            (Some("3.0.0"), true),
+        ] {
+            let installed = serde_json::from_value(serde_json::json!({
+                "name":"DIYChef", "guid":GUID, "version":version,
+                "dll_file":"BepInEx/plugins/DIYChef/DIYChef.dll", "enabled":true,
+                "version_source":"plugin", "update_available":false,
+                "duplicate_guid":false, "status":"unknown"
+            }))
+            .unwrap();
+            assert_eq!(
+                candidates(&[installed], 1)[0].supports_privacy,
+                expected,
+                "{version:?}"
+            );
+        }
+        let mut payload = serde_json::to_value(t("target", Some("3.0.0"), true)).unwrap();
+        payload.as_object_mut().unwrap().remove("supports_privacy");
+        assert!(
+            !serde_json::from_value::<ChefTarget>(payload)
+                .unwrap()
+                .supports_privacy
+        );
     }
     #[test]
     fn legacy_target_payloads_default_to_disallowing_live_save() {

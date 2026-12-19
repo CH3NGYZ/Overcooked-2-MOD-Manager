@@ -262,6 +262,51 @@ async fn clean_cycle_downloads_dependent_before_framework_then_commits_both() {
 }
 
 #[tokio::test]
+async fn broken_first_install_default_is_dropped_before_committing_the_owner() {
+    const EXTRA: &str = "FixtureExtra";
+    const EXTRA_GUID: &str = "com.example.preparation.extra";
+    let mut recommendation = requires(EXTRA_GUID, ">=2.0.0");
+    recommendation.group = "browser".into();
+    recommendation.optional = true;
+    recommendation.install_by_default = true;
+    let assets = [
+        ("Selected.zip", zip(&[(DLL, &mod_dll())])),
+        ("Extra.zip", zip(&[("readme.txt", b"no plugin here")])),
+    ];
+    let server = Server::new(
+        assets.iter().map(|(_, bytes)| bytes.clone()).collect(),
+        false,
+    );
+    let mut repos = vec![
+        repository(REPO, GUID, &["2.0.0"], vec![recommendation]),
+        repository(EXTRA, EXTRA_GUID, &["2.0.0"], vec![]),
+    ];
+    for (index, (repo, (name, bytes))) in repos.iter_mut().zip(&assets).enumerate() {
+        repo.asset_rules[0].value = (*name).into();
+        repo.cached_releases[0].assets = vec![served(&server, index, name, bytes)];
+    }
+    let f = fixture(repos);
+    write(&f.game.join("BepInEx/core/BepInEx.dll"), PE);
+    let before = Fingerprint::capture(&f.game).unwrap();
+    let plan = select_plan(&f, REPO, TAG, assets[0].0);
+    assert_eq!(plan.result.default_installs, [format!("mod:{EXTRA}")]);
+    let outcome = preparation::prepare(f.state.clone(), plan.plan_id.clone(), |_| {}).await;
+    assert_private_staging(&f, &before);
+    assert_eq!(outcome.error, None);
+    let ready = outcome.plan.unwrap();
+    assert!(ready.prepared);
+    assert_ne!(ready.plan_id, plan.plan_id);
+    assert_eq!(ready.result.actions.len(), 1);
+    assert_eq!(ready.result.actions[0].node_id, format!("mod:{REPO}"));
+    assert!(ready.result.default_installs.is_empty());
+    let mut session = take(&f, &ready);
+    super::super::execution::commit(&f.state, &mut session, |_| {}).unwrap();
+    let manifests = archive::read_manifests(&f.state.config.manifests_dir());
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].repository_id, REPO);
+}
+
+#[tokio::test]
 async fn exact_release_and_asset_prepare_directly_then_reuse_and_commit() {
     let dll = mod_dll();
     let bytes = zip(&[(DLL, &dll), ("readme.txt", b"preserved resource")]);

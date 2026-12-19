@@ -19,6 +19,10 @@ export type RelationState = 'ok' | 'installable' | 'missing' | 'conflict' | 'unk
 
 export interface RelationStatus {
   relation: RepositoryRelation
+  /** 同一声明方的组成员，仅用于展示；relation 仍是后端评估的代表项。 */
+  alternatives?: RepositoryRelation[]
+  /** 同包的多个 DLL 可能引用同一份评估。 */
+  groupOwnerId?: string
   state: RelationState
   /** 评估提供的具体原因；展示层不重新推导判断。 */
   reason?: string
@@ -201,16 +205,34 @@ export function relationStatusesForSubject(
     relation: { filename: file.filename, kind: 'conflicts' }, file, state, matchedPaths, installedVersion: null,
     repair: state === 'conflict' && assessment ? repairTarget(assessment.ownerId) : undefined,
   })
-  if (!assessment) return [
-    ...(declarations?.() ?? []).filter(relation => !relation.optional).map(unassessedRelation),
-    ...(fileDeclarations?.() ?? []).map(file => fileRow(file, 'unassessed')),
-  ]
-  return [
-    ...assessment.rows.filter(({ relation }) => !relation.optional)
-      .map(entry => assessment.assessed ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation)),
-    ...assessment.fileConflicts.map(({ rule, state, paths }) =>
-      fileRow(rule, state === 'satisfied' ? 'ok' : state, paths)),
-  ]
+  // 原始声明只补充候选说明，不参与判定。已评估时只展示后端返回的组。
+  const statuses = assessment
+    ? assessment.rows.filter(({ relation }) => !relation.optional)
+      .map(entry => assessment.assessed ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation))
+    : []
+  if (!assessment || statuses.some(status => status.relation.group)) {
+    const groups = new Map<string, RepositoryRelation[]>()
+    for (const rule of declarations?.() ?? []) {
+      if (rule.optional) continue
+      if (rule.group) {
+        const members = groups.get(rule.group)
+        if (members) { members.push(rule); continue }
+        groups.set(rule.group, [rule])
+      }
+      if (!assessment) statuses.push(unassessedRelation(rule))
+    }
+    for (const status of statuses) {
+      const group = status.relation.group
+      if (!group) continue
+      const members = groups.get(group)
+      if (members?.some(rule => sameRelation(rule, status.relation))) status.alternatives = members
+      status.groupOwnerId = assessment?.ownerId
+    }
+  }
+  const files = assessment ? assessment.fileConflicts.map(({ rule, state, paths }) =>
+    fileRow(rule, state === 'satisfied' ? 'ok' : state, paths))
+    : (fileDeclarations?.() ?? []).map(file => fileRow(file, 'unassessed'))
+  return [...statuses, ...files]
 }
 
 /** A subject's rows come from the backend, including empty overrides. */
@@ -357,6 +379,7 @@ export function relationJumpTarget(status: RelationStatus | undefined): {
 } | undefined {
   if (!status || !relationIsUnmet(status)) return undefined
   if (status.repair) return { id: status.repair.node_id, repair: status.repair }
+  if (status.relation.group) return undefined
   if (status.repository && (status.state === 'installable'
     || (status.relation.kind === 'compatible' && status.state === 'conflict'))) {
     return { id: status.repository.id, repository: status.repository }

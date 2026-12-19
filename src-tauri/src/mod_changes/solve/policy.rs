@@ -261,7 +261,7 @@ impl Search<'_, '_> {
             .map(label)
             .collect::<Vec<_>>()
             .join(" · ");
-        for index in self.protected(state) {
+        for index in self.protected(state, evaluations) {
             if self.can_keep_unconfirmed(state, index) && !evaluations[index].metadata_known {
                 notices.insert(crate::locale_tag::with_params(
                     "modChanges.dependencyDeclarationsUnconfirmed",

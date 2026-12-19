@@ -1,7 +1,7 @@
 use super::actions::ActionReasons;
 use super::evaluate::{
-    evaluate, incompatible, matches, matches_directory, matches_location, owned_targets,
-    relation_targets, same_guid, scoped_relations, targets,
+    alternatives, evaluate, incompatible, matches, matches_directory, matches_location,
+    owned_targets, relation_targets, same_guid, scoped_relations, targets,
 };
 use super::inventory::TrustedInventory;
 use super::model::*;
@@ -25,6 +25,7 @@ struct SearchState {
     fallback_disabled_guids: BTreeSet<String>,
     reasons: ActionReasons,
     projected_loose_providers: BTreeSet<usize>,
+    adding_defaults: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +64,7 @@ struct Search<'a, 'session> {
     baseline: BTreeSet<String>,
     failure: Option<Diagnostic>,
     failure_traces: diagnostics::FailureTraces,
+    default_installs: Vec<String>,
     catalog_unknown: bool,
     fixed_members: BTreeSet<(usize, String)>,
     policy: DependencyPolicy,
@@ -78,6 +80,7 @@ struct Search<'a, 'session> {
     runtime_replacement_pruned: bool,
 }
 
+mod defaults;
 mod diagnostics;
 mod map_bundle_switches;
 mod package_switches;
@@ -90,7 +93,7 @@ pub(crate) use policy::DependencyPolicy;
 
 fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
     format!(
-        "{owner}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}",
+        "{owner}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
         relation.kind.as_str(),
         relation.guid.to_lowercase(),
         relation
@@ -106,7 +109,8 @@ fn relation_key(owner: &str, relation: &RepositoryRelation) -> String {
         relation.version,
         relation.prerelease,
         relation.location,
-        relation.hash
+        relation.hash,
+        relation.group
     )
 }
 
@@ -388,7 +392,7 @@ impl Search<'_, '_> {
             .collect()
     }
 
-    fn protected(&self, state: &SearchState) -> BTreeSet<usize> {
+    fn protected(&self, state: &SearchState, evaluations: &[NodeEvaluation]) -> BTreeSet<usize> {
         let mut protected = self
             .roots
             .iter()
@@ -412,7 +416,11 @@ impl Search<'_, '_> {
                             .filter(|&member| state.inventory.nodes[member].enabled),
                     );
                 }
-                for owned in scoped_relations(node, self.readiness(index, node)) {
+                for (owned, _) in super::evaluate::scoped_evaluations(
+                    node,
+                    &evaluations[index],
+                    self.readiness(index, node),
+                ) {
                     // As in evaluation, a required edge is only satisfied by
                     // a unique enabled provider, regardless of version matches.
                     if let Some(target) = required_provider(&state.inventory, &owned.relation)
@@ -440,10 +448,12 @@ impl Search<'_, '_> {
         let relation = &owned.relation;
         protected.contains(&index)
             || changed(self.original, &state.inventory, index)
-            || changed_guids.contains(&(
-                relation.map_id.is_some(),
-                relation.target_name().trim().to_ascii_lowercase(),
-            ))
+            || alternatives(&state.inventory.nodes[index], owned).any(|member| {
+                changed_guids.contains(&(
+                    member.relation.map_id.is_some(),
+                    member.relation.target_name().trim().to_ascii_lowercase(),
+                ))
+            })
             || !self
                 .baseline
                 .contains(&relation_key(&state.inventory.nodes[index].id, relation))
@@ -732,13 +742,14 @@ impl Search<'_, '_> {
                     if owned.relation.kind != RelationKind::Requires || owned.relation.optional {
                         continue;
                     }
-                    let before = relation_targets(&state.inventory, &owned.relation, true)
-                        .iter()
-                        .any(|(_, plugin)| matches(&owned.relation, plugin) == Some(true));
-                    let after = relation_targets(&next.inventory, &owned.relation, true)
-                        .iter()
-                        .any(|(_, plugin)| matches(&owned.relation, plugin) == Some(true));
-                    if before && !after {
+                    let satisfied = |inventory: &Inventory| {
+                        alternatives(owner, owned).any(|member| {
+                            relation_targets(inventory, &member.relation, true)
+                                .iter()
+                                .any(|(_, plugin)| matches(&member.relation, plugin) == Some(true))
+                        })
+                    };
+                    if satisfied(&state.inventory) && !satisfied(&next.inventory) {
                         self.trace.branch(
                             node,
                             "keep_required_member_enabled",
@@ -786,6 +797,7 @@ impl Search<'_, '_> {
         &mut self,
         state: &SearchState,
         owner: usize,
+        owned: &OwnedRelation,
         issue: &RelationEvaluation,
         protected: &BTreeSet<usize>,
     ) -> (Vec<SearchState>, Option<SearchState>) {
@@ -817,6 +829,7 @@ impl Search<'_, '_> {
                 }
             }
         }
+        let mut owner_branches = Vec::new();
         let owner_reason = reasons::owner_change(
             self.original,
             &state.inventory,
@@ -843,7 +856,7 @@ impl Search<'_, '_> {
                 DisableSource::Immediate,
             )
         {
-            branches.push(next);
+            owner_branches.push(next);
         }
         // A reverse dependent first explores its own newer compatible historical versions
         // when the changed dependency is fixed by a root choice.
@@ -858,8 +871,67 @@ impl Search<'_, '_> {
                 })
         });
         if fixed_target && owner_change_known && owner_node.kind != NodeKind::Map {
+            owner_branches.extend(self.replacements(state, owner, &owner_reason))
+        }
+        if relation.group.is_empty() {
+            branches.extend(owner_branches);
+            self.provider_branches(state, issue, &incompatible_nodes, &mut branches);
+        } else {
+            // Exhaust the alternatives before considering changes to the dependent.
+            let mut members: Vec<_> = alternatives(owner_node, owned).collect();
+            members.sort_by_key(|member| {
+                let installed = relation_targets(&state.inventory, &member.relation, false)
+                    .iter()
+                    .any(|(_, plugin)| matches(&member.relation, plugin) == Some(true));
+                (!installed, !member.relation.install_by_default)
+            });
+            for member in members {
+                let option = super::evaluate::evaluate_relation_member(
+                    &state.inventory,
+                    owner_node,
+                    member,
+                    issue.scope.clone(),
+                );
+                self.provider_branches(state, &option, &[], &mut branches);
+            }
+            branches.extend(owner_branches);
+        }
+        if !fixed_target && owner_change_known {
             branches.extend(self.replacements(state, owner, &owner_reason))
         }
+        let mut fallback = None;
+        // Only a complete version-only search may unlock this second-pass fallback.
+        // Never discard a newly installed requirement to make its own install succeed.
+        if self.pass == SearchPass::AllowDependencyDisable
+            && relation.kind == RelationKind::Requires
+            && issue.state != EvaluationState::Unknown
+            && self.original.nodes[owner].enabled
+            && self.original.nodes[owner].current.is_some()
+        {
+            let mut installed = state.clone();
+            installed.inventory.nodes[owner].current = self.original.nodes[owner].current.clone();
+            if let Some(next) = self.disable(
+                &installed,
+                owner,
+                None,
+                &owner_reason,
+                protected,
+                DisableSource::DependencyFallback,
+            ) {
+                fallback = Some(next);
+            }
+        }
+        (branches, fallback)
+    }
+
+    fn provider_branches(
+        &mut self,
+        state: &SearchState,
+        issue: &RelationEvaluation,
+        incompatible_nodes: &[String],
+        branches: &mut Vec<SearchState>,
+    ) {
+        let relation = &issue.relation;
         let mut indices = (0..state.inventory.nodes.len()).collect::<Vec<_>>();
         let distances = self.order(state);
         indices.sort_by_key(|index| {
@@ -1031,32 +1103,6 @@ impl Search<'_, '_> {
                 ));
             }
         }
-        if !fixed_target && owner_change_known {
-            branches.extend(self.replacements(state, owner, &owner_reason))
-        }
-        let mut fallback = None;
-        // Only a complete version-only search may unlock this second-pass fallback.
-        // Never discard a newly installed requirement to make its own install succeed.
-        if self.pass == SearchPass::AllowDependencyDisable
-            && relation.kind == RelationKind::Requires
-            && issue.state != EvaluationState::Unknown
-            && self.original.nodes[owner].enabled
-            && self.original.nodes[owner].current.is_some()
-        {
-            let mut installed = state.clone();
-            installed.inventory.nodes[owner].current = self.original.nodes[owner].current.clone();
-            if let Some(next) = self.disable(
-                &installed,
-                owner,
-                None,
-                &owner_reason,
-                protected,
-                DisableSource::DependencyFallback,
-            ) {
-                fallback = Some(next);
-            }
-        }
-        (branches, fallback)
     }
 }
 
@@ -1108,6 +1154,7 @@ pub(super) fn solve_with_policy(
     operation: Option<&OperationTrace<'_>>,
 ) -> Result<(SolveResult, Option<Inventory>), String> {
     let failure = |blocker: Diagnostic| SolveResult {
+        default_installs: Vec::new(),
         status: if blocker.incomplete {
             SolveStatus::Incomplete
         } else {
@@ -1172,6 +1219,7 @@ fn solve_inner<'a>(
         fallback_disabled_guids: BTreeSet::new(),
         reasons: ActionReasons::default(),
         projected_loose_providers: BTreeSet::new(),
+        adding_defaults: false,
     };
     let mut roots = BTreeSet::new();
     let map_bundles = map_bundle_switches::MapBundleSwitches::installed(inventory, trusted);
@@ -1420,6 +1468,7 @@ fn solve_inner<'a>(
         baseline,
         failure: None,
         failure_traces: diagnostics::FailureTraces::default(),
+        default_installs: Vec::new(),
         catalog_unknown: inventory.nodes.iter().any(|node| !node.candidates_complete),
         policy,
         trace,
@@ -1486,6 +1535,7 @@ fn solve_inner<'a>(
             blockers: Vec::new(),
             notices,
             impacts,
+            default_installs: search.default_installs,
         },
         solution.inventory,
     ))

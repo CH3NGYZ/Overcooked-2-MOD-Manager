@@ -125,6 +125,7 @@ fn session(candidate_id: &str) -> PlanSession {
             install_notes: vec![],
             prepared: false,
             result: SolveResult {
+                default_installs: Vec::new(),
                 status: SolveStatus::Ready,
                 evaluations: vec![],
                 blockers: vec![],

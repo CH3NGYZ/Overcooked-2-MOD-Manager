@@ -39,6 +39,8 @@ fn bundled_zip_existing_map_dll_keeps_only_real_inventory_member_and_bytes() {
         prerelease: None,
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     }];
     f.session.trusted.config.repositories.push(repo);
     let mut maps = Inventory::default();

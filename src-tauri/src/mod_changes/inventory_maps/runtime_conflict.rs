@@ -101,6 +101,8 @@ pub(in crate::mod_changes) fn solve_toggle(
                 // The inferred conflict follows the verified peer, not the default plugins root.
                 location: Some(vec![location]),
                 optional: false,
+                group: String::new(),
+                install_by_default: false,
             },
         };
         if !candidate.relations.contains(&conflict) {

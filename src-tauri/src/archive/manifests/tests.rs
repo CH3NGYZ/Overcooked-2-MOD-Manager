@@ -156,8 +156,19 @@ fn manifest_round_trips_relation_snapshot() {
         vec![requires("dep.guid", "1.0.0")],
     );
     write_manifest(&dir, &manifest).unwrap();
+    assert_eq!(
+        read_manifest(&dir, "repo").unwrap().relations,
+        manifest.relations
+    );
+    let mut updated = manifest;
+    updated.relations[0].group = "loader".into();
+    updated.relations[0].install_by_default = true;
+    let mut other = requires("fixture_other_guid", "");
+    other.group = "loader".into();
+    updated.relations.push(other);
+    write_manifest(&dir, &updated).unwrap();
     let loaded = read_manifest(&dir, "repo").expect("清单应能读回");
-    assert_eq!(loaded.relations, vec![requires("dep.guid", "1.0.0")]);
+    assert_eq!(loaded.relations, updated.relations);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

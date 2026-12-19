@@ -30,6 +30,7 @@ export function sameRelation(left: RepositoryRelation, right: RepositoryRelation
     && formatVersionSpec(left.version) === formatVersionSpec(right.version)
     && left.hash?.toLowerCase() === right.hash?.toLowerCase()
     && left.prerelease === right.prerelease && !!left.optional === !!right.optional
+    && left.group === right.group && !!left.install_by_default === !!right.install_by_default
     && JSON.stringify(relationLocationKey(kind, target, left.location)) === JSON.stringify(relationLocationKey(kind, target, right.location))
 }
 

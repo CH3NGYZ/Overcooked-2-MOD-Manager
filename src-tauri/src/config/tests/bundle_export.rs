@@ -19,6 +19,71 @@ fn bundle_round_trip_is_toml() {
 }
 
 #[test]
+fn grouped_requirements_survive_source_config_and_backup_round_trips() {
+    let source = format!(
+        r#"{REGION_REPOSITORY}
+[[mods.relations.default.rules]]
+kind = "requires"
+guid = "fixture_loader_a"
+group = " loader "
+install_by_default = true
+version = ">=1"
+[[mods.relations.default.rules]]
+kind = "requires"
+guid = "fixture_loader_b"
+group = "loader"
+install_by_default = false
+[[mods.relations.default.rules]]
+kind = "requires"
+guid = "other"
+[[mods.relations.by_version]]
+version = ">=2"
+[[mods.relations.by_version.rules]]
+kind = "requires"
+guid = "fixture_loader_a"
+group = "loader"
+optional = true
+[[mods.relations.by_version.rules]]
+kind = "requires"
+guid = "fixture_loader_b"
+group = "loader"
+optional = true
+install_by_default = true
+"#
+    );
+    let location = crate::repository_sources::SourceLocation::parse("index.toml").unwrap();
+    let parsed = crate::repository_sources::parse_document(&source, &location, &Default::default())
+        .unwrap()
+        .repositories
+        .remove(0);
+    let json = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(json["relations"][0]["group"], "loader");
+    assert_eq!(json["relations"][0]["install_by_default"], true);
+    assert!(json["relations"][1].get("install_by_default").is_none());
+    assert!(json["relations"][2].get("group").is_none());
+    let decoded: ModRepositoryExport = serde_json::from_value(json).unwrap();
+    assert_eq!(decoded.relations, parsed.relations);
+    assert_eq!(decoded.release_relations, parsed.release_relations);
+
+    let service = ConfigService::for_test(std::env::temp_dir());
+    let mut config = default_config();
+    config.repositories = vec![mod_repository_from_export(&parsed, "fixture".into(), false)];
+    let saved: AppConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+    let exported = service.export_bundle(&saved, None).unwrap();
+    let bundle = service.validate_bundle(&exported).unwrap();
+    let mut restored = default_config();
+    service.import_bundle(&mut restored, &bundle, "overwrite");
+    let repo = &restored.repositories[0];
+    assert_eq!(repo.relations, parsed.relations);
+    assert_eq!(repo.release_relations, parsed.release_relations);
+    let active = crate::mods::effective_relations(repo, Some("2.0"));
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|rule| rule.optional));
+    assert!(!active[0].install_by_default);
+    assert!(active[1].install_by_default);
+}
+
+#[test]
 fn bundled_plugin_guids_roundtrip_and_refresh_without_changing_repository_identity() {
     let service = ConfigService::for_test(std::env::temp_dir());
     let location = crate::repository_sources::SourceLocation::parse("index.toml").unwrap();

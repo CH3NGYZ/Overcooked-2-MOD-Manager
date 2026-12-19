@@ -278,4 +278,7 @@ pub struct SolveResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
     pub impacts: Vec<String>,
+    /// Only packages added after the mandatory plan succeeded. Never accept this from IPC.
+    #[serde(skip)]
+    pub(super) default_installs: Vec<String>,
 }

@@ -52,6 +52,8 @@ fn relation(kind: RelationKind, version: &str, optional: bool) -> RepositoryRela
         prerelease: None,
         location: None,
         optional,
+        group: String::new(),
+        install_by_default: false,
     }
 }
 

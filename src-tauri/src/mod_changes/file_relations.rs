@@ -297,11 +297,11 @@ fn removed_guid_dependency(
                 && !owned.relation.guid.is_empty()
         }) {
             let mut removed_provider = None;
-            let keeps_provider =
-                owned_targets(solved, node, owned, true)
+            let keeps_provider = super::evaluate::alternatives(node, owned).any(|rule| {
+                owned_targets(solved, node, rule, true)
                     .into_iter()
                     .any(|(_, member)| {
-                        let matched = matches(&owned.relation, member);
+                        let matched = matches(&rule.relation, member);
                         if let Some(path) =
                             member.member_key.as_ref().and_then(|key| removed.get(key))
                         {
@@ -312,7 +312,8 @@ fn removed_guid_dependency(
                         } else {
                             matched == Some(true)
                         }
-                    });
+                    })
+            });
             if let Some(path) = removed_provider.filter(|_| !keeps_provider) {
                 let name = mutations::node_label(&session.trusted, &node.id);
                 return Some(Diagnostic {

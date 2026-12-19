@@ -795,9 +795,8 @@ pub(super) fn affected_nodes<'a>(
             }
             if let Some(candidate) = &node.current {
                 for owned in &candidate.relations {
-                    if owned.relation.kind != RelationKind::Requires
-                        || owned.relation.optional
-                        || !relation_active(candidate, owned, false)
+                    if !relation_active(candidate, owned, false)
+                        || !super::evaluate::selected_requirement(solved, node, owned)
                     {
                         continue;
                     }

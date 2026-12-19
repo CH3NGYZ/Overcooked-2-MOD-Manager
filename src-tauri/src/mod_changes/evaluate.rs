@@ -251,7 +251,6 @@ pub(crate) fn dependent_after_member_removal(
             Some(plugin.clone())
         })
         .ok_or("modChanges.targetChanged")?;
-    let remaining = targets(inventory, guid, true);
     Ok(inventory
         .nodes
         .iter()
@@ -268,15 +267,89 @@ pub(crate) fn dependent_after_member_removal(
                         && same_guid(&edge.guid, guid)
                         && relation_active(current, owned, false)
                         && matches(edge, &removed) != Some(false)
-                        && !remaining
-                            .iter()
-                            .any(|(_, peer)| matches(edge, peer) == Some(true))
+                        && !alternatives(node, owned).any(|member| {
+                            targets(inventory, &member.relation.guid, true)
+                                .into_iter()
+                                .any(|(_, peer)| matches(&member.relation, peer) == Some(true))
+                        })
                 })
                 .then(|| node.id.clone())
         }))
 }
 
+/// Group names belong to the declaring package member, not to the whole inventory.
+fn same_group(a: &OwnedRelation, b: &OwnedRelation) -> bool {
+    !a.relation.group.is_empty()
+        && a.relation.group == b.relation.group
+        && a.owner_guid == b.owner_guid
+        && a.owner_member_key == b.owner_member_key
+}
+
+pub(super) fn alternatives<'a>(
+    node: &'a ChangeNode,
+    owned: &'a OwnedRelation,
+) -> impl Iterator<Item = &'a OwnedRelation> {
+    std::iter::once(owned).chain(
+        node.current
+            .iter()
+            .filter(move |_| !owned.relation.group.is_empty())
+            .flat_map(|c| &c.relations)
+            .filter(move |other| same_group(owned, other) && *other != owned),
+    )
+}
+
+/// Keep the first declaration's position; the projected rule is the actual provider.
+fn representatives(node: &ChangeNode, readiness: bool) -> impl Iterator<Item = &OwnedRelation> {
+    let mut seen = std::collections::BTreeSet::new();
+    scoped_relations(node, readiness).filter(move |owned| {
+        owned.relation.group.is_empty()
+            || seen.insert((
+                &owned.owner_member_key,
+                &owned.owner_guid,
+                &owned.relation.group,
+            ))
+    })
+}
+
+/// Use the same provider in the transaction closure and the file-conflict check.
+pub(super) fn selected_requirement(
+    inventory: &Inventory,
+    owner: &ChangeNode,
+    owned: &OwnedRelation,
+) -> bool {
+    owned.relation.kind == RelationKind::Requires
+        && !owned.relation.optional
+        && (owned.relation.group.is_empty()
+            || evaluate_relation(inventory, owner, owned, RelationScope::Runtime).relation
+                == owned.relation)
+}
+
 pub(super) fn evaluate_relation(
+    inventory: &Inventory,
+    owner: &ChangeNode,
+    owned: &OwnedRelation,
+    scope: RelationScope,
+) -> RelationEvaluation {
+    if owned.relation.group.is_empty() {
+        return evaluate_relation_member(inventory, owner, owned, scope);
+    }
+    alternatives(owner, owned)
+        .map(|member| evaluate_relation_member(inventory, owner, member, scope.clone()))
+        .min_by_key(|row| {
+            let rank = match row.state {
+                EvaluationState::Satisfied => 0,
+                EvaluationState::Unknown => 1,
+                EvaluationState::Disabled => 2,
+                EvaluationState::VersionMismatch => 3,
+                EvaluationState::Optional if !row.targets.is_empty() => 4,
+                _ => 5,
+            };
+            (rank, !row.relation.install_by_default)
+        })
+        .expect("a group includes its declaring rule")
+}
+
+pub(super) fn evaluate_relation_member(
     inventory: &Inventory,
     owner: &ChangeNode,
     owned: &OwnedRelation,
@@ -395,11 +468,23 @@ pub(super) fn scoped_evaluations<'a>(
     evaluation: &'a NodeEvaluation,
     readiness: bool,
 ) -> impl Iterator<Item = (&'a OwnedRelation, &'a RelationEvaluation)> {
-    scoped_relations(node, readiness).zip(if readiness {
+    let rows = if readiness {
         &evaluation.readiness
     } else {
         &evaluation.runtime
-    })
+    };
+    representatives(node, readiness)
+        .zip(rows)
+        .map(move |(first, row)| {
+            let selected = if first.relation.group.is_empty() || first.relation == row.relation {
+                first
+            } else {
+                alternatives(node, first)
+                    .find(|member| member.relation == row.relation)
+                    .expect("group evaluation selects one of its declared rules")
+            };
+            (selected, row)
+        })
 }
 
 /// Authoritative batch evaluation of installed facts and hypothetical re-enablement.
@@ -411,10 +496,10 @@ pub(crate) fn evaluate(inventory: &Inventory) -> Vec<NodeEvaluation> {
         .map(|node| NodeEvaluation {
             node_id: node.id.clone(),
             enabled: node.enabled,
-            runtime: scoped_relations(node, false)
+            runtime: representatives(node, false)
                 .map(|owned| evaluate_relation(inventory, node, owned, RelationScope::Runtime))
                 .collect(),
-            readiness: scoped_relations(node, true)
+            readiness: representatives(node, true)
                 .map(|owned| evaluate_relation(inventory, node, owned, RelationScope::Readiness))
                 .collect(),
             metadata_known: node

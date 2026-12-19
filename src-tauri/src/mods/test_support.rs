@@ -127,6 +127,8 @@ pub(super) fn requires(guid: &str, version: &str) -> crate::models::RepositoryRe
         prerelease: None,
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     }
 }
 

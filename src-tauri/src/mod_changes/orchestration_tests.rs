@@ -84,6 +84,8 @@ fn requires(guid: &str, version: &str) -> RepositoryRelation {
         prerelease: None,
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     }
 }
 

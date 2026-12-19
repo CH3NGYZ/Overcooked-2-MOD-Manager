@@ -295,6 +295,7 @@ fn create_inner(
         repair_dependencies_of: wire_request.repair_dependencies_of.clone(),
     };
     let empty = SolveResult {
+        default_installs: Vec::new(),
         status: SolveStatus::Incomplete,
         actions: vec![],
         evaluations: vec![],

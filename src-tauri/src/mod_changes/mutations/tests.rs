@@ -86,6 +86,7 @@ fn fixture() -> Fixture {
             replan_scope: None,
             plan_id: "fixture".into(),
             result: SolveResult {
+                default_installs: Vec::new(),
                 status: SolveStatus::Ready,
                 actions: vec![],
                 evaluations: vec![],

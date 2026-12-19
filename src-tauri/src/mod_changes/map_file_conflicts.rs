@@ -314,9 +314,9 @@ pub(super) fn reachable_nodes(session: &PlanSession, solved: &Inventory) -> BTre
         let Some(owner) = solved.nodes.iter().find(|node| node.id == id) else {
             continue;
         };
-        for owned in super::evaluate::scoped_relations(owner, false).filter(|owned| {
-            owned.relation.kind == crate::models::RelationKind::Requires && !owned.relation.optional
-        }) {
+        for owned in super::evaluate::scoped_relations(owner, false)
+            .filter(|owned| super::evaluate::selected_requirement(solved, owner, owned))
+        {
             for (index, provider) in super::evaluate::owned_targets(solved, owner, owned, true) {
                 if super::evaluate::matches(&owned.relation, provider) == Some(true)
                     && reachable.insert(solved.nodes[index].id.clone())

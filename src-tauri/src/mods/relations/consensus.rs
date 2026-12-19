@@ -16,8 +16,25 @@ pub(crate) fn common_source_relations<'a>(
     for source in sources {
         let declared = unique_relations(source);
         if let Some(common) = &mut common {
+            // 只保留整组一致的候选。A|B 和 A|C 的交集不能变成必装 A。
+            let mut mismatched = std::collections::HashSet::new();
+            for (left, right) in [(&*common, &declared), (&declared, &*common)] {
+                for entry in left {
+                    let group = &entry.relation.group;
+                    if !group.is_empty() && !entry.contained_in(right) {
+                        mismatched.insert(group.as_str());
+                    }
+                }
+            }
             let previous_count = common.len();
-            common.retain(|entry| entry.contained_in(&declared));
+            common.retain(|entry| {
+                let group = &entry.relation.group;
+                if group.is_empty() {
+                    entry.contained_in(&declared)
+                } else {
+                    !mismatched.contains(group.as_str())
+                }
+            });
             conflict |= common.len() != previous_count || common.len() != declared.len();
         } else {
             common = Some(declared);
@@ -70,6 +87,8 @@ impl ComparableRelation<'_> {
             && left.hash == right.hash
             && left.prerelease == right.prerelease
             && left.optional == right.optional
+            && left.group == right.group
+            && left.install_by_default == right.install_by_default
             && self.location == other.location
             && (left.version.trim() == right.version.trim()
                 || match (&self.range, &other.range) {
@@ -110,6 +129,47 @@ fn unique_relations(relations: &[RepositoryRelation]) -> Vec<ComparableRelation<
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mods::test_support::requires;
+
+    #[test]
+    fn source_consensus_keeps_only_complete_matching_groups() {
+        let mut a = requires("fixture_loader_a", ">=1");
+        a.group = "loader".into();
+        a.install_by_default = true;
+        let mut b = requires("fixture_loader_b", "");
+        b.group = a.group.clone();
+        let plain = requires("fixture_loader_b", "");
+        let first = vec![a.clone(), plain.clone(), b.clone()];
+        let mut mirror = vec![b, a, plain.clone()];
+        mirror[1].guid = "FIXTURE_LOADER_A".into();
+        let resolve =
+            |other: &[RepositoryRelation]| common_source_relations([first.as_slice(), other], &[]);
+        assert_eq!(resolve(&mirror), (first.clone(), false));
+
+        for change in ["subset", "different", "default", "renamed", "version"] {
+            let mut other = mirror.clone();
+            match change {
+                "subset" => {
+                    other.remove(0);
+                }
+                "different" => other[0].guid = "fixture_loader_c".into(),
+                "default" => other[1].install_by_default = false,
+                "renamed" => other[0].group = "other".into(),
+                _ => other[0].version = ">=2".into(),
+            }
+            assert_eq!(resolve(&other), (vec![plain.clone()], true), "{change}");
+            assert_eq!(
+                common_source_relations([other.as_slice(), first.as_slice()], &[]),
+                (vec![plain.clone()], true),
+                "{change} (reversed)"
+            );
+        }
+    }
 }
 
 fn clauses_in(left: &VersionRange, right: &VersionRange) -> bool {

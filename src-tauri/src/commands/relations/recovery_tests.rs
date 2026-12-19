@@ -34,6 +34,8 @@ fn dependency_snapshot_sync_keeps_manifests_when_an_applying_journal_cannot_reco
         prerelease: None,
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     }];
     let mut config = crate::config::default_config();
     config.game.path = game.to_string_lossy().into_owned();

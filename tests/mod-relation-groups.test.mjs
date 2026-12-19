@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { dependencyRowsFor, installedModDependencyRows, mergedModDependencyRows } from '../src/dependencyRows.ts'
+import { sameRelation } from '../src/modChanges/evaluationProjection.ts'
+import { dependencyTagFor, relationJumpTarget, relationStatusesForSubject, unmetRelations } from '../src/modRelations.ts'
+import { clearEvaluation, evaluationSnapshot } from './helpers/mod-change-evaluations.mjs'
+
+const first = { kind: 'requires', group: 'runtime', guid: 'dev.a', version: '>=2', install_by_default: true }
+const second = { group: 'runtime', guid: 'dev.b', version: '<4', prerelease: false }
+const rules = [first, second]
+const owner = { dll_file: 'Owner.dll', enabled: true, relations: rules }
+const subject = { dll_file: owner.dll_file }
+const options = { mods: [owner], jumpToRepository: true, repositories: [
+  { id: 'a', plugin_guid: first.guid, name: 'Alpha' },
+  { id: 'b', plugin_guid: second.guid, name: 'Beta', channel: 'stable' },
+] }
+
+test.afterEach(clearEvaluation)
+
+test('未评估时按声明方合并候选，每项保留自己的要求，不把默认项当必装', () => {
+  const other = { dll_file: 'Other.dll', enabled: true, relations: [first, { ...second, guid: 'dev.c' }] }
+  const rows = mergedModDependencyRows([owner, other], options)
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows.map(row => row.name), ['Alpha >=2 / Beta <4 tools.stableLine', 'Alpha >=2 / dev.c <4 tools.stableLine'])
+  for (const row of rows) {
+    assert.equal(row.requirement, 'tools.relationAnyOf')
+    assert.equal(row.line, undefined)
+    assert.equal(row.status, undefined)
+    assert.equal(row.jump, undefined)
+  }
+  assert.equal(sameRelation(first, { ...first, group: 'other' }), false)
+  assert.equal(sameRelation(first, { ...first, install_by_default: false }), false)
+  assert.equal(sameRelation(second, { ...second, install_by_default: false }), true)
+})
+
+test('后端选用非默认项时整组通过，未选项不报缺失，独立冲突仍然显示', () => {
+  const conflict = { kind: 'conflicts', guid: first.guid }
+  const snapshot = evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [
+    { relation: { ...second, kind: 'requires' }, state: 'satisfied' },
+  ] }])
+  const statuses = relationStatusesForSubject(subject, options.mods, () => rules)
+  assert.equal(statuses.length, 1)
+  assert.equal(statuses[0].relation.guid, second.guid)
+  assert.equal(dependencyTagFor(statuses, true), undefined)
+  assert.deepEqual(unmetRelations(statuses), [])
+  snapshot.evaluations[0].runtime.push({ owner_id: 'mod:owner', relation: conflict, state: 'conflict', targets: [] })
+  const rows = installedModDependencyRows(owner, options)
+  assert.deepEqual(rows.map(row => [row.kind, row.status]), [
+    ['requires', 'tools.relationPassed'], ['conflicts', 'tools.relationNeedsAction'],
+  ])
+  assert.equal(rows[0].jump, undefined)
+  assert.equal(rows[1].reason, 'modsOnline.conflict')
+})
+
+test('组缺失只修复声明方，在线使用选定版本，不跳转默认候选', () => {
+  const rows = [{ relation: first, state: 'missing' }]
+  evaluationSnapshot([
+    { id: 'mod:owner', dlls: [owner.dll_file], rows },
+    { id: 'subject:owner:v1', repo: 'owner', tag: 'v1', enabled: false, candidates: [{ id: 'release:owner:v1', tag: 'v1' }], rows },
+  ])
+  const local = installedModDependencyRows(owner, options)
+  const online = dependencyRowsFor(rules, { ...options, subject: { repository_id: 'owner', tag: 'v1' } })
+  for (const result of [local, online]) {
+    assert.equal(result.length, 1)
+    assert.equal(result[0].status, 'tools.relationNeedsAction')
+    assert.equal(result[0].requirement, 'tools.relationAnyOf')
+    assert.equal(result[0].jump.id, 'mod:owner')
+    assert.equal(result[0].jump.targetVersion, undefined)
+  }
+  assert.deepEqual(local[0].jump.repair, { node_id: 'mod:owner' })
+  assert.deepEqual(online[0].jump.repair, { node_id: 'mod:owner', candidate_id: 'release:owner:v1' })
+  assert.equal(relationJumpTarget({ relation: first, state: 'installable', repository: options.repositories[0] }), undefined)
+})
+
+test('可选组未装时不产生提示，默认项不触发前端安装', () => {
+  const optional = rules.map(rule => ({ ...rule, optional: true }))
+  assert.deepEqual(dependencyRowsFor(optional, options), [])
+  evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [{ relation: optional[0], state: 'optional' }] }])
+  assert.deepEqual(dependencyRowsFor(optional, { ...options, subject }), [])
+  assert.equal(dependencyTagFor(relationStatusesForSubject(subject, options.mods), true), undefined)
+})
+
+test('停用的包只显示一份声明，附属 DLL 不重复展示代表项', () => {
+  const stopped = { ...owner, enabled: false }
+  const companion = { dll_file: 'Companion.dll', release_companion: true, enabled: false }
+  const members = [stopped, companion]
+  evaluationSnapshot([{ id: 'mod:package', dlls: members.map(mod => mod.dll_file), enabled: false,
+    rows: [{ relation: second, state: 'missing' }] }])
+  for (const order of [members, [...members].reverse()]) {
+    const rows = mergedModDependencyRows(order, { ...options, mods: members })
+    assert.equal(rows.length, 1)
+    assert.match(rows[0].name, /Alpha.*Beta/)
+    assert.equal(rows[0].status, undefined)
+    assert.equal(rows[0].jump, undefined)
+  }
+})

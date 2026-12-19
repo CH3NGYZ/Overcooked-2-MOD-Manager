@@ -20,6 +20,8 @@ fn relation(kind: RelationKind, guid: &str, version: &str) -> OwnedRelation {
             prerelease: None,
             location: None,
             optional: false,
+            group: String::new(),
+            install_by_default: false,
         },
     }
 }
@@ -101,3 +103,258 @@ mod maps;
 mod members;
 mod runtime_policy;
 mod solver;
+
+mod dependency_groups {
+    use super::*;
+
+    fn choices(optional: bool) -> Vec<OwnedRelation> {
+        [("sorting", ">=1.15.1", false), ("browser", "", true)]
+            .into_iter()
+            .map(|(guid, version, default)| {
+                let mut edge = relation(RelationKind::Requires, guid, version);
+                edge.relation.group = "level_browser".into();
+                edge.relation.optional = optional;
+                edge.relation.install_by_default = default;
+                edge
+            })
+            .collect()
+    }
+
+    #[test]
+    fn grouped_providers_are_scoped_to_the_declaring_member() {
+        let mut rules = choices(false);
+        for rule in &mut rules {
+            rule.owner_member_key = Some("first.dll".into());
+        }
+        let mut second = choices(false);
+        for rule in &mut second {
+            rule.owner_member_key = Some("second.dll".into());
+            rule.relation.guid.push_str("-other");
+        }
+        rules.extend(second);
+        let mut owner = candidate("one", "1.0", rules);
+        owner.provides[0].member_key = Some("first.dll".into());
+        let mut sibling = candidate("two", "1.0", vec![]).provides.remove(0);
+        sibling.member_key = Some("second.dll".into());
+        owner.provides.push(sibling);
+        let inventory = Inventory {
+            nodes: vec![
+                node("one", Some(owner), vec![]),
+                node("browser", Some(candidate("browser", "1.0", vec![])), vec![]),
+            ],
+        };
+        let evaluations = evaluate(&inventory);
+        assert_eq!(evaluations[0].runtime.len(), 2);
+        assert_eq!(evaluations[0].runtime[0].state, EvaluationState::Satisfied);
+        assert_eq!(evaluations[0].runtime[1].state, EvaluationState::Missing);
+    }
+
+    #[test]
+    fn removing_one_matching_member_preserves_a_required_alternative() {
+        let mut solved = install(&graph(false), 0);
+        let mut other = solved.nodes[2].candidates[0].clone();
+        other.relations.clear();
+        solved.nodes[2].current = Some(other);
+        solved.nodes[2].enabled = true;
+        let path = solved.nodes[1].current.as_ref().unwrap().provides[0]
+            .member_key
+            .clone()
+            .unwrap();
+        assert_eq!(
+            crate::mod_changes::evaluate::dependent_after_member_removal(
+                &mut solved,
+                &path,
+                "browser"
+            )
+            .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn an_existing_compatible_nondefault_satisfies_the_required_group() {
+        let mut inventory = graph(false);
+        inventory.nodes[2].current = Some(inventory.nodes[2].candidates[0].clone());
+        inventory.nodes[2].enabled = true;
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[1].current.is_none());
+        assert_eq!(solved.nodes[2], inventory.nodes[2]);
+        assert_eq!(
+            evaluate(&solved)[0].runtime[0].state,
+            EvaluationState::Satisfied
+        );
+    }
+
+    #[test]
+    fn a_default_with_its_own_prerequisite_does_not_make_it_mandatory() {
+        let mut inventory = graph(true);
+        inventory.nodes[1].candidates[0].relations.push(relation(
+            RelationKind::Requires,
+            "helper",
+            "",
+        ));
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[1].current.is_none());
+        inventory.nodes.push(node(
+            "helper",
+            None,
+            vec![candidate("helper", "1.0", vec![])],
+        ));
+        let root = &inventory.nodes[0];
+        let request = intent(&root.id, Some(root.candidates[0].id.clone()), true);
+        let (result, solved) = solve_with_inventory(&inventory, &request);
+        assert_eq!(result.status, SolveStatus::Ready);
+        assert_eq!(result.default_installs, ["browser", "helper"]);
+        assert!(solved.unwrap().nodes[4].enabled);
+    }
+
+    fn graph(optional: bool) -> Inventory {
+        let mut rules = choices(optional);
+        rules.insert(1, relation(RelationKind::Requires, "fix", ">=1"));
+        let diy = candidate("diy", "1.0", rules);
+        let browser = candidate(
+            "browser",
+            "1.0",
+            vec![relation(RelationKind::Conflicts, "sorting", "")],
+        );
+        let sorting = candidate(
+            "sorting",
+            "1.16.0",
+            vec![
+                relation(RelationKind::Requires, "diy", ""),
+                relation(RelationKind::Conflicts, "browser", ""),
+            ],
+        );
+        Inventory {
+            nodes: vec![
+                node("diy", None, vec![diy]),
+                node("browser", None, vec![browser]),
+                node("sorting", None, vec![sorting]),
+                node("fix", None, vec![candidate("fix", "1.0", vec![])]),
+            ],
+        }
+    }
+
+    fn install(inventory: &Inventory, index: usize) -> Inventory {
+        let target = &inventory.nodes[index];
+        let request = intent(&target.id, Some(target.candidates[0].id.clone()), true);
+        let (result, solved) = solve_with_inventory(inventory, &request);
+        assert_eq!(result.status, SolveStatus::Ready, "{result:?}");
+        solved.unwrap()
+    }
+
+    #[test]
+    fn fresh_install_adds_the_default_and_preserves_independent_requirements() {
+        let solved = install(&graph(true), 0);
+        assert!(solved.nodes[1].enabled && solved.nodes[3].enabled);
+        assert!(solved.nodes[2].current.is_none());
+        let evaluations = evaluate(&solved);
+        let rows = &evaluations[0].runtime;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].relation.guid, "browser");
+        assert_eq!(rows[1].relation.guid, "fix");
+        assert!(rows.iter().all(|row| !row.state.is_issue()));
+    }
+
+    #[test]
+    fn map_bringing_in_a_new_runtime_also_gets_the_default() {
+        let mut inventory = graph(true);
+        let mut map = node(
+            "map",
+            None,
+            vec![candidate(
+                "map",
+                "1.0",
+                vec![relation(RelationKind::Requires, "diy", "")],
+            )],
+        );
+        map.kind = NodeKind::Map;
+        inventory.nodes.push(map);
+        let solved = install(&inventory, 4);
+        assert!(solved.nodes[0].enabled && solved.nodes[1].enabled && solved.nodes[3].enabled);
+        assert!(solved.nodes[2].current.is_none());
+    }
+
+    #[test]
+    fn installed_or_deliberately_disabled_alternatives_suppress_the_default() {
+        for index in [1, 2] {
+            for enabled in [false, true] {
+                let mut inventory = graph(true);
+                let item = &mut inventory.nodes[index];
+                item.current = Some(item.candidates[0].clone());
+                item.enabled = enabled;
+                let solved = install(&inventory, 0);
+                assert_eq!(&solved.nodes[1..3], &inventory.nodes[1..3]);
+                assert!(solved.nodes[3].enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn switching_or_removing_the_default_never_disables_or_reinstalls_the_owner() {
+        let installed = install(&graph(true), 0);
+        let switched = install(&installed, 2);
+        assert!(switched.nodes[0].enabled && switched.nodes[2].enabled);
+        assert!(!switched.nodes[1].enabled);
+        let (result, disabled) = solve_with_inventory(&installed, &intent("browser", None, false));
+        assert_eq!(result.status, SolveStatus::Ready);
+        let mut removed = disabled.unwrap();
+        assert!(removed.nodes[0].enabled && !removed.nodes[1].enabled);
+        removed.nodes[1].current = None;
+        assert!(
+            evaluate(&removed)[0]
+                .runtime
+                .iter()
+                .all(|row| !row.state.is_issue())
+        );
+        let repair = ChangeRequest {
+            repair_dependencies_of: Some("diy".into()),
+            ..Default::default()
+        };
+        let (result, repaired) = solve_with_inventory(&removed, &repair);
+        assert_eq!(result.status, SolveStatus::Ready);
+        assert_eq!(repaired.unwrap(), removed);
+        assert!(install(&removed, 0).nodes[1].current.is_none());
+        removed.nodes[0].candidates[0] = candidate("diy", "2.0", choices(true));
+        assert!(install(&removed, 0).nodes[1].current.is_none());
+    }
+
+    #[test]
+    fn optional_default_cannot_block_or_displace_the_mandatory_plan() {
+        let mut inventory = graph(true);
+        inventory.nodes[1].candidates[0].relations.push(relation(
+            RelationKind::Conflicts,
+            "fix",
+            "",
+        ));
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[3].enabled && solved.nodes[1].current.is_none());
+        inventory.nodes[1].candidates.clear();
+        inventory.nodes[1].candidates_complete = false;
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[3].enabled && solved.nodes[2].current.is_none());
+    }
+
+    #[test]
+    fn required_groups_accept_one_compatible_member_and_backtrack_on_conflict() {
+        let mut inventory = graph(false);
+        assert!(install(&inventory, 0).nodes[1].enabled);
+        inventory.nodes[1].candidates[0].relations.push(relation(
+            RelationKind::Conflicts,
+            "fix",
+            "",
+        ));
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[2].enabled && solved.nodes[1].current.is_none());
+        let evaluations = evaluate(&solved);
+        assert_eq!(evaluations[0].runtime[0].relation.guid, "sorting");
+        assert_eq!(evaluations[0].runtime[0].state, EvaluationState::Satisfied);
+        inventory.nodes[1].candidates.clear();
+        inventory.nodes[2].candidates[0].provides[0].version = Some("1.0.0".into());
+        let id = inventory.nodes[0].candidates[0].id.clone();
+        assert_ne!(
+            solve(&inventory, &intent("diy", Some(id), true)).status,
+            SolveStatus::Ready
+        );
+    }
+}

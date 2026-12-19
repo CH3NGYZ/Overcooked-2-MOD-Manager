@@ -44,6 +44,8 @@ fn runtime_relation_matches_the_online_declaration_shape() {
     assert_eq!(relation.guid, "oc2.oc2diylevelruntimewloader");
     assert_eq!(relation.version, ">=3.10.2", "只声明下限");
     assert!(!relation.optional, "缺依赖要提示，不能静默");
+    assert!(relation.group.is_empty());
+    assert!(!relation.install_by_default);
     assert!(relation.prerelease.is_none());
 
     // 空版本号不能造出一条「不限版本」的关系

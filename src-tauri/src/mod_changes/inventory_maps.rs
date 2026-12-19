@@ -233,6 +233,8 @@ pub(crate) fn require_framework(relations: &mut Vec<RepositoryRelation>) {
             prerelease: None,
             location: None,
             optional: false,
+            group: String::new(),
+            install_by_default: false,
         });
     }
 }

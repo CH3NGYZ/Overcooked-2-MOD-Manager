@@ -71,28 +71,48 @@ pub(crate) fn validate_mod_repository(repo: &ModRepositoryExport) -> Result<(), 
     }
     validate_bundled_plugin_guids(&repo.name, &repo.plugin_guid, &repo.bundled_plugin_guids)?;
     validate_repository_replacements(repo)?;
-    /*
-     * 关系声明校验。
-     *
-     * GUID 是关系的唯一标识，空值或纯空白的声明永远匹配不上任何插件，
-     * 等于一条静默失效的配置 —— 在导入时就拒绝，比等到界面上不提示更容易发现。
-     * `version` 若填写，必须是可解析且非空的区间；
-     * 否则「是否满足」永远判不出来。
-     */
-    for relation in &repo.relations {
-        validate_relation(relation, &repo.name, &repo.plugin_guid)?;
+    validate_mod_relations(&repo.relations, repo)?;
+    // 每个命中的版本表整体替换默认关系，组名和默认候选只在各自表内有效。
+    for entry in &repo.release_relations {
+        validate_release_override(&entry.version, &repo.name)?;
+        validate_mod_relations(&entry.relations, repo)?;
     }
-    /*
-     * 按 Release 覆盖的关系表也要校验，且区间不能为空。
-     *
-     * 不写区间意味着「匹配任何版本」，那和在 `relations` 里直接写没有区别，
-     * 但作者会以为自己限定了范围。在导入阶段拒绝，比等它悄悄生效好。
-     */
-    for override_entry in &repo.release_relations {
-        validate_release_override(&override_entry.version, &repo.name)?;
-        for relation in &override_entry.relations {
-            validate_relation(relation, &repo.name, &repo.plugin_guid)?;
+    Ok(())
+}
+
+fn validate_mod_relations(
+    relations: &[RepositoryRelation],
+    repo: &ModRepositoryExport,
+) -> Result<(), ConfigError> {
+    let mut groups = std::collections::HashMap::new();
+    for relation in relations {
+        validate_relation(relation, &repo.name, &repo.plugin_guid)?;
+        if relation.group.is_empty() {
+            continue;
         }
+        let group = relation.group.as_str();
+        let (optional, has_default, guids) = groups
+            .entry(group)
+            .or_insert_with(|| (relation.optional, false, HashSet::new()));
+        let invalid = |reason: &str| {
+            ConfigError::Invalid(crate::locale_tag::with_params(
+                "source.tomlInvalid",
+                &[(
+                    "reason",
+                    &format!("{}: group `{group}`: {reason}", repo.name),
+                )],
+            ))
+        };
+        if *optional != relation.optional {
+            return Err(invalid("同组的 optional 必须一致"));
+        }
+        if !guids.insert(relation.guid.trim().to_ascii_lowercase()) {
+            return Err(invalid("同组不能重复声明相同的 guid（忽略大小写）"));
+        }
+        if *has_default && relation.install_by_default {
+            return Err(invalid("同组最多只能有一个 install_by_default = true"));
+        }
+        *has_default |= relation.install_by_default;
     }
     Ok(())
 }
@@ -201,6 +221,24 @@ fn validate_relation_for(
             "config.relationMissingGuid",
             &[("repo", repository_name), ("kind", kind)],
         )));
+    }
+    if !relation.group.is_empty() || relation.install_by_default {
+        if owner_guid.is_none()
+            || relation.kind != RelationKind::Requires
+            || !valid_plugin_guid(&relation.guid)
+            || relation.group.trim().is_empty()
+            || relation.group.chars().any(char::is_control)
+        {
+            return Err(ConfigError::Invalid(crate::locale_tag::with_params(
+                "source.tomlInvalid",
+                &[(
+                    "reason",
+                    &format!(
+                        "{repository_name}: group 和 install_by_default 仅支持 MOD 的 requires + guid 规则，且 group 必须非空"
+                    ),
+                )],
+            )));
+        }
     }
     if relation.optional && relation.kind != RelationKind::Requires {
         return Err(ConfigError::Invalid(crate::locale_tag::with_params(

@@ -251,8 +251,13 @@ async fn prepare_session(
                 },
             ),
         )
-        .await?;
+        .await;
         drop(transfer_time);
+        let download = match download {
+            Ok(download) => download,
+            Err(_) if skip_failed_default(session, &node_id, "download") => continue,
+            Err(error) => return Err(error.into()),
+        };
         let download_ms = download_started.elapsed().as_millis();
         *step = "verify_downloaded_asset";
         let extraction_time = time_phase(trace.op, "chain_verify_asset");
@@ -277,9 +282,13 @@ async fn prepare_session(
             Ok::<_, String>((candidate, payload))
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| e.to_string())?;
         drop(extraction_time);
-        let (advertised, payload) = payload;
+        let (advertised, payload) = match payload {
+            Ok(pair) => pair,
+            Err(_) if skip_failed_default(session, &node_id, "verification") => continue,
+            Err(error) => return Err(error.into()),
+        };
         *step = "record_verified_candidate";
         replace_candidate(session, &node_id, &payload.candidate)?;
         let verified_candidate = payload.candidate.id.clone();
@@ -366,6 +375,34 @@ async fn prepare_session(
         true,
     );
     Ok(session.plan.clone())
+}
+
+/// Exclude a failed recommendation (or its private prerequisite) from this session
+/// only. The next round re-solves from the original installed inventory, so no
+/// partially prepared recommendation is committed or treated as a requirement.
+fn skip_failed_default(session: &mut PlanSession, id: &str, stage: &str) -> bool {
+    if archive::is_download_cancelled()
+        || !session
+            .plan
+            .result
+            .default_installs
+            .iter()
+            .any(|node| node == id)
+    {
+        return false;
+    }
+    let Some(node) = session
+        .trusted
+        .inventory
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == id && node.current.is_none() && !node.candidates.is_empty())
+    else {
+        return false;
+    };
+    log::info!("首装推荐不可用，重新计算安装方案 node={id:?} stage={stage}");
+    node.candidates.clear();
+    true
 }
 
 fn replace_candidate(

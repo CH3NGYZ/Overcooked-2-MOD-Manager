@@ -147,6 +147,12 @@ fn serialize_repository_bundle(bundle: &ModRepositoryBundle) -> Result<String, C
             &repo.local_original_filename,
         )?;
         append_toml_field(&mut text, "version_regex", &repo.version_regex)?;
+        if !repo.relations.is_empty() {
+            append_toml_field(&mut text, "relations", &repo.relations)?;
+        }
+        if !repo.release_relations.is_empty() {
+            append_toml_field(&mut text, "release_relations", &repo.release_relations)?;
+        }
         text.push_str("\n# 安装目录\n");
         append_toml_field(&mut text, "install_target", &repo.install_target)?;
         text.push_str("\n# 仓库备注\n");

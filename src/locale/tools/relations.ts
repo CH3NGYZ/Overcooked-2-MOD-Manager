@@ -10,6 +10,7 @@ export const toolsUiRelations: DomainMessages = {
   relation: { 'zh-CN': '关系', 'zh-TW': '關係', en: 'Relation', ko: '관계', ja: '関係', de: "Beziehung", fr: "Relations", it: "Relazione", 'es-ES': "Relación", ru: "Связь", pl: "Związek", 'pt-BR': "Relação" },
   // 依赖表：关系值 requires
   relationRequires: { 'zh-CN': '依赖', 'zh-TW': '相依', en: 'Requires', ko: '의존', ja: '依存', de: "Erforderlich", fr: "Nécessaire", it: "Richiede", 'es-ES': "Requisitos", ru: "Требование", pl: "Wymaga", 'pt-BR': "Requer" },
+  relationAnyOf: { 'zh-CN': '任选其一', 'zh-TW': '任選其一', en: 'Any one', ko: '하나만 필요', ja: 'いずれか1つ', de: 'Eine der Optionen', fr: 'Au choix', it: 'Una a scelta', 'es-ES': 'Una a elegir', ru: 'Любой из вариантов', pl: 'Dowolna z opcji', 'pt-BR': 'Uma à escolha' },
   // 依赖表：关系值 conflicts（与指定版本区间互斥）
   relationConflicts: { 'zh-CN': '排斥', 'zh-TW': '排斥', en: 'Conflicts', ko: '충돌', ja: '競合', de: "Konflikte", fr: "Les conflits", it: "Conflitti", 'es-ES': "Conflictos", ru: "конфликты", pl: "Konflikty", 'pt-BR': "Conflitos" },
   // 依赖表：关系值 compatible

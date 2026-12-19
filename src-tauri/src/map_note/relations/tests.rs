@@ -205,6 +205,40 @@ version = ">=2.0"
 }
 
 #[test]
+fn mod_dependency_groups_do_not_become_mandatory_map_dependencies() {
+    for (prefix, scope) in [
+        ("", "default"),
+        ("[[relations.by_version]]\nversion = '>=2'", "by_version"),
+    ] {
+        let text = format!(
+            r#"level_set_name = "A"
+{prefix}
+[[relations.{scope}.rules]]
+kind = "requires"
+guid = "dev.gua.overcooked.diylevel"
+[[relations.{scope}.rules]]
+kind = "requires"
+guid = "fixture_loader_a"
+group = "loader"
+install_by_default = true
+[[relations.{scope}.rules]]
+kind = "requires"
+guid = "fixture_loader_b"
+group = "loader"
+"#
+        );
+        let note = parse_release_note(&body(&text, "")).unwrap().unwrap();
+        let rules = if scope == "default" {
+            &note.metadata.relations
+        } else {
+            &note.metadata.release_relations[0].relations
+        };
+        assert_eq!(rules.len(), 1, "{scope}");
+        assert_eq!(rules[0].guid, "dev.gua.overcooked.diylevel");
+    }
+}
+
+#[test]
 fn release_relations_override_the_relations_for_that_version() {
     let block = parse_release_note(&body(
         r#"level_set_name = "A"

@@ -66,6 +66,8 @@ export interface DependencyRow {
   key: string
   /** 依赖目标名：仓库名、本地 MOD 包名，或解析不出名字时的 GUID。 */
   name: string
+  /** 同一个包的评估被多个 DLL 引用时，优先保留带完整候选说明的行。 */
+  alternativeCount?: number
   /** 关系种类；省略时按 `requires` 处理。 */
   kind?: RelationKind
   /**
@@ -241,11 +243,27 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
   const row: DependencyRow = {
     key: status.file ? JSON.stringify(status.file) : JSON.stringify([
       target, relationTargetKey(relation, target), kind, line, version, relationLocationKey(kind, target, relation.location), relation.hash,
+      relation.group, status.groupOwnerId ?? status.alternatives,
     ]),
     name: status.file?.filename ?? dependencyTargetName(relation, options, status.targetMap),
     kind,
     line,
     requirement: [version, paths].filter(Boolean).join(' · '),
+  }
+  if (relation.group) {
+    // 各候选的版本和发布线只约束自身，不把代表项的要求套给整组。
+    if (status.alternatives && status.alternatives.length > 1) {
+      row.alternativeCount = status.alternatives.length
+      row.name = status.alternatives.map(rule => {
+        const channel = dependencyLine(rule)
+        return [dependencyTargetName(rule, options), dependencyRequirement(rule),
+          channel && translate(channel === 'prerelease' ? 'tools.testLine' : 'tools.stableLine'),
+          ...relationLocations(rule.location)].filter(Boolean).join(' ')
+      }).join(' / ')
+      row.line = undefined
+      row.requirement = ''
+    }
+    row.requirement = [translate('tools.relationAnyOf'), row.requirement].filter(Boolean).join(' · ')
   }
   if (view) {
     row.status = translate(view.text)
@@ -305,7 +323,12 @@ function rowsFromStatuses(statuses: readonly RelationStatus[], options: Dependen
 }
 
 function distinctDependencyRows(rows: readonly DependencyRow[]): DependencyRow[] {
-  return [...new Map(rows.map(row => [row.key, row])).values()]
+  const distinct = new Map<string, DependencyRow>()
+  for (const row of rows) {
+    const previous = distinct.get(row.key)
+    if ((previous?.alternativeCount ?? 0) <= (row.alternativeCount ?? 0)) distinct.set(row.key, row)
+  }
+  return [...distinct.values()]
 }
 
 /* ===== 卡片上的关系提醒标签 → 见 `modRelations.dependencyTagFor` ===== */

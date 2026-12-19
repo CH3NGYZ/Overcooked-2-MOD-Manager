@@ -188,7 +188,7 @@ impl<'a> SolveTrace<'a> {
         {
             return;
         }
-        let protected = search.protected(state);
+        let protected = search.protected(state, evaluations);
         let mut results = 0;
         for (index, node) in state.inventory.nodes.iter().enumerate() {
             if !search.roots.contains(&index)

@@ -136,6 +136,8 @@ fn conflicts_with(prerelease: bool) -> RepositoryRelation {
         prerelease: Some(prerelease),
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     }
 }
 

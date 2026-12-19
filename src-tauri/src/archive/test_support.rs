@@ -40,5 +40,7 @@ pub(super) fn requires(guid: &str, min: &str) -> crate::models::RepositoryRelati
         prerelease: None,
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     }
 }

@@ -44,5 +44,7 @@ pub fn runtime_relation(min_version: &str) -> Option<crate::models::RepositoryRe
         prerelease: None,
         location: None,
         optional: false,
+        group: String::new(),
+        install_by_default: false,
     })
 }

@@ -2,6 +2,96 @@ use crate::config::validation::validate_mod_repository;
 use crate::models::*;
 
 #[test]
+fn grouped_requirement_errors_are_rejected_in_each_source_scope() {
+    use crate::repository_sources::{SourceLocation, parse_document};
+
+    let location = SourceLocation::parse("index.toml").unwrap();
+    let parse = |text: &str| parse_document(text, &location, &Default::default());
+    for (scope, prefix) in [
+        ("default", ""),
+        (
+            "by_version",
+            "[[mods.relations.by_version]]\nversion = '>=2'\n",
+        ),
+    ] {
+        let header = format!("[[mods.relations.{scope}.rules]]");
+        let first = format!(
+            "{}\n{prefix}{header}\nkind='requires'\nguid='fixture_loader_a'\ngroup='loader'\ninstall_by_default=true\n",
+            super::REGION_REPOSITORY
+        );
+        let second = format!("{first}{header}\nkind='requires'\nguid='fixture_loader_b'\n");
+        parse(&format!("{second}group='loader'\n")).unwrap();
+        for fields in [
+            "group=''",
+            "group='   '",
+            "group=1",
+            "install_by_default=true",
+            "install_by_default=false",
+            "group='loader'\ninstall_by_default='true'",
+            "group='loader'\ninstall_by_default=true",
+            "group='loader'\noptional=true",
+        ] {
+            assert!(
+                parse(&format!("{second}{fields}\n")).is_err(),
+                "{scope}: {fields}"
+            );
+        }
+        for rule in [
+            "kind='requires'\nguid=' FIXTURE_LOADER_A '",
+            "kind='requires'\nmapid='example.map'",
+            "kind='requires'\nfilename='loader.dll'",
+            "kind='conflicts'\nguid='fixture_loader_b'",
+            "kind='compatible'\nguid='fixture_loader_b'",
+        ] {
+            let text = format!("{first}{header}\n{rule}\ngroup='loader'\n");
+            assert!(parse(&text).is_err(), "{scope}: {rule}");
+        }
+    }
+}
+
+#[test]
+fn map_sources_reject_group_fields_in_default_and_versioned_rules() {
+    let location = crate::repository_sources::SourceLocation::parse("index.toml").unwrap();
+    let parse =
+        |text: &str| crate::map_sources::parse_document(text, &location, &Default::default());
+    for (scope, prefix) in [
+        ("default", ""),
+        (
+            "by_version",
+            "[[maps.relations.by_version]]\nversion = '>=2'\n",
+        ),
+    ] {
+        let source = format!(
+            r#"[[maps]]
+name_i18n.zh-CN = "地图"
+provider = "github"
+username = "example"
+repository = "map"
+author = "example"
+level_set_name = "map"
+[[maps.asset_rules]]
+type = "exact"
+value = "map.zip"
+{prefix}[[maps.relations.{scope}.rules]]
+kind = "requires"
+guid = "fixture_loader_a"
+"#
+        );
+        parse(&source).unwrap();
+        for fields in [
+            "group='loader'",
+            "install_by_default=false",
+            "install_by_default=true",
+        ] {
+            assert!(
+                parse(&format!("{source}{fields}\n")).is_err(),
+                "{scope}: {fields}"
+            );
+        }
+    }
+}
+
+#[test]
 fn repository_source_does_not_require_bundle_metadata() {
     let text = r#"
 [[mods]]

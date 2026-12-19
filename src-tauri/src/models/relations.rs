@@ -100,6 +100,12 @@ pub struct RepositoryRelation {
     /// 其它种类写 `optional = true` 属于配置错误 —— 「可选的冲突」没有含义。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// 同一 MOD 的同一套规则内，同名 requires 候选满足任意一项即可。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// 组内无已满足的候选时优先安装的插件。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub install_by_default: bool,
 }
 
 impl RepositoryRelation {
@@ -144,6 +150,10 @@ where
         location: Option<Vec<String>>,
         #[serde(default)]
         optional: bool,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        install_by_default: Option<bool>,
         /*
          * 捕获「把仓库字段写到关系表里」这类错误。
          *
@@ -214,6 +224,18 @@ where
             entry.max_version.trim(),
             entry.guid.as_deref().unwrap_or_default().trim(),
         );
+        if entry.install_by_default.is_some() && entry.group.is_none() {
+            return Err(serde::de::Error::custom(
+                "install_by_default 必须与 group 一起声明",
+            ));
+        }
+        let group = match entry.group {
+            Some(group) if group.trim().is_empty() || group.chars().any(char::is_control) => {
+                return Err(serde::de::Error::custom("group 不能为空或含有控制字符"));
+            }
+            Some(group) => group.trim().to_owned(),
+            None => String::new(),
+        };
         let location = entry.location;
         relations.push(RepositoryRelation {
             kind,
@@ -225,6 +247,8 @@ where
             prerelease: entry.prerelease,
             location,
             optional: entry.optional,
+            group,
+            install_by_default: entry.install_by_default.unwrap_or_default(),
         });
     }
     Ok(relations)
@@ -305,7 +329,6 @@ fn relation_version(version: &str, min_version: &str, max_version: &str, guid: &
 const REPOSITORY_FIELD_NAMES: &[&str] = &[
     "name",
     "name_i18n",
-    "group",
     "group_i18n",
     "note",
     "note_i18n",

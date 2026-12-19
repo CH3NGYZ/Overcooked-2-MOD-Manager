@@ -121,6 +121,10 @@ export interface RepositoryRelation {
   location?: string | string[]
   /** 仅对 `requires` 有意义：缺失时不提示、不显示按钮。 */
   optional?: boolean
+  /** MOD 的 GUID 依赖：同一声明方、同一组内满足任一项即可。 */
+  group?: string
+  /** 仅供后端首装规划使用，不表示该项必装。 */
+  install_by_default?: boolean
 }
 
 /**

@@ -71,7 +71,7 @@ impl Search<'_, '_> {
         result
     }
 
-    fn visit(&mut self, mut state: SearchState) -> Branch {
+    pub(super) fn visit(&mut self, mut state: SearchState) -> Branch {
         let preference = matches!(self.pass, SearchPass::LimitReplacements(_));
         if preference && self.preference_remaining == 0 {
             return Err(SearchFailure::Blocked(true));
@@ -106,6 +106,7 @@ impl Search<'_, '_> {
             &state.decided,
             &state.disabled_guids,
             &state.fallback_disabled_guids,
+            state.adding_defaults,
         ))
         .map_err(|_| SearchFailure::Blocked(true))?;
         if let Some(incomplete) = self.visited.get(&key) {
@@ -129,9 +130,9 @@ impl Search<'_, '_> {
     }
 
     fn visit_new(&mut self, state: SearchState) -> Branch {
-        let protected = self.protected(&state);
-        let changed_guids = self.changed_guids(&state);
         let evaluations = evaluate(&state.inventory);
+        let protected = self.protected(&state, &evaluations);
+        let changed_guids = self.changed_guids(&state);
         for (index, node) in state.inventory.nodes.iter().enumerate() {
             if (node.enabled || self.readiness(index, node))
                 && (protected.contains(&index) || changed(self.original, &state.inventory, index))
@@ -175,7 +176,7 @@ impl Search<'_, '_> {
                 }
             }
         }
-        if issues.is_empty() && !self.policy.prefers_newest() {
+        if issues.is_empty() && (state.adding_defaults || !self.policy.prefers_newest()) {
             return self.complete(state);
         }
         let distances = self.order(&state);
@@ -215,30 +216,27 @@ impl Search<'_, '_> {
         });
         if let Some((owner, owned, issue)) = next_issue {
             self.trace.issue(&state.inventory.nodes[*owner], issue);
-            let missing_history = state.inventory.nodes.iter().any(|node| {
-                !node.candidates_complete
-                    && (node
+            let mut missing_history = !state.inventory.nodes[*owner].candidates_complete;
+            let mut target_unknown = false;
+            for member in alternatives(&state.inventory.nodes[*owner], owned) {
+                let mut found = false;
+                for node in &state.inventory.nodes {
+                    if node
                         .current
                         .iter()
                         .chain(&node.candidates)
                         .any(|candidate| {
-                            super::super::evaluate::candidate_targets(candidate, &issue.relation)
+                            super::super::evaluate::candidate_targets(candidate, &member.relation)
                                 .next()
                                 .is_some()
                         })
-                        || node.id == state.inventory.nodes[*owner].id)
-            });
-            let target_unknown = self.catalog_unknown
-                && !state.inventory.nodes.iter().any(|node| {
-                    node.current
-                        .iter()
-                        .chain(&node.candidates)
-                        .any(|candidate| {
-                            super::super::evaluate::candidate_targets(candidate, &issue.relation)
-                                .next()
-                                .is_some()
-                        })
-                });
+                    {
+                        found = true;
+                        missing_history |= !node.candidates_complete;
+                    }
+                }
+                target_unknown |= !found && self.catalog_unknown;
+            }
             let metadata_unknown = state.inventory.nodes[*owner]
                 .current
                 .as_ref()
@@ -269,7 +267,7 @@ impl Search<'_, '_> {
             }
             let (branches, fallback) =
                 if self.repair_allowed(&state, *owner, owned, issue, &protected) {
-                    self.repair(&state, *owner, issue, &protected)
+                    self.repair(&state, *owner, owned, issue, &protected)
                 } else {
                     self.trace.branch(
                         &state.inventory.nodes[*owner],
@@ -282,12 +280,17 @@ impl Search<'_, '_> {
             // Missing history prevents discarding an owner, but a known candidate
             // can still produce a completely verified solution in either pass.
             for branch in branches {
+                // A recommendation may add missing prerequisites, never displace an
+                // installed plugin or revise the already solved mandatory plan.
+                if state.adding_defaults && !Self::only_adds(&state, &branch) {
+                    continue;
+                }
                 match self.visit(branch) {
                     Err(SearchFailure::Blocked(unknown)) => incomplete |= unknown,
                     result => return result,
                 }
             }
-            if !incomplete {
+            if !incomplete && !state.adding_defaults {
                 if let Some(fallback) = fallback {
                     tried_repair = true;
                     match self.visit(fallback) {
@@ -366,6 +369,19 @@ impl Search<'_, '_> {
     }
 
     fn complete(&mut self, state: SearchState) -> Branch {
+        if let Some(solution) = self.with_first_install_defaults(&state)? {
+            if !state.adding_defaults {
+                self.default_installs = state
+                    .inventory
+                    .nodes
+                    .iter()
+                    .zip(&solution.inventory.nodes)
+                    .filter(|(before, after)| before.current.is_none() && after.current.is_some())
+                    .map(|(_, node)| node.id.clone())
+                    .collect();
+            }
+            return Ok(solution);
+        }
         if let Some(releases) = self.loose_releases.as_deref()
             && let Some(blocker) = releases
                 .file_blocker(&state.inventory)

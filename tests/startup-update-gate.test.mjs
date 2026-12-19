@@ -130,6 +130,7 @@ test('gate prevents initial route mounts and keeps mounted drafts inert on subse
 
 test('automatic startup keeps the process cache contract; manual checking and failure retries force online validation', () => {
   assert.match(services, /checkAppUpdate: async \(force = false, onAttempt: UpdateManifestHandler\)/)
+  assert.match(services, /new Channel<string>\(onAttempt\)/)
   assert.match(services, /invoke<AppUpdateCheckResult>\('check_app_update', \{ force, onManifest \}\)/)
   assert.match(read('src/views/SettingsView.vue'), /await checkForAppUpdate\(\)/)
   assert.match(updates, /void checkForAppUpdate\(false\)/)

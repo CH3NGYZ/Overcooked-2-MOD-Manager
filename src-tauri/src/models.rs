@@ -26,8 +26,8 @@ pub use mod_repositories::{
 
 pub use app::{
     AppDistribution, AppUpdateChannelEvent, AppUpdateChannelStatus, AppUpdateCheckResult,
-    AppUpdateInfo, AppUpdateInstallMode, AppUpdateInstallationStatus, AppUpdateManifestAttempt,
-    AppUpdatePhaseEvent, AppUpdateReleaseNotes, DashboardData, LogFileEntry, RustLog,
+    AppUpdateInfo, AppUpdateInstallMode, AppUpdateInstallationStatus, AppUpdatePhaseEvent,
+    AppUpdateReleaseNotes, DashboardData, LogFileEntry, RustLog,
 };
 pub use chef_preview::{ChefPreviewBounds, ChefPreviewMesh, ChefPreviewScene};
 pub use config::{AppConfig, AuthConfig, LaunchConfig, PublicConfig, SettingsPatch, TokenPatch};

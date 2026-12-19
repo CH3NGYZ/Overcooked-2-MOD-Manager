@@ -1,5 +1,5 @@
 import { readonly, shallowReactive } from 'vue'
-import type { AppDistribution, AppUpdateCheckResult, AppUpdateInfo, AppUpdateManifestAttempt, DownloadProgress } from './types.ts'
+import type { AppDistribution, AppUpdateCheckResult, AppUpdateInfo, DownloadProgress } from './types.ts'
 
 type InstallerStatus = 'systemApplying' | 'systemReboot' | 'restartFailed'
 export type UpdateStage = 'idle' | 'checking' | 'current' | 'checkFailed' | 'downloading' | 'stageFailed'
@@ -14,10 +14,10 @@ const state = shallowReactive<{
   update: AppUpdateInfo | null
   stage: UpdateStage
   progress: DownloadProgress | null
-  manifestAttempt: AppUpdateManifestAttempt | null
+  manifestSource: string | null
   error: unknown
   recoveryPending: 'map' | 'transaction' | null
-}>({ distribution: null, update: null, stage: 'idle', progress: null, manifestAttempt: null, error: '', recoveryPending: null })
+}>({ distribution: null, update: null, stage: 'idle', progress: null, manifestSource: null, error: '', recoveryPending: null })
 export const appUpdateState = readonly(state)
 
 export function appUpdateBlocksOperations(): boolean {
@@ -31,7 +31,7 @@ export function setAppDistribution(distribution: AppDistribution): void {
     state.stage = 'idle'
     state.error = ''
     state.progress = null
-    state.manifestAttempt = null
+    state.manifestSource = null
     state.recoveryPending = null
   }
 }
@@ -53,7 +53,7 @@ export function beginAppUpdateCheck(): boolean {
   previousInstaller = stage === 'systemApplying' || stage === 'systemReboot' || stage === 'restartFailed' ? stage : undefined
   state.stage = 'checking'
   state.update = null
-  state.manifestAttempt = null
+  state.manifestSource = null
   state.error = ''
   state.recoveryPending = null
   return true
@@ -89,7 +89,7 @@ export function finishAppUpdateCheck(result?: AppUpdateCheckResult, error?: unkn
     fail(error || result?.channels?.find(channel => channel.error)?.error || 'dialogs.updateCheckFailed', tag, previousInstaller ?? 'checkFailed')
   } else if (result.update === null) {
     // Rust will not confirm the current version if a newer one is already known.
-    state.manifestAttempt = null
+    state.manifestSource = null
     state.stage = 'current'
   } else {
     state.update = result.update
@@ -103,9 +103,9 @@ export function finishAppUpdateCheck(result?: AppUpdateCheckResult, error?: unkn
   }
 }
 
-export function setAppUpdateManifestAttempt(attempt: AppUpdateManifestAttempt): void {
+export function setAppUpdateManifestSource(source: string): void {
   if (state.stage === 'checking' || state.stage === 'downloading') {
-    state.manifestAttempt = attempt
+    state.manifestSource = source
     state.progress = null
   }
 }
@@ -128,7 +128,7 @@ export function finishBackgroundAppUpdate(outcome: { update: AppUpdateInfo | nul
     || offer.installer_signature !== staged.installer_signature || offer.installer_name !== staged.installer_name
     || offer.installer_type !== staged.installer_type) return fail('update.stagedUnavailable')
   state.update = staged
-  state.manifestAttempt = null
+  state.manifestSource = null
   state.stage = 'ready'
 }
 

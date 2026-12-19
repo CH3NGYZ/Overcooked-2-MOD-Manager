@@ -55,7 +55,7 @@ async fn discover(
     floor: Option<&str>,
 ) -> (
     Result<Option<AppUpdateInfo>, String>,
-    Vec<AppUpdateManifestAttempt>,
+    Vec<&'static str>,
     Vec<AppUpdateChannelStatus>,
 ) {
     let mut attempts = Vec::new();
@@ -96,10 +96,7 @@ async fn first_usable_manifest_stops_without_contacting_lower_priority_routes() 
                 assert!(info.is_none());
             }
             assert_eq!(server.paths(), [format!("/{first}")]);
-            assert_eq!(attempts.len(), 1);
-            assert_eq!(attempts[0].source, first);
-            assert_eq!(attempts[0].url, channels[0].endpoint);
-            assert_eq!((attempts[0].index, attempts[0].total), (1, channels.len()));
+            assert_eq!(attempts, [first]);
             assert_eq!(statuses.len(), 2);
             assert_eq!(statuses[0].status, "checking");
             let requests = server.requests.lock().unwrap();
@@ -146,11 +143,7 @@ async fn the_first_working_cdn_wins_and_later_routes_are_not_contacted() {
                 .map(|source| format!("/{source}"))
                 .collect::<Vec<_>>()
         );
-        for (index, attempt) in attempts.iter().enumerate() {
-            assert_eq!(attempt.source, expected[index]);
-            assert_eq!(attempt.url, channels[index].endpoint);
-            assert_eq!((attempt.index, attempt.total), (index + 1, channels.len()));
-        }
+        assert_eq!(attempts, expected);
     }
 }
 
@@ -183,7 +176,7 @@ async fn missing_package_or_a_known_version_floor_keeps_the_gate_locked_until_a_
         let info = result.unwrap().unwrap();
         assert_eq!(info.version, "9.0.0");
         assert!(info.has_signed_package());
-        assert_eq!(attempts.last().unwrap().source, "Cloudflare");
+        assert_eq!(attempts.last().copied(), Some("Cloudflare"));
         assert_eq!(
             server.paths(),
             ["/Gitee", "/GitCode", "/EdgeOne", "/Cloudflare"]
@@ -213,20 +206,26 @@ async fn a_known_newer_release_without_a_package_is_not_erased_by_fallbacks() {
 }
 
 #[tokio::test]
-async fn all_failed_returns_an_error_after_one_get_per_route_even_for_stale_manifests() {
+async fn all_failed_tries_each_route_once_and_rejects_an_invalid_older_manifest() {
     let server = Server::new(HashMap::from([
         ("/Gitee".into(), response(200, b"not JSON".to_vec())),
         ("/GitCode".into(), response(403, Vec::new())),
         ("/EdgeOne".into(), response(503, Vec::new())),
         (
             "/GitHub".into(),
-            response(200, json(serde_json::json!({"version":"1.0.0"}))),
+            response(
+                200,
+                json(serde_json::json!({"version":"1.0.0", "pub_date":"invalid"})),
+            ),
         ),
     ]));
     let channels = loopback_channels(&server, InstallerRegion::MainlandChina);
     let (result, attempts, statuses) = discover(&channels, "2.0.0", None).await;
-    assert!(result.is_err());
-    assert_eq!(attempts.last().map(|a| (a.index, a.total)), Some((5, 5)));
+    assert_eq!(result.unwrap_err(), "update.manifestInvalid");
+    assert_eq!(
+        attempts,
+        ["Gitee", "GitCode", "EdgeOne", "Cloudflare", "GitHub"]
+    );
     assert_eq!(
         server.paths(),
         ["/Gitee", "/GitCode", "/EdgeOne", "/Cloudflare", "/GitHub"]
@@ -238,6 +237,54 @@ async fn all_failed_returns_an_error_after_one_get_per_route_even_for_stale_mani
             .skip(1)
             .step_by(2)
             .all(|s| s.status == "failed" && s.error.is_some())
+    );
+}
+
+#[tokio::test]
+async fn a_valid_older_manifest_confirms_current_without_trying_other_routes() {
+    let body = fixture(Provider::Gitee)
+        .to_string()
+        .replace("9.0.0", "2.6.3");
+    let server = Server::new(HashMap::from([(
+        "/Gitee".into(),
+        response(200, body.into_bytes()),
+    )]));
+    let channels = loopback_channels(&server, InstallerRegion::MainlandChina);
+    let (result, attempts, statuses) = discover(&channels, "2.6.4", None).await;
+    assert!(result.unwrap().is_none());
+    assert_eq!(attempts, ["Gitee"]);
+    assert_eq!(server.paths(), ["/Gitee"]);
+    assert_eq!(statuses.last().unwrap().status, "latest");
+}
+
+#[tokio::test]
+async fn older_release_explains_the_failure_even_if_the_last_route_fails() {
+    let older = |provider| {
+        let body = fixture(provider).to_string().replace("9.0.0", "2.6.3");
+        response(200, body.into_bytes())
+    };
+    let server = Server::new(HashMap::from([
+        ("/Gitee".into(), older(Provider::Gitee)),
+        ("/GitCode".into(), older(Provider::Gitcode)),
+        ("/EdgeOne".into(), older(Provider::Github)),
+        ("/Cloudflare".into(), older(Provider::Github)),
+        ("/GitHub".into(), response(503, Vec::new())),
+    ]));
+    let channels = loopback_channels(&server, InstallerRegion::MainlandChina);
+    let (result, attempts, statuses) = discover(&channels, "2.6.4", Some("2.6.5")).await;
+    assert_eq!(attempts.len(), 5);
+    assert_eq!(
+        statuses.last().unwrap().error.as_deref(),
+        Some("update.manifestHttpStatus?status=503")
+    );
+    let explanation = "update.manifestOlder?minimum=2.6.5";
+    assert_eq!(result.unwrap_err(), explanation);
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|status| status.error.as_deref() == Some(explanation))
+            .count(),
+        4
     );
 }
 
@@ -283,7 +330,7 @@ async fn one_five_second_deadline_covers_the_redirect_and_the_response_body() {
         &semver::Version::new(1, 0, 0),
         None,
         || false,
-        |attempt| attempts.push((attempt.source, start.elapsed())),
+        |source| attempts.push((source, start.elapsed())),
         |status| statuses.push(status),
     )
     .await

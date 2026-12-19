@@ -6,7 +6,7 @@ use super::channels::{
 use crate::http_diagnostics::HttpRequestExt;
 use crate::models::{
     AppDistribution, AppUpdateChannelStatus, AppUpdateCheckResult, AppUpdateInfo,
-    AppUpdateInstallMode, AppUpdateManifestAttempt,
+    AppUpdateInstallMode,
 };
 use crate::releases;
 use futures_util::StreamExt;
@@ -20,6 +20,7 @@ mod changelog;
 pub(super) mod package;
 
 pub(super) const MANIFEST_TIMEOUT: Duration = Duration::from_secs(5);
+const MANIFEST_OLDER: &str = "update.manifestOlder";
 
 #[derive(Deserialize)]
 struct ReleaseMetadata {
@@ -53,12 +54,12 @@ pub(super) fn inspect_installer_manifest(
     )?;
     match manifest.version.cmp_precedence(current_version) {
         Ordering::Less => {
-            log::warn!(
-                "[update] 忽略落后清单：渠道={}，版本={}，当前={current_version}",
+            log::info!(
+                "[update] 清单版本低于本机：渠道={}，版本={}，当前={current_version}",
                 channel.id,
                 manifest.version
             );
-            return Err("update.manifestInvalid".into());
+            return Ok(None);
         }
         Ordering::Equal => return Ok(None),
         Ordering::Greater => {}
@@ -179,17 +180,18 @@ pub(super) async fn check_installer_manifest_routes(
     current_version: &Version,
     minimum_version: Option<&Version>,
     is_cancelled: impl Copy + Fn() -> bool,
-    mut on_attempt: impl FnMut(AppUpdateManifestAttempt),
+    mut on_attempt: impl FnMut(&'static str),
     mut on_status: impl FnMut(AppUpdateChannelStatus),
 ) -> Result<Option<AppUpdateInfo>, String> {
     let mut unavailable = None;
     let mut floor = minimum_version.unwrap_or(current_version).clone();
+    let mut older = None;
     let mut failed = None;
-    for (index, channel) in channels.iter().enumerate() {
+    for channel in channels {
         if is_cancelled() {
             return Err("download.cancelled".into());
         }
-        on_attempt(manifest_attempt(channel, index, channels.len()));
+        on_attempt(channel.name());
         on_status(installer_channel_status(channel, "checking", None));
         let result =
             fetch_installer_manifest(client, channel, target, current_version, is_cancelled).await;
@@ -211,13 +213,13 @@ pub(super) async fn check_installer_manifest_routes(
                     unavailable = Some(info);
                     continue;
                 }
-                "update.manifestInvalid".into()
+                older_manifest_error(&floor)
             }
             Ok(None) if current_version.cmp_precedence(&floor).is_ge() => {
                 on_status(installer_channel_status(channel, "latest", None));
                 return Ok(None);
             }
-            Ok(None) => "update.manifestInvalid".into(),
+            Ok(None) => older_manifest_error(&floor),
             Err(error) if error == "download.cancelled" => return Err(error),
             Err(error) => error,
         };
@@ -226,26 +228,24 @@ pub(super) async fn check_installer_manifest_routes(
             "failed",
             Some(error.clone()),
         ));
-        failed = Some(error);
+        if crate::locale_tag::diagnostic_tag(&error) == MANIFEST_OLDER {
+            older = Some(error);
+        } else {
+            failed = Some(error);
+        }
     }
     if unavailable.is_some() {
         Ok(unavailable)
     } else {
-        Err(failed.unwrap_or_else(|| "update.manifestRequestFailed".into()))
+        // A reachable route with an older release explains the block better than a later timeout.
+        Err(older
+            .or(failed)
+            .unwrap_or_else(|| "update.manifestRequestFailed".into()))
     }
 }
 
-pub(super) fn manifest_attempt(
-    channel: &InstallerChannel,
-    index: usize,
-    total: usize,
-) -> AppUpdateManifestAttempt {
-    AppUpdateManifestAttempt {
-        source: channel.name(),
-        url: crate::repository_sources::safe_log_address(&channel.endpoint),
-        index: index + 1,
-        total,
-    }
+fn older_manifest_error(minimum: &Version) -> String {
+    crate::locale_tag::with_params(MANIFEST_OLDER, &[("minimum", &minimum.to_string())])
 }
 
 pub(super) fn manifest_client() -> Result<reqwest::Client, String> {
@@ -259,7 +259,7 @@ pub(crate) async fn discover_installer_update(
     region: InstallerRegion,
     target: UpdateTarget,
     minimum_version: Option<&Version>,
-    on_attempt: impl FnMut(AppUpdateManifestAttempt),
+    on_attempt: impl FnMut(&'static str),
 ) -> Result<AppUpdateCheckResult, String> {
     emit_installer_phase(app, region, "manifest", None, None);
     let current_version = &app.package_info().version;

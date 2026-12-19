@@ -790,7 +790,6 @@ export interface RepositorySourceImportResult {
 export interface AppUpdateReleaseNotes { version: string; notes: string }
 export type AppUpdateInstallMode = 'deferred' | 'administrator' | 'unavailable'
 export interface AppUpdateInfo { version: string; current_version: string; body?: string | null; changelog?: readonly AppUpdateReleaseNotes[]; date?: string; download_size?: number; manifest_url: string; installer_url?: string; installer_signature: string; installer_name: string; installer_type?: 'exe' | 'msi' | 'app'; provider?: Provider; source_channel?: string; install_mode: AppUpdateInstallMode }
-export interface AppUpdateManifestAttempt { source: string; url: string; index: number; total: number }
 export interface AppUpdateChannelStatus { id: string; provider: Provider; mode: string; status: string; error?: string }
 export type AppDistribution = 'standalone' | 'microsoft_store'
 export type AppUpdateInstallationStatus = 'reboot_required' | 'applying' | 'restart_failed'

@@ -4,14 +4,12 @@ use super::channels::{
     installer_candidate, installer_channel_status, installer_manifest_sources,
     installer_package_sources, installer_policy, installer_region, wait_for_cancellation,
 };
-use super::manifest::{fetch_installer_manifest, manifest_attempt, manifest_client};
+use super::manifest::{fetch_installer_manifest, manifest_client};
 use crate::app_state::AppState;
 use crate::archive;
 use crate::download::history::RaceSession;
 use crate::download::{DownloadContext, try_download_candidates_with_progress};
-use crate::models::{
-    AppUpdateChannelStatus, AppUpdateInfo, AppUpdateManifestAttempt, NetworkConfig,
-};
+use crate::models::{AppUpdateChannelStatus, AppUpdateInfo, NetworkConfig};
 use crate::releases;
 use futures_util::StreamExt;
 use semver::Version;
@@ -203,7 +201,7 @@ pub(super) async fn download_from_confirmed_manifests<T, Fut>(
     current_version: &Version,
     confirmed: &AppUpdateInfo,
     is_cancelled: impl Copy + Fn() -> bool,
-    mut on_attempt: impl FnMut(AppUpdateManifestAttempt),
+    mut on_attempt: impl FnMut(&'static str),
     mut on_status: impl FnMut(AppUpdateChannelStatus),
     mut download: impl FnMut(AppUpdateInfo) -> Fut,
 ) -> Result<T, String>
@@ -230,11 +228,11 @@ where
     // pass starts with a fresh manifest; shared package URLs are tried once per pass.
     for round in 1..=2 {
         let mut attempted = HashSet::new();
-        for (index, &channel) in ordered.iter().enumerate() {
+        for &channel in &ordered {
             if is_cancelled() {
                 return Err("download.cancelled".into());
             }
-            on_attempt(manifest_attempt(channel, index, ordered.len()));
+            on_attempt(channel.name());
             on_status(installer_channel_status(channel, "checking", None));
             let reread =
                 fetch_installer_manifest(client, channel, target, current_version, is_cancelled)
@@ -366,7 +364,7 @@ pub(crate) async fn download_confirmed_update(
     app: &AppHandle,
     info: AppUpdateInfo,
     is_cancelled: impl Copy + Fn() -> bool,
-    on_attempt: impl FnMut(AppUpdateManifestAttempt),
+    on_attempt: impl FnMut(&'static str),
 ) -> Result<(AppUpdateInfo, VerifiedInstallerDownload), String> {
     if is_cancelled() {
         return Err("download.cancelled".into());

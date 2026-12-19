@@ -19,7 +19,6 @@ import type {
   AppDistribution,
   AppUpdateCheckResult,
   AppUpdateInfo,
-  AppUpdateManifestAttempt,
   BepInExInstallResult,
   DashboardSummary,
   InstalledMod,
@@ -451,13 +450,13 @@ export const api = {
   getAppDistribution: () => invoke<AppDistribution>('get_app_distribution'),
   /** 仅同一进程已通过在线检测的重复自动请求可复用结果。手动检查和失败重试始终传 true。 */
   checkAppUpdate: async (force = false, onAttempt: UpdateManifestHandler) => {
-    const onManifest = new Channel<AppUpdateManifestAttempt>(onAttempt)
+    const onManifest = new Channel<string>(onAttempt)
     try { return await invoke<AppUpdateCheckResult>('check_app_update', { force, onManifest }) }
     finally { onManifest.onmessage = () => undefined }
   },
   announcements: (language: Locale, fresh: boolean) => invoke<AnnouncementSnapshot | null>('get_announcements', { language, fresh }),
   stageAppUpdate: async (channel: string, onProgress: DownloadProgressHandler, onAttempt: UpdateManifestHandler) => {
-    const onManifest = new Channel<AppUpdateManifestAttempt>(onAttempt)
+    const onManifest = new Channel<string>(onAttempt)
     try { return await invokeDownload<AppUpdateInfo | null>('stage_app_update', { channel, onManifest }, onProgress) }
     finally { onManifest.onmessage = () => undefined }
   },
@@ -531,7 +530,7 @@ export const api = {
 }
 
 type DownloadProgressHandler = (progress: DownloadProgress) => void
-type UpdateManifestHandler = (attempt: AppUpdateManifestAttempt) => void
+type UpdateManifestHandler = (source: string) => void
 
 async function invokeDownload<T>(command: string, args: Record<string, unknown>, onProgress?: DownloadProgressHandler): Promise<T> {
   const onUpdate = new Channel<DownloadProgress>(onProgress)

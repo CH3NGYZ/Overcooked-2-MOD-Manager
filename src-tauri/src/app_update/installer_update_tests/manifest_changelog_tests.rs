@@ -219,17 +219,19 @@ fn history_cannot_bypass_platform_url_signature_or_newer_version_checks() {
         let mut valid = fixture(Provider::Github);
         valid["changelog"] = history;
         assert!(inspect(&valid, "9.0.0").unwrap().is_none());
-        // A stale mirror must not unlock a newer running client.
-        assert!(inspect(&valid, "10.0.0").is_err());
+        // Neither the older release nor its history is an install candidate.
+        assert!(inspect(&valid, "10.0.0").unwrap().is_none());
         let key = target().manifest_key();
         let mut invalid_url = valid.clone();
         invalid_url["platforms"][&key]["url"] = json!(
             "https://github.com/untrusted/repo/releases/download/v9.0.0/OC2ModManager_9.0.0_x64-setup.exe"
         );
-        assert_eq!(
-            inspect(&invalid_url, "1.0.0").unwrap_err(),
-            "update.manifestPlatformMismatch"
-        );
+        for installed in ["1.0.0", "10.0.0"] {
+            assert_eq!(
+                inspect(&invalid_url, installed).unwrap_err(),
+                "update.manifestPlatformMismatch"
+            );
+        }
         let mut whitespace_signature = valid.clone();
         whitespace_signature["platforms"][&key]["signature"] = " ".into();
         let whitespace_info = inspect(&whitespace_signature, "1.0.0").unwrap().unwrap();

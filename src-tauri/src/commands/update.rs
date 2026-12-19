@@ -13,7 +13,7 @@ use crate::app_update::{
 use crate::archive;
 use crate::models::{
     AppDistribution, AppUpdateCheckResult, AppUpdateInfo, AppUpdateInstallationStatus,
-    AppUpdateManifestAttempt, OperationResult,
+    OperationResult,
 };
 use crate::shell_open;
 use tauri::{AppHandle, State};
@@ -28,7 +28,7 @@ pub async fn check_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
     force: Option<bool>,
-    on_manifest: tauri::ipc::Channel<AppUpdateManifestAttempt>,
+    on_manifest: tauri::ipc::Channel<String>,
 ) -> Result<AppUpdateCheckResult, String> {
     let config = state.config.load_or_default();
     let region = installer_region(&config.region);
@@ -61,7 +61,7 @@ pub async fn check_app_update(
         Some(result) => Ok(result),
         None => {
             discover_installer_update(&app, region, target, minimum_version, |attempt| {
-                let _ = on_manifest.send(attempt);
+                let _ = on_manifest.send(attempt.into());
             })
             .await
         }
@@ -131,7 +131,7 @@ pub async fn stage_app_update(
     state: State<'_, AppState>,
     channel: String,
     on_update: tauri::ipc::Channel<archive::DownloadProgress>,
-    on_manifest: tauri::ipc::Channel<AppUpdateManifestAttempt>,
+    on_manifest: tauri::ipc::Channel<String>,
 ) -> Result<AppUpdateInfo, String> {
     let target = UpdateTarget::current()?;
     let mode = tauri::async_runtime::spawn_blocking(move || {
@@ -155,7 +155,7 @@ pub async fn stage_app_update(
             (*transfer.info).clone(),
             || transfer.cancelled(),
             |attempt| {
-                let _ = on_manifest.send(attempt);
+                let _ = on_manifest.send(attempt.into());
             },
         ),
     )

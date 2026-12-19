@@ -106,6 +106,7 @@ const NOT_REPOSITORY_DOCUMENTS: &[&str] = &[
     "maps.toml",
     "maps/maps-oc2-map-bundle.toml",
     "maps/maps-qingyuqingxue.toml",
+    "maps/maps-zhang-kx23.toml",
     "examples/maps-document.toml",
     "examples/maps-example.toml",
 ];

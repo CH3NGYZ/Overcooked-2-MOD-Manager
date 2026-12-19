@@ -74,9 +74,13 @@ fn builtin_map_index_declares_only_sources() {
     let doc = index_document();
     assert!(doc.maps.is_empty(), "索引只声明源，条目在各自源里");
     assert!(!doc.map_sources.is_empty());
+    let kx = declaration("maps-zhang-kx23-kx");
+    assert_eq!(kx.mode, MapSourceMode::Document);
+    assert_eq!(kx.url, "maps/maps-zhang-kx23.toml");
     assert!(
         doc.map_sources
             .iter()
+            .filter(|source| source.id != kx.id)
             .all(|source| source.mode == MapSourceMode::ReleaseTags)
     );
     assert_eq!(
@@ -100,17 +104,24 @@ fn builtin_community_source_declares_release_tags_mode() {
     assert!(source.map.is_none(), "release-tags 不需要内联条目");
 }
 
-/// 内置树（离线）为空：唯一的源是 `release-tags`，条目要联网读 Release
-/// note 才生成。
-///
-/// 这条断言守住「内置树不偷偷联网、不伪造 tag 条目」；离线首启的空地图页
-/// 是这套配置的已知代价（要内置离线地图就再加一个 `repository` 源）。
+/// 离线只加载内置 TOML 已声明的 kx，不能为 `release-tags` 源伪造条目。
 #[test]
-fn bundled_tree_is_empty_offline() {
-    assert!(
-        bundled_map_tree().is_empty(),
-        "内置索引只有 release-tags 源：离线解析不出条目"
-    );
+fn bundled_tree_loads_only_the_declared_kx_map_offline() {
+    let maps = bundled_map_tree();
+    let [map] = maps.as_slice() else {
+        panic!("内置树应只有一张离线地图，实际有 {} 张", maps.len());
+    };
+    assert_eq!(map.source_id.as_deref(), Some("maps-zhang-kx23-kx"));
+    assert_eq!(map.provider, crate::models::Provider::Github);
+    assert_eq!(map.username, "zhang-kx23");
+    assert_eq!(map.repository, "OC2-kx");
+    assert!(map.tag.is_none());
+    assert!(map.asset_versions.is_empty());
+    let [rule] = map.asset_rules.as_slice() else {
+        panic!("kx 应保留一条独立发布的 ZIP 规则");
+    };
+    assert_eq!(rule.rule_type, crate::models::AssetRuleType::Glob);
+    assert_eq!(rule.value, "kx-v*.zip");
 }
 
 /// Explicit opt-in: reads the real public API through the product source loader.
@@ -145,6 +156,10 @@ async fn real_gitcode_bundle_loads_release_declarations() {
     )
     .await
     .unwrap();
+    let maps = maps
+        .into_iter()
+        .filter(|map| map.source_id.as_deref() == Some(source.id.as_str()))
+        .collect::<Vec<_>>();
     assert!(
         maps.len() >= 50,
         "expected uploaded maps, got {}",
@@ -155,10 +170,6 @@ async fn real_gitcode_bundle_loads_release_declarations() {
             .all(|map| map.provider == crate::models::Provider::Gitcode
                 && map.username == "CH3NGY2"
                 && map.repository == "OC2-Map-Bundle")
-    );
-    assert!(
-        maps.iter()
-            .all(|map| map.source_id.as_deref() == Some("maps-oc2-map-bundle"))
     );
     if let Some(path) = std::env::var_os("OC2_MAP_ACCEPTANCE_JSON") {
         let info = maps

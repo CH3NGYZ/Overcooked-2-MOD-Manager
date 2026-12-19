@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { selectReleaseNotes } from '../src/appUpdateNotes.ts'
+import { selectLocalizedMarkdown as selectReleaseNotes } from '../src/localizedMarkdown.ts'
 import { LOCALE_CODES, LOCALE_LABELS } from '../src/locale/types.ts'
 import { installedModReleaseTag, mapReleaseNotesReview, packageReleaseBody, packageReleaseNotes } from '../src/packageReleaseNotes.ts'
 

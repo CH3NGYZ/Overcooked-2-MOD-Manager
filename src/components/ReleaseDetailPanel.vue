@@ -9,6 +9,7 @@ import { NButton, NDivider, NSelect, NSkeleton, NTabPane, NTabs, NTag } from 'na
 import type { SelectOption } from 'naive-ui'
 import { CloseOutline, DownloadOutline } from '@vicons/ionicons5'
 import { locale, t } from '../i18n'
+import { selectLocalizedMarkdown } from '../localizedMarkdown'
 import { packageReleaseBody } from '../packageReleaseNotes'
 import { formatFileSize, formatLocalDateTime } from '../repositoryAssets'
 import DependencyTable, { type DependencyRow } from './DependencyTable.vue'
@@ -168,10 +169,11 @@ watch(() => props.initialTab, value => { activeTab.value = value })
 
 /* ===== 说明 tab ===== */
 /** README 区域是否出现：加载中、请求失败、有内容时都显示。 */
+const readmeText = computed(() => selectLocalizedMarkdown(props.readmeContent, locale.value))
 const readmeSectionVisible = computed(() => {
   if (props.readmeLoading) return true
   if (props.readmeError) return true
-  return !!props.readmeExists
+  return !!props.readmeExists && !!readmeText.value.trim()
 })
 /** 备注为空时的兜底文案；`noteEmptyText` 传空串表示「什么都不显示」。 */
 const noteEmptyVisible = computed(() => props.noteEmptyText !== '')
@@ -352,7 +354,7 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
                   <n-skeleton text class="skeleton-line" />
                 </div>
                 <div v-else-if="readmeError" key="error" class="muted">{{ readmeError }}</div>
-                <MarkdownBody v-else key="body" :source="readmeContent" />
+                <MarkdownBody v-else key="body" :source="readmeText" />
               </Transition>
             </section>
           </div>

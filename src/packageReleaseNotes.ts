@@ -1,4 +1,4 @@
-import { selectReleaseNotes } from './appUpdateNotes.ts'
+import { selectLocalizedMarkdown } from './localizedMarkdown.ts'
 import type { Locale } from './locale/types.ts'
 import { assetVersionIndex } from './mapVersion.ts'
 import { compareVersions, isPrereleaseVersion, localVersion, matchesRepositoryIdentity, modsForRepository } from './modStatus.ts'
@@ -41,7 +41,7 @@ export function packageReleaseNotes(
 }
 
 export function packageReleaseBody(body: string, locale: Locale): string {
-  return selectReleaseNotes(body, locale, 'package')
+  return selectLocalizedMarkdown(body, locale, 'package')
 }
 
 export function installedModReleaseTag(repo: ModRepository, mods: readonly InstalledMod[]): string | undefined {

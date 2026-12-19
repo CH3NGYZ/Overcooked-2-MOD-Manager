@@ -534,6 +534,49 @@ test('details panel accepts an initial install tab without starting work and upd
   assert.equal(state.logText, '')
 })
 
+test('details panel shows only the current README language and keeps legacy content intact', async t => {
+  t.after(() => { globalThis.__dependencyGuideLocale.value = 'zh-CN' })
+  const multilingual = `# Runtime
+Shared banner
+# 简体中文
+## 安装
+中文正文
+# English
+## Setup
+English body
+# Français
+
+`
+  const { props, state } = mountedComponent(t, ReleaseDetailPanel, {
+    title: 'Runtime', readmeExists: true, readmeContent: multilingual,
+  })
+  assert.equal(state.readmeText.trim(), '## 安装\n中文正文')
+  assert.equal(state.readmeSectionVisible, true)
+  globalThis.__dependencyGuideLocale.value = 'en'
+  await settle()
+  assert.equal(state.readmeText.trim(), '## Setup\nEnglish body')
+  for (const locale of ['fr', 'de']) {
+    globalThis.__dependencyGuideLocale.value = locale
+    await settle()
+    assert.equal(state.readmeText, '')
+    assert.equal(state.readmeSectionVisible, false)
+  }
+  const legacy = '  # Runtime\r\n\r\n    legacy  \r\n'
+  props.value = { ...props.value, readmeContent: legacy }
+  await settle()
+  assert.equal(state.readmeText, legacy)
+  assert.equal(state.readmeSectionVisible, true)
+  props.value = { ...props.value, readmeContent: '', readmeExists: false }
+  await settle()
+  assert.equal(state.readmeSectionVisible, false)
+  props.value = { ...props.value, readmeLoading: true }
+  await settle()
+  assert.equal(state.readmeSectionVisible, true)
+  props.value = { ...props.value, readmeLoading: false, readmeError: 'network failure' }
+  await settle()
+  assert.equal(state.readmeSectionVisible, true)
+})
+
 test('production templates connect exact version preparation and primary click through existing installation events', () => {
   const mod = readFileSync(new URL('../src/components/ModRepositoryDetail.vue', import.meta.url), 'utf8')
   const panel = readFileSync(new URL('../src/components/ReleaseDetailPanel.vue', import.meta.url), 'utf8')

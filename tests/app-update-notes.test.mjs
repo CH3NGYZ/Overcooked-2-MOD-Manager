@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { selectReleaseNotes, updateNotesForLocale } from '../src/appUpdateNotes.ts'
+import { updateNotesForLocale } from '../src/appUpdateNotes.ts'
+import { selectLocalizedMarkdown as selectReleaseNotes } from '../src/localizedMarkdown.ts'
 import { LOCALE_CODES, LOCALE_LABELS } from '../src/locale/types.ts'
 import { renderReadme } from '../src/markdown.ts'
 

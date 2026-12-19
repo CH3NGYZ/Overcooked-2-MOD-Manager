@@ -6,7 +6,7 @@ import { tagColorForAny } from '../theme'
 import { useDashboard } from '../composables/useDashboardStore'
 import { useModRepositoryRefresh } from '../composables/useModRepositoryRefresh'
 import { useModRepositoryLink } from '../crossLink'
-import { installedModTags } from '../statusTags'
+import { installedModTags, localDuplicateTitle } from '../statusTags'
 import { runtimeModStatus } from '../modRuntimeStatus'
 import { isRelationCardKey } from '../modRelations'
 import { updateRepositoryForMod } from '../modStatus'
@@ -69,7 +69,8 @@ const repositoryId = computed(() => {
 const tags = computed(() => (status.value ? installedModTags(status.value.mod) : []).map(tag => {
   const row = relationRow(tag.key)
   const clickable = isRelationCardKey(tag.key) ? !!row?.jump : !!repositoryId.value
-  const title = row ? dependencyTagTitle(row) : clickable ? t('dialogs.viewInModInstall') : undefined
+  const title = (mod.value && localDuplicateTitle(mod.value, tag.key, mod.value.dll_file))
+    ?? (row ? dependencyTagTitle(row) : clickable ? t('dialogs.viewInModInstall') : undefined)
   return { ...tag, text: t(tag.text), title, clickable }
 }))
 

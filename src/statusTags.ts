@@ -74,6 +74,7 @@ export const STATUS_META: Record<string, { text: string; tone: StatusTone }> = {
   refreshing: { text: 'tools.refreshing', tone: 'muted' },
   unknown: { text: 'tools.versionUnknown', tone: 'muted' },
   duplicate: { text: 'modsLocal.duplicate', tone: 'severe' },
+  multiple_copies: { text: 'modsLocal.multipleCopies', tone: 'severe' },
   duplicate_lower_version: { text: 'tools.olderVersion', tone: 'mild' },
   load_warning: { text: 'modsLocal.loadWarning', tone: 'critical' },
   disabled: { text: 'modsLocal.disabled', tone: 'muted' },
@@ -159,6 +160,11 @@ export function replaceVersionConclusion(
   return conclusion ? [conclusion, ...kept] : kept
 }
 
+export function localDuplicateTitle(item: import('./types').LocalDuplicatePaths, key: string, path: string): string | undefined {
+  const peers = key === 'duplicate' ? item.other_version_paths : key === 'multiple_copies' ? item.same_version_paths : undefined
+  return peers?.length ? [path, ...peers].join('\n') : undefined
+}
+
 export function installedModTags(mod: InstalledMod): StatusTag[] {
   const labels: string[] = mod.labels?.length ? mod.labels : [mod.status]
   const prerelease = isPrereleaseVersion(localVersion(mod), mod.prerelease)
@@ -198,6 +204,7 @@ const WITHIN_TONE_ORDER: string[] = [
   'bound_repository_missing',
   'repository_unavailable',
   'duplicate',
+  'multiple_copies',
   'update_available',
   'prerelease',
   'refresh_failed',
@@ -295,7 +302,7 @@ export interface PackageStatus {
 }
 
 /** 这些标签描述的是包内某个 DLL 的状态，可能只命中一部分成员。 */
-const MEMBER_LEVEL_LABELS = new Set(['duplicate', 'duplicate_lower_version', 'load_warning'])
+const MEMBER_LEVEL_LABELS = new Set(['duplicate', 'multiple_copies', 'duplicate_lower_version', 'load_warning'])
 
 export function packageStatuses(mods: readonly InstalledMod[]): PackageStatus[] {
   const real = mods.filter((mod) => !mod.is_dependency)

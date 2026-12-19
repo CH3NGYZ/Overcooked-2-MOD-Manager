@@ -3,9 +3,21 @@ import test from 'node:test'
 
 /** 共享状态标签：真实源码直接执行（Node 24 类型擦除）。 */
 const {
-  STATUS_META, installedModTags, repositoryStatus, replaceVersionConclusion, isVersionConclusion,
+  STATUS_META, installedModTags, localDuplicateTitle, repositoryStatus, replaceVersionConclusion, isVersionConclusion,
   packageStatuses, summarizeUnits, modUpdateAvailable, modUpdateVerdict, repositoryInstallAction,
 } = await import('../src/statusTags.ts')
+
+test('mixed versions and physical copies have separate path hints, status counts and refresh persistence', () => {
+  const entry = mod({ dll_file: 'a.dll', labels: ['duplicate', 'multiple_copies', 'disabled'],
+    other_version_paths: ['new/a.dll'], same_version_paths: ['other/a.dll.disabled'] })
+  assert.equal(localDuplicateTitle(entry, 'duplicate', entry.dll_file), 'a.dll\nnew/a.dll')
+  assert.equal(localDuplicateTitle(entry, 'multiple_copies', entry.dll_file), 'a.dll\nother/a.dll.disabled')
+  assert.equal(localDuplicateTitle(entry, 'disabled', entry.dll_file), undefined)
+  assert.deepEqual(installedModTags(entry).slice(0, 2).map(tag => tag.text), ['modsLocal.duplicate', 'modsLocal.multipleCopies'])
+  assert.deepEqual(packageStatuses([entry]).map(tag => [tag.key, tag.count]), [['duplicate', 1], ['multiple_copies', 1]])
+  assert.deepEqual(replaceVersionConclusion(entry.labels, 'latest'), ['latest', ...entry.labels])
+  assert.deepEqual(summarizeUnits([{ keys: entry.labels }, { keys: ['multiple_copies'] }]).slice(0, 2).map(tag => [tag.key, tag.count]), [['duplicate', 1], ['multiple_copies', 2]])
+})
 
 function repo(overrides = {}) {
   return {

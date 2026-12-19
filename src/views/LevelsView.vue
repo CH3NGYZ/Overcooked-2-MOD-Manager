@@ -25,6 +25,7 @@ import { dependencyRowFromStatus, dependencyTagTitle, levelSetDependencyRows } f
 import { dependencyRepairStatus, type RelationStatus } from '../modRelations'
 import { useDependencyNavigation } from '../composables/useDependencyNavigation'
 import { buildLevelSetGroups } from '../levelSetGroups'
+import { localLevelSetCopies } from '../localLevelSetCopies'
 import {
   levelSetStatusKeys,
   levelSetTagKey,
@@ -134,6 +135,7 @@ const levelPreview = ref<InstanceType<typeof LevelPreviewDialog> | null>(null)
 const toolsMinWidth = computed(() => TOOL_BUTTON_WIDTH * 3 + TOOL_GAP * 2)
 
 const sets = computed(() => withDemoLevelSets(showMapList.value ? realSets.value : []))
+const localCopies = computed(() => localLevelSetCopies(sets.value))
 /**
  * 地图源声明的地图与刷新状态，全部来自模块级单例（`useMapSources`）。
  *
@@ -402,7 +404,7 @@ function authorNamesOf(set: LevelSetInfo) {
 /** 卡片状态标签：先依赖提醒，再版本结论（由 `levelSetStatus` 统一排序）。 */
 function tagsOf(set: LevelSetInfo): LevelSetCardTag[] {
   return levelSetCardTags(
-    set, maps.value, mods.value, gameProbed.value, repositories.value, refreshingHint.value,
+    set, maps.value, mods.value, gameProbed.value, repositories.value, refreshingHint.value, localCopies.value.get(set),
   )
 }
 
@@ -474,6 +476,7 @@ async function runCardAction(set: LevelSetInfo) {
 }
 
 function tagTitle(tag: LevelSetCardTag): string | undefined {
+  if (tag.paths) return tag.paths.join('\n')
   if (tag.dependency) return dependencyTagTitle(dependencyRow(tag.dependency))
   if (tag.mapId) return t('levelSet.viewInMapDownload')
   return undefined

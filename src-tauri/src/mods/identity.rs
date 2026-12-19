@@ -1,5 +1,5 @@
 use super::binding::{ModRepositoryBindingRef, unique_release_upstream};
-use super::file_state::canonical_dll_name;
+use super::file_state::{canonical_dll_name, manifest_dll_key};
 use crate::models::{AppConfig, Channel, InstalledMod, ModRepositoryBinding, ModRepositoryConfig};
 use std::cmp::Ordering;
 
@@ -301,46 +301,83 @@ pub(super) fn mark_duplicate_guids(mods: &mut [InstalledMod], config: &AppConfig
         .iter()
         .map(|item| PluginIdentity::from_installed(item, config))
         .collect();
-    let mut matches = vec![(false, false, Vec::new()); mods.len()];
-    for (index, item) in mods.iter().enumerate() {
-        if !item.enabled {
-            continue;
+    // Display evidence includes disabled files. Only the enabled, warning-free
+    // replacement graph below may affect loading, updates or cleanup.
+    let paths: Vec<_> = mods
+        .iter()
+        .map(|item| manifest_dll_key(&item.dll_file))
+        .collect();
+    let versions: Vec<_> = mods.iter().map(local_plugin_version).collect();
+    let mut other = vec![Vec::new(); mods.len()];
+    let mut same = vec![Vec::new(); mods.len()];
+    let mut higher = vec![Vec::new(); mods.len()];
+    // A plugin can retain its identity after a GUID change only within the
+    // same Release repository. Do not compare unrelated DLLs on every scan.
+    let mut by_guid = std::collections::HashMap::<String, Vec<usize>>::new();
+    let mut by_release = std::collections::HashMap::<String, Vec<usize>>::new();
+    let mut keys = Vec::with_capacity(mods.len());
+    for (index, item) in identities.iter().enumerate() {
+        let guid = nonempty(item.guid).unwrap_or_default().to_ascii_lowercase();
+        let release = item.repository.as_ref().map(|repo| {
+            crate::releases::repository_cache_key(
+                repo.remote.provider.clone(),
+                repo.remote.owner,
+                repo.remote.repository,
+            )
+        });
+        if versions[index].is_some() {
+            by_guid.entry(guid.clone()).or_default().push(index);
+            if let Some(key) = &release {
+                by_release.entry(key.clone()).or_default().push(index);
+            }
         }
-        let peers = mods
-            .iter()
-            .enumerate()
-            .filter(|(peer_index, item)| {
-                *peer_index != index
-                    && item.enabled
-                    && same_plugin_identity(&identities[index], &identities[*peer_index])
-            })
-            .map(|(peer_index, _)| peer_index)
-            .collect::<Vec<_>>();
-        if peers.is_empty() {
-            continue;
-        }
-        log::warn!(
-            "发现重复 MOD 身份：名称={}，GUID={}，重复数量={}",
-            mods[index].name,
-            mods[index].guid.as_deref().unwrap_or("未知"),
-            peers.len()
-        );
-        let duplicate_version = peers
-            .iter()
-            .any(|peer| mods_share_guid_and_version(item, &mods[*peer]));
-        let higher: Vec<usize> = peers
-            .into_iter()
-            .filter(|peer| {
-                mods[*peer].load_warning.is_none() && is_higher_physical_copy(item, &mods[*peer])
-            })
-            .collect();
-        matches[index] = (true, duplicate_version, higher);
+        keys.push((guid, release));
     }
-    for (item, (duplicate, duplicate_version, higher)) in mods.iter_mut().zip(&matches) {
-        item.duplicate_guid = *duplicate;
-        item.duplicate_version = *duplicate_version;
+    for (index, item) in mods.iter().enumerate() {
+        let Some(version) = versions[index] else {
+            continue;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let (guid, release) = &keys[index];
+        let same_release = release.as_ref().and_then(|key| by_release.get(key));
+        for &peer_index in by_guid[guid]
+            .iter()
+            .chain(same_release.into_iter().flatten())
+        {
+            let peer = &mods[peer_index];
+            if paths[index] == paths[peer_index]
+                || !same_plugin_identity(&identities[index], &identities[peer_index])
+            {
+                continue;
+            }
+            let Some(peer_version) = versions[peer_index] else {
+                continue;
+            };
+            if !seen.insert(&paths[peer_index]) {
+                continue;
+            }
+            if version == peer_version {
+                if equal_nonempty(item.guid.as_deref(), peer.guid.as_deref()) {
+                    same[index].push(peer.dll_file.clone());
+                }
+            } else {
+                other[index].push(peer.dll_file.clone());
+                if item.enabled
+                    && peer.load_warning.is_none()
+                    && is_higher_physical_copy(item, peer)
+                {
+                    higher[index].push(peer_index);
+                }
+            }
+        }
+    }
+    for (index, item) in mods.iter_mut().enumerate() {
+        item.other_version_paths = std::mem::take(&mut other[index]);
+        item.same_version_paths = std::mem::take(&mut same[index]);
+        item.duplicate_guid = !item.other_version_paths.is_empty();
+        item.duplicate_version = !item.same_version_paths.is_empty();
         if let Some(current) = item.version.as_deref()
-            && higher.iter().any(|&peer| matches[peer].2.is_empty())
+            && higher[index].iter().any(|&peer| higher[peer].is_empty())
         {
             log::warn!(
                 "重复 MOD 中存在更高版本：名称={}，当前版本={}",
@@ -366,23 +403,17 @@ pub(super) fn mark_duplicate_guids(mods: &mut [InstalledMod], config: &AppConfig
     }
 }
 
-fn mods_share_guid_and_version(left: &InstalledMod, right: &InstalledMod) -> bool {
-    let same_guid = left
-        .guid
-        .as_deref()
-        .zip(right.guid.as_deref())
-        .is_some_and(|(left, right)| {
-            !left.trim().is_empty()
-                && !right.trim().is_empty()
-                && left.trim().eq_ignore_ascii_case(right.trim())
-        });
-    let same_version = left
-        .version
-        .as_deref()
-        .zip(right.version.as_deref())
-        .and_then(|(left, right)| compare_mod_versions(left, right))
-        == Some(Ordering::Equal);
-    same_guid && same_version
+fn local_plugin_version(item: &InstalledMod) -> Option<[u64; 4]> {
+    if item.is_dependency
+        || nonempty(item.guid.as_deref()).is_none()
+        || item.version_source != "BepInPlugin"
+        || !canonical_dll_name(&item.dll_file)
+            .to_ascii_lowercase()
+            .ends_with(".dll")
+    {
+        return None;
+    }
+    parse_mod_version_components(item.version.as_deref()?)
 }
 
 pub(crate) fn is_safe_replacement_mod(target: &InstalledMod, peer: &InstalledMod) -> bool {

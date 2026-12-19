@@ -163,6 +163,12 @@ function actionsOf(set: LevelSetInfo) {
             <span class="detail-value mono detail-value--path"
               :title="set.path || undefined">{{ set.path || '—' }}</span>
           </div>
+          <template v-for="tag in ctx.tagsOf(set)" :key="levelSetTagKey(tag)">
+            <div v-for="path in tag.paths?.slice(1)" :key="path" class="detail-row detail-row--wide">
+              <span class="detail-label">{{ t(tag.text) }}</span>
+              <span class="detail-value mono detail-value--path" :title="path">{{ path }}</span>
+            </div>
+          </template>
         </div>
 
         <!--

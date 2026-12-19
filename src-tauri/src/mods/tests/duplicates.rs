@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn both_duplicate_copies_get_the_duplicate_label() {
     // 装了两个同 GUID 的版本（1.8.7 + 1.9.7）：
-    // 两条都应显示「重复」，旧的那条额外显示「低版本」。
+    // 两条都应显示「多版本」，旧的那条额外显示「低版本」。
     let mut mods = vec![
         duplicate_configuration_manager("1.8.7", "1.9.7"),
         duplicate_configuration_manager("1.9.7", "1.9.7"),
@@ -97,7 +97,7 @@ fn newer_duplicate_cleanup_action_is_only_offered_with_a_trustworthy_survivor() 
             installed[1].load_warning = Some("fixture warning".into());
         }
         mark_duplicate_guids(&mut installed, &config);
-        assert!(installed[0].duplicate_guid);
+        assert_eq!(installed[0].duplicate_guid, !untrustworthy_guid);
         assert_ne!(installed[0].status, "duplicate_lower_version");
         assert!(installed[0].update_available);
     }
@@ -116,6 +116,7 @@ fn same_version_duplicates_keep_updates_and_raw_keeps_its_source_status() {
         duplicate_configuration_manager("19.0", "20.0"),
         duplicate_configuration_manager("19.0", "20.0"),
     ];
+    same_version[1].dll_file = "BepInEx/plugins/second/ConfigurationManager.dll".into();
     super::mark_duplicate_guids(
         &mut same_version,
         &crate::mods::test_support::config(Vec::new()),
@@ -231,6 +232,8 @@ fn lower_duplicate_guid_is_marked_as_not_loaded() {
             labels: Vec::new(),
             duplicate_guid: false,
             duplicate_version: false,
+            other_version_paths: Vec::new(),
+            same_version_paths: Vec::new(),
             duplicate_cleanup_available: false,
             load_warning: None,
             note: None,
@@ -275,6 +278,8 @@ fn lower_duplicate_guid_is_marked_as_not_loaded() {
             labels: Vec::new(),
             duplicate_guid: false,
             duplicate_version: false,
+            other_version_paths: Vec::new(),
+            same_version_paths: Vec::new(),
             duplicate_cleanup_available: false,
             load_warning: None,
             note: None,
@@ -406,6 +411,10 @@ fn repository_identity_excludes_package_siblings_and_pure_dependencies() {
         // An actual GUID copy remains a duplicate even inside the same package.
         mods[1].guid = mods[0].guid.clone();
         mark_duplicate_guids(&mut mods, &crate::mods::test_support::config(Vec::new()));
+        if exclusion == "dependency" {
+            assert!(mods.iter().all(|item| !item.duplicate_guid));
+            continue;
+        }
         assert!(mods.iter().all(|item| item.duplicate_guid), "{exclusion}");
         assert_eq!(
             mods[0].load_warning.as_deref(),
@@ -431,7 +440,7 @@ fn shared_package_id_does_not_hide_changed_guid_copies_in_separate_directories()
 }
 
 #[test]
-fn repository_duplicate_labels_clear_after_disable_and_removal() {
+fn repository_multi_version_survives_disable_but_clears_after_removal() {
     let config = crate::mods::test_support::config(Vec::new());
     let mut mods = vec![
         repository_bound_copy(1, "1.0"),
@@ -442,8 +451,9 @@ fn repository_duplicate_labels_clear_after_disable_and_removal() {
     mods[1].enabled = false;
     crate::mods::rebind_installed_mods(&config, &mut mods);
     assert!(mods.iter().all(|item| {
-        !item.duplicate_guid
-            && !item
+        item.duplicate_guid
+            && !item.duplicate_cleanup_available
+            && item
                 .labels
                 .contains(&crate::models::InstalledModStatusLabel::Duplicate)
     }));
@@ -474,7 +484,7 @@ fn old_guid_shadow_warning_is_revoked_when_the_higher_copy_is_disabled() {
     refresh_status_labels(&config, &mut mods);
     assert!(
         mods.iter()
-            .all(|item| !item.duplicate_guid && !item.duplicate_version)
+            .all(|item| item.duplicate_guid && !item.duplicate_version)
     );
     assert!(mods[0].load_warning.is_none());
     assert!(
@@ -495,10 +505,11 @@ fn same_name_without_repository_cannot_merge_differing_guids() {
     mark_duplicate_guids(&mut mods, &crate::mods::test_support::config(Vec::new()));
     assert!(mods.iter().all(|item| !item.duplicate_guid));
     assert!(mods[0].load_warning.is_none());
-    // A missing GUID retains the old nonempty-name fallback, consistently with previews.
+    // Name-only matches do not prove duplicate installation.
     mods[1].guid = None;
     mark_duplicate_guids(&mut mods, &crate::mods::test_support::config(Vec::new()));
-    assert!(mods.iter().all(|item| item.duplicate_guid));
+    assert!(mods.iter().all(|item| !item.duplicate_guid));
 }
 
 mod cleanup;
+mod local_paths;

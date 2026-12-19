@@ -36,7 +36,8 @@ function packageNameText(mod: InstalledMod) {
     <div class="detail-item"><span class="muted">{{ t('modsLocal.versionSource') }}</span><b>{{ mod.version_source || '—' }}</b></div>
     <div class="detail-item"><span class="muted">{{ t('modsLocal.enabled') }}</span><b>{{ mod.enabled ? t('modsLocal.enabled2') : t('modsLocal.disabled') }}</b></div>
     <div class="detail-item"><span class="muted">{{ t('modsLocal.configFile') }}</span><b>{{ mod.has_config ? t('modsLocal.yes') : t('modsLocal.no') }}</b></div>
-    <div class="detail-item"><span class="muted">{{ t('modsLocal.duplicateGuid') }}</span><b>{{ mod.duplicate_guid ? t('modsLocal.yes2') : t('modsLocal.no2') }}</b></div>
+    <div v-if="mod.other_version_paths?.length" class="detail-item"><span class="muted">{{ t('modsLocal.duplicate') }}</span><b>{{ mod.other_version_paths.join(' · ') }}</b></div>
+    <div v-if="mod.same_version_paths?.length" class="detail-item"><span class="muted">{{ t('modsLocal.multipleCopies') }}</span><b>{{ mod.same_version_paths.join(' · ') }}</b></div>
     <div class="detail-item wide"><span class="muted">{{ t('modsLocal.file2') }}</span><b class="mono">{{ mod.dll_file }}</b></div>
     <div class="detail-item wide"><span class="muted">{{ t('modsLocal.boundRepository') }}</span><b class="mono">{{ bindingText }}</b></div>
     <div class="detail-item wide"><span class="muted">{{ t('modsLocal.statusLabels') }}</span><b>{{ statusSummary || '—' }}</b></div>

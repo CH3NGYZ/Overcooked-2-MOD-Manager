@@ -52,6 +52,7 @@ pub enum InstalledModStatusLabel {
     RepositoryUnavailable,
     Unknown,
     Duplicate,
+    MultipleCopies,
     DuplicateLowerVersion,
     LoadWarning,
     Disabled,
@@ -146,9 +147,15 @@ pub struct InstalledMod {
     pub update_available: bool,
     #[serde(default)]
     pub labels: Vec<InstalledModStatusLabel>,
+    /// Different comparable versions of the same plugin on distinct DLL paths.
     pub duplicate_guid: bool,
     #[serde(default)]
     pub duplicate_version: bool,
+    /// Display-only peer paths, never inputs for removal or installation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_version_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub same_version_paths: Vec<String>,
     /// A strictly newer enabled equivalent exists; cleanup is rechecked on use.
     #[serde(default)]
     pub duplicate_cleanup_available: bool,

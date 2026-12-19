@@ -19,7 +19,7 @@ import { mapForLevelSet } from '../levelSetStatus'
 import { api } from '../services/tauri'
 import { repositoryForMod, updateRepositoryForMod } from '../modStatus'
 import { conflictRepairStatus, dependencyRepairStatus, dependencyTagFor, isRelationCardKey, relationJumpTarget, type RelationStatus } from '../modRelations'
-import { installedModTags, modUpdateVerdict } from '../statusTags'
+import { installedModTags, localDuplicateTitle, modUpdateVerdict } from '../statusTags'
 import {
   buildLocalModGroups,
   filterLocalModGroups,
@@ -733,6 +733,10 @@ function openPackageTag(pkg: ModPackageNode, tagKey: string) {
 }
 
 function packageTagTitle(pkg: ModPackageNode, tagKey: string): string | undefined {
+  if (tagKey === 'duplicate' || tagKey === 'multiple_copies') {
+    const paths = pkg.mods.flatMap(mod => localDuplicateTitle(mod, tagKey, mod.dll_file)?.split('\n') ?? [])
+    return [...new Set(paths)].join('\n') || undefined
+  }
   if (isRelationCardKey(tagKey)) {
     const status = packageRelationTag(pkg, tagKey)
     return status && dependencyTagTitle(dependencyRow(status))

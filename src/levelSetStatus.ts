@@ -7,7 +7,7 @@ import {
   type RelationStatus,
 } from './modRelations.ts'
 import { RESOLVE_CONFLICT_ACTION } from './statusActions.ts'
-import type { InstalledMod, LevelSetInfo, MapCatalogIdentity, MapInfo, ModRepository, RepositoryRelation } from './types'
+import type { InstalledMod, LevelSetInfo, LocalDuplicatePaths, MapCatalogIdentity, MapInfo, ModRepository, RepositoryRelation } from './types'
 
 /**
  * 关卡集（地图）的状态判定。
@@ -57,7 +57,7 @@ export type LevelSetState =
  * Node 直接引用。两个联合类型的取值保持一致（`theme.ts` 的
  * `tagColorForAny` 接受任意字符串），新增档位时要同时改两处。
  */
-export type LevelSetTone = 'accent' | 'moderate' | 'muted' | 'critical'
+export type LevelSetTone = 'accent' | 'moderate' | 'muted' | 'critical' | 'severe'
 
 /** Local state uses all matching sources; dependency binding remains first-source. */
 export function levelSetAggregateState(
@@ -306,7 +306,8 @@ export interface LevelSetCardTag {
   text: string
   tone: LevelSetTone
   /** 关系摘要与版本结论分开。 */
-  kind: 'state' | 'dependency'
+  kind: 'state' | 'dependency' | 'copies'
+  paths?: string[]
   /** 版本标签可定位到绑定的在线地图。 */
   mapId?: string
   /** 关系标签的选中关系与是否有实际处理入口。 */
@@ -352,6 +353,7 @@ export function levelSetCardTags(
   gameProbed: boolean,
   repositories: readonly ModRepository[] = [],
   refreshing?: LevelSetRefreshingHint,
+  copies?: LocalDuplicatePaths,
 ): LevelSetCardTag[] {
   const bound = mapForLevelSet(set, maps)
   const tags: LevelSetCardTag[] = []
@@ -363,6 +365,12 @@ export function levelSetCardTags(
     if (tag) tags.push({ ...tag, kind: 'dependency' })
   }
 
+  if (copies?.other_version_paths?.length) {
+    tags.push({ kind: 'copies', text: 'modsLocal.duplicate', tone: 'severe', paths: [set.path, ...copies.other_version_paths] })
+  }
+  if (copies?.same_version_paths?.length) {
+    tags.push({ kind: 'copies', text: 'modsLocal.multipleCopies', tone: 'severe', paths: [set.path, ...copies.same_version_paths] })
+  }
   const aggregate = aggregateLevelSetVersion(set, maps, refreshing)
   const refreshingNow = aggregate.order === 'refreshing'
   const state = levelSetAggregateState(set, aggregate, refreshing?.catalog)

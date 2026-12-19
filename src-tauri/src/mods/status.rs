@@ -395,10 +395,11 @@ pub(super) fn refresh_status_labels(config: &AppConfig, mods: &mut [InstalledMod
                 _ => {}
             }
         }
-        // 同 GUID 的多个副本一律标「重复」（含被高版本取代的那一份），
-        // 被取代的那份再额外带「低版本」，两条记录各自都能看出重复关系。
         if item.duplicate_guid {
             labels.push(InstalledModStatusLabel::Duplicate);
+        }
+        if item.duplicate_version {
+            labels.push(InstalledModStatusLabel::MultipleCopies);
         }
         if item.duplicate_cleanup_available || item.status == "duplicate_lower_version" {
             labels.push(InstalledModStatusLabel::DuplicateLowerVersion);

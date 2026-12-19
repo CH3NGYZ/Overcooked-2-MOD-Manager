@@ -580,8 +580,13 @@ export interface ZipLevelSet {
 }
 
 export interface GameInfo { path?: string; steam_library?: string; steam_root?: string; wine_prefix?: string; game_exists: boolean; bepinex: BepInExInfo; kitchen_running: boolean; winhttp_state: WinhttpState }
-export type InstalledModStatusLabel = 'update_available' | 'latest' | 'not_release_asset' | 'unlisted' | 'unbound' | 'bound_repository_missing' | 'repository_unavailable' | 'refreshing' | 'unknown' | 'duplicate' | 'duplicate_lower_version' | 'load_warning' | 'disabled' | 'dependency' | import('./modRelations').RelationCardKey
-export interface InstalledMod {
+export type InstalledModStatusLabel = 'update_available' | 'latest' | 'not_release_asset' | 'unlisted' | 'unbound' | 'bound_repository_missing' | 'repository_unavailable' | 'refreshing' | 'unknown' | 'duplicate' | 'multiple_copies' | 'duplicate_lower_version' | 'load_warning' | 'disabled' | 'dependency' | import('./modRelations').RelationCardKey
+export interface LocalDuplicatePaths {
+  other_version_paths?: string[]
+  same_version_paths?: string[]
+}
+
+export interface InstalledMod extends LocalDuplicatePaths {
   repository_id?: string
   repository_ids?: string[]
   /** Direct repository identity of this DLL (not the shared install binding). */

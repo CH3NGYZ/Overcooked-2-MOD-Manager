@@ -35,7 +35,8 @@ export const modsLocal: DomainMessages = {
   // 仓库缺失
   repositoryMissing: { 'zh-CN': '仓库缺失', 'zh-TW': '倉庫缺失', en: 'ModRepository missing', ko: '저장소 없음', ja: 'リポジトリなし', de: "ModRepository fehlt", fr: "ModRepository manquant", it: "ModRepository mancante", 'es-ES': "ModRepository desaparecido", ru: "Отсутствующий репозиторий", pl: "Brak modułu Repozytorium", 'pt-BR': "Falta o ModRepository" },
   // 重复
-  duplicate: { 'zh-CN': '重复', 'zh-TW': '重複', en: 'Duplicate', ko: '중복', ja: '重複', de: "Duplikat", fr: "Dupliquer", it: "Duplicare", 'es-ES': "Duplicar", ru: "дублировать", pl: "Powielanie", 'pt-BR': "Duplicar" },
+  duplicate: { 'zh-CN': '多版本', 'zh-TW': '多版本', en: 'Multiple versions', ko: '여러 버전', ja: '複数のバージョン', de: 'Mehrere Versionen', fr: 'Plusieurs versions', it: 'Più versioni', 'es-ES': 'Varias versiones', ru: 'Несколько версий', pl: 'Wiele wersji', 'pt-BR': 'Várias versões' },
+  multipleCopies: { 'zh-CN': '多副本', 'zh-TW': '多個副本', en: 'Multiple copies', ko: '여러 복사본', ja: '複数のコピー', de: 'Mehrere Kopien', fr: 'Plusieurs copies', it: 'Più copie', 'es-ES': 'Varias copias', ru: 'Несколько копий', pl: 'Wiele kopii', 'pt-BR': 'Várias cópias' },
   // 旧副本
   oldCopy: { 'zh-CN': '旧副本', 'zh-TW': '舊副本', en: 'Old copy', ko: '이전 사본', ja: '古いコピー', de: "Alte Kopie", fr: "Ancien exemplaire", it: "Vecchia copia", 'es-ES': "Copia antigua", ru: "Старая копия", pl: "Stary egzemplarz", 'pt-BR': "Cópia antiga" },
   // 加载警告
@@ -116,7 +117,6 @@ export const modsLocal: DomainMessages = {
   // 配置文件
   configFile: { 'zh-CN': '配置文件', 'zh-TW': '設定檔', en: 'Config file', ko: '설정 파일', ja: '設定ファイル', de: "Konfigurierungsdatei", fr: "Configurer le fichier", it: "File di configurazione", 'es-ES': "Archivo de Config", ru: "Файл конфигурирования", pl: "Plik konfiguracyjny", 'pt-BR': "Arquivo de configuração" },
   // 重复 GUID
-  duplicateGuid: { 'zh-CN': '重复 GUID', 'zh-TW': '重複 GUID', en: 'Duplicate GUID', ko: '중복 GUID', ja: '重複 GUID', de: "Duplikat GUID", fr: "Dupliquer GUID", it: "Duplicare GUID", 'es-ES': "Duplicar GUID", ru: "Дублированный GUID", pl: "Duplikat GUID", 'pt-BR': "Duplicar GUID" },
   // 已启用
   enabled2: { 'zh-CN': '已启用', 'zh-TW': '已啟用', en: 'Enabled', ko: '활성', ja: '有効', de: "Aktiviert", fr: "Activé", it: "Abilitato", 'es-ES': "Activado", ru: "Включено", pl: "Włączono", 'pt-BR': "Ativado" },
   // 已安装

@@ -20,6 +20,10 @@ export function normalizeMapId(id: string): string | undefined {
   return value && !/\p{Cc}/u.test(value) ? value : undefined
 }
 
+export function mapIdentityKey(id?: string | null): string | undefined {
+  return id && normalizeMapId(id) ? relationTargetKey({ mapid: id }) : undefined
+}
+
 export function relationTargetKey(relation: TargetFields, target = relationTarget(relation)): string {
   const value = relationTargetValue(relation, target)
   if (target === 'filename') return value.toLowerCase()

@@ -448,6 +448,8 @@ fn inspect_dll(
         labels: Vec::new(),
         duplicate_guid: false,
         duplicate_version: false,
+        other_version_paths: Vec::new(),
+        same_version_paths: Vec::new(),
         duplicate_cleanup_available: false,
         load_warning: None,
         note,

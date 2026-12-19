@@ -50,8 +50,7 @@ fn verified_orphan() -> RegionalFixture {
         .iter_mut()
         .find(|repo| repo.id == CN_ID)
         .unwrap();
-    let bytes = zip(&[(ENTRY, &mod_dll())]);
-    next.cached_releases[0].assets[0] = served(&test.server, 0, ASSET, &bytes);
+    next.cached_releases[0].assets[0].digest = Some(test.zip_digest.clone());
     state.config.save(&config).unwrap();
     test
 }

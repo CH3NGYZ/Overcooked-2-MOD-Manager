@@ -18,6 +18,7 @@ const DESTINATION: &str = "BepInEx/plugins/ArcadeFixture/v2.0.0/Fixture.dll";
 struct RegionalFixture {
     fixture: Fixture,
     server: Server,
+    zip_digest: String,
     old: archive::InstallManifest,
     binding: ModRepositoryBinding,
     target: &'static str,
@@ -55,7 +56,8 @@ fn setup_switch(
     cn.install_target = install_target.into();
     cn.asset_rules[0].value = ASSET.into();
     let mut asset = served(&server, 0, ASSET, &bytes);
-    asset.digest = None;
+    // Keep the served ZIP's digest: re-packing the same DLL can change the timestamp.
+    let zip_digest = asset.digest.take().unwrap();
     cn.cached_releases[0].assets = vec![asset];
     if same_region_different_lines {
         global.provider = Provider::Gitee;
@@ -116,6 +118,7 @@ fn setup_switch(
     RegionalFixture {
         fixture,
         server,
+        zip_digest,
         old,
         binding,
         target,

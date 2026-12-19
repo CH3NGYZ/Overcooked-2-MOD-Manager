@@ -2,7 +2,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-pub(super) type Reply = (u16, String, Vec<u8>, Duration);
+pub(super) type Reply = (u16, String, Vec<u8>, Duration, Duration);
 
 pub(super) fn client() -> reqwest::Client {
     reqwest::Client::builder()
@@ -35,6 +35,7 @@ pub(super) fn response(status: u16, body: Vec<u8>) -> Reply {
         status,
         format!("Content-Length: {}\r\n", body.len()),
         body,
+        Duration::ZERO,
         Duration::ZERO,
     )
 }
@@ -105,11 +106,14 @@ impl Server {
                         let _ = socket.write_all(
                             b"HTTP/1.1 503 Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                         );
-                    } else if let Some((status, headers, body, delay)) = responses.get(&path) {
+                    } else if let Some((status, headers, body, delay, body_delay)) =
+                        responses.get(&path)
+                    {
                         std::thread::sleep(*delay);
                         let response =
                             format!("HTTP/1.1 {status} Test\r\nConnection: close\r\n{headers}\r\n");
                         if socket.write_all(response.as_bytes()).is_ok() {
+                            std::thread::sleep(*body_delay);
                             let _ = socket.write_all(body);
                         }
                     } else {

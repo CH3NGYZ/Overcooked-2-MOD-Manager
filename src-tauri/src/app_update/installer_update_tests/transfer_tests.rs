@@ -10,11 +10,18 @@ async fn oversized_and_empty_manifests_fail_without_json_fallback() {
                 "Content-Length: 1048577\r\n".into(),
                 Vec::new(),
                 Duration::ZERO,
+                Duration::ZERO,
             ),
         ),
         (
             "/stream".into(),
-            (200, String::new(), vec![b' '; 1048577], Duration::ZERO),
+            (
+                200,
+                String::new(),
+                vec![b' '; 1048577],
+                Duration::ZERO,
+                Duration::ZERO,
+            ),
         ),
         ("/empty".into(), response(200, Vec::new())),
     ]));
@@ -49,6 +56,7 @@ async fn actual_package_stream_retains_length_checks_and_unknown_size_progress()
                 String::new(),
                 b"package bytes".to_vec(),
                 Duration::ZERO,
+                Duration::ZERO,
             ),
         ),
         (
@@ -57,6 +65,7 @@ async fn actual_package_stream_retains_length_checks_and_unknown_size_progress()
                 200,
                 "Content-Length: 100\r\n".into(),
                 b"short".to_vec(),
+                Duration::ZERO,
                 Duration::ZERO,
             ),
         ),
@@ -67,6 +76,7 @@ async fn actual_package_stream_retains_length_checks_and_unknown_size_progress()
                 200,
                 "Content-Length: 134217729\r\n".into(),
                 Vec::new(),
+                Duration::ZERO,
                 Duration::ZERO,
             ),
         ),

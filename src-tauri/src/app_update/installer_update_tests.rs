@@ -57,15 +57,7 @@ fn fixture(provider: Provider) -> serde_json::Value {
 }
 
 fn direct(provider: Provider) -> InstallerChannel {
-    installer_sources_for_url(
-        None,
-        InstallerRegion::MainlandChina,
-        &provider,
-        &installer_manifest_url(&provider),
-    )
-    .into_iter()
-    .find(|channel| channel.route == AssetDownloadRoute::Direct)
-    .unwrap()
+    InstallerChannel::direct(&provider, installer_manifest_url(&provider))
 }
 
 // The updater must work even if the bundled or saved policy is unparseable.
@@ -123,48 +115,31 @@ max_parallelism = 1
 }
 
 fn package_channels(info: &AppUpdateInfo, region: InstallerRegion) -> Vec<InstallerChannel> {
-    installer_sources_for_url(
-        Some(&release_policy()),
-        region,
-        info.provider.as_ref().unwrap(),
-        info.installer_url.as_deref().unwrap(),
-    )
+    installer_package_sources(Some(&release_policy()), region, info).unwrap()
 }
 
 #[test]
-fn installer_channels_follow_the_configured_region_per_call() {
-    let policy = &release_policy();
-    for (configured, expected) in [
-        ("cn", InstallerRegion::MainlandChina),
-        ("global", InstallerRegion::International),
-        ("cn", InstallerRegion::MainlandChina),
+fn installer_channels_follow_the_fixed_region_order_per_call() {
+    let mainland = ["Gitee", "GitCode", "EdgeOne", "Cloudflare", "GitHub"];
+    let international = ["GitHub", "EdgeOne", "Cloudflare"];
+    for (configured, expected, names) in [
+        ("cn", InstallerRegion::MainlandChina, mainland.as_slice()),
+        (
+            "global",
+            InstallerRegion::International,
+            international.as_slice(),
+        ),
+        ("cn", InstallerRegion::MainlandChina, mainland.as_slice()),
     ] {
         let region = installer_region(configured);
         assert_eq!(region, expected);
-        let sources = installer_manifest_sources(Some(policy), region);
-        let ids = sources
-            .iter()
-            .map(|source| source.id.as_str())
-            .collect::<Vec<_>>();
-        let mainland = [
-            "gitee-direct",
-            "gitcode-direct",
-            "github-direct",
-            "github-proxy:oc2gh-release-public-edgeone",
-            "github-proxy:oc2gh-release-public-cloudflare",
-        ];
-        let international = [
-            "github-direct",
-            "github-proxy:oc2gh-release-edgeone",
-            "github-proxy:oc2gh-release-cloudflare",
-        ];
+        let sources = installer_manifest_sources(region);
         assert_eq!(
-            ids,
-            if configured == "cn" {
-                &mainland[..]
-            } else {
-                &international[..]
-            }
+            sources
+                .iter()
+                .map(InstallerChannel::name)
+                .collect::<Vec<_>>(),
+            names
         );
         assert_eq!(
             sources.len(),
@@ -175,12 +150,8 @@ fn installer_channels_follow_the_configured_region_per_call() {
                 .len()
         );
         for channel in &sources {
-            let github = channel.provider == Provider::Github;
-            assert_eq!(channel.execution.race, github);
-            assert_eq!(
-                channel.execution.max_parallelism,
-                if github { 2 } else { 1 }
-            );
+            assert!(!channel.execution.race);
+            assert_eq!(channel.execution.max_parallelism, 1);
             if channel.route == AssetDownloadRoute::Direct {
                 assert_eq!(channel.endpoint, installer_manifest_url(&channel.provider));
             } else {
@@ -199,38 +170,43 @@ fn installer_channels_follow_the_configured_region_per_call() {
 }
 
 #[test]
-fn missing_or_broken_plans_never_remove_official_https_routes() {
+fn missing_or_broken_plans_never_remove_official_package_routes() {
     let mut broken = release_policy();
     broken.plans.clear();
     for policy in [None, Some(&broken)] {
-        let mainland = installer_manifest_sources(policy, InstallerRegion::MainlandChina);
-        assert_eq!(mainland.len(), 3);
-        for (channel, provider) in mainland.iter().zip(INSTALLER_PROVIDERS) {
-            assert_eq!(channel.provider, provider);
-            assert_eq!(channel.route, AssetDownloadRoute::Direct);
-            assert_eq!(channel.endpoint, installer_manifest_url(&provider));
-            let document = fixture(provider.clone());
-            let url = document["platforms"][target().manifest_key()]["url"]
-                .as_str()
-                .unwrap();
+        for provider in INSTALLER_PROVIDERS {
+            let info = inspect_installer_manifest(
+                &direct(provider.clone()),
+                &fixture(provider),
+                target(),
+                &semver::Version::new(1, 0, 0),
+            )
+            .unwrap()
+            .unwrap();
             let packages =
-                installer_sources_for_url(policy, InstallerRegion::MainlandChina, &provider, url);
+                installer_package_sources(policy, InstallerRegion::MainlandChina, &info).unwrap();
             assert_eq!(packages.len(), 1);
-            assert_eq!(packages[0].endpoint, url);
+            assert_eq!(
+                Some(packages[0].endpoint.as_str()),
+                info.installer_url.as_deref()
+            );
             assert_eq!(packages[0].route, AssetDownloadRoute::Direct);
         }
-        let international = installer_manifest_sources(policy, InstallerRegion::International);
-        assert_eq!(international.len(), 1);
-        assert_eq!(
-            international[0].endpoint,
-            installer_manifest_url(&Provider::Github)
-        );
     }
 }
 
 #[test]
 fn a_saved_release_proxy_cannot_remove_direct_or_change_the_official_path() {
     let mut policy = release_policy();
+    let info = inspect_installer_manifest(
+        &direct(Provider::Github),
+        &fixture(Provider::Github),
+        target(),
+        &semver::Version::new(1, 0, 0),
+    )
+    .unwrap()
+    .unwrap();
+    let url = info.installer_url.as_deref().unwrap();
     for template in [
         "https://oc2gh.ch3ng.top/untrusted/{url}",
         "https://oc2gh.ch3ng.top/{url}?access_token=should-not-be-sent",
@@ -241,11 +217,10 @@ fn a_saved_release_proxy_cannot_remove_direct_or_change_the_official_path() {
             .get_mut("oc2gh-release-cloudflare")
             .unwrap()
             .template = template.into();
-        let channels = installer_manifest_sources(Some(&policy), InstallerRegion::International);
-        assert_eq!(
-            channels[0].endpoint,
-            installer_manifest_url(&Provider::Github)
-        );
+        let channels =
+            installer_package_sources(Some(&policy), InstallerRegion::International, &info)
+                .unwrap();
+        assert_eq!(channels[0].endpoint, url);
         assert!(
             channels
                 .iter()
@@ -263,12 +238,10 @@ fn a_saved_release_proxy_cannot_remove_direct_or_change_the_official_path() {
         .get_mut("oc2gh-release-edgeone")
         .unwrap()
         .template = "https://custom.example/{url}".into();
-    let supplied = installer_manifest_sources(Some(&policy), InstallerRegion::International);
+    let supplied =
+        installer_package_sources(Some(&policy), InstallerRegion::International, &info).unwrap();
     assert_eq!(supplied.len(), 1);
-    assert_eq!(
-        supplied[0].endpoint,
-        installer_manifest_url(&Provider::Github)
-    );
+    assert_eq!(supplied[0].endpoint, url);
 }
 
 #[test]
@@ -323,28 +296,46 @@ fn each_released_format_is_selected_from_json_without_api_size_or_digest() {
 }
 
 #[test]
-fn manifest_winner_does_not_restrict_the_independent_package_pool() {
-    let document = fixture(Provider::Github);
+fn cdn_manifest_binds_the_verified_package_path_to_that_cdn_only() {
     let current = semver::Version::new(1, 0, 0);
     let region = InstallerRegion::MainlandChina;
-    let mut expected = None;
-    for route in installer_manifest_sources(Some(&release_policy()), region) {
-        let info = inspect_installer_manifest(&route, &document, target(), &current)
+    let channels = installer_manifest_sources(region);
+    for (route, other) in [(&channels[2], &channels[3]), (&channels[3], &channels[2])] {
+        let host = route.release_proxy_host().unwrap();
+        let mut document = fixture(Provider::Github);
+        let key = target().manifest_key();
+        let url = document["platforms"][&key]["url"]
+            .as_str()
             .unwrap()
-            .unwrap();
-        assert_eq!(info.manifest_url, route.endpoint);
-        let candidates = package_channels(&info, region)
-            .iter()
-            .map(installer_candidate)
-            .collect::<Vec<_>>();
-        assert_eq!(candidates.len(), 3);
-        assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
-        assert_eq!(candidates[1].route, AssetDownloadRoute::Proxy);
-        assert_eq!(candidates[2].route, AssetDownloadRoute::Proxy);
-        assert_eq!(
-            expected.get_or_insert_with(|| candidates.clone()),
-            &candidates
-        );
+            .to_owned();
+        let expected = url.replace("github.com", host);
+        for input in [&url, &expected] {
+            document["platforms"][&key]["url"] = input.as_str().into();
+            let info = inspect_installer_manifest(route, &document, target(), &current)
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.manifest_url, route.endpoint);
+            assert_eq!(info.installer_url.as_deref(), Some(expected.as_str()));
+            assert_eq!(info.provider, Some(Provider::Github));
+            assert_eq!(info.installer_signature, "public signature fixture");
+            let candidates = package_channels(&info, region);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].id, route.id);
+            assert_eq!(candidates[0].endpoint, expected);
+            assert_eq!(candidates[0].route, AssetDownloadRoute::Proxy);
+            assert!(!candidates[0].execution.race);
+        }
+        for input in [
+            url.replace("github.com", other.release_proxy_host().unwrap()),
+            url.replace("https://github.com/", "https://example.invalid/"),
+            url.replace("github.com", &format!("{host}:8443")),
+            url.replace("github.com", &format!("user@{host}")),
+            format!("{expected}?token=unexpected"),
+            expected.replace("/v9.0.0/", "/v8.0.0/"),
+        ] {
+            document["platforms"][&key]["url"] = input.into();
+            assert!(inspect_installer_manifest(route, &document, target(), &current).is_err());
+        }
     }
 }
 

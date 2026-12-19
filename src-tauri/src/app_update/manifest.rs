@@ -1,23 +1,25 @@
 use super::UpdateTarget;
 use super::channels::{
     InstallerChannel, InstallerRegion, emit_installer_channel_status, emit_installer_phase,
-    installer_channel_status, installer_manifest_sources, installer_policy, wait_for_cancellation,
+    installer_channel_status, installer_manifest_sources, wait_for_cancellation,
 };
-use crate::archive::DownloadRoute;
 use crate::http_diagnostics::HttpRequestExt;
 use crate::models::{
-    AppConfig, AppDistribution, AppUpdateChannelStatus, AppUpdateCheckResult, AppUpdateInfo,
-    AppUpdateInstallMode, Provider,
+    AppDistribution, AppUpdateChannelStatus, AppUpdateCheckResult, AppUpdateInfo,
+    AppUpdateInstallMode, AppUpdateManifestAttempt,
 };
 use crate::releases;
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::StreamExt;
 use semver::Version;
 use serde::Deserialize;
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Ordering;
+use std::time::Duration;
 use tauri::AppHandle;
 
 mod changelog;
-mod package;
+pub(super) mod package;
+
+pub(super) const MANIFEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 struct ReleaseMetadata {
@@ -43,7 +45,12 @@ pub(super) fn inspect_installer_manifest(
     {
         return Err("update.manifestInvalid".into());
     }
-    let package = package::select(document, target, &manifest.version)?;
+    let package = package::select(
+        document,
+        target,
+        &manifest.version,
+        channel.release_proxy_host(),
+    )?;
     match manifest.version.cmp_precedence(current_version) {
         Ordering::Less => {
             log::warn!(
@@ -78,7 +85,7 @@ pub(super) fn inspect_installer_manifest(
         install_mode: AppUpdateInstallMode::Unavailable,
     };
     if let Some(package) = package {
-        info.installer_url = package.url;
+        info.installer_url = package.url.map(|url| url.to_string());
         info.installer_signature = package.signature;
         info.installer_name = package.name;
         info.provider = Some(package.provider);
@@ -93,6 +100,7 @@ pub(super) async fn fetch_installer_manifest(
     current_version: &Version,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Option<AppUpdateInfo>, String> {
+    let deadline = tokio::time::Instant::now() + MANIFEST_TIMEOUT;
     const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
     let request = async {
         let response = client
@@ -101,7 +109,13 @@ pub(super) async fn fetch_installer_manifest(
             .header("Pragma", "no-cache")
             .send_logged_metadata()
             .await
-            .map_err(|_| "update.manifestRequestFailed")?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    "update.checkTimeout"
+                } else {
+                    "update.manifestRequestFailed"
+                }
+            })?;
         super::channels::check_update_transport(response.url())?;
         if !response.status().is_success() {
             return Err(crate::locale_tag::with_params(
@@ -124,7 +138,13 @@ pub(super) async fn fetch_installer_manifest(
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| "update.manifestReadFailed")?;
+            let chunk = chunk.map_err(|error| {
+                if error.is_timeout() {
+                    "update.checkTimeout"
+                } else {
+                    "update.manifestReadFailed"
+                }
+            })?;
             let size = bytes.len().saturating_add(chunk.len());
             if size > MAX_MANIFEST_BYTES {
                 return Err(too_large(size as u64));
@@ -147,151 +167,122 @@ pub(super) async fn fetch_installer_manifest(
     tokio::select! {
         biased;
         _ = wait_for_cancellation(is_cancelled) => Err("download.cancelled".into()),
+        _ = tokio::time::sleep_until(deadline) => Err("update.checkTimeout".into()),
         result = request => result,
     }
 }
 
-// Direct sources run concurrently. Only an unavailable or incomplete source
-// needs a second request. Release proxies never decide ahead of an official GET.
-pub(super) async fn compare_all_installer_manifest_routes(
+pub(super) async fn check_installer_manifest_routes(
     client: &reqwest::Client,
     channels: &[InstallerChannel],
     target: UpdateTarget,
     current_version: &Version,
+    minimum_version: Option<&Version>,
     is_cancelled: impl Copy + Fn() -> bool,
+    mut on_attempt: impl FnMut(AppUpdateManifestAttempt),
     mut on_status: impl FnMut(AppUpdateChannelStatus),
 ) -> Result<Option<AppUpdateInfo>, String> {
-    let mut best = None;
-    let mut rank = None;
-    let mut current = false;
+    let mut unavailable = None;
+    let mut floor = minimum_version.unwrap_or(current_version).clone();
     let mut failed = None;
-    let mut retry = Vec::new();
-    let mut pending = channels
-        .iter()
-        .enumerate()
-        .filter(|(_, channel)| channel.route == DownloadRoute::Direct)
-        .collect::<Vec<_>>();
-    for round in 0..2 {
-        let mut checks = FuturesUnordered::new();
-        for (index, channel) in pending.drain(..) {
-            if is_cancelled() {
-                return Err("download.cancelled".into());
-            }
-            on_status(installer_channel_status(channel, "checking", None));
-            checks.push(async move {
-                (
-                    index,
-                    channel,
-                    fetch_installer_manifest(
-                        client,
-                        channel,
-                        target,
-                        current_version,
-                        is_cancelled,
-                    )
-                    .await,
-                )
-            });
+    for (index, channel) in channels.iter().enumerate() {
+        if is_cancelled() {
+            return Err("download.cancelled".into());
         }
-        while let Some((index, channel, result)) = checks.next().await {
-            if is_cancelled() {
-                return Err("download.cancelled".into());
-            }
-            let (status, error) = match result {
-                Ok(Some(info)) => {
-                    let signed = info.has_signed_package();
-                    let version =
-                        Version::parse(&info.version).map_err(|_| "update.manifestInvalid")?;
-                    let candidate = (version, signed, Reverse(index));
-                    if rank.as_ref().is_none_or(|previous| &candidate > previous) {
-                        rank = Some(candidate);
-                        best = Some(info);
+        on_attempt(manifest_attempt(channel, index, channels.len()));
+        on_status(installer_channel_status(channel, "checking", None));
+        let result =
+            fetch_installer_manifest(client, channel, target, current_version, is_cancelled).await;
+        if is_cancelled() {
+            return Err("download.cancelled".into());
+        }
+        let error = match result {
+            Ok(Some(info)) => {
+                let version =
+                    Version::parse(&info.version).map_err(|_| "update.manifestInvalid")?;
+                if version.cmp_precedence(&floor).is_ge() {
+                    on_status(installer_channel_status(channel, "update_available", None));
+                    if info.has_signed_package() {
+                        return Ok(Some(info));
                     }
-                    if !signed {
-                        retry.push((index, channel));
-                    }
-                    ("update_available", None)
+                    // A newer version without the correct package is still evidence
+                    // that later mirrors must not unlock or downgrade this session.
+                    floor = version;
+                    unavailable = Some(info);
+                    continue;
                 }
-                Ok(None) => {
-                    current = true;
-                    ("latest", None)
-                }
-                Err(error) if error == "download.cancelled" => return Err(error),
-                Err(error) => {
-                    retry.push((index, channel));
-                    failed = Some(error.clone());
-                    ("failed", Some(error))
-                }
-            };
-            on_status(installer_channel_status(channel, status, error));
-        }
-        if round == 1 {
-            break;
-        }
-        let needs_package = best.as_ref().is_some_and(|info| !info.has_signed_package());
-        let needs_github = retry
-            .iter()
-            .any(|(_, channel)| channel.provider == Provider::Github);
-        if (best.is_none() && !current) || needs_package || needs_github {
-            pending.append(&mut retry);
-        }
-        for (index, channel) in channels
-            .iter()
-            .enumerate()
-            .filter(|(_, channel)| channel.route == DownloadRoute::Proxy)
-        {
-            if needs_github || needs_package {
-                pending.push((index, channel));
-            } else {
-                on_status(installer_channel_status(channel, "skipped", None));
+                "update.manifestInvalid".into()
             }
-        }
-        if pending.is_empty() {
-            break;
-        }
+            Ok(None) if current_version.cmp_precedence(&floor).is_ge() => {
+                on_status(installer_channel_status(channel, "latest", None));
+                return Ok(None);
+            }
+            Ok(None) => "update.manifestInvalid".into(),
+            Err(error) if error == "download.cancelled" => return Err(error),
+            Err(error) => error,
+        };
+        on_status(installer_channel_status(
+            channel,
+            "failed",
+            Some(error.clone()),
+        ));
+        failed = Some(error);
     }
-    if is_cancelled() {
-        return Err("download.cancelled".into());
-    }
-    if best.is_some() || current {
-        Ok(best)
+    if unavailable.is_some() {
+        Ok(unavailable)
     } else {
         Err(failed.unwrap_or_else(|| "update.manifestRequestFailed".into()))
     }
 }
 
+pub(super) fn manifest_attempt(
+    channel: &InstallerChannel,
+    index: usize,
+    total: usize,
+) -> AppUpdateManifestAttempt {
+    AppUpdateManifestAttempt {
+        source: channel.name(),
+        url: crate::repository_sources::safe_log_address(&channel.endpoint),
+        index: index + 1,
+        total,
+    }
+}
+
+pub(super) fn manifest_client() -> Result<reqwest::Client, String> {
+    // The explicit per-attempt deadline covers redirects and the entire body.
+    // The client timeout is a backstop, independent of the API settings.
+    releases::build_client(MANIFEST_TIMEOUT).map_err(|_| "update.checkInitFailed".into())
+}
+
 pub(crate) async fn discover_installer_update(
-    config: &AppConfig,
     app: &AppHandle,
     region: InstallerRegion,
+    target: UpdateTarget,
+    minimum_version: Option<&Version>,
+    on_attempt: impl FnMut(AppUpdateManifestAttempt),
 ) -> Result<AppUpdateCheckResult, String> {
     emit_installer_phase(app, region, "manifest", None, None);
-    let target = UpdateTarget::current()?;
     let current_version = &app.package_info().version;
-    let channels = installer_manifest_sources(installer_policy(config), region);
-    let client = releases::build_client(config.network.api_timeout())
-        .map_err(|_| "update.checkInitFailed")?;
+    let channels = installer_manifest_sources(region);
+    let client = manifest_client()?;
     log::info!(
         "[update] 开始检查：当前={current_version}，目标={}，地区={}，渠道数={}",
         target.manifest_key(),
         region.as_str(),
         channels.len()
     );
-    let mut statuses = Vec::<AppUpdateChannelStatus>::new();
-    let update = compare_all_installer_manifest_routes(
+    let mut statuses = Vec::new();
+    let update = check_installer_manifest_routes(
         &client,
         &channels,
         target,
         current_version,
+        minimum_version,
         || false,
+        on_attempt,
         |status| {
             emit_installer_channel_status(app, region, status.clone());
-            if let Some(previous) = statuses
-                .iter_mut()
-                .find(|previous| previous.id == status.id)
-            {
-                *previous = status;
-            } else {
+            if status.status != "checking" {
                 statuses.push(status);
             }
         },

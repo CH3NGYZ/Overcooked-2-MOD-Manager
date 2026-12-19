@@ -36,8 +36,8 @@ registerHooks({
     }
     if (url.endsWith('/components/MarkdownBody.vue')) return fake('export default p=>p.source')
     if (url.endsWith('/src/services/tauri.ts')) return fake(`const b=globalThis.__prompt; export const api={
-      checkAppUpdate:async force=>{b.calls.push(force);return b.result},
-      stageAppUpdate:async(channel,progress)=>{b.calls.push(channel);b.progress=progress;return b.staged},
+      checkAppUpdate:async(force,manifest)=>{b.calls.push(force);b.checkManifest=manifest;return b.result},
+      stageAppUpdate:async(channel,progress,manifest)=>{b.calls.push(channel);b.progress=progress;b.stageManifest=manifest;return b.staged},
       levelCompressionRecoveries:async()=>[{id:'map',source_path:'fixture.map',backup_path:'fixture.bak'}],
       retryLevelCompressionRecovery:async id=>{b.calls.push(['recover',id]);return []},
       ignoreLevelCompressionRecovery:async id=>{b.calls.push(['ignore',id]);return []}}`)
@@ -93,14 +93,29 @@ test('locked prompt renders live progress, translated failures, retry, plan comp
   assert.deepEqual(actions(), ['Quit', 'Download from website', 'Retry online'])
   const update = { version: '3.1.0', current_version: '3.0.0', install_mode: 'administrator', source_channel: 'mirror',
     installer_url: 'https://example.invalid/app.msi', installer_signature: 'signed', body: 'Release note fixture' }
-  fixture.result = { distribution: 'standalone', update, all_failed: false }
-  let finish
+  let checked, finish
+  fixture.result = new Promise(resolve => { checked = resolve })
   fixture.staged = new Promise(resolve => { finish = resolve })
-  await press('Retry online')
+  const retry = press('Retry online')
+  const gitee = { source: 'Gitee', url: 'https://gitee.example/releases/download/latest/latest.json', index: 1, total: 5 }
+  const edgeOne = { source: 'EdgeOne', url: 'https://edgeone.example/releases/latest/download/latest.json', index: 3, total: 5 }
+  fixture.checkManifest(gitee)
+  await nextTick()
+  assert.match(text(root), /Manifest route 1\/5 · Gitee/)
+  assert.ok(text(root).includes(gitee.url))
+  fixture.checkManifest(edgeOne)
+  await nextTick()
+  assert.match(text(root), /Manifest route 3\/5 · EdgeOne/)
+  assert.ok(text(root).includes(edgeOne.url))
+  assert.ok(!text(root).includes(gitee.url))
+  checked({ distribution: 'standalone', update, all_failed: false })
+  await retry
   assert.deepEqual(fixture.calls, [true, 'mirror'])
+  fixture.stageManifest({ ...edgeOne, index: 1 })
   fixture.progress({ phase: 'downloading', total: 1024, downloaded: 512, speed_bytes: 256 })
   await nextTick()
   assert.equal(nodes('progress')[0].props.percentage, 50)
+  assert.match(text(root), /Manifest route 1\/5 · EdgeOne/)
   assert.deepEqual(actions(), ['Quit'])
   fixture.plan.value = { phase: 'executing' }
   finish(update)

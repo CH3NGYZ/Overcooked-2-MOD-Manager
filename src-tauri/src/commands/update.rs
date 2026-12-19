@@ -13,7 +13,7 @@ use crate::app_update::{
 use crate::archive;
 use crate::models::{
     AppDistribution, AppUpdateCheckResult, AppUpdateInfo, AppUpdateInstallationStatus,
-    OperationResult,
+    AppUpdateManifestAttempt, OperationResult,
 };
 use crate::shell_open;
 use tauri::{AppHandle, State};
@@ -28,6 +28,7 @@ pub async fn check_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
     force: Option<bool>,
+    on_manifest: tauri::ipc::Channel<AppUpdateManifestAttempt>,
 ) -> Result<AppUpdateCheckResult, String> {
     let config = state.config.load_or_default();
     let region = installer_region(&config.region);
@@ -37,20 +38,34 @@ pub async fn check_app_update(
     let mut check = state.app_updates.begin_check()?;
     let target = UpdateTarget::current()?;
     let force = force.unwrap_or(false);
-    let cached = if !force {
-        check.cached(region.as_str())
-    } else {
-        None
-    };
-    let discovery = match cached {
-        Some(result) => Ok(result),
-        None => discover_installer_update(&config, &app, region).await,
-    };
     let (record, mode) = tauri::async_runtime::spawn_blocking(move || {
         (receipt::status(target), target.install_mode())
     })
     .await
     .map_err(|_| "update.checkInitFailed")?;
+    let failed_version = record
+        .as_ref()
+        .filter(|record| record.status == Installation::Failed)
+        .and_then(|record| record.version.as_ref());
+    let cached = if !force && failed_version.is_none() {
+        check.cached(region.as_str())
+    } else {
+        None
+    };
+    let minimum_version = check
+        .minimum_version()
+        .into_iter()
+        .chain(failed_version)
+        .max();
+    let discovery = match cached {
+        Some(result) => Ok(result),
+        None => {
+            discover_installer_update(&app, region, target, minimum_version, |attempt| {
+                let _ = on_manifest.send(attempt);
+            })
+            .await
+        }
+    };
     let mut result = apply_receipt(discovery, record)?;
     if let Some(info) = &mut result.update {
         if info.installer_type != target.kind && info.has_signed_package() {
@@ -116,6 +131,7 @@ pub async fn stage_app_update(
     state: State<'_, AppState>,
     channel: String,
     on_update: tauri::ipc::Channel<archive::DownloadProgress>,
+    on_manifest: tauri::ipc::Channel<AppUpdateManifestAttempt>,
 ) -> Result<AppUpdateInfo, String> {
     let target = UpdateTarget::current()?;
     let mode = tauri::async_runtime::spawn_blocking(move || {
@@ -133,9 +149,15 @@ pub async fn stage_app_update(
     let (info, download) = archive::channel_download_progress(
         false,
         on_update,
-        download_confirmed_update(&state, &app, (*transfer.info).clone(), || {
-            transfer.cancelled()
-        }),
+        download_confirmed_update(
+            &state,
+            &app,
+            (*transfer.info).clone(),
+            || transfer.cancelled(),
+            |attempt| {
+                let _ = on_manifest.send(attempt);
+            },
+        ),
     )
     .await?;
     if transfer.cancelled() {

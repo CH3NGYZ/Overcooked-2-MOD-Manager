@@ -79,6 +79,14 @@ pub struct AppUpdateChannelStatus {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUpdateManifestAttempt {
+    pub source: &'static str,
+    pub url: String,
+    pub index: usize,
+    pub total: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppUpdateChannelEvent {
     pub region: String,

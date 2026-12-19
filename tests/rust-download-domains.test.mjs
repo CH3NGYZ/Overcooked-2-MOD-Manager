@@ -62,11 +62,11 @@ test('Download race invariants and shared callers remain on the existing seam', 
     'mods/repository_download.rs', 'level_sets/staging.rs',
     'bepinex/download.rs', 'repository_sources/verified.rs', 'avatars.rs', 'repository_readme.rs',
   ]) assert.match(read(file), /(?:crate::download|use crate::download)/, file)
-  // Manifest discovery compares releases across routes rather than accepting the fastest one.
-  // Only the selected installer's bytes participate in the shared download race.
+  // Only package bytes use the race; manifest checks visit the regional routes in order.
   const manifest = read('app_update/manifest.rs')
-  assert.match(manifest, /let channels = installer_manifest_sources\(/)
-  assert.match(manifest, /compare_all_installer_manifest_routes\(\s*&client,\s*&channels,/)
+  assert.match(manifest, /let channels = installer_manifest_sources\(region\)/)
+  assert.match(manifest, /check_installer_manifest_routes\(\s*&client,\s*&channels,/)
+  assert.doesNotMatch(manifest, /FuturesUnordered|try_download_candidates/)
   assert.match(read('app_update/download.rs'), /try_download_candidates_with_progress\(/)
   assert.match(read('download/planning.rs'), /use super::DownloadCandidate/)
   assert.match(download, /#\[path = "download_retention_tests\.rs"\]/)

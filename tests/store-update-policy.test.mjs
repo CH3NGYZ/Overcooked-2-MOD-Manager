@@ -25,7 +25,7 @@ test('Store checks and installs stop before standalone cache, network or update 
   assert.match(check, /distribution::current\(\)\? == AppDistribution::MicrosoftStore[^]*?return Ok\(distribution::store_check\(region.as_str\(\)\)\);/)
   const earlyReturn = check.indexOf('return Ok(distribution::store_check(')
   const standalone = check.slice(earlyReturn)
-  assert.match(standalone, /state\.app_updates\.begin_check\(\)\?;[^]*?if !force \{[^]*?check\.cached\(region\.as_str\(\)\)[^]*?discover_installer_update\(&config, &app, region\)\.await,[^]*?receipt::status\(target\)[^]*?apply_receipt\(discovery, record\)\?[^]*?check\.finish\(result\)/)
+  assert.match(standalone, /state\.app_updates\.begin_check\(\)\?;[^]*?receipt::status\(target\)[^]*?check\.cached\(region\.as_str\(\)\)[^]*?discover_installer_update\(&app, region, target, minimum_version,[^]*?apply_receipt\(discovery, record\)\?[^]*?check\.finish\(result\)/)
   assert.doesNotMatch(check.slice(0, earlyReturn), /begin_check\(|discover_installer_update\(|\.cached\(/)
   assert.doesNotMatch(commands, /run_update_check\(|failed_app_update_check\(|app_update_cache_get\(/)
   const install = commands.slice(commands.indexOf('pub async fn stage_app_update('))

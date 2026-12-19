@@ -1,15 +1,17 @@
 use super::UpdateTarget;
 use super::channels::{
     InstallerChannel, InstallerRegion, emit_installer_channel_status, emit_installer_phase,
-    installer_candidate, installer_channel_status, installer_manifest_sources, installer_policy,
-    installer_region, installer_sources_for_url, wait_for_cancellation,
+    installer_candidate, installer_channel_status, installer_manifest_sources,
+    installer_package_sources, installer_policy, installer_region, wait_for_cancellation,
 };
-use super::manifest::fetch_installer_manifest;
+use super::manifest::{fetch_installer_manifest, manifest_attempt, manifest_client};
 use crate::app_state::AppState;
 use crate::archive;
 use crate::download::history::RaceSession;
 use crate::download::{DownloadContext, try_download_candidates_with_progress};
-use crate::models::{AppUpdateChannelStatus, AppUpdateInfo, NetworkConfig};
+use crate::models::{
+    AppUpdateChannelStatus, AppUpdateInfo, AppUpdateManifestAttempt, NetworkConfig,
+};
 use crate::releases;
 use futures_util::StreamExt;
 use semver::Version;
@@ -201,6 +203,7 @@ pub(super) async fn download_from_confirmed_manifests<T, Fut>(
     current_version: &Version,
     confirmed: &AppUpdateInfo,
     is_cancelled: impl Copy + Fn() -> bool,
+    mut on_attempt: impl FnMut(AppUpdateManifestAttempt),
     mut on_status: impl FnMut(AppUpdateChannelStatus),
     mut download: impl FnMut(AppUpdateInfo) -> Fut,
 ) -> Result<T, String>
@@ -227,10 +230,11 @@ where
     // pass starts with a fresh manifest; shared package URLs are tried once per pass.
     for round in 1..=2 {
         let mut attempted = HashSet::new();
-        for &channel in &ordered {
+        for (index, &channel) in ordered.iter().enumerate() {
             if is_cancelled() {
                 return Err("download.cancelled".into());
             }
+            on_attempt(manifest_attempt(channel, index, ordered.len()));
             on_status(installer_channel_status(channel, "checking", None));
             let reread =
                 fetch_installer_manifest(client, channel, target, current_version, is_cancelled)
@@ -311,9 +315,12 @@ async fn macos_update(
     app: &AppHandle,
     target: UpdateTarget,
     info: &AppUpdateInfo,
-    network: &NetworkConfig,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<tauri_plugin_updater::Update, String> {
+    use super::{
+        channels::release_proxy_host,
+        manifest::{MANIFEST_TIMEOUT, package},
+    };
     use tauri_plugin_updater::UpdaterExt;
     let endpoint = url::Url::parse(&info.manifest_url).map_err(|_| "update.manifestUrlInvalid")?;
     let failed = |error: tauri_plugin_updater::Error| {
@@ -326,7 +333,7 @@ async fn macos_update(
     let updater = app
         .updater_builder()
         .target(target.manifest_key())
-        .timeout(network.api_timeout())
+        .timeout(MANIFEST_TIMEOUT)
         .header("Cache-Control", "no-cache, no-store")
         .map_err(failed)?
         .header("Pragma", "no-cache")
@@ -334,17 +341,23 @@ async fn macos_update(
         .endpoints(vec![endpoint])
         .and_then(|builder| builder.build())
         .map_err(failed)?;
-    let update = tokio::select! {
+    let mut update = tokio::select! {
         biased;
         _ = wait_for_cancellation(is_cancelled) => return Err("download.cancelled".into()),
+        _ = tokio::time::sleep(MANIFEST_TIMEOUT) => return Err("update.checkTimeout".into()),
         result = updater.check() => result.map_err(failed)?.ok_or("update.manifestOrSignatureUnavailable")?,
     };
-    super::validate_update_metadata(
-        &update.version,
-        &update.download_url,
-        &update.signature,
-        info,
+    let version = Version::parse(&update.version).map_err(|_| "update.manifestPlatformMismatch")?;
+    let package = package::validate(
+        update.download_url.clone(),
+        Some(&update.signature),
+        target,
+        &version,
+        info.source_channel.as_deref().and_then(release_proxy_host),
     )?;
+    let url = package.url.ok_or("update.manifestOrSignatureUnavailable")?;
+    super::validate_update_metadata(&update.version, &url, &update.signature, info)?;
+    update.download_url = url;
     Ok(update)
 }
 
@@ -353,6 +366,7 @@ pub(crate) async fn download_confirmed_update(
     app: &AppHandle,
     info: AppUpdateInfo,
     is_cancelled: impl Copy + Fn() -> bool,
+    on_attempt: impl FnMut(AppUpdateManifestAttempt),
 ) -> Result<(AppUpdateInfo, VerifiedInstallerDownload), String> {
     if is_cancelled() {
         return Err("download.cancelled".into());
@@ -362,9 +376,8 @@ pub(crate) async fn download_confirmed_update(
     let network = &config.network;
     let region = installer_region(&config.region);
     let policy = installer_policy(&config);
-    let channels = installer_manifest_sources(policy, region);
-    let client =
-        releases::build_client(network.api_timeout()).map_err(|_| "update.checkInitFailed")?;
+    let channels = installer_manifest_sources(region);
+    let client = manifest_client()?;
     let download_client = &releases::build_download_client(network.first_byte_timeout())
         .map_err(|_| "update.downloadFailed")?;
     let race_session = &state.download_history.session();
@@ -376,22 +389,12 @@ pub(crate) async fn download_confirmed_update(
         &app.package_info().version,
         &info,
         is_cancelled,
+        on_attempt,
         |status| emit_installer_channel_status(app, region, status),
         |bound| async move {
             #[cfg(target_os = "macos")]
-            let update = macos_update(app, target, &bound, network, is_cancelled).await?;
-            let packages = installer_sources_for_url(
-                policy,
-                region,
-                bound
-                    .provider
-                    .as_ref()
-                    .ok_or("update.manifestPlatformMismatch")?,
-                bound
-                    .installer_url
-                    .as_deref()
-                    .ok_or("update.manifestPlatformMismatch")?,
-            );
+            let update = macos_update(app, target, &bound, is_cancelled).await?;
+            let packages = installer_package_sources(policy, region, &bound)?;
             let bytes = download_verified_installer(
                 download_client,
                 &bound,

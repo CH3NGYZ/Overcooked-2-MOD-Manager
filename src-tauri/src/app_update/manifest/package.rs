@@ -15,8 +15,8 @@ struct ManifestPackage {
     signature: Option<String>,
 }
 
-pub(super) struct Package {
-    pub(super) url: Option<String>,
+pub(in crate::app_update) struct Package {
+    pub(in crate::app_update) url: Option<Url>,
     pub(super) signature: String,
     pub(super) name: String,
     pub(super) provider: Provider,
@@ -26,6 +26,7 @@ pub(super) fn select(
     document: &Value,
     target: UpdateTarget,
     version: &Version,
+    proxy: Option<&str>,
 ) -> Result<Option<Package>, String> {
     let Some(platforms) = document.get("platforms") else {
         if document.get("url").is_some() || document.get("signature").is_some() {
@@ -42,7 +43,36 @@ pub(super) fn select(
     let Some(url) = url else {
         return Ok(None);
     };
+    Ok(Some(validate(
+        url,
+        signature.as_deref(),
+        target,
+        version,
+        proxy,
+    )?))
+}
+
+pub(in crate::app_update) fn validate(
+    mut url: Url,
+    signature: Option<&str>,
+    target: UpdateTarget,
+    version: &Version,
+    proxy: Option<&str>,
+) -> Result<Package, String> {
     let mismatch = "update.manifestPlatformMismatch";
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(mismatch.into());
+    }
+    // Validate the same official GitHub asset whether the CDN rewrote it or not.
+    if proxy.is_some_and(|host| url.host_str() == Some(host)) {
+        url.set_host(Some("github.com")).map_err(|_| mismatch)?;
+    }
     let reference = crate::providers::release_asset_reference(&url).ok_or(mismatch)?;
     let (host, owner, repositories): (_, _, &[&str]) = match reference.provider {
         Provider::Github => (
@@ -57,13 +87,8 @@ pub(super) fn select(
             &[INSTALLER_GITCODE_REPO, "Overcooked-2-MOD-Manager"],
         ),
     };
-    if url.scheme() != "https"
-        || url.host_str() != Some(host)
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
+    if url.host_str() != Some(host)
+        || (proxy.is_some() && reference.provider != Provider::Github)
         || reference.username != owner
         || !repositories.contains(&reference.repository.as_str())
         || !url
@@ -80,11 +105,14 @@ pub(super) fn select(
     {
         return Err(mismatch.into());
     }
-    let signature = signature.as_deref().unwrap_or_default().trim();
-    Ok(Some(Package {
-        url: (!signature.is_empty()).then(|| url.to_string()),
+    if let Some(host) = proxy {
+        url.set_host(Some(host)).map_err(|_| mismatch)?;
+    }
+    let signature = signature.unwrap_or_default().trim();
+    Ok(Package {
+        url: (!signature.is_empty()).then_some(url),
         signature: signature.to_owned(),
         name: reference.asset,
         provider: reference.provider,
-    }))
+    })
 }

@@ -18,6 +18,7 @@ const notify = useNotify()
 const appUpdatePromptOpen = useAppUpdatePromptOpen()
 const stage = computed(() => appUpdateState.stage)
 const update = computed(() => appUpdateState.update)
+const attempt = computed(() => appUpdateState.manifestAttempt)
 const progress = computed(() => appUpdateState.progress)
 const percent = computed(() => progress.value ? downloadPercent(progress.value) : null)
 const transferring = computed(() => ['idle', 'checking', 'downloading'].includes(stage.value))
@@ -68,6 +69,10 @@ async function retry() {
         </div>
         <div v-if="progress" class="update-progress muted"><span>{{ downloadAmount(progress) }}</span><span>{{ downloadRate(progress) }}</span></div>
       </template>
+      <div v-if="attempt" class="update-route muted" data-testid="app-update-manifest-attempt" aria-live="polite">
+        <div>{{ t('update.manifestRoute', { index: attempt.index, total: attempt.total }) }} · {{ attempt.source }}</div>
+        <div class="update-route-url" dir="ltr">{{ attempt.url }}</div>
+      </div>
       <template v-if="ready && update && !appUpdateState.recoveryPending">
         <span class="version-line muted">v{{ update.current_version }} → v{{ update.version }}</span>
         <p v-if="update.install_mode === 'administrator'" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
@@ -95,7 +100,8 @@ async function retry() {
 .update-body { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .update-body h2 { margin: 0; font-size: 21px; line-height: 1.3; }
 .update-body p { margin: 0; }
-.version-line, .update-progress { font-size: 13px; font-variant-numeric: tabular-nums; }
+.version-line, .update-progress, .update-route { font-size: 13px; font-variant-numeric: tabular-nums; }
+.update-route-url { font-size: 12px; margin-top: 3px; user-select: text; }
 .update-progress { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
 .update-error, .update-status { white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
 .update-error { color: var(--oc2-status-error); }

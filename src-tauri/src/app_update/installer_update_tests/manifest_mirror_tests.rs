@@ -41,312 +41,290 @@ fn json(document: serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&document).unwrap()
 }
 
-fn mainland(server: &Server) -> Vec<InstallerChannel> {
-    installer_manifest_sources(None, InstallerRegion::MainlandChina)
-        .into_iter()
-        .map(|mut channel| {
-            channel.endpoint = format!("{}/{}", server.base, channel.id);
-            channel
-        })
-        .collect()
+fn loopback_channels(server: &Server, region: InstallerRegion) -> Vec<InstallerChannel> {
+    let mut channels = installer_manifest_sources(region);
+    for channel in &mut channels {
+        channel.endpoint = format!("{}/{}", server.base, channel.name());
+    }
+    channels
 }
 
 async fn discover(
     channels: &[InstallerChannel],
     current: &str,
-    statuses: &mut Vec<AppUpdateChannelStatus>,
-) -> Result<Option<AppUpdateInfo>, String> {
-    compare_all_installer_manifest_routes(
+    floor: Option<&str>,
+) -> (
+    Result<Option<AppUpdateInfo>, String>,
+    Vec<AppUpdateManifestAttempt>,
+    Vec<AppUpdateChannelStatus>,
+) {
+    let mut attempts = Vec::new();
+    let mut statuses = Vec::new();
+    let result = check_installer_manifest_routes(
         &client(),
         channels,
         target(),
         &semver::Version::parse(current).unwrap(),
+        floor
+            .map(|value| semver::Version::parse(value).unwrap())
+            .as_ref(),
         || false,
+        |attempt| attempts.push(attempt),
         |status| statuses.push(status),
     )
-    .await
+    .await;
+    (result, attempts, statuses)
 }
 
 #[tokio::test]
-async fn direct_manifests_start_together_and_equal_signed_releases_keep_region_priority() {
-    let server = Server::new(HashMap::from([
-        (
-            "/gitee-direct".into(),
-            delayed(200, json(fixture(Provider::Gitee)), 100),
-        ),
-        (
-            "/gitcode-direct".into(),
-            response(200, json(fixture(Provider::Gitcode))),
-        ),
-        (
-            "/github-direct".into(),
-            response(200, json(fixture(Provider::Github))),
-        ),
-    ]));
-    let mut statuses = Vec::new();
-    let info = discover(&mainland(&server), "1.0.0", &mut statuses)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(info.provider, Some(Provider::Gitee));
-    assert_eq!(info.body.as_deref(), Some("Release notes"));
-    assert_eq!(statuses.len(), 6);
-    assert!(statuses[..3].iter().all(|s| s.status == "checking"));
-    assert!(statuses[3..].iter().all(|s| s.status == "update_available"));
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    for request in requests.iter() {
-        assert_anonymous(request);
-        let request = request.to_ascii_lowercase();
-        assert!(request.contains("cache-control: no-cache, no-store"));
-        assert!(request.contains("pragma: no-cache"));
-        assert!(!request.contains("if-none-match:"));
-    }
-}
-
-#[tokio::test]
-async fn slow_newer_manifest_wins_over_stale_or_current_mirrors_even_without_a_package() {
-    let mut older = fixture(Provider::Gitee);
-    older["version"] = "8.0.0".into();
-    older["platforms"][target().manifest_key()]["url"] =
-        "https://gitee.com/ch3ngyz/Overcooked-2-MOD-Manager/releases/download/v8.0.0/OC2ModManager_8.0.0_x64-setup.exe".into();
-    for field in [None, Some("signature"), Some("url"), Some("platform")] {
-        let mut latest = fixture(Provider::Github);
-        let key = target().manifest_key();
-        match field {
-            Some("platform") => {
-                latest["platforms"].as_object_mut().unwrap().remove(&key);
+async fn first_usable_manifest_stops_without_contacting_lower_priority_routes() {
+    for (region, first, provider) in [
+        (InstallerRegion::MainlandChina, "Gitee", Provider::Gitee),
+        (InstallerRegion::International, "GitHub", Provider::Github),
+    ] {
+        for current in ["1.0.0", "9.0.0"] {
+            let server = Server::new(HashMap::from([(
+                format!("/{first}"),
+                delayed(200, json(fixture(provider.clone())), 50),
+            )]));
+            let channels = loopback_channels(&server, region);
+            let (result, attempts, statuses) = discover(&channels, current, None).await;
+            let info = result.unwrap();
+            if current == "1.0.0" {
+                assert_eq!(info.unwrap().provider.as_ref(), Some(&provider));
+            } else {
+                assert!(info.is_none());
             }
-            Some(field) => {
-                latest["platforms"][&key]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove(field);
-            }
-            None => {}
+            assert_eq!(server.paths(), [format!("/{first}")]);
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].source, first);
+            assert_eq!(attempts[0].url, channels[0].endpoint);
+            assert_eq!((attempts[0].index, attempts[0].total), (1, channels.len()));
+            assert_eq!(statuses.len(), 2);
+            assert_eq!(statuses[0].status, "checking");
+            let requests = server.requests.lock().unwrap();
+            assert_anonymous(&requests[0]);
+            let request = requests[0].to_ascii_lowercase();
+            assert!(request.contains("cache-control: no-cache, no-store"));
+            assert!(request.contains("pragma: no-cache"));
+            assert!(!request.contains("if-none-match:"));
         }
-        let server = Server::new(HashMap::from([
-            ("/gitee-direct".into(), response(200, json(older.clone()))),
-            (
-                "/gitcode-direct".into(),
-                response(200, json(serde_json::json!({"version":"1.0.0"}))),
-            ),
-            ("/github-direct".into(), delayed(200, json(latest), 35)),
-        ]));
-        let info = discover(&mainland(&server), "1.0.0", &mut Vec::new())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(info.version, "9.0.0");
-        assert_eq!(info.source_channel.as_deref(), Some("github-direct"));
-        assert_eq!(info.has_signed_package(), field.is_none());
     }
 }
 
 #[tokio::test]
-async fn same_version_prefers_a_signed_package_and_never_needs_a_proxy_if_direct_succeeds() {
+async fn the_first_working_cdn_wins_and_later_routes_are_not_contacted() {
+    for (region, failing) in [
+        (InstallerRegion::MainlandChina, &["Gitee", "GitCode"][..]),
+        (InstallerRegion::International, &["GitHub"][..]),
+    ] {
+        let mut replies = HashMap::from([(
+            "/EdgeOne".into(),
+            response(200, json(fixture(Provider::Github))),
+        )]);
+        for name in failing {
+            replies.insert(format!("/{name}"), response(403, Vec::new()));
+        }
+        let server = Server::new(replies);
+        let channels = loopback_channels(&server, region);
+        let (result, attempts, _) = discover(&channels, "1.0.0", None).await;
+        let info = result.unwrap().unwrap();
+        assert_eq!(
+            info.source_channel.as_deref(),
+            Some(channels[failing.len()].id.as_str())
+        );
+        assert_eq!(package_channels(&info, region)[0].name(), "EdgeOne");
+        let expected = failing
+            .iter()
+            .copied()
+            .chain(["EdgeOne"])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            server.paths(),
+            expected
+                .iter()
+                .map(|source| format!("/{source}"))
+                .collect::<Vec<_>>()
+        );
+        for (index, attempt) in attempts.iter().enumerate() {
+            assert_eq!(attempt.source, expected[index]);
+            assert_eq!(attempt.url, channels[index].endpoint);
+            assert_eq!((attempt.index, attempt.total), (index + 1, channels.len()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn missing_package_or_a_known_version_floor_keeps_the_gate_locked_until_a_valid_offer() {
     let mut unsigned = fixture(Provider::Gitee);
     unsigned["platforms"][target().manifest_key()]["signature"] = " ".into();
+    let mut stale = fixture(Provider::Github);
+    stale["version"] = "8.0.0".into();
+    let entry = &mut stale["platforms"][target().manifest_key()]["url"];
+    *entry = entry.as_str().unwrap().replace("9.0.0", "8.0.0").into();
+    for (initial, floor) in [
+        (unsigned, None),
+        (serde_json::json!({"version":"1.0.0"}), Some("9.0.0")),
+    ] {
+        let server = Server::new(HashMap::from([
+            ("/Gitee".into(), response(200, json(initial))),
+            (
+                "/GitCode".into(),
+                response(200, json(serde_json::json!({"version":"1.0.0"}))),
+            ),
+            ("/EdgeOne".into(), response(200, json(stale.clone()))),
+            (
+                "/Cloudflare".into(),
+                response(200, json(fixture(Provider::Github))),
+            ),
+        ]));
+        let channels = loopback_channels(&server, InstallerRegion::MainlandChina);
+        let (result, attempts, _) = discover(&channels, "1.0.0", floor).await;
+        let info = result.unwrap().unwrap();
+        assert_eq!(info.version, "9.0.0");
+        assert!(info.has_signed_package());
+        assert_eq!(attempts.last().unwrap().source, "Cloudflare");
+        assert_eq!(
+            server.paths(),
+            ["/Gitee", "/GitCode", "/EdgeOne", "/Cloudflare"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_known_newer_release_without_a_package_is_not_erased_by_fallbacks() {
     let server = Server::new(HashMap::from([
-        ("/gitee-direct".into(), response(200, json(unsigned))),
-        ("/gitcode-direct".into(), response(503, Vec::new())),
         (
-            "/github-direct".into(),
-            response(200, json(fixture(Provider::Github))),
+            "/GitHub".into(),
+            response(200, json(serde_json::json!({"version":"9.0.0"}))),
+        ),
+        (
+            "/EdgeOne".into(),
+            response(200, json(serde_json::json!({"version":"1.0.0"}))),
         ),
     ]));
-    let mut channels = mainland(&server);
-    channels.push(server.route("/blocked", Some("release")));
-    let mut statuses = Vec::new();
-    let info = discover(&channels, "1.0.0", &mut statuses)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(info.provider, Some(Provider::Github));
-    assert!(info.has_signed_package());
+    let channels = loopback_channels(&server, InstallerRegion::International);
+    let (result, attempts, _) = discover(&channels, "1.0.0", None).await;
+    let info = result.unwrap().unwrap();
+    assert_eq!(info.version, "9.0.0");
+    assert!(!info.has_signed_package());
+    assert_eq!(attempts.len(), 3);
+    assert_eq!(server.paths(), ["/GitHub", "/EdgeOne", "/Cloudflare"]);
+}
+
+#[tokio::test]
+async fn all_failed_returns_an_error_after_one_get_per_route_even_for_stale_manifests() {
+    let server = Server::new(HashMap::from([
+        ("/Gitee".into(), response(200, b"not JSON".to_vec())),
+        ("/GitCode".into(), response(403, Vec::new())),
+        ("/EdgeOne".into(), response(503, Vec::new())),
+        (
+            "/GitHub".into(),
+            response(200, json(serde_json::json!({"version":"1.0.0"}))),
+        ),
+    ]));
+    let channels = loopback_channels(&server, InstallerRegion::MainlandChina);
+    let (result, attempts, statuses) = discover(&channels, "2.0.0", None).await;
+    assert!(result.is_err());
+    assert_eq!(attempts.last().map(|a| (a.index, a.total)), Some((5, 5)));
+    assert_eq!(
+        server.paths(),
+        ["/Gitee", "/GitCode", "/EdgeOne", "/Cloudflare", "/GitHub"]
+    );
+    assert_eq!(statuses.len(), 10);
     assert!(
         statuses
             .iter()
-            .any(|s| s.id == "github-proxy:release" && s.status == "skipped")
-    );
-    assert_eq!(server.requests.lock().unwrap().len(), 3);
-}
-
-#[tokio::test]
-async fn transient_direct_failure_recovers_on_retry_without_any_policy_or_proxies() {
-    let server = Server::fail_once(
-        HashMap::from([(
-            "/github".into(),
-            response(200, json(fixture(Provider::Github))),
-        )]),
-        "/github",
-    );
-    let channel = server.route("/github", None);
-    let mut statuses = Vec::new();
-    let info = discover(&[channel], "1.0.0", &mut statuses)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(info.version, "9.0.0");
-    assert_eq!(server.paths(), ["/github", "/github"]);
-    assert_eq!(
-        statuses
-            .iter()
-            .map(|s| s.status.as_str())
-            .collect::<Vec<_>>(),
-        ["checking", "failed", "checking", "update_available"]
+            .skip(1)
+            .step_by(2)
+            .all(|s| s.status == "failed" && s.error.is_some())
     );
 }
 
 #[tokio::test]
-async fn timed_out_direct_gets_a_fresh_retry_budget_and_the_best_fallback_wins() {
+async fn one_five_second_deadline_covers_the_redirect_and_the_response_body() {
+    let document = json(fixture(Provider::Github));
     let server = Server::new(HashMap::from([
         (
-            "/slow".into(),
-            delayed(200, json(fixture(Provider::Github)), 700),
+            "/GitHub".into(),
+            (
+                302,
+                "Location: /slow-body\r\nContent-Length: 0\r\n".into(),
+                vec![],
+                Duration::from_millis(700),
+                Duration::ZERO,
+            ),
         ),
         (
-            "/current".into(),
-            response(200, json(serde_json::json!({"version":"1.0.0"}))),
+            "/slow-body".into(),
+            (
+                200,
+                format!("Content-Length: {}\r\n", document.len()),
+                document.clone(),
+                Duration::ZERO,
+                Duration::from_millis(4800),
+            ),
         ),
-        (
-            "/new".into(),
-            delayed(200, json(fixture(Provider::Github)), 45),
-        ),
+        ("/EdgeOne".into(), response(200, document)),
     ]));
-    let channels = [
-        server.route("/slow", None),
-        server.route("/current", Some("current")),
-        server.route("/new", Some("new")),
-    ];
-    let timeout = Duration::from_millis(300);
+    let channels = loopback_channels(&server, InstallerRegion::International);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let start = std::time::Instant::now();
     let mut statuses = Vec::new();
-    let result = compare_all_installer_manifest_routes(
-        &reqwest::Client::builder()
-            .no_proxy()
-            .timeout(timeout)
-            .build()
-            .unwrap(),
+    let mut attempts = Vec::new();
+    let result = check_installer_manifest_routes(
+        &client,
         &channels,
         target(),
         &semver::Version::new(1, 0, 0),
+        None,
         || false,
-        |s| statuses.push(s),
+        |attempt| attempts.push((attempt.source, start.elapsed())),
+        |status| statuses.push(status),
     )
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(result.source_channel.as_deref(), Some("github-proxy:new"));
-    assert!(
-        statuses
-            .iter()
-            .any(|s| s.id == "/slow" && s.status == "failed")
-    );
     assert_eq!(
-        server
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|r| r.starts_with("GET /slow "))
-            .count(),
-        2
+        result.source_channel.as_deref(),
+        Some(channels[1].id.as_str())
     );
-}
-
-#[tokio::test]
-async fn all_failed_is_an_error_only_after_direct_retry_and_all_release_fallbacks() {
-    let server = Server::new(HashMap::from([
-        ("/bad".into(), response(200, b"not JSON".to_vec())),
-        ("/blocked".into(), response(403, Vec::new())),
-        ("/down".into(), response(503, Vec::new())),
-    ]));
-    let channels = [
-        server.route("/bad", None),
-        server.route("/blocked", Some("a")),
-        server.route("/down", Some("b")),
-    ];
-    let mut statuses = Vec::new();
-    assert!(discover(&channels, "1.0.0", &mut statuses).await.is_err());
-    for channel in &channels {
-        let last = statuses.iter().rev().find(|s| s.id == channel.id).unwrap();
-        assert_eq!(last.status, "failed");
-        assert!(last.error.is_some());
-    }
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(
-        requests
-            .iter()
-            .filter(|r| r.starts_with("GET /bad "))
-            .count(),
-        2
-    );
-    assert!(requests.iter().any(|r| r.starts_with("GET /blocked ")));
-    assert!(requests.iter().any(|r| r.starts_with("GET /down ")));
-}
-
-#[tokio::test]
-async fn no_stale_manifest_can_confirm_the_current_version_or_undo_a_newer_offer() {
-    let server = Server::new(HashMap::from([
-        (
-            "/old".into(),
-            delayed(200, json(serde_json::json!({"version":"1.0.0"})), 30),
-        ),
-        (
-            "/equal".into(),
-            response(200, json(serde_json::json!({"version":"2.0.0"}))),
-        ),
-        (
-            "/new".into(),
-            response(200, json(fixture(Provider::Github))),
-        ),
-    ]));
-    let old = server.route("/old", None);
+    assert_eq!(statuses[1].error.as_deref(), Some("update.checkTimeout"));
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[1].0, "EdgeOne");
     assert!(
-        discover(std::slice::from_ref(&old), "2.0.0", &mut Vec::new())
-            .await
-            .is_err()
+        (Duration::from_millis(4900)..Duration::from_millis(5600)).contains(&attempts[1].1),
+        "{attempts:?}"
     );
-    let equal = server.route("/equal", None);
-    assert!(
-        discover(std::slice::from_ref(&equal), "2.0.0", &mut Vec::new())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let info = discover(
-        &[server.route("/new", None), old, equal],
-        "2.0.0",
-        &mut Vec::new(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(info.version, "9.0.0");
+    assert_eq!(server.paths(), ["/GitHub", "/slow-body", "/EdgeOne"]);
 }
 
 #[tokio::test]
-async fn cancellation_drops_the_inflight_direct_checks_and_never_starts_fallbacks() {
-    let server = Server::new(HashMap::from([
-        ("/gitee-direct".into(), delayed(503, Vec::new(), 450)),
-        ("/gitcode-direct".into(), delayed(503, Vec::new(), 450)),
-        ("/github-direct".into(), delayed(503, Vec::new(), 450)),
-    ]));
-    let mut channels = mainland(&server);
-    channels.push(server.route("/never", Some("fallback")));
+async fn cancellation_drops_the_inflight_check_and_never_starts_fallbacks() {
+    let server = Server::new(HashMap::from([(
+        "/Gitee".into(),
+        delayed(503, Vec::new(), 450),
+    )]));
+    let channels = loopback_channels(&server, InstallerRegion::MainlandChina);
     let cancelled = AtomicBool::new(false);
     let client = client();
     let current = semver::Version::new(1, 0, 0);
-    let checking = compare_all_installer_manifest_routes(
+    let checking = check_installer_manifest_routes(
         &client,
         &channels,
         target(),
         &current,
+        None,
         || cancelled.load(Ordering::Acquire),
+        |_| {},
         |_| {},
     );
     let cancel = async {
-        while server.requests.lock().unwrap().len() < 3 {
+        while server.requests.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         cancelled.store(true, Ordering::Release);
@@ -357,5 +335,5 @@ async fn cancellation_drops_the_inflight_direct_checks_and_never_starts_fallback
     .await
     .unwrap();
     assert_eq!(result.unwrap_err(), "download.cancelled");
-    assert_eq!(server.requests.lock().unwrap().len(), 3);
+    assert_eq!(server.paths(), ["/Gitee"]);
 }

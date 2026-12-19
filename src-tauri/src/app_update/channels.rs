@@ -21,8 +21,12 @@ pub(crate) const INSTALLER_GITHUB_REPO: &str = "Overcooked-2-MOD-Manager";
 pub(crate) const INSTALLER_GITCODE_OWNER: &str = "CH3NGYZ";
 pub(crate) const INSTALLER_GITCODE_REPO: &str = "Overcooked-2-Manager";
 
+#[cfg(test)]
 pub(crate) const INSTALLER_PROVIDERS: [Provider; 3] =
     [Provider::Gitee, Provider::Gitcode, Provider::Github];
+
+const EDGEONE_RELEASE_HOST: &str = "oc2gh.5882778.xyz";
+const CLOUDFLARE_RELEASE_HOST: &str = "oc2gh.ch3ng.top";
 
 #[derive(Debug, Clone)]
 pub(crate) struct InstallerChannel {
@@ -84,31 +88,84 @@ pub(super) fn installer_policy(config: &AppConfig) -> Option<&NetworkPolicy> {
     })
 }
 
-// The caller supplies either a built-in manifest URL or a package URL checked by
-// manifest::package. A saved policy may add release transports, never replace it.
-pub(super) fn installer_sources_for_url(
+impl InstallerChannel {
+    pub(super) fn direct(provider: &Provider, url: String) -> Self {
+        let name = match provider {
+            Provider::Gitee => "gitee",
+            Provider::Github => "github",
+            Provider::Gitcode => "gitcode",
+        };
+        Self {
+            id: format!("{name}-direct"),
+            provider: provider.clone(),
+            endpoint: url,
+            route: AssetDownloadRoute::Direct,
+            execution: DownloadExecution {
+                max_parallelism: 1,
+                race: false,
+            },
+            identity: None,
+        }
+    }
+}
+
+pub(super) fn release_proxy_host(channel: &str) -> Option<&'static str> {
+    match channel.strip_prefix("github-proxy:")? {
+        "oc2gh-release-edgeone" | "oc2gh-release-public-edgeone" => Some(EDGEONE_RELEASE_HOST),
+        "oc2gh-release-cloudflare" | "oc2gh-release-public-cloudflare" => {
+            Some(CLOUDFLARE_RELEASE_HOST)
+        }
+        _ => None,
+    }
+}
+
+fn github_proxy_url(host: &str, url: &str) -> Option<String> {
+    let path = url.strip_prefix("https://github.com/")?;
+    Some(format!("https://{host}/{path}"))
+}
+
+impl InstallerChannel {
+    pub(super) fn release_proxy_host(&self) -> Option<&'static str> {
+        release_proxy_host(&self.id)
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        match (self.release_proxy_host(), &self.provider) {
+            (Some(EDGEONE_RELEASE_HOST), _) => "EdgeOne",
+            (Some(CLOUDFLARE_RELEASE_HOST), _) => "Cloudflare",
+            (_, Provider::Gitee) => "Gitee",
+            (_, Provider::Gitcode) => "GitCode",
+            (_, Provider::Github) => "GitHub",
+        }
+    }
+}
+
+pub(super) fn installer_package_sources(
     policy: Option<&NetworkPolicy>,
     region: InstallerRegion,
-    provider: &Provider,
-    url: &str,
-) -> Vec<InstallerChannel> {
-    let name = match provider {
-        Provider::Gitee => "gitee",
-        Provider::Github => "github",
-        Provider::Gitcode => "gitcode",
-    };
-    let mut sources = vec![InstallerChannel {
-        id: format!("{name}-direct"),
-        provider: provider.clone(),
-        route: AssetDownloadRoute::Direct,
-        endpoint: url.into(),
-        execution: DownloadExecution {
-            max_parallelism: 1,
-            race: false,
-        },
-        identity: None,
-    }];
-    if let (Provider::Github, Some(policy)) = (provider, policy) {
+    info: &AppUpdateInfo,
+) -> Result<Vec<InstallerChannel>, String> {
+    let provider = info
+        .provider
+        .as_ref()
+        .ok_or("update.manifestPlatformMismatch")?;
+    let url = info
+        .installer_url
+        .as_deref()
+        .ok_or("update.manifestPlatformMismatch")?;
+    let mut sources = vec![InstallerChannel::direct(provider, url.into())];
+    if let Some((channel, host)) = info
+        .source_channel
+        .as_deref()
+        .and_then(|channel| Some((channel, release_proxy_host(channel)?)))
+    {
+        if provider != &Provider::Github || !url.starts_with(&format!("https://{host}/")) {
+            return Err("update.manifestPlatformMismatch".into());
+        }
+        // A fresh manifest from another channel must authorize a different host.
+        sources[0].id = channel.into();
+        sources[0].route = AssetDownloadRoute::Proxy;
+    } else if let (Provider::Github, Some(policy)) = (provider, policy) {
         if let Err(error) = append_release_fallbacks(policy, region, url, &mut sources) {
             log::warn!(
                 "[update] GitHub Release 备用计划不可用，保留官方直连：{}",
@@ -116,7 +173,7 @@ pub(super) fn installer_sources_for_url(
             );
         }
     }
-    sources
+    Ok(sources)
 }
 
 fn append_release_fallbacks(
@@ -132,23 +189,19 @@ fn append_release_fallbacks(
         &NetworkPlanSelection::default(),
     )?;
     let release = plan.route(Intent::Release)?;
-    let path = url
-        .strip_prefix("https://github.com/")
-        .ok_or("update.manifestUrlInvalid")?;
     for (candidate, proxy_id) in materialize_route(policy, release, url, false, None, None, None)? {
         let Some(id) = proxy_id else { continue };
-        let host = match id {
-            "oc2gh-release-cloudflare" | "oc2gh-release-public-cloudflare" => "oc2gh.ch3ng.top",
-            "oc2gh-release-edgeone" | "oc2gh-release-public-edgeone" => "oc2gh.5882778.xyz",
-            _ => continue,
-        };
-        // Check the entire expansion, not just the host: no API paths, query
-        // credentials, alternate repository, or URL supplied by the local plan.
-        if candidate.url != format!("https://{host}/{path}") {
+        let channel = format!("github-proxy:{id}");
+        // A saved plan can select a transport, but cannot supply an asset URL.
+        if release_proxy_host(&channel)
+            .and_then(|host| github_proxy_url(host, url))
+            .as_deref()
+            != Some(candidate.url.as_str())
+        {
             continue;
         }
         sources.push(InstallerChannel {
-            id: format!("github-proxy:{id}"),
+            id: channel,
             provider: Provider::Github,
             route: AssetDownloadRoute::Proxy,
             endpoint: candidate.url,
@@ -180,19 +233,41 @@ fn append_release_fallbacks(
     Ok(())
 }
 
-pub(super) fn installer_manifest_sources(
-    policy: Option<&NetworkPolicy>,
-    region: InstallerRegion,
-) -> Vec<InstallerChannel> {
-    INSTALLER_PROVIDERS
-        .iter()
-        .filter(|provider| {
-            region == InstallerRegion::MainlandChina || **provider == Provider::Github
-        })
-        .flat_map(|provider| {
-            installer_sources_for_url(policy, region, provider, &installer_manifest_url(provider))
-        })
-        .collect()
+pub(super) fn installer_manifest_sources(region: InstallerRegion) -> Vec<InstallerChannel> {
+    let github =
+        InstallerChannel::direct(&Provider::Github, installer_manifest_url(&Provider::Github));
+    let proxy = |cdn: &str| {
+        let scope = if region == InstallerRegion::MainlandChina {
+            "-public"
+        } else {
+            ""
+        };
+        let id = format!("github-proxy:oc2gh-release{scope}-{cdn}");
+        let host = release_proxy_host(&id).expect("built-in installer CDN");
+        let endpoint =
+            github_proxy_url(host, &github.endpoint).expect("built-in GitHub Release URL");
+        InstallerChannel {
+            id,
+            endpoint,
+            route: AssetDownloadRoute::Proxy,
+            ..github.clone()
+        }
+    };
+    let edgeone = proxy("edgeone");
+    let cloudflare = proxy("cloudflare");
+    match region {
+        InstallerRegion::MainlandChina => vec![
+            InstallerChannel::direct(&Provider::Gitee, installer_manifest_url(&Provider::Gitee)),
+            InstallerChannel::direct(
+                &Provider::Gitcode,
+                installer_manifest_url(&Provider::Gitcode),
+            ),
+            edgeone,
+            cloudflare,
+            github,
+        ],
+        InstallerRegion::International => vec![github, edgeone, cloudflare],
+    }
 }
 
 // Release hosts redirect to signed CDN URLs. A query on the final URL is

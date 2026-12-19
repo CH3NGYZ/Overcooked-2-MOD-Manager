@@ -194,7 +194,7 @@ fn real_release_matches_the_bundled_key_and_all_four_platforms() {
     let root = PathBuf::from(std::env::var_os("OC2_UPDATE_FIXTURES").expect("OC2_UPDATE_FIXTURES"));
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("latest.json")).unwrap()).unwrap();
-    let channel = installer_manifest_sources(None, InstallerRegion::International)
+    let channel = installer_manifest_sources(InstallerRegion::International)
         .into_iter()
         .next()
         .expect("official direct channel");

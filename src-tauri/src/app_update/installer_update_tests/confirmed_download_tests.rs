@@ -38,7 +38,10 @@ fn manifest(document: serde_json::Value) -> Reply {
 }
 
 fn routes(server: &Server) -> Vec<InstallerChannel> {
-    let mut routes = installer_manifest_sources(None, InstallerRegion::MainlandChina);
+    let mut routes = INSTALLER_PROVIDERS
+        .into_iter()
+        .map(direct)
+        .collect::<Vec<_>>();
     for channel in &mut routes {
         channel.endpoint = format!("{}/{}", server.base, channel.id);
     }
@@ -62,14 +65,10 @@ async fn download(
         confirmed,
         cancelled,
         |_| {},
+        |_| {},
         |info| async move {
-            let provider = info.provider.as_ref().unwrap();
-            let mut packages = installer_sources_for_url(
-                None,
-                InstallerRegion::MainlandChina,
-                provider,
-                info.installer_url.as_deref().unwrap(),
-            );
+            let mut packages =
+                installer_package_sources(None, InstallerRegion::MainlandChina, &info).unwrap();
             for channel in &mut packages {
                 channel.endpoint = format!("{}/{}-package", server.base, channel.id);
             }
@@ -98,17 +97,24 @@ async fn download(
 async fn live_official_update_without_api_or_proxy_uses_the_production_signature() {
     let network = &NetworkConfig::default();
     let region = InstallerRegion::MainlandChina;
-    let routes = installer_manifest_sources(None, region);
-    assert_eq!(routes.len(), 3);
+    let routes = INSTALLER_PROVIDERS.map(direct);
     let current = &semver::Version::new(2, 6, 2);
-    let client = &crate::releases::build_client(network.api_timeout()).unwrap();
+    let client = &manifest_client().unwrap();
     let packages = &crate::releases::build_download_client(network.first_byte_timeout()).unwrap();
     let status = |s: AppUpdateChannelStatus| println!("{}: {}", s.id, s.status);
-    let confirmed =
-        compare_all_installer_manifest_routes(client, &routes, target(), current, || false, status)
-            .await
-            .unwrap()
-            .expect("newer official version");
+    let confirmed = check_installer_manifest_routes(
+        client,
+        &routes,
+        target(),
+        current,
+        None,
+        || false,
+        |_| {},
+        status,
+    )
+    .await
+    .unwrap()
+    .expect("newer official version");
     let (bound, bytes) = download_from_confirmed_manifests(
         client,
         &routes,
@@ -116,14 +122,10 @@ async fn live_official_update_without_api_or_proxy_uses_the_production_signature
         current,
         &confirmed,
         || false,
+        |_| {},
         status,
         |info| async move {
-            let candidates = installer_sources_for_url(
-                None,
-                region,
-                info.provider.as_ref().unwrap(),
-                info.installer_url.as_deref().unwrap(),
-            );
+            let candidates = installer_package_sources(None, region, &info).unwrap();
             let bytes = download_verified_installer(
                 packages,
                 &info,
@@ -227,6 +229,59 @@ async fn preferred_manifest_or_package_failure_switches_only_to_a_reconfirmed_si
         for request in requests.iter() {
             assert_anonymous(request);
         }
+    }
+}
+
+#[tokio::test]
+async fn cdn_package_stays_on_the_manifest_route_until_another_cdn_is_reconfirmed() {
+    for primary_ok in [true, false] {
+        let region = InstallerRegion::International;
+        let mut channels = installer_manifest_sources(region);
+        let primary = channels[1].id.clone();
+        let secondary = channels[2].id.clone();
+        let document = signed(Provider::Github, "1.2.0");
+        let server = Server::new(HashMap::from([
+            (format!("/{primary}"), manifest(document.clone())),
+            (format!("/{secondary}"), manifest(document)),
+            (
+                format!("/{primary}-package"),
+                response(
+                    200,
+                    if primary_ok {
+                        SIGNED_BYTES.to_vec()
+                    } else {
+                        b"tampered".to_vec()
+                    },
+                ),
+            ),
+            (
+                format!("/{secondary}-package"),
+                response(200, SIGNED_BYTES.to_vec()),
+            ),
+        ]));
+        for channel in &mut channels {
+            channel.endpoint = format!("{}/{}", server.base, channel.id);
+        }
+        let confirmed = offer(&channels[1], "1.2.0");
+        let (bound, bytes) = download(&server, &channels, &confirmed, || false)
+            .await
+            .unwrap();
+        assert_eq!(bytes, SIGNED_BYTES);
+        assert_eq!(bound.installer_signature, confirmed.installer_signature);
+        assert_eq!(bound.installer_name, confirmed.installer_name);
+        assert_eq!(
+            bound.source_channel.as_deref(),
+            Some(if primary_ok { &primary } else { &secondary }.as_str())
+        );
+        let mut expected = vec![format!("/{primary}"), format!("/{primary}-package")];
+        if !primary_ok {
+            expected.extend([
+                "/github-direct".into(),
+                format!("/{secondary}"),
+                format!("/{secondary}-package"),
+            ]);
+        }
+        assert_eq!(server.paths(), expected);
     }
 }
 

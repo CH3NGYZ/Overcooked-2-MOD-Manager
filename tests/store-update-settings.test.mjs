@@ -37,7 +37,7 @@ registerHooks({
     const modules = {
       '/src/services/tauri.ts': `const b=globalThis.__storeUpdateSettings;export const api={
         getAppDistribution:async()=>{b.calls.push(['distribution']);return b.distribution},
-        checkAppUpdate:async(...args)=>{b.calls.push(['check',...args]);return b.result},
+        checkAppUpdate:async force=>{b.calls.push(['check',force]);return b.result},
         stageAppUpdate:async(channel,progress)=>{b.calls.push(['stage',channel]);b.progress=progress;return b.package},
         openUpdateRepository:async()=>{b.calls.push(['open']);return b.opening()},
         levelCompressionProgress:async()=>null};

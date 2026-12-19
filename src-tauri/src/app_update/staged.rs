@@ -80,6 +80,7 @@ impl AppUpdates {
             return Err(IN_PROGRESS.into());
         }
         let previous = std::mem::replace(&mut session.decision, Decision::Checking);
+        let minimum_version = session.highest.clone();
         drop(session);
         let cache = match previous {
             Decision::Current(cache) => Some(cache),
@@ -88,6 +89,7 @@ impl AppUpdates {
         Ok(Check {
             updates: self,
             cache,
+            minimum_version,
             hit: false,
             completed: false,
         })
@@ -175,11 +177,16 @@ pub(crate) fn requires_current(command: &str) -> bool {
 pub(crate) struct Check<'a> {
     updates: &'a AppUpdates,
     cache: Option<Box<CachedCurrent>>,
+    minimum_version: Option<Version>,
     hit: bool,
     completed: bool,
 }
 
 impl Check<'_> {
+    pub(crate) fn minimum_version(&self) -> Option<&Version> {
+        self.minimum_version.as_ref()
+    }
+
     pub(crate) fn cached(&mut self, region: &str) -> Option<AppUpdateCheckResult> {
         let result = app_update_cache_get(self.cache.as_deref()?, region);
         self.hit = result.is_some();

@@ -121,9 +121,12 @@ test('API and download clients use configured durations without a total asset ti
     assert.doesNotMatch(source, /config\.network\.timeout_seconds/, path)
   }
   assert.match(read('../archive/release_download.rs'), /download_to_temp_with_threads_and_first_byte_timeout\([^)]*Some\(network\.first_byte_timeout\(\)\),/)
-  for (const path of ['../repository_readme.rs', '../app_update/manifest.rs']) {
-    assert.match(read(path), /releases::build_client\(config\.network\.api_timeout\(\)\)/)
-  }
+  assert.match(read('../repository_readme.rs'), /releases::build_client\(config\.network\.api_timeout\(\)\)/)
+  const manifest = read('../app_update/manifest.rs')
+  assert.match(manifest, /MANIFEST_TIMEOUT: Duration = Duration::from_secs\(5\)/)
+  assert.match(manifest, /releases::build_client\(MANIFEST_TIMEOUT\)/)
+  assert.match(manifest, /sleep_until\(deadline\) => Err\("update\.checkTimeout"\.into\(\)\)/)
+  assert.doesNotMatch(manifest, /api_timeout\(/)
 })
 
 test('MOD and map download commands consume cached versions without Release API fallbacks', () => {

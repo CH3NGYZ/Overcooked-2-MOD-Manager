@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import {
   appUpdateState, beginAppUpdateCheck, finishAppUpdateCheck, finishBackgroundAppUpdate,
-  setAppDistribution, setBackgroundAppUpdateProgress, updatePreview,
+  setAppDistribution, setAppUpdateManifestAttempt, setBackgroundAppUpdateProgress, updatePreview,
 } from '../appUpdateState.ts'
 import { backendPayloadOf } from '../locale/backend'
 import { useModChanges } from '../modChanges/store'
@@ -29,7 +29,7 @@ async function stageUpdate(channel: string): Promise<void> {
   try {
     const update = await api.stageAppUpdate(channel, progress => {
       if (active) setBackgroundAppUpdateProgress(progress)
-    })
+    }, setAppUpdateManifestAttempt)
     finishBackgroundAppUpdate({ update })
   } catch (reason) {
     finishBackgroundAppUpdate({ error: reason, tag: backendPayloadOf(reason)?.tag })
@@ -56,7 +56,7 @@ async function runCheck(force: boolean): Promise<void> {
   if (!beginAppUpdateCheck()) return
   let result
   try {
-    result = await api.checkAppUpdate(online)
+    result = await api.checkAppUpdate(online, setAppUpdateManifestAttempt)
   } catch (reason) {
     finishAppUpdateCheck(undefined, reason, backendPayloadOf(reason)?.tag)
     return

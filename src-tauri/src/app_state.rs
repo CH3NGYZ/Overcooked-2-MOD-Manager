@@ -1,5 +1,5 @@
 use crate::config::ConfigService;
-use crate::models::{AppUpdateCheckResult, GameInfo};
+use crate::models::GameInfo;
 use std::sync::{Arc, Mutex};
 
 /// 应用状态：配置、串行化锁与几个进程内缓存。
@@ -44,20 +44,7 @@ pub struct AppState {
     /// Release 资产里」时的 sha256 校验读到 —— 一次刷新里只该请求一次 API。
     pub(crate) map_source_registry: Arc<crate::map_sources::progress::SourceRegistry>,
     pub release_cache: Arc<crate::release_cache::RepoReleaseCache>,
-    /// 程序更新检查的 5 分钟缓存（启动时恒检测，见 `check_app_update`）。
-    pub app_update_check: Arc<Mutex<Option<CachedAppUpdateCheck>>>,
     pub(crate) app_updates: Arc<crate::app_update::staged::AppUpdates>,
-}
-
-/// 上一次成功的程序更新检查结果。
-///
-/// 只缓存成功结果：全部通道失败或超时的那一份不能占住缓存，否则用户在这
-/// 5 分钟里连手动重试都会拿到同一份失败结论。
-pub struct CachedAppUpdateCheck {
-    /// 结果对应的更新渠道地区；地区变了旧结果没有意义（清单地址不同）。
-    pub(crate) region: String,
-    pub(crate) checked_at: i64,
-    pub(crate) result: AppUpdateCheckResult,
 }
 
 impl AppState {
@@ -108,7 +95,6 @@ impl AppState {
             asset_watch: Arc::default(),
             map_source_registry: Arc::default(),
             release_cache: Arc::new(crate::release_cache::RepoReleaseCache::default()),
-            app_update_check: Arc::new(Mutex::new(None)),
             app_updates: Arc::default(),
         }
     }

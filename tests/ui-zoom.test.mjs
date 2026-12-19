@@ -31,7 +31,8 @@ async function loadZoom({ local = null, config, offline = false } = {}) {
     require: name => { assert.ok(name in dependencies, name); return dependencies[name] },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
   })
-  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(applied, [], 'importing title bar dependencies must not begin business initialization')
+  await exports.restoreUiZoom(offline ? undefined : config?.ui_zoom)
   return { module: exports, storage, applied, saved }
 }
 

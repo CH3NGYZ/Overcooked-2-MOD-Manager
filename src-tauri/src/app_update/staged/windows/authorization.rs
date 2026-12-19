@@ -1,10 +1,12 @@
 use super::{
-    Attempt, INSTALLER_BUSY, INSTALLER_BUSY_EXIT, ManagerProcess, PermissionRoute, SIGNATURE_FILE,
-    UNAVAILABLE, administrator, ensure_process, installer, installer_directory, lock_file,
-    package_path, read_signature, spawn_supervisor, start_error, validated_destination, write_new,
+    Attempt, INSTALLER_BUSY, INSTALLER_BUSY_EXIT, ManagerProcess, PermissionRoute, REPAIR_EXIT,
+    SIGNATURE_FILE, UNAVAILABLE, administrator, ensure_process, installer, installer_directory,
+    lock_file, package_path, read_signature, spawn_supervisor, start_error, write_new,
 };
 use crate::app_update::receipt::Outcome;
-use crate::app_update::{verify_download, windows_session::owner_route};
+use crate::app_update::{
+    download::MAX_PACKAGE_BYTES, verify_download, windows_session::owner_route,
+};
 use crate::elevation::{raw, wait_for};
 use crate::shell_open;
 use std::fs::OpenOptions;
@@ -20,7 +22,6 @@ use winapi::um::winnt::{
 };
 
 pub(super) const FLAG: &str = "--oc2-authorize-update";
-const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) fn required(source: &Path) -> io::Result<bool> {
     let directory = installer_directory(source).map_err(io::Error::other)?;
@@ -38,16 +39,19 @@ pub(super) fn required(source: &Path) -> io::Result<bool> {
         || !(can_open(directory, FILE_DELETE_CHILD)? || can_open(source, DELETE)?))
 }
 
+pub(super) fn can_offer_repair(reason: &str) -> bool {
+    reason == administrator::UNAVAILABLE
+}
+
 pub(super) fn request(
     attempt: &Attempt,
     owner: &ManagerProcess,
     digest: &str,
 ) -> Result<(), String> {
-    let _target = administrator::checked_target(
+    let _target = administrator::authorization_target(
         &attempt.source,
         &attempt.destination,
         &attempt.source_version,
-        None,
     )?;
     let args = format!(
         "{FLAG} {} {} {} {digest}:{}",
@@ -73,17 +77,20 @@ pub(super) fn request(
     .map_err(start_error)?;
     let mut code = 0;
     if unsafe { GetExitCodeProcess(raw(&child), &mut code) } == 0 {
-        return Err(administrator::refused(io::Error::last_os_error()));
+        // A committed supervisor might already be running. Never launch another.
+        return Err(start_error(io::Error::last_os_error()));
     }
-    if code == INSTALLER_BUSY_EXIT as u32 {
-        return Err(INSTALLER_BUSY.into());
+    relay_result(code)
+}
+
+fn relay_result(code: u32) -> Result<(), String> {
+    match code as i32 {
+        0 => Ok(()),
+        INSTALLER_BUSY_EXIT => Err(INSTALLER_BUSY.into()),
+        REPAIR_EXIT => Err(administrator::UNAVAILABLE.into()),
+        // A failed verification or a crashed relay must not trigger another handoff.
+        _ => Err(UNAVAILABLE.into()),
     }
-    if code != 0 {
-        return Err(administrator::refused(format!(
-            "Windows authorization did not accept the update: {code}"
-        )));
-    }
-    Ok(())
 }
 
 pub(super) fn relay(owner: &ManagerProcess, id: Uuid, approval: &str) -> Result<(), String> {
@@ -100,11 +107,10 @@ pub(super) fn relay(owner: &ManagerProcess, id: Uuid, approval: &str) -> Result<
         || request.installer_type != "exe"
         || request.restart != restart
         || request.source_version != env!("CARGO_PKG_VERSION")
-        || validated_destination(&current, "exe")? != current
     {
         return Err(UNAVAILABLE.into());
     }
-    let _target = administrator::checked_target(&current, &current, &request.source_version, None)?;
+    let _target = administrator::authorization_target(&current, &current, &request.source_version)?;
     let mut bytes = Vec::new();
     lock_file(&package_path(request.work_path(), "exe")?)
         .map_err(start_error)?
@@ -130,7 +136,6 @@ pub(super) fn relay(owner: &ManagerProcess, id: Uuid, approval: &str) -> Result<
         .map_err(start_error)?;
         drop(bytes);
         let _package_lock = lock_file(&package).map_err(start_error)?;
-        super::payload::verify_package(&package, &request.version)?;
         spawn_supervisor(&attempt, owner, true, &package)
     })();
     if result.is_err() {
@@ -164,6 +169,25 @@ mod tests {
         let source = directory.path().join("OC2ModManager.exe");
         std::fs::write(&source, b"fixture").unwrap();
         assert!(!required(&source).unwrap());
+    }
+
+    #[test]
+    fn only_an_unavailable_relay_allows_an_ordinary_confirmed_repair() {
+        assert!(relay_result(0).is_ok());
+        assert!(can_offer_repair(
+            &relay_result(REPAIR_EXIT as u32).unwrap_err()
+        ));
+        for code in [1, INSTALLER_BUSY_EXIT as u32, u32::MAX] {
+            assert!(!can_offer_repair(&relay_result(code).unwrap_err()));
+        }
+        for error in [
+            "update.adminInstallCancelled",
+            "update.inProgress",
+            "update.signatureInvalid",
+            "update.stagedUnavailable",
+        ] {
+            assert!(!can_offer_repair(error));
+        }
     }
 
     #[test]

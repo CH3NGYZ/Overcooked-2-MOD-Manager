@@ -419,7 +419,7 @@ export const api = {
   openManagerDataDirectory: () => invoke<void>('open_manager_data_directory'),
   /** 确认后安排清除所有管理器数据并退出；成功不继续使用本次会话。 */
   clearAllConfig: () => invoke<void>('clear_all_config', { locale: locale.value }),
-  /** 确认后退出并迁移整个数据根；目标子目录由后端固定为 OC2ModManager。 */
+  /** 确认后退出并迁移整个数据根，后端按平台确定目标子目录。 */
   migrateManagerData: (parentDirectory: string) => invoke<void>('migrate_manager_data', { parentDirectory, locale: locale.value }),
   chooseManagerDataParentDirectory: () => open({ multiple: false, directory: true }),
   /** 当前进程权限与游戏/数据目录可写性自检。 */
@@ -446,21 +446,14 @@ export const api = {
   refreshCommunityRepositories: (provider: Provider) =>
     invoke<PublicConfig>('refresh_community_repositories', { provider }),
   getAppDistribution: () => invoke<AppDistribution>('get_app_distribution'),
-  /**
-   * 查一次新版本。
-   *
-   * 不传 `force` 就走缓存：后端按地区缓存成功结果 5 分钟，启动检查与
-   * 窗口重新聚焦都用缓存；用户点「检查更新」必须传 `force: true`，
-   * 否则他会看到一次「已是最新」的旧结论。
-   */
+  /** 仅同一进程已通过在线检测的重复自动请求可复用结果。手动检查和失败重试始终传 true。 */
   checkAppUpdate: (force = false) => invoke<AppUpdateCheckResult>('check_app_update', { force }),
   announcements: (language: Locale, fresh: boolean) => invoke<AnnouncementSnapshot | null>('get_announcements', { language, fresh }),
   stageAppUpdate: (channel: string, onProgress: DownloadProgressHandler) =>
     invokeDownload<AppUpdateInfo | null>('stage_app_update', { channel }, onProgress),
   applyStagedAppUpdate: (locale: string) => invoke<void>('apply_staged_app_update', { locale }),
-  deferStagedAppUpdate: (version: string, locale: string) => invoke<void>('defer_staged_app_update', { version, locale }),
   openAppUpdateWebsite: () => invoke<void>('open_app_update_website'),
-  openAppUpdateWebsiteAndExit: (version: string) => invoke<void>('open_app_update_website_and_exit', { version }),
+  openAppUpdateWebsiteAndExit: () => invoke<void>('open_app_update_website_and_exit'),
   chooseGameDirectory: () => open({ multiple: false, directory: true }),
   /** 选择要导入的地图 ZIP。 */
   chooseLevelSetZip: () => open({

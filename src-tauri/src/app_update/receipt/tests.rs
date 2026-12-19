@@ -61,6 +61,21 @@ fn bound(status: Installation) -> Option<InstallationState> {
 }
 
 #[test]
+fn a_failed_attempt_can_retry_but_a_second_installer_must_not_race_an_active_one() {
+    assert_eq!(Installation::Failed.ensure_retryable(), Ok(()));
+    for (state, reason) in [
+        (Installation::Applying, "update.inProgress"),
+        (Installation::RebootRequired, "update.rebootRequired"),
+        (
+            Installation::RestartFailed("manager".into()),
+            "update.restartFailed?reason=manager",
+        ),
+    ] {
+        assert_eq!(state.ensure_retryable().unwrap_err(), reason);
+    }
+}
+
+#[test]
 fn failed_attempt_is_bound_to_installation_and_format_and_clears_after_manual_upgrade() {
     let fixture = Fixture::new("exe");
     fixture.attempt.record_outcome(Outcome::Failed).unwrap();
@@ -85,6 +100,54 @@ fn failed_attempt_is_bound_to_installation_and_format_and_clears_after_manual_up
     );
     assert_eq!(
         fixture.inspect(&fixture.destination, "exe", "99.1.0+manual", boot),
+        None
+    );
+    assert!(!fixture.attempt.work.exists());
+}
+
+#[test]
+fn a_stale_failure_never_masks_a_completed_install_that_needs_relaunch() {
+    let fixture = Fixture::new("exe");
+    fixture.attempt.record_outcome(Outcome::Failed).unwrap();
+    let retry = Attempt::create(
+        fixture.attempt.work.parent().unwrap(),
+        &fixture.source,
+        &fixture.destination,
+        "99.1.0",
+        "exe",
+        true,
+    )
+    .unwrap();
+    retry.record_outcome(Outcome::RestartFailed).unwrap();
+    assert_eq!(
+        fixture.inspect(&fixture.source, "exe", "99.0.0", retry.boot_time),
+        bound(Installation::RestartFailed(fixture.destination.clone()))
+    );
+}
+
+#[test]
+fn opening_the_repaired_copy_keeps_directions_for_a_surviving_old_shortcut() {
+    let fixture = Fixture::new("exe");
+    let boot = fixture.attempt.boot_time;
+    for image in [&fixture.source, &fixture.destination] {
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(image, b"fixture").unwrap();
+    }
+    fixture.attempt.record_outcome(Outcome::Installed).unwrap();
+    let package = fixture.attempt.work.join("update.exe");
+    fs::write(&package, b"temporary asset").unwrap();
+    assert_eq!(
+        fixture.inspect(&fixture.destination, "exe", "99.1.0", boot),
+        None
+    );
+    assert!(!package.exists());
+    assert_eq!(
+        fixture.inspect(&fixture.source, "exe", "99.0.0", boot),
+        bound(Installation::RestartFailed(fixture.destination.clone()))
+    );
+    fs::remove_file(&fixture.source).unwrap();
+    assert_eq!(
+        fixture.inspect(&fixture.destination, "exe", "99.1.0", boot),
         None
     );
     assert!(!fixture.attempt.work.exists());
@@ -167,10 +230,52 @@ fn mac_bundle_identity_applies_even_if_the_executable_name_changes() {
     let renamed = fixture.destination.with_file_name("NewManager");
     assert_eq!(
         fixture.inspect(&renamed, "app", "99.0.0", boot),
-        bound(Installation::RestartFailed)
+        bound(Installation::RestartFailed(
+            bundle_root(&fixture.destination).unwrap().to_owned()
+        ))
     );
     assert_eq!(fixture.inspect(&renamed, "app", "99.2.0", boot), None);
     assert!(!fixture.attempt.work.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn repair_commits_only_one_new_destination_before_installing_and_keeps_the_original_identity() {
+    let fixture = Fixture::new("exe");
+    let root = fixture.attempt.work.parent().unwrap();
+    let mut attempt = Attempt::create(
+        root,
+        &fixture.source,
+        &fixture.source,
+        "99.2.0",
+        "exe",
+        true,
+    )
+    .unwrap();
+    let _lock = attempt.lock_work().unwrap();
+    assert!(attempt.retarget(Path::new("other.exe")).is_err());
+    assert!(attempt.retarget(&fixture.source).is_err());
+    assert_eq!(
+        Attempt::read_at(root, attempt.id).unwrap().destination,
+        fixture.source
+    );
+    attempt.retarget(&fixture.destination).unwrap();
+    assert!(attempt.retarget(&fixture.source).is_err());
+    let persisted = Attempt::read_at(root, attempt.id).unwrap();
+    assert_eq!(persisted.source, fixture.source);
+    assert_eq!(persisted.destination, fixture.destination);
+    assert_eq!(persisted.version, "99.2.0");
+    assert_eq!(persisted.outcome().unwrap(), Outcome::Pending);
+    let mut msi = Attempt::create(
+        root,
+        &fixture.source,
+        &fixture.source,
+        "99.2.0",
+        "msi",
+        true,
+    )
+    .unwrap();
+    assert!(msi.retarget(&fixture.destination).is_err());
 }
 
 #[cfg(windows)]
@@ -225,7 +330,7 @@ fn elevated_handoff_preserves_a_separate_ordinary_receipt_for_both_restart_choic
             fixture.inspect(&fixture.source, "exe", "99.0.0", request.boot_time),
             Some(InstallationState {
                 status: if restart {
-                    Installation::RestartFailed
+                    Installation::RestartFailed(fixture.destination.clone())
                 } else {
                     Installation::Failed
                 },

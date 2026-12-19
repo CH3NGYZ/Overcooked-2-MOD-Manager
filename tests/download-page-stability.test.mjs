@@ -45,7 +45,9 @@ const { default: DownloadStrip } = await import('../src/components/DownloadStrip
 const { default: SourceDirectory } = await import('../src/components/SourceDirectory.vue')
 const { buildSourceGroupTree } = await import('../src/composables/useSourceGroupTree.ts')
 const { beginDownloadTask, endDownloadTask, downloadTaskState, updateDownloadProgress } = await import('../src/downloadTask.ts')
-const { appUpdateState } = await import('../src/appUpdateState.ts')
+const { appUpdateState, beginAppUpdateCheck, finishAppUpdateCheck, finishBackgroundAppUpdate, beginAppUpdateExit } = await import('../src/appUpdateState.ts')
+beginAppUpdateCheck()
+finishAppUpdateCheck({ distribution: 'standalone', all_failed: false, update: null })
 DownloadStrip.render = () => null
 const renderer = createRenderer({
   createElement: tag => ({ tag, props: {}, children: [] }),
@@ -115,19 +117,20 @@ test('ordinary download cancellation discards queued bytes and never affects a n
     assert.equal(state.percent, 40, 'a same-name result from the old task does not erase current bytes')
     assert.equal(downloadTaskState.running.id, ordinary)
     // The public transition owns this readonly state; raw reset is fixture cleanup only.
-    const { beginAppUpdateCheck, finishAppUpdateCheck, finishBackgroundAppUpdate, beginAppUpdateExit } = await import('../src/appUpdateState.ts')
-    const update = { version: 'fixture', current_version: 'fixture', install_mode: 'deferred', source_channel: 'fixture' }
+    const update = { version: '9.9.9', current_version: '1.0.0', install_mode: 'deferred', source_channel: 'fixture',
+      installer_url: 'https://example.invalid/installer.exe', installer_signature: 'fixture' }
     beginAppUpdateCheck()
-    finishAppUpdateCheck({ update, all_failed: false })
-    assert.equal(state.visible, true, 'a background update download leaves ordinary downloads usable')
+    finishAppUpdateCheck({ distribution: 'standalone', update, all_failed: false })
+    assert.equal(state.visible, false, 'the update gate takes precedence over ordinary download controls')
+    assert.equal(downloadTaskState.running.id, ordinary, 'the active task still owns its progress')
     finishBackgroundAppUpdate({ update })
     assert.equal(beginAppUpdateExit('apply'), true)
     await state.cancel()
     assert.equal(state.visible, false)
     assert.deepEqual(boundary.calls, ['cancelDownload'], 'update installation remains non-cancellable')
-    Object.assign(toRaw(appUpdateState), { stage: 'idle', update: null, notesRequested: false })
+    Object.assign(toRaw(appUpdateState), { stage: 'current', update: null })
     endDownloadTask(ordinary)
-  } finally { Object.assign(toRaw(appUpdateState), { stage: 'idle', update: null, notesRequested: false }); app.unmount() }
+  } finally { Object.assign(toRaw(appUpdateState), { stage: 'current', update: null }); app.unmount() }
 })
 
 test('the overlay delegates cancellation without hiding a caller-owned download when cancellation fails', async () => {

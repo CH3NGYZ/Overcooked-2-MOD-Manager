@@ -20,10 +20,10 @@ export function usePageLeaveGuard(options: PageLeaveOptions) {
   let cancelRequest: (() => void) | null = null
   let disposed = false
   let unregister: (() => void) | null = null
-  const blocked = (allowRequiredUpdate = false) => disposed || appCloseBlocked(allowRequiredUpdate) || options.busy.value
+  const blocked = (exitingApp = false) => disposed || appCloseBlocked(exitingApp) || options.busy.value
 
-  function requestLeave(allowRequiredUpdate = false): Promise<boolean> {
-    if (blocked(allowRequiredUpdate)) return Promise.resolve(false)
+  function requestLeave(exitingApp = false): Promise<boolean> {
+    if (blocked(exitingApp)) return Promise.resolve(false)
     if (request) return request
     if (!options.dirty.value) return Promise.resolve(true)
     confirming.value = true
@@ -35,12 +35,12 @@ export function usePageLeaveGuard(options: PageLeaveOptions) {
         confirming.value = false
         request = null
         cancelRequest = null
-        resolve(ok && !blocked(allowRequiredUpdate))
+        resolve(ok && !blocked(exitingApp))
       }
       cancelRequest = () => finish(false)
       // Start after request is assigned, so an immediate resolution cannot leave
       // a stale in-flight promise behind.
-      void Promise.resolve().then(() => blocked(allowRequiredUpdate) ? false : options.confirm()).then(finish, reason => {
+      void Promise.resolve().then(() => blocked(exitingApp) ? false : options.confirm()).then(finish, reason => {
         if (!disposed) message.error(backendMessageOf(reason))
         finish(false)
       })

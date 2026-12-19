@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn release_cdn_may_use_a_signed_query_but_not_plain_http_or_userinfo() {
+    for (location, accepted) in [
+        (
+            "https://release-assets.example/file?signature=temporary",
+            true,
+        ),
+        ("http://release-assets.example/file", false),
+        ("https://user@release-assets.example/file", false),
+    ] {
+        let url = url::Url::parse(location).unwrap();
+        assert_eq!(check_update_transport(&url).is_ok(), accepted);
+    }
+}
+
+#[test]
 fn manifest_fallbacks_use_each_providers_download_route() {
     assert_eq!(
         installer_manifest_url(&Provider::Gitee),

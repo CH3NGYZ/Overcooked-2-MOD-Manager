@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -37,6 +38,13 @@ test('deferred update waits before installer initialization and keeps legacy upd
   assert.match(fn('OC2ReplaceDeferredMain', deferred), /MoveFileExW\([^\n]*\$OC2StagedMain[^\n]*\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe[^\n]*\bi 9\b/)
 })
 
+test('ordinary update never deletes a path supplied by stale uninstall registration', () => {
+  const install = installer.split('Section Install\n')[1].split('SectionEnd')[0]
+  assert.match(install, /WriteRegStr SHCTX "\$\{UNINSTKEY\}" "MainBinaryName" "\$\{MAINBINARYNAME\}\.exe"/)
+  assert.doesNotMatch(install, /Delete "\$INSTDIR\\\$OldMainBinaryName"/)
+  assert.doesNotMatch(installer, /RMDir \/r "\$INSTDIR\\OC2ModManager"/i)
+})
+
 test('migration and ordinary installer success honor the deferred restart choice', () => {
   const success = fn('.onInstSuccess')
   assert.match(success, /\$\{If\} \$OC2DeferredUpdate = 1\n\s*\$\{AndIf\} \$OC2RestartAfterUpdate != 1\n[^\n]+ finish "\$OC2MigrationPlan" --no-restart'/)
@@ -59,12 +67,11 @@ test('authenticated payload extraction returns before normal installer processin
 test('native NSIS handoff waits, publishes the staged EXE and reports its result', {
   skip: nativeProbeAvailable ? false : 'requires Windows NSIS and .NET Framework compiler tools',
 }, async t => {
-  const temporary = fileURLToPath(new URL('../.tmp/', import.meta.url))
-  mkdirSync(temporary, { recursive: true })
-  const directory = mkdtempSync(join(temporary, 'installer-deferred-probe-'))
+  const directory = mkdtempSync(join(tmpdir(), 'installer-deferred-probe-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5 }))
   const runtime = join(directory, 'runtime')
   mkdirSync(runtime)
-  t.diagnostic(`Isolated deferred probe evidence: ${directory}`)
+  t.diagnostic('Isolated probe uses synthetic fixture bytes and a temporary occupant process')
   const env = { ...process.env, TEMP: runtime, TMP: runtime }
   const options = { cwd: directory, env, windowsHide: true }
   const run = (executable, args, overrides = {}) => {
@@ -73,7 +80,8 @@ test('native NSIS handoff waits, publishes the staged EXE and reports its result
     return result
   }
   const quote = text => text.replaceAll('$', '$$').replaceAll('"', '$\\"')
-  const marker = installer.match(/^VIAddVersionKey \/LANG=1033 "OC2DeferredUpdate" "1"$/m)?.[0]
+  const markers = installer.match(/^VIAddVersionKey \/LANG=1033 "OC2(?:DeferredUpdate|UpdatePayload)" "1"$/gm)
+  assert.equal(markers?.length, 2)
   const executable = join(directory, 'deferred-probe.exe')
   const script = join(directory, 'deferred-probe.nsi')
   const newBinary = join(directory, 'new-main.exe')
@@ -83,7 +91,7 @@ test('native NSIS handoff waits, publishes the staged EXE and reports its result
 RequestExecutionLevel user
 OutFile "${quote(executable)}"
 VIProductVersion "1.0.0.0"
-${marker}
+${markers.join('\n')}
 !include MUI2.nsh
 !include FileFunc.nsh
 !define MUI_LANGDLL_ALWAYSSHOW
@@ -153,6 +161,8 @@ class Occupant {
         if (!GetFileVersionInfo(args[0], 0, size, data)) return 2;
         if (!VerQueryValue(data, @"\StringFileInfo\040904b0\OC2DeferredUpdate", out value, out length)) return 3;
         Console.WriteLine(Marshal.PtrToStringUni(value));
+        if (!VerQueryValue(data, @"\StringFileInfo\040904b0\OC2UpdatePayload", out value, out length)) return 4;
+        Console.WriteLine(Marshal.PtrToStringUni(value));
         return 0;
       } finally { Marshal.FreeHGlobal(data); }
     }
@@ -165,7 +175,7 @@ class Occupant {
   assert.equal(helper.status, 0, helper.stdout + helper.stderr)
   const readMarker = run(occupant, [executable])
   assert.equal(readMarker.status, 0, readMarker.stdout + readMarker.stderr)
-  assert.equal(readMarker.stdout.trim(), '1')
+  assert.deepEqual(readMarker.stdout.trim().split(/\r?\n/), ['1', '1'])
 
   const trace = join(directory, 'continued.txt')
   writeFileSync(trace, '', 'utf8')

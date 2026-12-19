@@ -29,7 +29,7 @@ registerHooks({
       export const api = {
         exitApp: () => globalThis.__guardExit(),
         applyStagedAppUpdate: () => globalThis.__guardApplyUpdate(),
-        openAppUpdateWebsiteAndExit: version => globalThis.__guardDownloadUpdate(version),
+        openAppUpdateWebsiteAndExit: (...args) => globalThis.__guardDownloadUpdate(...args),
       }
     ` }
     return next(url, context)
@@ -38,11 +38,13 @@ registerHooks({
 const { usePageLeaveGuard } = await import('../src/composables/usePageLeaveGuard.ts')
 const { useAppCloseGuard, registerPageLeaveGuard } = await import('../src/composables/useAppCloseGuard.ts')
 const { useAppUpdatePromptOpen } = await import('../src/composables/useAppUpdates.ts')
-const { appUpdateState, appUpdateBlocksOperations, beginAppUpdateCheck, beginDeferringAppUpdate, finishAppUpdateCheck,
-  finishBackgroundAppUpdate, finishDeferringAppUpdate } = await import('../src/appUpdateState.ts')
-const offer = { version: 'test', install_mode: 'deferred', source_channel: 'fixture' }
-const offerResult = { update: offer, all_failed: false }
-const resetUpdate = () => Object.assign(toRaw(appUpdateState), { stage: 'idle', error: '', update: null, deferred: false, notesRequested: false, resolvingExitBlock: false })
+const { appUpdateState, appUpdateBlocksOperations, beginAppUpdateCheck, finishAppUpdateCheck,
+  finishBackgroundAppUpdate } = await import('../src/appUpdateState.ts')
+const offer = { version: '9.9.9', install_mode: 'deferred', source_channel: 'fixture',
+  installer_url: 'https://example.invalid/installer.exe', installer_signature: 'fixture' }
+const offerResult = { distribution: 'standalone', update: offer, all_failed: false }
+const resetUpdate = () => Object.assign(toRaw(appUpdateState), { stage: 'current', error: '', update: null, recoveryPending: null })
+test.beforeEach(resetUpdate)
 const tick = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)) }
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
 const host = createRenderer({
@@ -115,7 +117,7 @@ test('a required update waits for locked MOD preparation or execution before off
   resetUpdate()
   t.after(resetUpdate)
   const downloads = []
-  const fixture = await setup(t, { dirty: false, download: async version => { downloads.push(version) } })
+  const fixture = await setup(t, { dirty: false, download: async (...args) => { downloads.push(args) } })
   fixture.changeState.value = { phase: 'preparing' }
   beginAppUpdateCheck()
   finishAppUpdateCheck(offerResult)
@@ -130,7 +132,7 @@ test('a required update waits for locked MOD preparation or execution before off
   fixture.changeState.value = { phase: 'failed' }
   assert.equal(fixture.updatePromptOpen.value, true)
   await fixture.updateExit('website')
-  assert.deepEqual(downloads, [offer.version])
+  assert.deepEqual(downloads, [[]])
 })
 
 test('the App listener survives route changes and ordinary pages also recover before exit', async t => {
@@ -250,39 +252,29 @@ test('failed map recovery preserves the window and listener; the next close can 
   assert.deepEqual(globalThis.__guardNotices, ['assetBundle.recoveryPending'])
 })
 
-test('normal close requests a deferred administrator install and keeps it pending if declined', async t => {
-  resetUpdate()
-  t.after(resetUpdate)
-  let attempts = 0
-  const fixture = await setup(t, { dirty: false, exit: async () => {
-    assert.equal(appUpdateState.stage, 'applying')
-    if (++attempts === 1) throw new Error('update.adminInstallCancelled')
-  } })
-  const update = { ...offer, install_mode: 'administrator' }
-  beginAppUpdateCheck()
-  finishAppUpdateCheck({ ...offerResult, update })
-  finishBackgroundAppUpdate({ update })
-  assert.equal(beginDeferringAppUpdate(), update.version)
-  finishDeferringAppUpdate()
-  assert.equal(fixture.updatePromptOpen.value, false)
-  assert.equal(appUpdateBlocksOperations(), false)
-  await fixture.router.push('/away')
-  assert.equal(fixture.router.currentRoute.value.path, '/away')
-  assert.equal(fixture.state.exits, 0)
-  assert.equal(fixture.state.applies, 0)
-
-  const first = fixture.emitClose()
-  assert.equal(first.prevented, 1)
-  await first.pending
-  assert.equal(appUpdateState.stage, 'ready')
-  assert.equal(appUpdateState.deferred, true)
-  assert.equal(fixture.updatePromptOpen.value, false)
-  assert.equal(fixture.listeners.size, 1)
-  await fixture.emitClose().pending
-  assert.equal(fixture.state.exits, 2)
-  assert.equal(fixture.state.applies, 0)
-  assert.equal(appUpdateState.stage, 'handoff')
-})
+for (const phase of ['idle', 'checking', 'checkFailed', 'downloading', 'ready', 'stageFailed', 'systemApplying', 'systemReboot']) {
+  test(`normal close from ${phase} exits without installing, opening a browser or unblocking the page`, async t => {
+    const fixture = await setup(t, { dirty: false, download: () => assert.fail('unexpected website') })
+    if (phase === 'idle') toRaw(appUpdateState).stage = 'idle'
+    else beginAppUpdateCheck()
+    if (phase === 'checkFailed') finishAppUpdateCheck()
+    if (phase === 'systemApplying') finishAppUpdateCheck({ ...offerResult, installation_status: 'applying' })
+    if (phase === 'systemReboot') finishAppUpdateCheck({ ...offerResult, installation_status: 'reboot_required' })
+    if (['downloading', 'ready', 'stageFailed'].includes(phase)) finishAppUpdateCheck(offerResult)
+    if (phase === 'ready') finishBackgroundAppUpdate({ update: offer })
+    if (phase === 'stageFailed') finishBackgroundAppUpdate({ error: 'update.signatureInvalid' })
+    assert.equal(appUpdateState.stage, phase)
+    assert.equal(appUpdateBlocksOperations(), true)
+    assert.ok(isNavigationFailure(await fixture.router.push('/away')))
+    const first = fixture.emitClose()
+    assert.equal(first.prevented, 1)
+    await first.pending
+    assert.equal(fixture.state.exits, 1)
+    assert.equal(fixture.state.applies, 0)
+    assert.equal(appUpdateBlocksOperations(), true)
+    assert.deepEqual(globalThis.__guardNotices, [])
+  })
+}
 
 test('unmount while listener registration is pending cleans the late native subscription', async t => {
   const registration = deferred()
@@ -344,24 +336,14 @@ test('batch preparation, displaying completion and execution block native close 
  fixture.changeState.value=null
 })
 
-test('a confirmed download cannot be skipped by closing; ready apply shares dirty confirmation and busy gates', async t => {
-  t.after(resetUpdate)
+test('ready apply shares dirty confirmation and busy gates without ever making the page usable', async t => {
   const choice = deferred()
   const handoff = deferred()
-  const fixture = await setup(t, { dirty: false, apply: () => handoff.promise })
   assert.equal(beginAppUpdateCheck(), true)
   assert.equal(finishAppUpdateCheck(offerResult), 'fixture')
-  await fixture.emitClose().pending
-  await fixture.updateExit('apply')
-  assert.equal(fixture.state.exits, 0)
-  assert.equal(fixture.state.applies, 0)
-  assert.deepEqual(globalThis.__guardNotices, ['update.waitForDownload'])
-  fixture.dispose()
   finishBackgroundAppUpdate({ update: offer })
   assert.equal(appUpdateState.stage, 'ready')
   const guarded = await setup(t, { confirm: () => choice.promise, apply: () => handoff.promise })
-  await guarded.emitClose().pending
-  assert.equal(guarded.state.exits, 0, 'the ready prompt cannot be skipped before deferring')
   guarded.changeState.value = { phase: 'executing' }
   await guarded.updateExit('apply')
   assert.equal(guarded.state.confirms, 0)
@@ -369,14 +351,14 @@ test('a confirmed download cannot be skipped by closing; ready apply shares dirt
   const cancelled = guarded.updateExit('apply')
   await tick()
   assert.equal(guarded.confirmingClose.value, true)
-  assert.equal(appUpdateBlocksOperations(), false)
+  assert.equal(appUpdateBlocksOperations(), true)
   await guarded.emitClose().pending
   assert.equal(guarded.state.confirms, 1)
   choice.resolve(false)
   await cancelled
   assert.equal(guarded.confirmingClose.value, false)
   assert.equal(appUpdateState.stage, 'ready', 'cancelling a draft confirmation keeps the ready update')
-  assert.equal(appUpdateState.notesRequested, true)
+  assert.equal(guarded.updatePromptOpen.value, true)
   assert.equal(guarded.state.exits, 0)
   assert.equal(guarded.state.applies, 0)
   guarded.dispose()
@@ -397,7 +379,7 @@ test('a confirmed download cannot be skipped by closing; ready apply shares dirt
   const closing = ordinary.emitClose()
   assert.equal(closing.prevented, 1)
   await closing.pending
-  assert.equal(ordinary.state.exits, 0, 'the update gate applies even without a page guard')
+  assert.equal(ordinary.state.exits, 1, 'a failed installation never prevents closing the entire application')
 })
 
 test('system quit shares the draft guard, and its event listener is disposed', async t => {
@@ -418,7 +400,7 @@ test('administrator install respects draft confirmation and unsafe targets keep 
   const fixture = await setup(t, {
     confirm: async () => allowLeave,
     apply: async () => { throw 'update.adminInstallUnavailable' },
-    download: version => { downloads.push(version); return downloads.length === 1 ? browser.promise : undefined },
+    download: (...args) => { downloads.push(args); return downloads.length === 1 ? browser.promise : undefined },
   })
   assert.equal(beginAppUpdateCheck(), true)
   const update = { ...offer, install_mode: 'administrator' }
@@ -447,106 +429,113 @@ test('administrator install respects draft confirmation and unsafe targets keep 
   assert.equal(appUpdateState.stage, 'openingWebsite')
   await fixture.updateExit('website')
   await fixture.emitClose().pending
-  assert.deepEqual(downloads, [offer.version], 'one browser IPC for concurrent clicks')
+  assert.deepEqual(downloads, [[]], 'one parameterless browser IPC for concurrent clicks')
   browser.reject(new Error('no browser'))
   await opening
   assert.equal(appUpdateState.stage, 'stageFailed')
-  assert.equal(appUpdateState.error, 'no browser')
+  assert.equal(appUpdateState.error.message, 'no browser')
   assert.equal(fixture.listeners.size, 1)
   assert.equal(fixture.state.exits, 0)
   await fixture.updateExit('website')
   assert.equal(appUpdateState.stage, 'handoff')
-  assert.deepEqual(downloads, [offer.version, offer.version])
+  assert.deepEqual(downloads, [[], []])
 })
 
-test('local application failure keeps the official website action available after a browser error', async t => {
-  t.after(resetUpdate)
+test('website recovery is available without an offer and rejects a stale draft confirmation after a recheck', async t => {
   const downloads = []
-  const fixture = await setup(t, { dirty: false, apply: async () => { throw 'update.installFailedManual' },
-    download: async version => {
-      downloads.push(version)
-      if (downloads.length === 1) throw 'no browser'
-    },
-  })
+  const choice = deferred()
+  const fixture = await setup(t, { confirm: () => choice.promise, download: async (...args) => downloads.push(args) })
+  beginAppUpdateCheck()
+  finishAppUpdateCheck(undefined)
+  assert.equal(appUpdateState.update, null)
+  const pending = fixture.updateExit('website')
+  await tick()
+  assert.equal(fixture.confirmingClose.value, true)
   beginAppUpdateCheck()
   finishAppUpdateCheck(offerResult)
-  finishBackgroundAppUpdate({ update: offer })
-  await fixture.updateExit('apply')
-  assert.equal(appUpdateState.stage, 'stageFailed')
-  await fixture.emitClose().pending
-  assert.equal(fixture.state.exits, 0)
+  choice.resolve(true)
+  await pending
+  assert.deepEqual(downloads, [])
+  assert.equal(fixture.confirmingClose.value, false)
+  finishBackgroundAppUpdate({ error: 'update.signatureInvalid' })
   await fixture.updateExit('website')
-  assert.equal(appUpdateState.stage, 'stageFailed')
-  assert.equal(appUpdateState.error, 'no browser')
-  await fixture.updateExit('website')
-  assert.deepEqual(downloads, [offer.version, offer.version])
+  assert.deepEqual(downloads, [[]])
   assert.equal(appUpdateState.stage, 'handoff')
 })
 
-test('scheduled installation follows normal quit and can retry after a recovery block', async t => {
-  t.after(resetUpdate)
-  let failures = 0
-  const fixture = await setup(t, { dirty: false, exit: async () => {
-    assert.equal(appUpdateState.stage, 'applying')
-    if (failures++ === 0) throw 'modChanges.recoveryRequired'
+test('a map recovery failure keeps retry reachable on locked quit, browser and install paths', async t => {
+  const fail = async () => { throw 'assetBundle.recoveryPending' }
+  const fixture = await setup(t, { dirty: false, download: fail, exit: fail, apply: fail })
+  beginAppUpdateCheck()
+  finishAppUpdateCheck(undefined)
+  for (const action of ['quit', 'website', 'apply']) {
+    if (action === 'apply') {
+      beginAppUpdateCheck()
+      finishAppUpdateCheck(offerResult)
+      finishBackgroundAppUpdate({ update: offer })
+    }
+    await fixture.updateExit(action)
+    assert.equal(appUpdateState.recoveryPending, 'map', action)
+    assert.equal(appUpdateState.error, 'assetBundle.recoveryPending')
+    assert.equal(appUpdateState.stage, action === 'apply' ? 'ready' : 'checkFailed')
+    assert.equal(fixture.updatePromptOpen.value, true)
+    assert.equal(appUpdateBlocksOperations(), true)
+  }
+  assert.deepEqual(globalThis.__guardNotices, [])
+})
+
+test('only the transaction recovery dialog can take over after a rejected install, never the main UI', async t => {
+  let attempts = 0
+  const fixture = await setup(t, { dirty: false, apply: async () => {
+    if (++attempts === 1) throw 'modChanges.recoveryRequired'
   } })
   beginAppUpdateCheck()
   finishAppUpdateCheck(offerResult)
   finishBackgroundAppUpdate({ update: offer })
-  assert.equal(beginDeferringAppUpdate(), offer.version)
-  finishDeferringAppUpdate()
-  await fixture.emitClose().pending
+  await fixture.updateExit('apply')
   assert.equal(appUpdateState.stage, 'ready')
-  assert.equal(appUpdateState.deferred, true)
-  assert.equal(appUpdateState.resolvingExitBlock, true)
-  assert.equal(appUpdateBlocksOperations(), false)
-  await fixture.emitClose().pending
-  assert.equal(fixture.state.exits, 2)
-  assert.equal(fixture.state.applies, 0)
+  assert.equal(appUpdateState.recoveryPending, 'transaction')
+  assert.equal(appUpdateBlocksOperations(), true)
+  assert.equal(fixture.updatePromptOpen.value, true)
+  const recovery = await import('../src/modChanges/transactionRecovery.ts')
+  recovery.openTransactionRecovery()
+  assert.equal(recovery.showTransactionRecovery.value, true)
+  assert.equal(fixture.updatePromptOpen.value, false)
+  assert.equal(appUpdateBlocksOperations(), true)
+  recovery.transactionRecoveryVisible.value = false
+  assert.equal(fixture.updatePromptOpen.value, true)
+  await fixture.updateExit('apply')
+  assert.equal(fixture.state.applies, 2)
   assert.equal(appUpdateState.stage, 'handoff')
 })
 
-test('a failed scheduled installation requires manual update and cannot close through the recovery detour', async t => {
-  t.after(resetUpdate)
-  const downloads = []
-  const fixture = await setup(t, { dirty: false, exit: async () => { throw 'update.installFailedManual' },
-    download: async version => {
-      downloads.push(version)
-      if (downloads.length === 1) throw 'assetBundle.recoveryPending'
-    },
-  })
+test('an ordinary exit is still valid when a check finishes during draft confirmation', async t => {
+  const choice = deferred()
+  const fixture = await setup(t, { confirm: () => choice.promise })
   beginAppUpdateCheck()
+  const pending = fixture.updateExit('quit')
+  await tick()
   finishAppUpdateCheck(offerResult)
   finishBackgroundAppUpdate({ update: offer })
-  beginDeferringAppUpdate()
-  finishDeferringAppUpdate()
-  await fixture.emitClose().pending
-  assert.equal(appUpdateState.stage, 'stageFailed')
-  assert.equal(appUpdateState.deferred, false)
-  await fixture.updateExit('website')
-  assert.equal(appUpdateState.resolvingExitBlock, true)
-  assert.equal(appUpdateBlocksOperations(), false)
-  await fixture.emitClose().pending
-  assert.equal(fixture.state.exits, 1)
-  assert.equal(appUpdateState.resolvingExitBlock, false)
-  await fixture.updateExit('website')
-  assert.deepEqual(downloads, [offer.version, offer.version])
-  assert.equal(appUpdateState.stage, 'handoff')
-})
-
-test('the only non-installer exit of a mandatory update is explicit quit for OS restart', async t => {
-  t.after(resetUpdate)
-  const fixture = await setup(t, { dirty: false })
-  beginAppUpdateCheck()
-  finishAppUpdateCheck({ ...offerResult, installation_status: 'applying' })
-  await fixture.updateExit('reboot')
-  await fixture.emitClose().pending
-  assert.equal(fixture.state.exits, 0)
-  beginAppUpdateCheck()
-  finishAppUpdateCheck({ ...offerResult, installation_status: 'reboot_required' })
-  await fixture.emitClose().pending
-  assert.equal(fixture.state.exits, 0)
-  await fixture.updateExit('reboot')
+  assert.equal(fixture.confirmingClose.value, true)
+  choice.resolve(true)
+  await pending
   assert.equal(fixture.state.exits, 1)
   assert.equal(fixture.state.applies, 0)
+  assert.equal(appUpdateBlocksOperations(), true)
+})
+
+test('system installation statuses only allow ordinary quit, not another handoff', async t => {
+  const fixture = await setup(t, { dirty: false, download: () => assert.fail('no website during OS installation') })
+  for (const installation_status of ['applying', 'reboot_required', 'restart_failed']) {
+    beginAppUpdateCheck()
+    finishAppUpdateCheck({ ...offerResult, installation_status })
+    await fixture.updateExit('apply')
+    await fixture.updateExit('website')
+    assert.equal(fixture.state.applies, 0)
+    assert.equal(fixture.state.exits, 0)
+    assert.equal(appUpdateBlocksOperations(), true)
+  }
+  await fixture.updateExit('quit')
+  assert.equal(fixture.state.exits, 1)
 })

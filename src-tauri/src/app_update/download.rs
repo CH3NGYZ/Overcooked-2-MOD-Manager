@@ -1,31 +1,29 @@
+use super::UpdateTarget;
+use super::channels::{
+    InstallerChannel, InstallerRegion, emit_installer_channel_status, emit_installer_phase,
+    installer_candidate, installer_channel_status, installer_manifest_sources, installer_policy,
+    installer_region, installer_sources_for_url, wait_for_cancellation,
+};
+use super::manifest::fetch_installer_manifest;
 use crate::app_state::AppState;
-use crate::app_update::channels::InstallerChannel;
-use crate::app_update::channels::emit_installer_channel_status;
-use crate::app_update::channels::emit_installer_phase;
-use crate::app_update::channels::installer_channel_status;
-use crate::app_update::channels::installer_manifest_sources;
-use crate::app_update::channels::installer_sources_for_url;
-use crate::app_update::channels::{InstallerRegion, installer_region};
-use crate::app_update::manifest::race_installer_channels;
 use crate::archive;
-use crate::archive::DownloadRoute as AssetDownloadRoute;
-use crate::download::DownloadContext;
 use crate::download::history::RaceSession;
-use crate::models::AppUpdateInfo;
-use crate::network_policy::NetworkPolicy;
+use crate::download::{DownloadContext, try_download_candidates_with_progress};
+use crate::models::{AppUpdateChannelStatus, AppUpdateInfo, NetworkConfig};
 use crate::releases;
 use futures_util::StreamExt;
+use semver::Version;
+use std::collections::HashSet;
 use tauri::AppHandle;
-use url::Url;
 
-impl crate::download::DownloadOutput for tauri_plugin_updater::Update {
-    fn discard(&self) {}
-}
+// Also bounds the Windows elevation handoff. A missing Content-Length must
+// not let a faulty mirror exhaust memory before another source can be tried.
+pub(super) const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 
-async fn wait_for_cancellation(is_cancelled: impl Fn() -> bool) {
-    while !is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+pub(crate) struct VerifiedInstallerDownload {
+    pub(crate) bytes: Vec<u8>,
+    #[cfg(target_os = "macos")]
+    pub(crate) update: tauri_plugin_updater::Update,
 }
 
 pub(super) async fn download_installer(
@@ -33,7 +31,7 @@ pub(super) async fn download_installer(
     url: &str,
     reporter: &archive::DownloadReporter,
     label: &str,
-    network: &crate::models::NetworkConfig,
+    network: &NetworkConfig,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
     tokio::select! {
@@ -48,15 +46,19 @@ async fn read_installer(
     url: &str,
     reporter: &archive::DownloadReporter,
     label: &str,
-    network: &crate::models::NetworkConfig,
+    network: &NetworkConfig,
 ) -> Result<Vec<u8>, String> {
-    log::debug!("开始下载安装器文件：标签={}", label);
     let deadline = Some(tokio::time::Instant::now() + network.first_byte_timeout());
-    let response = archive::send_before_first_byte_deadline(client.get(url), deadline)
-        .await?
-        .error_for_status()
-        .map_err(|error| error.without_url().to_string())?;
+    let response = archive::send_before_first_byte_deadline(client.get(url), deadline).await?;
+    super::channels::check_update_transport(response.url())?;
+    if !response.status().is_success() {
+        log::warn!("[update] 安装包 HTTP 状态={}", response.status().as_u16());
+        return Err("update.downloadFailed".into());
+    }
     let total = response.content_length();
+    if total.is_some_and(|size| size > MAX_PACKAGE_BYTES) {
+        return Err("update.downloadFailed".into());
+    }
     let started = std::time::Instant::now();
     let mut downloaded = 0_u64;
     let mut bytes = Vec::with_capacity(total.unwrap_or_default().min(64 * 1024 * 1024) as usize);
@@ -64,10 +66,13 @@ async fn read_installer(
     let first_chunk = archive::first_nonempty_chunk(&mut stream, deadline).await?;
     let mut next_chunk = first_chunk.map(Ok::<_, reqwest::Error>);
     while let Some(chunk) = next_chunk {
-        let chunk = chunk.map_err(|error| error.without_url().to_string())?;
+        let chunk = chunk.map_err(|_| "download.incomplete")?;
+        downloaded += chunk.len() as u64;
+        if downloaded > MAX_PACKAGE_BYTES {
+            return Err("update.downloadFailed".into());
+        }
         reporter.received(chunk.len() as u64);
         bytes.extend_from_slice(&chunk);
-        downloaded += chunk.len() as u64;
         archive::emit_progress(reporter, label, downloaded, total, started.elapsed(), false);
         next_chunk = stream.next().await;
     }
@@ -78,251 +83,269 @@ async fn read_installer(
         return Err("download.incomplete".into());
     }
     archive::emit_progress(reporter, label, downloaded, total, started.elapsed(), true);
-    log::info!("下载安装器文件完成：标签={}，字节数={}", label, downloaded);
     Ok(bytes)
 }
 
-pub(crate) async fn download_verified_installer(
+pub(super) async fn download_verified_installer(
     client: &reqwest::Client,
     info: &AppUpdateInfo,
     channels: &[InstallerChannel],
     app: Option<&AppHandle>,
     region: InstallerRegion,
-    verify: impl Fn(&[u8]) -> Result<(), String> + Send + Sync + 'static,
-    network: &crate::models::NetworkConfig,
+    verify: fn(&[u8], &str, &str) -> Result<(), String>,
+    network: &NetworkConfig,
     is_cancelled: impl Copy + Fn() -> bool,
     race_session: Option<&RaceSession>,
 ) -> Result<Vec<u8>, String> {
-    let proxy_count = channels
-        .iter()
-        .filter(|candidate| candidate.route == AssetDownloadRoute::Proxy)
-        .count();
-    log::info!(
-        "安装器下载候选准备完成：平台={:?}，直连={}，Release代理={}，总候选={}",
-        info.provider,
-        channels.len() - proxy_count,
-        proxy_count,
-        channels.len()
-    );
-    let verify = std::sync::Arc::new(verify);
-    race_installer_channels(
-        channels,
+    let execution = channels.first().ok_or("download.noCandidate")?.execution;
+    let label = "update.downloadingInstaller";
+    try_download_candidates_with_progress(
+        channels.iter().map(installer_candidate).collect(),
         is_cancelled,
-        |channel, reporter| {
-            let verify = verify.clone();
-            async move {
+        |candidate, reporter| async move {
+            let channel = channels
+                .iter()
+                .find(|channel| channel.endpoint == candidate.url)
+                .ok_or("download.noCandidate")?;
+            let report = |status, error| {
                 if let Some(app) = app {
                     emit_installer_channel_status(
                         app,
                         region,
-                        installer_channel_status(&channel, "downloading", None),
+                        installer_channel_status(channel, status, error),
                     );
                 }
-                let result = download_installer(
+            };
+            report("downloading", None);
+            let result = async {
+                let bytes = download_installer(
                     client,
-                    &channel.endpoint,
+                    &candidate.url,
                     &reporter,
-                    "update.downloadingInstaller",
+                    label,
                     network,
                     is_cancelled,
                 )
-                .await;
-                let result = match result {
-                    Ok(bytes) if !is_cancelled() => {
-                        reporter.verifying();
-                        let size = info.download_size.filter(|size| *size > 0);
-                        match tauri::async_runtime::spawn_blocking(move || {
-                            archive::validate_download_bytes(&bytes, size, None)?;
-                            verify(&bytes)?;
-                            Ok(bytes)
-                        })
-                        .await
-                        {
-                            _ if is_cancelled() => Err("download.cancelled".into()),
-                            Ok(result) => result,
-                            Err(_) => Err("update.stageFailed".into()),
-                        }
-                    }
-                    Ok(_) => Err("download.cancelled".into()),
-                    Err(error) => Err(error),
-                };
-                if let Some(app) = app {
-                    emit_installer_channel_status(
-                        app,
-                        region,
-                        installer_channel_status(
-                            &channel,
-                            match &result {
-                                Ok(_) => "downloaded",
-                                Err(error) if error == "download.cancelled" => "cancelled",
-                                Err(_) => "failed",
-                            },
-                            result.as_ref().err().cloned(),
-                        ),
-                    );
+                .await?;
+                if is_cancelled() {
+                    return Err("download.cancelled".into());
                 }
-                result
+                reporter.verifying();
+                let size = info.download_size.filter(|size| *size > 0);
+                let signature = info.installer_signature.clone();
+                let version = info.version.clone();
+                let verified = tauri::async_runtime::spawn_blocking(move || {
+                    archive::validate_download_bytes(&bytes, size, None)?;
+                    verify(&bytes, &signature, &version)?;
+                    Ok::<_, String>(bytes)
+                })
+                .await
+                .map_err(|_| "update.stageFailed")?;
+                if is_cancelled() {
+                    return Err("download.cancelled".into());
+                }
+                verified
             }
+            .await;
+            match &result {
+                Ok(_) => report("downloaded", None),
+                Err(error) if error == "download.cancelled" => report("cancelled", None),
+                Err(error) => report("failed", Some(error.clone())),
+            }
+            result
         },
         network,
         Some(DownloadContext {
-            execution: None,
-            label: "update.downloadingInstaller",
+            execution: Some(execution),
+            label,
             file_name: Some(&info.installer_name),
             expected_size: info.download_size,
             race_session,
         }),
+        archive::publish_download_progress,
     )
     .await
 }
 
-async fn resolve_app_update(
-    app: &AppHandle,
-    info: &AppUpdateInfo,
-    channels: &[InstallerChannel],
-    network: &crate::models::NetworkConfig,
-    is_cancelled: impl Copy + Fn() -> bool,
-) -> Result<tauri_plugin_updater::Update, String> {
-    // Package hosting can differ from the manifest mirror. Re-read the selected
-    // manifest's provider, then require identical version, URL and signature.
-    let provider = channels
-        .iter()
-        .find(|channel| {
-            channel.endpoint == info.manifest_url
-                && Some(channel.id.as_str()) == info.source_channel.as_deref()
-        })
-        .map(|channel| &channel.provider)
-        .ok_or("update.manifestUrlInvalid")?;
-    let group: Vec<_> = channels
-        .iter()
-        .filter(|channel| &channel.provider == provider)
-        .cloned()
-        .collect();
-    race_installer_channels(
-        &group,
-        is_cancelled,
-        |channel, _| async move {
-            resolve_app_update_at(app, info, &channel.endpoint, network, is_cancelled).await
-        },
-        network,
-        None,
-    )
-    .await
-}
-
-async fn resolve_app_update_at(
-    app: &AppHandle,
-    info: &AppUpdateInfo,
-    url: &str,
-    network: &crate::models::NetworkConfig,
-    is_cancelled: impl Fn() -> bool,
-) -> Result<tauri_plugin_updater::Update, String> {
-    use tauri_plugin_updater::UpdaterExt;
-    let target = crate::app_update::UpdateTarget::current()?;
-    if target.kind != info.installer_type {
+// Only a newly parsed official manifest can authorize a new URL. Retain all
+// confirmed display and install metadata; the webview cannot supply a package.
+fn bind_mirror(confirmed: &AppUpdateInfo, mirror: AppUpdateInfo) -> Result<AppUpdateInfo, String> {
+    if mirror.installer_type != confirmed.installer_type
+        || mirror.installer_name != confirmed.installer_name
+    {
         return Err("update.manifestPlatformMismatch".into());
     }
+    let url = mirror
+        .installer_url
+        .ok_or("update.manifestOrSignatureUnavailable")?;
+    let bound = AppUpdateInfo {
+        manifest_url: mirror.manifest_url,
+        source_channel: mirror.source_channel,
+        provider: mirror.provider,
+        installer_url: Some(url.clone()),
+        ..confirmed.clone()
+    };
+    super::validate_update_metadata(
+        &mirror.version,
+        &url::Url::parse(&url).map_err(|_| "update.manifestUrlInvalid")?,
+        &mirror.installer_signature,
+        &bound,
+    )?;
+    Ok(bound)
+}
+
+pub(super) async fn download_from_confirmed_manifests<T, Fut>(
+    client: &reqwest::Client,
+    channels: &[InstallerChannel],
+    target: UpdateTarget,
+    current_version: &Version,
+    confirmed: &AppUpdateInfo,
+    is_cancelled: impl Copy + Fn() -> bool,
+    mut on_status: impl FnMut(AppUpdateChannelStatus),
+    mut download: impl FnMut(AppUpdateInfo) -> Fut,
+) -> Result<T, String>
+where
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
     if is_cancelled() {
         return Err("download.cancelled".into());
     }
-    let endpoint = Url::parse(url).map_err(|_| "update.manifestUrlInvalid")?;
-    let address = endpoint.origin().ascii_serialization();
-    let started = std::time::Instant::now();
-    let builder = app
+    if target.kind != confirmed.installer_type
+        || !confirmed.has_signed_package()
+        || confirmed.current_version != current_version.to_string()
+    {
+        return Err("update.manifestPlatformMismatch".into());
+    }
+    let mut ordered = channels.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|channel| {
+        !(channel.endpoint == confirmed.manifest_url
+            && Some(channel.id.as_str()) == confirmed.source_channel.as_deref())
+    });
+    let mut package_error = None;
+    let mut manifest_error = None;
+    // A transient outage may affect even the only available direct route. Each
+    // pass starts with a fresh manifest; shared package URLs are tried once per pass.
+    for round in 1..=2 {
+        let mut attempted = HashSet::new();
+        for &channel in &ordered {
+            if is_cancelled() {
+                return Err("download.cancelled".into());
+            }
+            on_status(installer_channel_status(channel, "checking", None));
+            let reread =
+                fetch_installer_manifest(client, channel, target, current_version, is_cancelled)
+                    .await
+                    .and_then(|info| {
+                        info.ok_or_else(|| "update.manifestPlatformMismatch".to_string())
+                    })
+                    .and_then(|mirror| bind_mirror(confirmed, mirror));
+            if is_cancelled() {
+                return Err("download.cancelled".into());
+            }
+            let bound = match reread {
+                Ok(info) => info,
+                Err(error) if error == "download.cancelled" => return Err(error),
+                Err(error) => {
+                    on_status(installer_channel_status(
+                        channel,
+                        "failed",
+                        Some(error.clone()),
+                    ));
+                    manifest_error = Some(error);
+                    continue;
+                }
+            };
+            let url = bound
+                .installer_url
+                .clone()
+                .ok_or("update.manifestOrSignatureUnavailable")?;
+            if !attempted.insert(url.clone()) {
+                on_status(installer_channel_status(channel, "skipped", None));
+                continue;
+            }
+            on_status(installer_channel_status(channel, "update_available", None));
+            if is_cancelled() {
+                return Err("download.cancelled".into());
+            }
+            let result = download(bound).await;
+            if is_cancelled() {
+                return Err("download.cancelled".into());
+            }
+            match result {
+                Ok(download) => return Ok(download),
+                Err(error) if error == "download.cancelled" => return Err(error),
+                Err(error) => {
+                    log::warn!(
+                        "[update] 下载未通过，继续复核备用渠道：轮次={round}，渠道={}，原因={}",
+                        channel.id,
+                        crate::locale_tag::diagnostic_tag(&error)
+                    );
+                    on_status(installer_channel_status(
+                        channel,
+                        "failed",
+                        Some(error.clone()),
+                    ));
+                    if error == "update.manifestOrSignatureUnavailable"
+                        || error == "update.manifestPlatformMismatch"
+                    {
+                        // The macOS installer descriptor failed before a package was fetched.
+                        attempted.remove(&url);
+                        manifest_error = Some(error);
+                    } else if package_error.as_deref() != Some("update.signatureInvalid") {
+                        package_error = Some(error);
+                    }
+                }
+            }
+        }
+    }
+    Err(package_error
+        .or(manifest_error)
+        .unwrap_or_else(|| "update.manifestOrSignatureUnavailable".into()))
+}
+
+// macOS needs the plugin's Update for the final .app install. Windows stages
+// authenticated bytes directly and does not make an extra plugin request.
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn macos_update(
+    app: &AppHandle,
+    target: UpdateTarget,
+    info: &AppUpdateInfo,
+    network: &NetworkConfig,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<tauri_plugin_updater::Update, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let endpoint = url::Url::parse(&info.manifest_url).map_err(|_| "update.manifestUrlInvalid")?;
+    let failed = |error: tauri_plugin_updater::Error| {
+        log::warn!(
+            "[update] macOS 清单复核失败：{}",
+            super::updater_error_details(&error)
+        );
+        "update.manifestOrSignatureUnavailable"
+    };
+    let updater = app
         .updater_builder()
         .target(target.manifest_key())
         .timeout(network.api_timeout())
         .header("Cache-Control", "no-cache, no-store")
-        .map_err(|e| e.to_string())?
+        .map_err(failed)?
         .header("Pragma", "no-cache")
-        .map_err(|e| e.to_string())?;
-    let updater = match builder
+        .map_err(failed)?
         .endpoints(vec![endpoint])
         .and_then(|builder| builder.build())
-    {
-        Ok(updater) => updater,
-        Err(error) => {
-            log::warn!(
-                "更新清单入口不可用：来源={address:?}，原因={}",
-                super::updater_error_details(&error)
-            );
-            return Err(error.to_string());
-        }
-    };
-    let result = tokio::select! {
+        .map_err(failed)?;
+    let update = tokio::select! {
         biased;
         _ = wait_for_cancellation(is_cancelled) => return Err("download.cancelled".into()),
-        result = updater.check() => result,
+        result = updater.check() => result.map_err(failed)?.ok_or("update.manifestOrSignatureUnavailable")?,
     };
-    match result {
-        Ok(Some(update)) => {
-            match crate::app_update::validate_update_metadata(
-                &update.version,
-                &update.download_url,
-                &update.signature,
-                info,
-            ) {
-                Ok(()) => return Ok(update),
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(None) => log::warn!("更新清单没有所选 Release 的更新版本：来源={address:?}"),
-        Err(error) => log::warn!(
-            "更新清单读取失败：来源={address:?}，elapsed_ms={}，原因={}",
-            started.elapsed().as_millis(),
-            super::updater_error_details(&error)
-        ),
-    }
-    Err("update.manifestOrSignatureUnavailable".into())
-}
-
-pub(crate) struct VerifiedInstallerDownload {
-    pub(crate) bytes: Vec<u8>,
-    #[cfg(target_os = "macos")]
-    pub(crate) update: tauri_plugin_updater::Update,
-}
-
-async fn prepare_and_download_installer(
-    client: &reqwest::Client,
-    info: &AppUpdateInfo,
-    app: &AppHandle,
-    policy: &NetworkPolicy,
-    manifest_channels: &[InstallerChannel],
-    region: InstallerRegion,
-    network: &crate::models::NetworkConfig,
-    is_cancelled: impl Copy + Fn() -> bool,
-    race_session: &RaceSession,
-) -> Result<VerifiedInstallerDownload, String> {
-    let provider = info
-        .provider
-        .as_ref()
-        .ok_or("update.manifestPlatformMismatch")?;
-    let url = info
-        .installer_url
-        .as_deref()
-        .ok_or("update.manifestPlatformMismatch")?;
-    let package_channels = installer_sources_for_url(policy, region, provider, url)?;
-    let update = resolve_app_update(app, info, manifest_channels, network, is_cancelled).await?;
-    let signature = update.signature.clone();
-    let version = info.version.clone();
-    let bytes = download_verified_installer(
-        client,
+    super::validate_update_metadata(
+        &update.version,
+        &update.download_url,
+        &update.signature,
         info,
-        &package_channels,
-        Some(app),
-        region,
-        move |bytes| crate::app_update::verify_download(bytes, &signature, &version),
-        network,
-        is_cancelled,
-        Some(race_session),
-    )
-    .await?;
-    race_session.commit();
-    Ok(VerifiedInstallerDownload {
-        bytes,
-        #[cfg(target_os = "macos")]
-        update,
-    })
+    )?;
+    Ok(update)
 }
 
 pub(crate) async fn download_confirmed_update(
@@ -334,29 +357,64 @@ pub(crate) async fn download_confirmed_update(
     if is_cancelled() {
         return Err("download.cancelled".into());
     }
+    let target = UpdateTarget::current()?;
     let config = state.config.load_or_default();
-    let race_session = state.download_history.session();
+    let network = &config.network;
     let region = installer_region(&config.region);
-    let policy = config
-        .network_policy
-        .clone()
-        .map(Ok)
-        .unwrap_or_else(NetworkPolicy::active)?;
-    let manifest_channels = installer_manifest_sources(&policy, region);
-    let download_client = releases::build_download_client(config.network.first_byte_timeout())
-        .map_err(|error| error.to_string())?;
+    let policy = installer_policy(&config);
+    let channels = installer_manifest_sources(policy, region);
+    let client =
+        releases::build_client(network.api_timeout()).map_err(|_| "update.checkInitFailed")?;
+    let download_client = &releases::build_download_client(network.first_byte_timeout())
+        .map_err(|_| "update.downloadFailed")?;
+    let race_session = &state.download_history.session();
     emit_installer_phase(app, region, "download", None, Some(info.clone()));
-    let download = prepare_and_download_installer(
-        &download_client,
+    let result = download_from_confirmed_manifests(
+        &client,
+        &channels,
+        target,
+        &app.package_info().version,
         &info,
-        app,
-        &policy,
-        &manifest_channels,
-        region,
-        &config.network,
         is_cancelled,
-        &race_session,
+        |status| emit_installer_channel_status(app, region, status),
+        |bound| async move {
+            #[cfg(target_os = "macos")]
+            let update = macos_update(app, target, &bound, network, is_cancelled).await?;
+            let packages = installer_sources_for_url(
+                policy,
+                region,
+                bound
+                    .provider
+                    .as_ref()
+                    .ok_or("update.manifestPlatformMismatch")?,
+                bound
+                    .installer_url
+                    .as_deref()
+                    .ok_or("update.manifestPlatformMismatch")?,
+            );
+            let bytes = download_verified_installer(
+                download_client,
+                &bound,
+                &packages,
+                Some(app),
+                region,
+                super::verify_download,
+                network,
+                is_cancelled,
+                Some(race_session),
+            )
+            .await?;
+            Ok((
+                bound,
+                VerifiedInstallerDownload {
+                    bytes,
+                    #[cfg(target_os = "macos")]
+                    update,
+                },
+            ))
+        },
     )
     .await?;
-    Ok((info, download))
+    race_session.commit();
+    Ok(result)
 }

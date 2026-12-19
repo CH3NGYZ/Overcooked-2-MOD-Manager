@@ -776,14 +776,15 @@ export interface RepositorySourceImportResult {
   builtin_fallback_available: boolean
 }
 export interface AppUpdateReleaseNotes { version: string; notes: string }
-export type AppUpdateInstallMode = 'deferred' | 'administrator' | 'downloadAndExit' | 'manual'
+export type AppUpdateInstallMode = 'deferred' | 'administrator' | 'unavailable'
 export interface AppUpdateInfo { version: string; current_version: string; body?: string | null; changelog?: readonly AppUpdateReleaseNotes[]; date?: string; download_size?: number; manifest_url: string; installer_url?: string; installer_signature: string; installer_name: string; installer_type?: 'exe' | 'msi' | 'app'; provider?: Provider; source_channel?: string; install_mode: AppUpdateInstallMode }
 export interface AppUpdateChannelStatus { id: string; provider: Provider; mode: string; status: string; error?: string }
 export type AppDistribution = 'standalone' | 'microsoft_store'
 export type AppUpdateInstallationStatus = 'reboot_required' | 'applying' | 'restart_failed'
 export interface AppUpdateCheckResult {
-  distribution?: AppDistribution; update?: AppUpdateInfo; channels: AppUpdateChannelStatus[]; all_failed: boolean; region: string
-  recovery_required?: boolean; installation_status?: AppUpdateInstallationStatus | null
+  distribution: AppDistribution; update: AppUpdateInfo | null; channels: AppUpdateChannelStatus[]; all_failed: boolean; region: string
+  installation_status?: AppUpdateInstallationStatus | null
+  restart_path?: string | null
 }
 export type DataProvider = 'github' | 'gitee' | 'gitcode' | 'cloudflare' | 'edgeone' | 'builtin'
 export type UserRegion = 'cn' | 'global'

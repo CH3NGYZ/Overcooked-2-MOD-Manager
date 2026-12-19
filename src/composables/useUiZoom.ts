@@ -75,13 +75,8 @@ export function useUiZoom() {
 
 // 启动后恢复缩放：优先用后端 config.toml 的 ui_zoom（跨设备/清缓存后仍一致），
 // 读不到时退回 localStorage，最后退回默认 100%。非档位值吸附到最近档位。
-void (async () => {
-  try {
-    const config = await api.config()
-    zoom.value = storedZoom(config?.ui_zoom) ?? zoom.value
-  } catch {
-    // 无后端（浏览器预览）时用本地值
-  }
+export async function restoreUiZoom(configured?: number) {
+  zoom.value = storedZoom(configured) ?? zoom.value
   localStorage.setItem('oc2-ui-zoom', String(zoom.value))
   await safeTauri(async () => getCurrentWebview().setZoom(zoom.value))
-})()
+}

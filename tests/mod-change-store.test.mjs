@@ -8,10 +8,12 @@ const {changeStatusKey}=await import('../src/modChanges/presentation.ts')
 const {downloadTaskState,updateDownloadProgress}=await import('../src/downloadTask.ts')
 const {appUpdateState,beginAppUpdateCheck,finishAppUpdateCheck}=await import('../src/appUpdateState.ts')
 const {toRaw}=await import('vue')
+beginAppUpdateCheck()
+finishAppUpdateCheck({distribution:'standalone',all_failed:false,update:null})
 function blockWithConfirmedUpdate(){
  const state=toRaw(appUpdateState),previous={...state}
  assert.equal(beginAppUpdateCheck(),true)
- finishAppUpdateCheck({update:{install_mode:'manual'},all_failed:false})
+ finishAppUpdateCheck({distribution:'standalone',update:{install_mode:'unavailable'},all_failed:false})
  return ()=>Object.assign(state,previous)
 }
 const {backendMessageOf}=await import('../src/locale/backend.ts')

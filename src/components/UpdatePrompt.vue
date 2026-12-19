@@ -1,77 +1,104 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NButton } from 'naive-ui'
-import { appUpdateState, canCheckAppUpdate, canExitForAppUpdate, stagesInstaller, type UpdateExitAction } from '../appUpdateState'
-import { checkForAppUpdate, deferAppUpdate, useAppUpdatePromptOpen } from '../composables/useAppUpdates'
+import { NButton, NProgress } from 'naive-ui'
+import { appUpdateExitInProgress, appUpdateState, canCheckAppUpdate, canExitForAppUpdate, clearExitRecovery, type UpdateExitAction } from '../appUpdateState'
+import { checkForAppUpdate, useAppUpdatePromptOpen } from '../composables/useAppUpdates'
+import { downloadAmount, downloadPercent, downloadRate } from '../downloadPresentation'
 import { t } from '../i18n'
-import { translateBackendMessage } from '../locale/backend'
+import { backendMessageOf, backendPayloadOf } from '../locale/backend'
+import ChangeRecoveryPanel from '../modChanges/ChangeRecoveryPanel.vue'
+import { openTransactionRecovery } from '../modChanges/transactionRecovery'
+import { useNotify } from '../useNotify'
 import AppModal from './AppModal.vue'
 import AppUpdateNotes from './AppUpdateNotes.vue'
 
 const emit = defineEmits<{ 'update-exit': [action: UpdateExitAction] }>()
 defineProps<{ confirmingClose: boolean }>()
+const notify = useNotify()
 const appUpdatePromptOpen = useAppUpdatePromptOpen()
-const update = computed(() => appUpdateState.update)
 const stage = computed(() => appUpdateState.stage)
-const error = computed(() => appUpdateState.error)
-const stagedUpdate = computed(() => !!update.value && stagesInstaller(update.value) && ['ready', 'deferring', 'applying'].includes(stage.value))
-const administratorUpdate = computed(() => stagedUpdate.value && update.value?.install_mode === 'administrator')
-const showDownload = computed(() => stage.value === 'stageFailed' || stage.value === 'openingWebsite')
-const showLater = computed(() => stagedUpdate.value && stage.value !== 'applying')
-const showApply = computed(() => canExitForAppUpdate('apply') || stage.value === 'applying')
-const showReboot = computed(() => ['systemReboot', 'exitingForReboot'].includes(stage.value))
-const showStatusCheck = computed(() => ['stageFailed', 'systemApplying', 'systemReboot'].includes(stage.value))
+const update = computed(() => appUpdateState.update)
+const progress = computed(() => appUpdateState.progress)
+const percent = computed(() => progress.value ? downloadPercent(progress.value) : null)
+const transferring = computed(() => ['idle', 'checking', 'downloading'].includes(stage.value))
+const ready = computed(() => canExitForAppUpdate('apply'))
+const canOpenWebsite = computed(() => canExitForAppUpdate('website'))
+const heading = computed(() => {
+  switch (stage.value) {
+    case 'idle': case 'checking': return t('update.checking')
+    case 'downloading': return t(progress.value?.finished || progress.value?.phase === 'verifying'
+      ? 'update.verifyingUpdate' : 'update.downloadingInstaller')
+    case 'ready': return t('dialogs.versionAvailable', { version: 'v' + update.value?.version })
+    case 'checkFailed': return t('dialogs.updateCheckFailed')
+    case 'stageFailed': return t('update.failed')
+    case 'applying': return t('update.applyingUpdate')
+    case 'openingWebsite': return t('update.openingWebsite')
+    default: return t('update.managerUpdate')
+  }
+})
 const status = computed(() => {
   switch (stage.value) {
-    case 'systemReboot': case 'exitingForReboot': return t('update.rebootRequired')
     case 'systemApplying': return t('update.waitForInstaller')
-    case 'openingWebsite': return t('update.openingWebsite')
-    case 'applying': return t('update.applyingUpdate')
+    case 'systemReboot': return t('update.rebootRequired')
+    case 'restartFailed': return backendPayloadOf(appUpdateState.error)?.tag === 'update.restartFailed'
+      ? backendMessageOf(appUpdateState.error).trim() : t('update.restartFailed', { reason: '' }).trim()
     default: return ''
   }
 })
+const detail = computed(() => {
+  if (!appUpdateState.error) return ''
+  const text = backendMessageOf(appUpdateState.error).trim()
+  return text === heading.value || text === status.value ? '' : text
+})
+async function retry() {
+  try { await checkForAppUpdate() }
+  catch (reason) { notify.error(backendMessageOf(reason)) }
+}
 </script>
 
 <template>
   <AppModal :show="appUpdatePromptOpen && !confirmingClose" :closable="false" :mask-closable="false" exclude-from-dialog-queue
-    :z-index="6100" max-width="min(520px, 92%)" max-height="85%" min-height="100px"
-    :aria-label="t('update.managerUpdate')" data-testid="app-update-notes">
+    :z-index="4500" max-width="min(520px, 92%)" max-height="85%"
+    :aria-label="t('update.managerUpdate')" data-testid="app-update-notes" :data-update-stage="stage">
     <div class="update-body">
-      <div class="update-heading">
-        <h2>{{ t('dialogs.versionAvailable', { version: 'v' + update?.version }) }}</h2>
-        <span v-if="update" class="version-line muted">v{{ update.current_version }} → v{{ update.version }}</span>
-      </div>
-      <p v-if="showDownload">{{ t('update.downloadAndExitHelp') }}</p>
-      <p v-if="administratorUpdate" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
-      <p v-else-if="stagedUpdate">{{ t('update.installOnExitHelp') }}</p>
-      <p v-if="error" class="update-error" role="alert">{{ translateBackendMessage(error) }}</p>
-      <p v-if="status" role="status">{{ status }}</p>
-      <AppUpdateNotes :update="update" />
+      <h2 role="status">{{ heading }}</h2>
+      <template v-if="transferring">
+        <div role="progressbar" :aria-label="heading" :aria-valuenow="percent ?? undefined">
+          <NProgress type="line" :percentage="percent ?? 100" :processing="percent === null" :show-indicator="false" :height="4" aria-hidden="true" />
+        </div>
+        <div v-if="progress" class="update-progress muted"><span>{{ downloadAmount(progress) }}</span><span>{{ downloadRate(progress) }}</span></div>
+      </template>
+      <template v-if="ready && update && !appUpdateState.recoveryPending">
+        <span class="version-line muted">v{{ update.current_version }} → v{{ update.version }}</span>
+        <p v-if="update.install_mode === 'administrator'" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
+        <p v-else>{{ t('update.installHelp') }}</p>
+        <AppUpdateNotes :update="update" />
+      </template>
+      <p v-if="canOpenWebsite && !ready">{{ t('update.downloadAndExitHelp') }}</p>
+      <p v-if="status" class="update-status">{{ status }}</p>
+      <p v-if="detail" class="update-error" role="alert">{{ detail }}</p>
+      <ChangeRecoveryPanel v-if="appUpdateState.recoveryPending === 'map'" during-update @resolved="clearExitRecovery('map')" />
+      <NButton v-if="appUpdateState.recoveryPending === 'transaction'" secondary @click="openTransactionRecovery">{{ t('modChanges.transactionRecovery.title') }}</NButton>
     </div>
     <template #footer>
       <div class="update-footer">
-        <NButton v-if="showStatusCheck" secondary :loading="appUpdateState.recheckingStatus" :disabled="!canCheckAppUpdate()"
-          data-testid="app-update-check-again" @click="checkForAppUpdate()">{{ t('update.checkAgain') }}</NButton>
-        <NButton v-if="showReboot" type="primary" :loading="stage === 'exitingForReboot'" :disabled="!canExitForAppUpdate('reboot')"
-          data-testid="app-update-quit-to-reboot" @click="emit('update-exit', 'reboot')">{{ t('update.quitToRestart') }}</NButton>
-        <NButton v-if="showDownload" type="primary" :loading="stage === 'openingWebsite'" :disabled="!canExitForAppUpdate('website')"
-          data-testid="app-update-website" @click="emit('update-exit', 'website')">{{ t('update.goToWebsite') }}</NButton>
-        <NButton v-if="showLater" secondary :loading="stage === 'deferring'"
-          :disabled="stage !== 'ready'" data-testid="app-update-install-later" @click="deferAppUpdate()">{{ t('update.installLater') }}</NButton>
-        <NButton v-if="showApply || stage === 'deferring'" type="primary" :loading="stage === 'applying'" :disabled="!canExitForAppUpdate('apply')"
-          data-testid="app-update-install-now" @click="emit('update-exit', 'apply')">{{ t('update.applyNow') }}</NButton>
+        <NButton :disabled="appUpdateExitInProgress()" data-testid="app-update-quit" @click="emit('update-exit', 'quit')">{{ t('update.quit') }}</NButton>
+        <NButton v-if="canOpenWebsite" secondary data-testid="app-update-website" @click="emit('update-exit', 'website')">{{ t('update.goToWebsite') }}</NButton>
+        <NButton v-if="!transferring && canCheckAppUpdate()" type="primary" data-testid="app-update-check-again" @click="retry">{{ t('update.retryOnline') }}</NButton>
+        <NButton v-if="ready" type="primary" data-testid="app-update-install-now" @click="emit('update-exit', 'apply')">{{ t('update.applyNow') }}</NButton>
       </div>
     </template>
   </AppModal>
 </template>
 
 <style scoped>
-.update-body { display: flex; flex-direction: column; gap: 10px; }
+.update-body { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .update-body h2 { margin: 0; font-size: 21px; line-height: 1.3; }
 .update-body p { margin: 0; }
-.update-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.version-line { font-size: 13px; white-space: nowrap; }
-.update-error { color: var(--oc2-status-error); overflow-wrap: anywhere; }
+.version-line, .update-progress { font-size: 13px; font-variant-numeric: tabular-nums; }
+.update-progress { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.update-error, .update-status { white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
+.update-error { color: var(--oc2-status-error); }
 .update-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .update-footer :deep(.n-button) { min-width: 0; max-width: 100%; height: auto; min-height: var(--n-height); white-space: normal; }
 .update-footer :deep(.n-button__content) { min-width: 0; overflow-wrap: anywhere; }

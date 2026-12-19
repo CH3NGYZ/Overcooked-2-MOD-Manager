@@ -36,7 +36,9 @@ registerHooks({
     if (url.endsWith('.vue')) return fake('export default {}')
     const modules = {
       '/src/services/tauri.ts': `const b=globalThis.__storeUpdateSettings;export const api={
+        getAppDistribution:async()=>{b.calls.push(['distribution']);return b.distribution},
         checkAppUpdate:async(...args)=>{b.calls.push(['check',...args]);return b.result},
+        stageAppUpdate:async(channel,progress)=>{b.calls.push(['stage',channel]);b.progress=progress;return b.package},
         openUpdateRepository:async()=>{b.calls.push(['open']);return b.opening()},
         levelCompressionProgress:async()=>null};
         export const watchLevelSetCompression=async()=>()=>{}`,
@@ -63,10 +65,11 @@ const renderer = createRenderer({
   patchProp() {}, insert() {}, remove() {}, createElement: () => ({}), createText: () => ({}),
   createComment: () => ({}), setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null,
 })
-const result = (patch = {}) => ({ channels: [], all_failed: false, region: 'cn', ...patch })
-const info = { version: '9.9.9', current_version: '2.3.2', install_mode: 'manual' }
+const result = (patch = {}) => ({ channels: [], all_failed: false, region: 'cn', distribution: 'standalone', update: null, ...patch })
+const info = { version: '9.9.9', current_version: '2.3.2', install_mode: 'unavailable' }
 function mounted(t) {
-  Object.assign(toRaw(shared.appUpdateState), { distribution: null, update: null, stage: 'idle', error: '', recheckingStatus: false })
+  // The settings page mounts only after startup has passed its online check.
+  Object.assign(toRaw(shared.appUpdateState), { distribution: null, update: null, stage: 'current', error: '' })
   boundary.calls.length = boundary.notices.length = 0
   boundary.result = result()
   boundary.opening = async () => ({ ok: true })
@@ -118,18 +121,70 @@ test('ordinary checks preserve current, update and all-channel failure behavior'
   const view = mounted(t)
   shared.setAppDistribution('standalone')
   assert.equal(view.distributionLabel, 'update.standaloneChannel')
-  await view.checkUpdate()
+  const checking = view.checkUpdate()
+  assert.equal(shared.appUpdateBlocksOperations(), true, 'lock synchronously before any other user action')
+  await checking
   assert.deepEqual(boundary.notices, [['success', 'dialogs.youAreUpToDate']])
   assert.equal(view.storeManaged, false)
   boundary.result = result({ all_failed: true })
   await view.checkUpdate()
   assert.equal(shared.appUpdateState.stage, 'checkFailed')
-  assert.deepEqual(boundary.notices.at(-1), ['error', 'dialogs.updateCheckFailed'])
+  assert.deepEqual(boundary.notices, [['success', 'dialogs.youAreUpToDate']], 'the mandatory prompt is the only error surface')
   boundary.result = result({ distribution: 'standalone', update: info })
   await view.checkUpdate()
+  assert.equal(shared.appUpdateState.stage, 'checkFailed', 'the locked page cannot initiate checks')
+  const { checkForAppUpdate } = await import('../src/composables/useAppUpdates.ts')
+  await checkForAppUpdate()
   assert.equal(shared.appUpdateState.stage, 'stageFailed')
-  assert.equal(shared.appUpdateState.error, 'update.manualUpdateRequired')
+  assert.equal(shared.appUpdateState.error, 'update.manifestOrSignatureUnavailable')
   assert.equal(boundary.calls.filter(([kind]) => kind === 'open').length, 0)
+})
+
+test('startup and retry share checks; a late progress callback cannot overwrite a newer download', async t => {
+  mounted(t)
+  const updates = await import('../src/composables/useAppUpdates.ts')
+  const offer = { ...info, source_channel: 'direct', install_mode: 'administrator',
+    installer_url: 'https://example.invalid/app.msi', installer_signature: 'fixture' }
+  boundary.distribution = 'standalone'
+  boundary.result = result({ update: offer })
+  let reject, complete
+  boundary.package = new Promise((_, no) => { reject = no })
+  updates.initializeAppUpdates()
+  updates.initializeAppUpdates()
+  await updates.checkForAppUpdate()
+  assert.deepEqual(boundary.calls, [['distribution'], ['check', false], ['stage', 'direct']])
+  const late = boundary.progress
+  late({ downloaded: 42 })
+  assert.equal(shared.appUpdateState.progress.downloaded, 42)
+  reject('update.signatureInvalid')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(shared.appUpdateState.stage, 'stageFailed')
+  assert.equal(shared.appUpdateState.error, 'update.signatureInvalid')
+  boundary.package = new Promise(yes => { complete = yes })
+  await Promise.all([updates.checkForAppUpdate(false), updates.checkForAppUpdate()])
+  assert.deepEqual(boundary.calls.slice(3), [['check', true], ['stage', 'direct']])
+  boundary.progress({ downloaded: 1 })
+  late({ downloaded: 999 })
+  assert.equal(shared.appUpdateState.progress.downloaded, 1)
+  complete(offer)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(shared.appUpdateState.stage, 'ready')
+  assert.equal(shared.appUpdateBlocksOperations(), true)
+})
+
+test('a busy installer ends the download attempt without a reattach timer; retry is a fresh online check', async t => {
+  mounted(t)
+  const { checkForAppUpdate } = await import('../src/composables/useAppUpdates.ts')
+  boundary.result = result({ update: { ...info, source_channel: 'direct', install_mode: 'deferred',
+    installer_url: 'https://example.invalid/app.exe', installer_signature: 'fixture' } })
+  boundary.package = { then(_, reject) { reject('update.inProgress') } }
+  await checkForAppUpdate()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(shared.appUpdateState.stage, 'systemApplying')
+  boundary.result = result({ update: null })
+  await checkForAppUpdate()
+  assert.deepEqual(boundary.calls, [['check', true], ['stage', 'direct'], ['check', true]])
+  assert.equal(shared.appUpdateState.stage, 'current')
 })
 
 test('About shows the channel, version and a unified update control for both channels', () => {

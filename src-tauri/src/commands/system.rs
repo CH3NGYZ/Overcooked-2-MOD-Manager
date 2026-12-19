@@ -1,11 +1,7 @@
 use crate::app_state::AppState;
-use crate::app_update::{
-    UpdateTarget,
-    receipt::{self, Installation},
-};
 use crate::archive;
 use crate::game;
-use crate::models::{AppUpdateInfo, OperationResult};
+use crate::models::OperationResult;
 use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, State};
@@ -42,56 +38,15 @@ pub async fn apply_staged_app_update(
     request_user_exit(
         app,
         state.inner().clone(),
-        ExitAction::ApplyUpdate {
-            restart: true,
-            locale,
-        },
+        ExitAction::ApplyUpdate { locale },
     )
     .await
 }
 
 pub(super) enum ExitAction {
     Quit,
-    ApplyUpdate {
-        restart: bool,
-        locale: Option<String>,
-    },
-    OpenRecoveryWebsite {
-        version: String,
-    },
-}
-
-impl ExitAction {
-    fn validate(
-        &self,
-        offer: Option<&AppUpdateInfo>,
-        installation: Option<Installation>,
-    ) -> Result<(), String> {
-        if matches!(self, Self::Quit) {
-            return if offer.is_none() || installation == Some(Installation::RebootRequired) {
-                Ok(())
-            } else {
-                Err("update.requiredToContinue".into())
-            };
-        }
-        let offer = offer.ok_or("update.stagedUnavailable")?;
-        if let Some(status @ (Installation::Applying | Installation::RebootRequired)) = installation
-        {
-            return Err(status.update_block_reason().into());
-        }
-        match self {
-            Self::ApplyUpdate { .. } if !offer.install_mode.stages_installer() => {
-                Err("update.stagedUnavailable".into())
-            }
-            Self::ApplyUpdate { .. } => {
-                installation.map_or(Ok(()), |status| Err(status.update_block_reason().into()))
-            }
-            Self::OpenRecoveryWebsite { version } if version != &offer.version => {
-                Err("update.stagedUnavailable".into())
-            }
-            _ => Ok(()),
-        }
-    }
+    ApplyUpdate { locale: Option<String> },
+    OpenRecoveryWebsite,
 }
 
 pub(super) async fn request_user_exit(
@@ -102,24 +57,6 @@ pub(super) async fn request_user_exit(
     tauri::async_runtime::spawn_blocking(move || {
         let _exit = archive::begin_app_update()?;
         let closing = state.app_updates.closing()?;
-        let offer = state.app_updates.offer()?;
-        let installation = if offer.is_some() {
-            receipt::status(UpdateTarget::current()?).map(|installation| installation.status)
-        } else {
-            None
-        };
-        let action = if matches!(action, ExitAction::Quit)
-            && installation != Some(Installation::RebootRequired)
-            && closing.installs_on_quit()?
-        {
-            ExitAction::ApplyUpdate {
-                restart: false,
-                locale: None,
-            }
-        } else {
-            action
-        };
-        action.validate(offer.as_ref(), installation)?;
         let compression = crate::level_sets::recompress::quiesce_for_exit();
         let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
         restore_map_compression_for_exit(&compression, &state)?;
@@ -128,18 +65,13 @@ pub(super) async fn request_user_exit(
         }
         match action {
             ExitAction::Quit => {}
-            ExitAction::ApplyUpdate { restart, locale } => {
+            ExitAction::ApplyUpdate { locale } => {
+                let staged = closing.ready()?;
                 crate::mod_changes::guard::ensure_recovered(&state)?;
-                let offer = offer.as_ref().ok_or("update.stagedUnavailable")?;
-                closing
-                    .ready(&offer.version)?
-                    .handoff(&app, restart, locale.as_deref())?;
+                staged.handoff(&app, locale.as_deref())?;
             }
-            ExitAction::OpenRecoveryWebsite { .. } => {
-                crate::shell_open::open_web_page(
-                    crate::app_update::recovery_links::OFFICIAL_WEBSITE,
-                    crate::shell_open::WebPageKind::Release,
-                )?;
+            ExitAction::OpenRecoveryWebsite => {
+                super::update::open_app_update_website()?;
                 log::info!("系统已接受打开官网的请求，关闭当前管理器");
             }
         }
@@ -177,7 +109,7 @@ pub struct PermissionStatus {
     pub elevated: bool,
     /// 游戏 MOD 目录是否可写：需要提权的唯一真实判据。
     pub game_writable: bool,
-    /// 管理器数据目录是否可写（用户文档 / Application Support 下的数据根）。
+    /// 当前管理器数据目录是否可写（默认 LocalAppData / Application Support）。
     pub data_writable: bool,
 }
 
@@ -271,129 +203,6 @@ mod permission_diagnostics_tests {
     }
 }
 
-#[cfg(test)]
-mod exit_tests {
-    use super::*;
-    use crate::models::AppUpdateInstallMode;
-
-    fn offer(mode: AppUpdateInstallMode) -> AppUpdateInfo {
-        serde_json::from_value(serde_json::json!({
-            "version": "99.1.0", "current_version": "99.0.0", "install_mode": mode,
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn normal_quit_cannot_skip_a_confirmed_update() {
-        assert!(ExitAction::Quit.validate(None, None).is_ok());
-        for mode in [
-            AppUpdateInstallMode::Deferred,
-            AppUpdateInstallMode::Administrator,
-            AppUpdateInstallMode::Manual,
-        ] {
-            let offer = offer(mode);
-            assert_eq!(
-                ExitAction::Quit.validate(Some(&offer), None).unwrap_err(),
-                "update.requiredToContinue"
-            );
-            assert!(
-                ExitAction::Quit
-                    .validate(Some(&offer), Some(Installation::RebootRequired))
-                    .is_ok()
-            );
-        }
-    }
-
-    #[test]
-    fn pending_installation_blocks_another_installer_but_failed_installation_allows_manual_exit() {
-        let offer = offer(AppUpdateInstallMode::Deferred);
-        let website = ExitAction::OpenRecoveryWebsite {
-            version: offer.version.clone(),
-        };
-        for action in [
-            &ExitAction::ApplyUpdate {
-                restart: true,
-                locale: None,
-            },
-            &ExitAction::ApplyUpdate {
-                restart: false,
-                locale: None,
-            },
-            &website,
-        ] {
-            assert_eq!(
-                action
-                    .validate(Some(&offer), Some(Installation::Applying))
-                    .unwrap_err(),
-                "update.inProgress"
-            );
-        }
-        assert_eq!(
-            ExitAction::ApplyUpdate {
-                restart: false,
-                locale: None
-            }
-            .validate(Some(&offer), Some(Installation::Failed))
-            .unwrap_err(),
-            "update.installFailedManual"
-        );
-        assert!(
-            website
-                .validate(Some(&offer), Some(Installation::Failed))
-                .is_ok()
-        );
-        assert!(
-            website
-                .validate(Some(&offer), Some(Installation::RestartFailed))
-                .is_ok()
-        );
-        assert!(website.validate(None, None).is_err());
-        assert!(
-            website
-                .validate(
-                    Some(&AppUpdateInfo {
-                        version: "99.2.0".into(),
-                        ..offer
-                    }),
-                    None
-                )
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn manual_only_offer_cannot_execute_a_staged_installer() {
-        let offer = offer(AppUpdateInstallMode::DownloadAndExit);
-        assert_eq!(
-            ExitAction::ApplyUpdate {
-                restart: true,
-                locale: None
-            }
-            .validate(Some(&offer), None)
-            .unwrap_err(),
-            "update.stagedUnavailable"
-        );
-    }
-
-    #[test]
-    fn administrator_accepts_immediate_and_deferred_apply() {
-        let offer = offer(AppUpdateInstallMode::Administrator);
-        for restart in [true, false] {
-            let action = ExitAction::ApplyUpdate {
-                restart,
-                locale: None,
-            };
-            assert!(action.validate(Some(&offer), None).is_ok());
-            assert_eq!(
-                action
-                    .validate(Some(&offer), Some(Installation::RebootRequired))
-                    .unwrap_err(),
-                "update.rebootRequired"
-            );
-        }
-    }
-}
-
 /// 以管理员身份重启自己；只有新进程已确认接手时，当前进程才退出。
 ///
 /// 只在文件访问真的被拒时由用户主动触发 —— 应用平时以普通权限运行，
@@ -445,9 +254,7 @@ pub(crate) fn relaunch_with(
     // Share the updater/data-migration gate while Windows is waiting for UAC.
     let _handoff = archive::begin_app_update()?;
     let _closing = state.app_updates.closing()?;
-    if state.app_updates.offer()?.is_some() {
-        return Err("update.requiredToContinue".into());
-    }
+    state.app_updates.ensure_current()?;
     let compression = crate::level_sets::recompress::quiesce_for_exit();
     let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
     restore_map_compression_for_exit(&compression, state)?;

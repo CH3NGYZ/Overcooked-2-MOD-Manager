@@ -9,6 +9,8 @@ import { backendMessageOf } from '../src/locale/backend.ts'
 import { LOCALE_CODES } from '../src/locale/types.ts'
 import { toolsUiDiyMaintenance } from '../src/locale/tools/diyMaintenance.ts'
 
+beginAppUpdateCheck()
+finishAppUpdateCheck({ distribution: 'standalone', all_failed: false, update: null })
 const boundary = globalThis.__diyMaintenanceTest = {}
 registerHooks({
   resolve(specifier, context, next) {
@@ -309,7 +311,7 @@ test('required app update blocks maintenance after a successful directory inspec
   await settle()
   assert.equal(state.canApply.value, true)
   assert.equal(beginAppUpdateCheck(), true)
-  finishAppUpdateCheck({ update: { install_mode: 'manual' }, all_failed: false })
+  finishAppUpdateCheck({ distribution: 'standalone', update: { install_mode: 'unavailable' }, all_failed: false })
   await state.apply()
   assert.equal(state.canApply.value, false)
   assert.deepEqual(calls, [['inspect']])

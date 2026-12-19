@@ -11,6 +11,8 @@ import { useDialog } from 'naive-ui'
 import { markDialogBusy } from '../dialogBusy'
 import { useModChanges } from './store'
 
+const props = defineProps<{ duringUpdate?: boolean }>()
+const emit = defineEmits<{ resolved: [] }>()
 const notify = useNotify()
 const dialog = useDialog()
 const changes = useModChanges()
@@ -25,6 +27,11 @@ async function load() {
   finally { loading.value = false }
 }
 
+async function afterRecovery() {
+  if (!props.duringUpdate) return changes.retry()
+  if (!recoveries.value.length) emit('resolved')
+}
+
 async function retry(item: LevelCompressionRecovery) {
   if (working.value) return
   working.value = item.id
@@ -32,7 +39,7 @@ async function retry(item: LevelCompressionRecovery) {
     recoveries.value = await api.retryLevelCompressionRecovery(item.id)
     if (!recoveries.value.some(recovery => recovery.id === item.id)) {
       notify.success(t('modChanges.compressionRecovery.recovered'))
-      await changes.retry()
+      await afterRecovery()
     }
   } catch (reason) { notify.error(backendMessageOf(reason)) }
   finally { working.value = null }
@@ -41,7 +48,7 @@ async function retry(item: LevelCompressionRecovery) {
 function ignore(item: LevelCompressionRecovery) {
   if (working.value) return
   const instance = dialog.warning({
-    zIndex: 2601,
+    zIndex: props.duringUpdate ? 4501 : 2601,
     title: t('modChanges.compressionRecovery.title'),
     content: t('modChanges.compressionRecovery.ignoreConfirm'),
     positiveText: t('modChanges.compressionRecovery.confirmIgnore'),
@@ -54,7 +61,7 @@ function ignore(item: LevelCompressionRecovery) {
         recoveries.value = await api.ignoreLevelCompressionRecovery(item.id)
         if (!recoveries.value.some(recovery => recovery.id === item.id)) {
           notify.warning(t('modChanges.compressionRecovery.ignored'))
-          await changes.retry()
+          await afterRecovery()
         }
       } catch (reason) { notify.error(backendMessageOf(reason)); return false }
       finally { working.value = null }

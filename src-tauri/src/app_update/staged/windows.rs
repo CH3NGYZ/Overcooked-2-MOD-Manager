@@ -3,7 +3,7 @@ use crate::app_update::receipt::Attempt;
 use crate::app_update::windows_session::{PermissionRoute, permission_route};
 use crate::app_update::{UpdateTarget, installer_directory};
 use crate::elevation::{HandoffEvents, ManagerProcess, owned_handle, wide};
-use crate::update_migration::{MANAGER_EXECUTABLE, update_executable};
+use crate::update_migration::MANAGER_EXECUTABLE;
 use crate::{
     archive, file_metadata,
     models::{AppUpdateInfo, AppUpdateInstallMode},
@@ -33,7 +33,38 @@ mod installer;
 mod payload;
 mod protected;
 mod restart;
+mod shortcuts;
 mod supervisor;
+mod target;
+pub(in crate::app_update) use target::installed_repair;
+
+fn retry_io<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    use winapi::shared::winerror::{
+        ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
+    };
+    let mut delays = [100, 200, 400, 800, 1_600].into_iter();
+    loop {
+        let error = match operation() {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        if !matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(
+                ERROR_ACCESS_DENIED
+                    | ERROR_LOCK_VIOLATION
+                    | ERROR_SHARING_VIOLATION
+                    | ERROR_USER_MAPPED_FILE
+            )
+        ) {
+            return Err(error);
+        }
+        let Some(delay) = delays.next() else {
+            return Err(error);
+        };
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
+}
 
 const FLAG: &str = "--oc2-update-supervisor";
 const ADMIN_FLAG: &str = "--oc2-restricted-update-supervisor";
@@ -43,7 +74,21 @@ const WAIT_MS: u32 = 30_000;
 const UNAVAILABLE: &str = "update.stagedUnavailable";
 const INSTALLER_BUSY: &str = "update.inProgress";
 const INSTALLER_BUSY_EXIT: i32 = 2;
+const REPAIR_EXIT: i32 = 3;
 const INSTALLER_SLOT: &str = r"Global\OC2ModManager-Standalone-Installer";
+
+pub(in crate::app_update) fn install_mode(kind: &str) -> AppUpdateInstallMode {
+    let route = permission_route().unwrap_or(PermissionRoute::Unsupported);
+    mode_for(kind, route)
+}
+
+fn mode_for(kind: &str, route: PermissionRoute) -> AppUpdateInstallMode {
+    match (kind, route) {
+        ("exe" | "msi", PermissionRoute::User) => AppUpdateInstallMode::Deferred,
+        ("exe" | "msi", PermissionRoute::Administrator) => AppUpdateInstallMode::Administrator,
+        _ => AppUpdateInstallMode::Unavailable,
+    }
+}
 
 pub(crate) struct Prepared {
     work: TempDir,
@@ -84,10 +129,9 @@ impl Prepared {
         let administrator = info.install_mode == AppUpdateInstallMode::Administrator;
         ensure_process(administrator)?;
         let source = std::env::current_exe().map_err(stage_error)?;
-        let destination = validated_destination(&source, kind)?;
+        let destination = target::select(&source, kind, administrator)?;
         let size = download.bytes.len();
         let protected_root = if administrator {
-            let _target = administrator::target(&source, &destination, env!("CARGO_PKG_VERSION"))?;
             Some(administrator::protected_root(true)?.ok_or(UNAVAILABLE)?)
         } else {
             None
@@ -103,7 +147,7 @@ impl Prepared {
         let path = package_path(work.path(), kind)?;
         write_new(&path, &mut download.bytes.as_slice()).map_err(stage_error)?;
         let _locked = lock_verified(work.path(), &path, &digest).map_err(stage_error)?;
-        verify_installer_format(&path, kind, &info.version, administrator)?;
+        verify_installer_format(&path, kind, &info.version)?;
         log::info!(
             "更新已暂存：版本={}，格式={kind}，字节数={}，当前程序={}，安装目标={}",
             info.version,
@@ -149,17 +193,25 @@ impl Prepared {
         let staged_work = self.work.path();
         let current = std::env::current_exe().map_err(start_error)?;
         if current != self.source
-            || validated_destination(&current, self.kind)? != self.destination
             || attempt.source != self.source
             || attempt.destination != self.destination
             || attempt.version != self.version
+            || attempt.source_version != env!("CARGO_PKG_VERSION")
             || attempt.installer_type != self.kind
         {
             return Err(UNAVAILABLE.into());
         }
-        let _target = administrator
-            .then(|| administrator::target(&current, &self.destination, &attempt.source_version))
-            .transpose()?;
+        if let Some(root) = &self.protected_root {
+            administrator::check_work(root.path(), attempt)?;
+        }
+        let authorize = !administrator
+            && self.kind == "exe"
+            && self.source == self.destination
+            && retry_io(|| authorization::required(&self.source)).map_err(start_error)?;
+        let _target = target::pin(attempt, administrator)?;
+        if !administrator && self.destination != self.source {
+            administrator::confirm_repair(&self.source, &self.destination, &self.version)?;
+        }
         let work = attempt.work_path();
         let _work_lock = lock_directory(work).map_err(start_error)?;
         let path = package_path(staged_work, self.kind)?;
@@ -177,15 +229,15 @@ impl Prepared {
             .map_err(start_error)?;
 
         let owner = ManagerProcess::current().map_err(start_error)?;
-        if !administrator
-            && self.kind == "exe"
-            && self.source == self.destination
-            && authorization::required(&self.source).map_err(start_error)?
-        {
+        if authorize {
             let result = authorization::request(attempt, &owner, &self.digest);
-            drop(installed_package_lock);
-            let _ = fs::remove_file(installed_package);
-            return result;
+            if !matches!(&result, Err(reason) if authorization::can_offer_repair(reason)) {
+                drop(installed_package_lock);
+                let _ = fs::remove_file(installed_package);
+                return result;
+            }
+            // The ordinary supervisor re-verifies this copy before any fallback.
+            log::info!("[update] 无法交接管理员安装，继续普通权限更新");
         }
         spawn_supervisor(attempt, &owner, administrator, &installed_package)
     }
@@ -199,13 +251,8 @@ fn spawn_supervisor(
 ) -> Result<(), String> {
     let work = attempt.work_path();
     let helper = work.join(SUPERVISOR_FILE);
-    let digest = if administrator {
-        let payload =
-            payload::Payload::extract(package, &attempt.version, true).map_err(start_error)?;
-        let digest = payload.copy_to(&helper).map_err(start_error)?;
-        drop(payload);
-        fs::remove_file(work.join(payload::PAYLOAD)).map_err(start_error)?;
-        digest
+    let digest = if administrator && attempt.installer_type == "exe" {
+        administrator::authenticated_supervisor(package, &helper, attempt)?
     } else {
         let mut source = lock_file(&attempt.source).map_err(start_error)?;
         let digest = archive::sha256_reader(&source).map_err(start_error)?;
@@ -228,14 +275,13 @@ fn spawn_supervisor(
             Command::new(&helper),
         )
     };
-    let mut child = command
+    command
         .arg(if administrator { ADMIN_FLAG } else { FLAG })
         .arg(owner.pid.to_string())
         .arg(owner.created.to_string())
         .arg(attempt.id.to_string())
-        .current_dir(work)
-        .spawn()
-        .map_err(start_error)?;
+        .current_dir(work);
+    let mut child = retry_io(|| command.spawn()).map_err(start_error)?;
     if let Err(error) = events.commit_when_ready(child.as_raw_handle().cast(), WAIT_MS) {
         return Err(handoff_error(&mut child, error));
     }
@@ -280,6 +326,9 @@ pub(crate) fn run_if_requested() {
     let code = match result {
         Ok(()) => 0,
         Err(error) if error == INSTALLER_BUSY => INSTALLER_BUSY_EXIT,
+        Err(error) if flag == authorization::FLAG && authorization::can_offer_repair(&error) => {
+            REPAIR_EXIT
+        }
         Err(_) => 1,
     };
     std::process::exit(code);
@@ -347,25 +396,6 @@ fn matches_installed_version(path: &Path, expected: &str) -> bool {
     file_metadata::read_version_string(path, "ProductVersion").as_deref() == Some(expected)
 }
 
-fn validated_destination(source: &Path, kind: &str) -> Result<PathBuf, String> {
-    if !source
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(MANAGER_EXECUTABLE))
-    {
-        log::warn!("当前程序名与安装包不符，不能自动更新：{}", source.display());
-        return Err("update.formatUnsupported".into());
-    }
-    let directory = installer_directory(source)?;
-    let destination = update_executable(source)?;
-    if !directory.is_absolute() || !installer_directory(&destination)?.is_absolute() {
-        return Err("migrate.invalidInstallDirectory".into());
-    }
-    if kind == "msi" && destination != source {
-        return Err("update.deferredUnsupported".into());
-    }
-    Ok(destination)
-}
-
 fn package_path(work: &Path, kind: &str) -> Result<PathBuf, String> {
     match kind {
         "exe" => Ok(work.join("update.exe")),
@@ -394,7 +424,8 @@ fn read_signature(work: &Path) -> Result<String, String> {
 
 fn lock_verified(work: &Path, path: &Path, digest: &str) -> io::Result<(File, File)> {
     let directory = lock_directory(work)?;
-    let file = lock_file(path)?;
+    let file = retry_io(|| lock_file(path))?;
+    protected::single_link(&file)?;
     if archive::sha256_reader(&file)? != digest {
         return Err(io::Error::other("staged installer digest changed"));
     }
@@ -442,23 +473,20 @@ fn ensure_process(administrator: bool) -> Result<(), String> {
         PermissionRoute::User
     };
     if permission_route().ok() != Some(expected) {
-        return Err("update.deferredUnsupported".into());
+        return Err(UNAVAILABLE.into());
     }
     Ok(())
 }
 
-fn verify_installer_format(
+pub(in crate::app_update) fn verify_installer_format(
     path: &Path,
     kind: &str,
     version: &str,
-    administrator: bool,
 ) -> Result<(), String> {
-    if kind == "exe" {
-        payload::verify_package(path, version)
-    } else if !administrator && kind == "msi" {
-        Ok(())
-    } else {
-        Err("update.deferredUnsupported".into())
+    match kind {
+        "exe" => payload::verify_package(path, version),
+        "msi" => installer::verify_msi(path).map_err(start_error),
+        _ => Err("update.formatUnsupported".into()),
     }
 }
 
@@ -469,7 +497,7 @@ fn stage_error(error: io::Error) -> String {
 
 fn start_error(error: io::Error) -> String {
     log::error!("Windows 更新交接失败：{error}");
-    "update.installFailedManual".into()
+    "update.installFailed".into()
 }
 
 #[cfg(test)]

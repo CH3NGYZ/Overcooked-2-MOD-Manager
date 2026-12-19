@@ -13,7 +13,7 @@ const ATTEMPT: &str = "attempt.json";
 const OUTCOME: &str = "outcome.json";
 const LOCK: &str = "work.lock";
 const MAX_BYTES: u64 = 32 * 1024;
-const INVALID: &str = "update.installFailedManual";
+const INVALID: &str = "update.installFailed";
 const SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -27,21 +27,25 @@ pub(crate) enum Outcome {
     RebootRequired,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Installation {
     Failed,
     Applying,
     RebootRequired,
-    RestartFailed,
+    RestartFailed(PathBuf),
 }
 
 impl Installation {
-    pub(crate) fn update_block_reason(self) -> &'static str {
+    /// A failed or interrupted install is diagnostic evidence, not a permanent veto.
+    pub(crate) fn ensure_retryable(self) -> Result<(), String> {
         match self {
-            Self::Failed => "update.installFailedManual",
-            Self::Applying => "update.inProgress",
-            Self::RebootRequired => "update.rebootRequired",
-            Self::RestartFailed => "update.restartFailed",
+            Self::Failed => Ok(()),
+            Self::Applying => Err("update.inProgress".into()),
+            Self::RebootRequired => Err("update.rebootRequired".into()),
+            Self::RestartFailed(path) => Err(crate::locale_tag::with_params(
+                "update.restartFailed",
+                &[("reason", &crate::display_path::display_path(&path))],
+            )),
         }
     }
 }
@@ -255,7 +259,7 @@ impl Attempt {
 
 pub(crate) fn status(target: UpdateTarget) -> Option<InstallationState> {
     read_status(target).unwrap_or_else(|error| {
-        log::warn!("[update] 无法核验安装回执，改用手动更新：{error}");
+        log::warn!("[update] 无法核验旧安装回执，仍须重新联网确认：{error}");
         Some(InstallationState::unbound(Installation::Failed))
     })
 }
@@ -306,18 +310,25 @@ fn inspect(
         };
         let check = || -> Result<Option<InstallationState>, String> {
             let attempt = Attempt::read_at(root, id)?;
-            if !same_installation(executable, &attempt.source, kind)
-                && !same_installation(executable, &attempt.destination, kind)
-            {
+            let at_source = same_installation(executable, &attempt.source, kind);
+            if !at_source && !same_installation(executable, &attempt.destination, kind) {
                 return Ok(None);
             }
             let outcome = attempt.outcome()?;
             let target_version = version(&attempt.version)?;
-            let meets_target = current.cmp_precedence(&target_version).is_ge();
+            let comparison = current.cmp_precedence(&target_version);
             let lock = attempt.try_lock_work()?;
-            if meets_target || outcome == Outcome::Abandoned {
+            if comparison.is_ge() || outcome == Outcome::Abandoned {
                 if let Some(lock) = lock {
-                    cleanup(attempt, lock);
+                    // A verified repair may leave the old image in use. Its shortcuts
+                    // still need the destination after the new copy has started.
+                    let keep_directions = !at_source
+                        && kind == "exe"
+                        && attempt.installer_type == kind
+                        && comparison.is_eq()
+                        && matches!(outcome, Outcome::Installed | Outcome::RestartFailed)
+                        && fs::symlink_metadata(&attempt.source).is_ok_and(|m| regular(&m, false));
+                    cleanup(attempt, lock, keep_directions);
                 }
                 return Ok(None);
             }
@@ -328,7 +339,11 @@ fn inspect(
             let status = match outcome {
                 Outcome::Pending if lock.is_none() => Installation::Applying,
                 Outcome::RebootRequired if same_boot => Installation::RebootRequired,
-                Outcome::Installed | Outcome::RestartFailed => Installation::RestartFailed,
+                Outcome::Installed | Outcome::RestartFailed => Installation::RestartFailed(
+                    bundle_root(&attempt.destination)
+                        .unwrap_or(&attempt.destination)
+                        .to_owned(),
+                ),
                 _ => Installation::Failed,
             };
             Ok(Some(InstallationState {
@@ -339,8 +354,8 @@ fn inspect(
         match check() {
             Ok(Some(next))
                 if found.as_ref().is_none_or(|current: &InstallationState| {
-                    (priority(next.status), &next.version)
-                        > (priority(current.status), &current.version)
+                    (priority(&next.status), &next.version)
+                        > (priority(&current.status), &current.version)
                 }) =>
             {
                 found = Some(next);
@@ -352,12 +367,12 @@ fn inspect(
     Ok(found)
 }
 
-fn priority(status: Installation) -> u8 {
+fn priority(status: &Installation) -> u8 {
     match status {
         Installation::Applying => 4,
         Installation::RebootRequired => 3,
-        Installation::Failed => 2,
-        Installation::RestartFailed => 1,
+        Installation::RestartFailed(_) => 2,
+        Installation::Failed => 1,
     }
 }
 
@@ -386,7 +401,7 @@ pub(super) fn bundle_root(executable: &Path) -> Option<&Path> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
 }
 
-fn cleanup(attempt: Attempt, lock: File) {
+fn cleanup(attempt: Attempt, lock: File, keep_directions: bool) {
     let remove = |name: &str| -> Result<(), String> {
         let path = attempt.work.join(name);
         if validate_file(&path)? {
@@ -407,6 +422,9 @@ fn cleanup(attempt: Attempt, lock: File) {
             "windows-restart-result.txt",
         ] {
             remove(file)?;
+        }
+        if keep_directions {
+            return Ok(());
         }
         drop(lock);
         remove(LOCK)?;

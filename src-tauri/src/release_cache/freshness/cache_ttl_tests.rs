@@ -51,11 +51,6 @@ fn missing_timestamp_is_expired() {
         1_700_000_000_000,
         RELEASE_CACHE_TTL_MS
     ));
-    assert!(!cache_is_fresh(
-        None,
-        1_700_000_000_000,
-        APP_UPDATE_CACHE_TTL_MS
-    ));
 }
 
 #[test]
@@ -67,11 +62,6 @@ fn clock_going_backwards_is_treated_as_expired() {
         Some(now + 60_000),
         now,
         RELEASE_CACHE_TTL_MS
-    ));
-    assert!(!cache_is_fresh(
-        Some(now + 60_000),
-        now,
-        APP_UPDATE_CACHE_TTL_MS
     ));
 }
 

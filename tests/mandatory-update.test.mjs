@@ -1,391 +1,305 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { readText, sourceFiles } from './helpers/source-scan.mjs'
 import { LOCALE_CODES } from '../src/locale/types.ts'
 import { update as updateMessages } from '../src/locale/update.ts'
 import nativeMessages from '../src/locale/updateNative.json' with { type: 'json' }
 
 const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
-const offer = { version: '9.9.9', current_version: '2.4.2', install_mode: 'deferred', source_channel: 'github-direct' }
-const verified = { ...offer, version: '10.0.0', body: 'Verified release notes' }
-const result = (patch = {}) => ({ channels: [], all_failed: false, region: 'cn', update: offer, ...patch })
+const offer = {
+  version: '9.9.9', current_version: '2.4.2', install_mode: 'deferred', source_channel: 'github-direct',
+  installer_url: 'https://example.invalid/installer.exe', installer_signature: 'fixture-signature',
+}
+const verified = { ...offer, source_channel: 'mirror', installer_url: 'https://mirror.invalid/installer.exe', body: 'Verified release notes' }
+const result = (patch = {}) => ({ channels: [], all_failed: false, region: 'cn', distribution: 'standalone', update: offer, ...patch })
 let instance = 0
 const fresh = () => import(`../src/appUpdateState.ts?test=${++instance}`)
 
-test('unconfirmed, current, and Store results do not introduce a mandatory update', async () => {
-  const state = await fresh()
+function check(state, response) {
   assert.equal(state.beginAppUpdateCheck(), true)
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  state.finishAppUpdateCheck(result({ update: null, recovery_required: true }))
+  assert.equal(state.appUpdateBlocksOperations(), true, 'including a manual recheck')
+  assert.equal(state.beginAppUpdateCheck(), false)
+  return state.finishAppUpdateCheck(response)
+}
+
+function locked(state, stage, website = false) {
+  assert.equal(state.appUpdateState.stage, stage)
+  assert.equal(state.appUpdateBlocksOperations(), true, stage)
+  assert.equal(state.canExitForAppUpdate('apply'), stage === 'ready')
+  assert.equal(state.canExitForAppUpdate('website'), website)
+}
+
+test('production starts closed; failure, missing result and stale offline offers never unlock or start a download', async () => {
+  const state = await fresh()
+  locked(state, 'idle')
+  for (const response of [undefined, {}, { all_failed: false, update: null }, result({ update: undefined }), result({ all_failed: true, update: null }), result({ all_failed: true }),
+    result({ update: null, installation_status: 'unknown' }), result({ update: null, distribution: 'unexpected' })]) {
+    assert.equal(check(state, response), undefined)
+    locked(state, 'checkFailed', true)
+    assert.equal(state.appUpdateState.error, 'dialogs.updateCheckFailed')
+  }
+  check(state, result({ update: null }))
   assert.equal(state.appUpdateState.stage, 'current')
   assert.equal(state.appUpdateBlocksOperations(), false)
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ update: null, all_failed: true, recovery_required: true }))
-  assert.equal(state.appUpdateState.stage, 'checkFailed')
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ distribution: 'microsoft_store' }))
+  check(state, undefined)
+  locked(state, 'checkFailed', true)
+})
+
+test('Store identity bypasses the standalone gate, including late replies after discovery', async () => {
+  const state = await fresh()
+  check(state, result({ distribution: 'microsoft_store' }))
   assert.equal(state.appUpdateState.update, null)
   assert.equal(state.appUpdateBlocksOperations(), false)
   assert.equal(state.beginAppUpdateCheck(), false)
+  assert.equal(state.finishAppUpdateCheck(result()), undefined)
+  assert.equal(state.appUpdateState.distribution, 'microsoft_store')
+  assert.equal(state.canExitForAppUpdate('apply'), false)
 })
 
-test('a standalone offer downloads in the background and offers to apply only after staging', async () => {
+for (const mode of ['deferred', 'administrator']) test(`${mode}: only a successfully staged package offers immediate installation`, async () => {
   const state = await fresh()
-  assert.equal(state.beginAppUpdateCheck(), true)
-  assert.equal(state.finishAppUpdateCheck(result()), 'github-direct')
-  assert.equal(state.appUpdateBlocksOperations(), false)
+  assert.equal(check(state, result({ update: { ...offer, install_mode: mode } })), 'github-direct')
+  locked(state, 'downloading')
   assert.equal(state.beginAppUpdateCheck(), false)
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  assert.equal(state.canExitForAppUpdate('apply'), false)
   state.setBackgroundAppUpdateProgress({ downloaded: 512, total: 1024 })
   assert.equal(state.appUpdateState.progress.downloaded, 512)
-  state.finishBackgroundAppUpdate({ update: verified })
-  assert.equal(state.appUpdateState.stage, 'ready')
+  state.finishBackgroundAppUpdate({ update: { ...verified, install_mode: mode } })
+  locked(state, 'ready')
+  assert.equal(state.appUpdateState.progress, null)
   assert.equal(state.appUpdateState.update.version, verified.version)
   assert.equal(state.appUpdateState.update.body, verified.body)
-  assert.equal(state.appUpdateState.notesRequested, true)
-  assert.equal(state.isRequiredAppUpdate(), true)
-  assert.equal(state.appUpdateBlocksOperations(), false)
+  assert.equal(state.beginAppUpdateCheck(), false)
+  assert.equal(state.beginAppUpdateExit('apply'), true)
+  locked(state, 'applying')
+  assert.equal(state.beginAppUpdateExit('apply'), false)
+  state.finishAppUpdateExit('ready', 'update.adminInstallCancelled')
+  locked(state, 'ready')
   assert.equal(state.beginAppUpdateExit('apply'), true)
   state.finishAppUpdateExit('ready')
-  assert.equal(state.appUpdateState.stage, 'handoff')
-  assert.equal(state.appUpdateBlocksOperations(), true)
+  locked(state, 'handoff')
+  state.finishBackgroundAppUpdate({ error: 'late' })
+  state.finishAppUpdateCheck(result({ update: null }))
+  locked(state, 'handoff')
 })
 
-test('only a successful, version-bound defer schedules installation on normal exit', async () => {
+test('missing package, channel, signature or supported mode at either boundary refuses installation', async () => {
+  for (const [patch, reason] of [
+    [{ installer_signature: '' }, 'update.manifestOrSignatureUnavailable'],
+    [{ installer_url: null }, 'update.manifestOrSignatureUnavailable'],
+    [{ install_mode: 'unavailable' }, 'update.formatUnsupported'],
+    [{ install_mode: undefined }, 'update.formatUnsupported'],
+  ]) {
+    for (const staged of [false, true]) {
+      const state = await fresh()
+      const update = { ...offer, ...patch }
+      if (staged) {
+        check(state, result())
+        state.finishBackgroundAppUpdate({ update })
+      } else assert.equal(check(state, result({ update })), undefined)
+      locked(state, 'stageFailed', true)
+      assert.equal(state.appUpdateState.error, reason)
+      assert.equal(state.canCheckAppUpdate(), true)
+    }
+  }
   const state = await fresh()
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result())
-  assert.equal(state.beginDeferringAppUpdate(), undefined)
-  state.finishBackgroundAppUpdate({ update: verified })
-  assert.equal(state.beginDeferredAppUpdateExit(), false)
-  assert.equal(state.beginDeferringAppUpdate(), verified.version)
-  assert.equal(state.beginDeferringAppUpdate(), undefined)
-  assert.equal(state.appUpdateBlocksOperations(), true)
-  state.finishDeferringAppUpdate()
-  assert.equal(state.appUpdateState.deferred, true)
-  assert.equal(state.appUpdateState.notesRequested, false)
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  state.presentAppUpdate()
-  assert.equal(state.appUpdateState.notesRequested, false)
-  assert.equal(state.beginDeferredAppUpdateExit(), true)
-  state.finishAppUpdateExit('ready', 'modChanges.recoveryRequired')
-  assert.equal(state.appUpdateState.deferred, true)
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  assert.equal(state.beginDeferredAppUpdateExit(), true)
-  state.finishAppUpdateExit('ready')
-  assert.equal(state.appUpdateState.stage, 'handoff')
+  assert.equal(check(state, result({ update: { ...offer, source_channel: undefined } })), undefined)
+  locked(state, 'stageFailed', true)
+  assert.equal(state.appUpdateState.error, 'update.channelUnavailable')
+  check(state, result())
+  state.finishBackgroundAppUpdate({ update: null })
+  locked(state, 'stageFailed', true)
+  assert.equal(state.appUpdateState.error, 'update.stagedUnavailable')
 })
 
-for (const mode of ['administrator', 'deferred']) test(`${mode} update stays pending after declining installation or Windows authorization`, async () => {
-  const state = await fresh()
-  const update = { ...offer, install_mode: mode }
-  state.beginAppUpdateCheck()
-  assert.equal(state.finishAppUpdateCheck(result({ update })), 'github-direct')
-  assert.equal(state.canExitForAppUpdate('apply'), false)
-  state.finishBackgroundAppUpdate({ update })
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  assert.equal(state.canExitForAppUpdate('apply'), true)
-  assert.equal(state.beginDeferredAppUpdateExit(), false)
-  assert.equal(state.appUpdateState.notesRequested, true)
-  assert.equal(state.beginAppUpdateExit('apply'), true)
-  state.finishAppUpdateExit('ready', 'update.adminInstallCancelled')
-  assert.equal(state.appUpdateState.stage, 'ready')
-  assert.equal(state.appUpdateState.error, '')
-  assert.equal(state.appUpdateState.notesRequested, true)
-  assert.equal(state.beginDeferringAppUpdate(), update.version)
-  state.finishDeferringAppUpdate('update.adminInstallCancelled')
-  assert.equal(state.isRequiredAppUpdate(), true)
-  assert.equal(state.appUpdateState.notesRequested, true)
-  assert.equal(state.beginDeferredAppUpdateExit(), false)
-  assert.equal(state.beginDeferringAppUpdate(), update.version)
-  state.finishDeferringAppUpdate()
-  assert.equal(state.appUpdateState.deferred, true)
-  assert.equal(state.appUpdateState.notesRequested, false)
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  assert.equal(state.canExitForAppUpdate('apply'), true)
-  assert.equal(state.beginDeferredAppUpdateExit(), true)
-  state.finishAppUpdateExit('ready', 'update.adminInstallCancelled')
-  assert.equal(state.appUpdateState.stage, 'ready')
-  assert.equal(state.appUpdateState.deferred, true)
-  assert.equal(state.appUpdateState.notesRequested, false)
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  assert.equal(state.beginDeferredAppUpdateExit(), true)
-  state.finishAppUpdateExit('ready')
-  assert.equal(state.appUpdateState.stage, 'handoff')
-})
-
-test('download, signature and defer failures permit rechecking or opening the official website, but not skipping', async () => {
-  for (const error of ['offline', 'update.verifyFailed', 'update.stagedUnavailable']) {
+test('a mirror may replace the route, not the offered version, package identity or installation mode', async () => {
+  for (const patch of [{ version: '10.0.0' }, { installer_signature: 'different' }, { install_mode: 'administrator' },
+    { installer_type: 'msi' }, { installer_name: 'different.exe' }]) {
     const state = await fresh()
-    state.beginAppUpdateCheck()
-    state.finishAppUpdateCheck(result())
-    if (error === 'update.stagedUnavailable') {
-      state.finishBackgroundAppUpdate({ update: verified })
-      state.beginDeferringAppUpdate()
-      state.finishDeferringAppUpdate(error)
-    } else state.finishBackgroundAppUpdate({ error })
-    assert.equal(state.appUpdateState.error, error)
-    assert.equal(state.appUpdateState.stage, 'stageFailed')
-    assert.equal(state.appUpdateState.progress, null)
-    assert.equal(state.appUpdateState.deferred, false)
-    assert.equal(state.appUpdateBlocksOperations(), true)
-    assert.equal(state.beginDeferringAppUpdate(), undefined)
-    assert.equal(state.canExitForAppUpdate('apply'), false)
-    assert.equal(state.canExitForAppUpdate('website'), true)
-    assert.equal(state.canCheckAppUpdate(), true)
+    check(state, result())
+    state.finishBackgroundAppUpdate({ update: { ...verified, ...patch } })
+    locked(state, 'stageFailed', true)
+    assert.equal(state.appUpdateState.error, 'update.stagedUnavailable')
+    assert.equal(state.beginAppUpdateCheck(), true)
+    assert.equal(state.appUpdateState.update, null, 'a retry cannot use stale package information')
   }
 })
 
-test('an empty staging response cannot clear a confirmed offer', async () => {
+test('retry after a verification or handoff failure needs a new successful online result and staging', async () => {
   const state = await fresh()
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result())
-  state.finishBackgroundAppUpdate({ update: null })
-  assert.equal(state.appUpdateState.stage, 'stageFailed')
-  assert.equal(state.appUpdateState.error, 'update.stagedUnavailable')
-  assert.equal(state.canExitForAppUpdate('website'), true)
-  assert.equal(state.appUpdateBlocksOperations(), true)
+  check(state, result())
+  state.finishBackgroundAppUpdate({ error: 'update.signatureInvalid' })
+  locked(state, 'stageFailed', true)
+  assert.equal(state.appUpdateState.error, 'update.signatureInvalid')
+  assert.equal(check(state, result({ all_failed: true })), undefined)
+  locked(state, 'checkFailed', true)
+  assert.equal(check(state, result()), 'github-direct')
+  state.finishBackgroundAppUpdate({ update: verified })
+  assert.equal(state.beginAppUpdateExit('apply'), true)
+  state.finishAppUpdateExit('ready', 'update.installFailed')
+  locked(state, 'stageFailed', true)
+  assert.equal(state.appUpdateState.error, 'update.installFailed')
+  assert.equal(check(state, result()), 'github-direct')
+  state.finishBackgroundAppUpdate({ update: verified })
+  locked(state, 'ready')
+})
+
+test('installer activity, required reboot and installed-but-not-restarted only permit recheck or quit', async () => {
+  for (const [status, stage, tag] of [
+    ['applying', 'systemApplying', 'update.inProgress'], ['reboot_required', 'systemReboot', 'update.rebootRequired'],
+    ['restart_failed', 'restartFailed', 'update.restartFailed'],
+  ]) {
+    const state = await fresh()
+    assert.equal(state.beginAppUpdateCheck(), true)
+    state.finishAppUpdateCheck(undefined, tag)
+    locked(state, stage)
+    for (const response of [result({ installation_status: status, update: null }), undefined, result({ installation_status: status, all_failed: true })]) {
+      assert.equal(check(state, response), undefined)
+      locked(state, stage)
+      assert.equal(state.canCheckAppUpdate(), true)
+    }
+    assert.equal(check(state, result()), 'github-direct')
+    state.finishBackgroundAppUpdate({ error: tag })
+    locked(state, stage)
+    check(state, result())
+    state.finishBackgroundAppUpdate({ update: verified })
+    assert.equal(state.beginAppUpdateExit('apply'), true)
+    state.finishAppUpdateExit('ready', tag)
+    locked(state, stage)
+  }
+})
+
+test('an old shortcut after a verified repair shows the new manager path, never an executable action', async () => {
+  const state = await fresh()
+  const restart_path = 'C:/Local/OC2ModManager-2/OC2ModManager.exe'
+  check(state, result({ installation_status: 'restart_failed', restart_path }))
+  locked(state, 'restartFailed')
+  assert.equal(state.appUpdateState.error.params.reason, restart_path)
+  assert.equal(check(state, result()), 'github-direct')
+  assert.equal(state.appUpdateState.error, '')
+})
+
+test('an unresolved transaction cannot trap an old build or start a second install when resolved', async () => {
+  const state = await fresh()
+  check(state, result())
+  state.finishBackgroundAppUpdate({ update: verified })
+  assert.equal(state.beginAppUpdateExit('apply'), true)
+  state.finishAppUpdateExit('ready', 'modChanges.recoveryRequired')
+  locked(state, 'ready', true)
+  state.clearExitRecovery('map')
+  assert.equal(state.appUpdateState.recoveryPending, 'transaction')
+  state.clearExitRecovery('transaction')
+  assert.equal(state.appUpdateState.error, '')
+  assert.equal(state.appUpdateState.recoveryPending, null)
+  locked(state, 'ready')
+  assert.equal(state.beginAppUpdateExit('apply'), true)
+  state.finishAppUpdateExit('ready', 'modChanges.recoveryRequired')
+  assert.equal(state.beginAppUpdateExit('website'), true)
+  state.finishAppUpdateExit('ready', 'update.websiteOpenFailed')
+  locked(state, 'stageFailed', true)
   assert.equal(state.canCheckAppUpdate(), true)
 })
 
-test('system installation and reboot block another installer; a failed recheck does not dismiss either', async () => {
+test('offline users with no version can request a website handoff; failure preserves a usable retry', async () => {
   const state = await fresh()
-  state.beginAppUpdateCheck()
-  assert.equal(state.finishAppUpdateCheck(result({ installation_status: 'applying' })), undefined)
-  assert.equal(state.appUpdateState.stage, 'systemApplying')
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  assert.equal(state.canExitForAppUpdate('reboot'), false)
-  assert.equal(state.appUpdateBlocksOperations(), true)
-  assert.equal(state.beginAppUpdateCheck(), true)
-  assert.equal(state.appUpdateState.recheckingStatus, true)
-  assert.equal(state.appUpdateState.stage, 'systemApplying')
-  state.finishAppUpdateCheck(result({ update: null, all_failed: true }))
-  assert.equal(state.appUpdateState.stage, 'systemApplying')
-  assert.equal(state.appUpdateState.update.version, offer.version)
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ installation_status: 'reboot_required' }))
-  assert.equal(state.appUpdateState.stage, 'systemReboot')
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  assert.equal(state.canExitForAppUpdate('apply'), false)
-  assert.equal(state.beginAppUpdateExit('reboot'), true)
-  state.finishAppUpdateExit('systemReboot', 'assetBundle.recoveryPending')
-  assert.equal(state.appUpdateState.stage, 'systemReboot')
-  assert.equal(state.appUpdateState.error, 'assetBundle.recoveryPending')
-  assert.equal(state.canExitForAppUpdate('reboot'), true)
-  assert.equal(state.beginAppUpdateCheck(), true)
-  assert.equal(state.appUpdateState.stage, 'systemReboot')
-  assert.equal(state.appUpdateState.recheckingStatus, true)
+  check(state, undefined)
+  assert.equal(state.appUpdateState.update, null)
+  assert.equal(state.beginAppUpdateExit('website'), true)
+  locked(state, 'openingWebsite')
   assert.equal(state.beginAppUpdateCheck(), false)
-  state.finishAppUpdateCheck(result({ update: null, installation_status: 'restart_failed' }))
-  assert.equal(state.appUpdateState.stage, 'stageFailed')
-  assert.equal(state.appUpdateState.update.version, offer.version)
-  assert.equal(state.canExitForAppUpdate('website'), true)
-  assert.equal(state.canCheckAppUpdate(), true)
+  state.finishAppUpdateExit('checkFailed', 'update.pageOpenFailed')
+  locked(state, 'checkFailed', true)
+  assert.equal(state.appUpdateState.error, 'update.pageOpenFailed')
+  assert.equal(state.beginAppUpdateExit('website'), true)
+  state.finishAppUpdateExit('checkFailed')
+  locked(state, 'handoff')
 })
 
-test('the update popover keeps its check button and shows checking while a required update is rechecked', () => {
-  const component = source('src/components/AppUpdateStatus.vue')
-  assert.match(component, /const checking = computed\(\(\) => appUpdateState\.stage === 'checking' \|\| appUpdateState\.recheckingStatus\)/)
-  assert.match(component, /if \(checking\.value\) return t\('update\.checking'\)/)
-  assert.match(component, /const showCheck = computed\(\(\) => \(canCheck\.value \|\| checking\.value \|\| storeManaged\.value\)/)
-  assert.match(component, /<template v-if="showCheck" #heading-action>[\s\S]*?<NButton [^>]*:loading="checking" :aria-disabled="checking"/)
-  assert.match(component, /if \(!canCheck\.value && !storeManaged\.value\) return/)
-})
-
-test('titlebar popovers put external pages before re-fetch without triggering an update or exit', () => {
-  const update = source('src/components/AppUpdateStatus.vue')
+test('the modal owns recovery and installation while the title bar retains status, voluntary links and window controls', () => {
+  const app = source('src/App.vue')
+  const prompt = source('src/components/UpdatePrompt.vue')
+  assert.match(app, /<AppCloseGuard v-slot="\{ updateExit, confirmingClose \}">[^]*?<UpdatePrompt[^>]+@update-exit="updateExit"/)
+  assert.match(prompt, /:closable="false" :mask-closable="false"/)
+  assert.match(prompt, /:show="appUpdatePromptOpen && !confirmingClose/)
+  assert.match(prompt, /<AppUpdateNotes[^>]+:update="update"/)
+  assert.match(source('src/components/AppUpdateNotes.vue'), /<MarkdownBody v-if="entry.notes"[^>]+:source="entry.notes"/)
+  assert.match(prompt, /data-testid="app-update-website" @click="emit\('update-exit', 'website'\)"/)
+  assert.match(prompt, /data-testid="app-update-quit" @click="emit\('update-exit', 'quit'\)"/)
+  assert.match(prompt, /data-testid="app-update-install-now" @click="emit\('update-exit', 'apply'\)"/)
+  assert.match(prompt, /data-testid="app-update-check-again"/)
+  assert.doesNotMatch(prompt, /installLater|deferAppUpdate|app-update-install-later/)
+  const status = source('src/components/AppUpdateStatus.vue')
+  assert.match(status, /api\.openAppUpdateWebsite\(\)/)
+  assert.match(status, /openAppUpdatePage\(\)/)
+  assert.match(status, /<TitleBarProgressTable\b/)
+  assert.doesNotMatch(status, /update-exit|app-update-preview-apply/)
+  const title = source('src/components/AppTitleBar.vue')
+  assert.match(title, /<AppUpdateStatus\s*\/>[^]*?<AnnouncementStatus\b[^]*?<LevelCompressionStatus\b[^]*?<RecycleBinStatus\b/)
+  assert.match(title, /\.titlebar--mac \.toolbar-group \{ flex-direction: row-reverse; \}/)
+  assert.doesNotMatch(title, /action === 'close' && updateBusy|if \(updateBusy\.value\) return/)
   const announcement = source('src/components/AnnouncementStatus.vue')
-  assert.match(update, /<template v-if="showCheck" #heading-action>\s*<NButton [^>]*@click="openWebsite"[\s\S]*?data-testid="app-update-check"/)
-  assert.match(update, /async function openWebsite\(\) \{\s*try \{ await api\.openAppUpdateWebsite\(\) \}/)
-  assert.match(source('src/services/tauri.ts'), /openAppUpdateWebsite: \(\) => invoke<void>\('open_app_update_website'\)/)
-  assert.match(source('src-tauri/src/commands/update.rs'), /#\[tauri::command\]\s*pub fn open_app_update_website\(\) -> Result<\(\), String> \{\s*shell_open::open_web_page\(\s*recovery_links::OFFICIAL_WEBSITE,\s*shell_open::WebPageKind::External,\s*\)\s*\}/)
-  assert.match(source('src-tauri/src/lib.rs'), /commands::update::open_app_update_website,/)
-  assert.match(announcement, /<template #heading-action>\s*<NButton [^>]*@click="openAnnouncementPage"[\s\S]*?data-testid="announcement-refresh"/)
+  assert.match(announcement, /<template #heading-action>\s*<NButton [^>]*@click="openAnnouncementPage"[^]*?data-testid="announcement-refresh"/)
   assert.match(announcement, /api\.openExternalPage\(protocol\.origin\)/)
 })
 
-test('unavailable staging and verified failed installation require the official website', async () => {
-  for (const override of [{ update: { ...offer, install_mode: 'manual' } }, { recovery_required: true }, { installation_status: 'restart_failed' }]) {
-    const state = await fresh()
-    state.beginAppUpdateCheck()
-    assert.equal(state.finishAppUpdateCheck(result(override)), undefined)
-    assert.equal(state.appUpdateState.stage, 'stageFailed')
-    assert.equal(state.appUpdateBlocksOperations(), true)
-    assert.equal(state.canCheckAppUpdate(), true)
-    assert.equal(state.canExitForAppUpdate('apply'), false)
-    assert.equal(state.canExitForAppUpdate('website'), true)
-  }
-})
-
-test('a transient handoff conflict preserves the delayed install and allows another close', async () => {
-  const state = await fresh()
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result())
-  state.finishBackgroundAppUpdate({ update: offer })
-  state.beginDeferringAppUpdate()
-  state.finishDeferringAppUpdate('update.inProgress')
-  assert.equal(state.isRequiredAppUpdate(), true)
-  assert.equal(state.beginDeferringAppUpdate(), offer.version)
-  state.finishDeferringAppUpdate()
-  assert.equal(state.beginDeferredAppUpdateExit(), true)
-  state.finishAppUpdateExit('ready', 'update.inProgress')
-  assert.equal(state.appUpdateState.deferred, true)
-  assert.equal(state.appUpdateBlocksOperations(), false)
-  assert.equal(state.beginDeferredAppUpdateExit(), true)
-})
-
-test('retrying a failed download can stage the required update without manual download', async () => {
-  const state = await fresh()
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result())
-  state.finishBackgroundAppUpdate({ error: 'offline' })
-  assert.equal(state.beginAppUpdateCheck(), true)
-  state.finishAppUpdateCheck(result({ update: null, all_failed: true }))
-  assert.equal(state.canExitForAppUpdate('website'), true)
-  assert.equal(state.beginAppUpdateCheck(), true)
-  assert.equal(state.finishAppUpdateCheck(result()), 'github-direct')
-  state.finishBackgroundAppUpdate({ update: offer })
-  assert.equal(state.isRequiredAppUpdate(), true)
-  assert.equal(state.canExitForAppUpdate('apply'), true)
-  assert.equal(state.canExitForAppUpdate('website'), false)
-})
-
-test('an offline response with a confirmed candidate still re-evaluates local installer status', async () => {
-  const state = await fresh()
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ installation_status: 'applying' }))
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ all_failed: true, installation_status: 'reboot_required' }))
-  assert.equal(state.appUpdateState.stage, 'systemReboot')
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ all_failed: true, recovery_required: true }))
-  assert.equal(state.appUpdateState.stage, 'stageFailed')
-  assert.equal(state.appUpdateState.error, 'update.installFailedManual')
-  assert.equal(state.canExitForAppUpdate('website'), true)
-  assert.equal(state.canCheckAppUpdate(), true)
-})
-
-test('an installer that starts before manual handoff blocks the website exit until recheck', async () => {
-  const state = await fresh()
-  state.beginAppUpdateCheck()
-  const update = { ...offer, install_mode: 'manual' }
-  state.finishAppUpdateCheck(result({ update }))
-  assert.equal(state.appUpdateState.error, 'update.manualUpdateRequired')
-  assert.equal(state.canCheckAppUpdate(), true)
-  assert.equal(state.beginAppUpdateExit('website'), true)
-  assert.equal(state.appUpdateState.stage, 'openingWebsite')
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  state.finishAppUpdateExit('stageFailed', 'update.inProgress')
-  assert.equal(state.appUpdateState.stage, 'systemApplying')
-  assert.equal(state.canExitForAppUpdate('website'), false)
-  assert.equal(state.canCheckAppUpdate(), true)
-})
-
-test('unsupported Windows permission routes skip staging and use the official website', async () => {
-  const mode = 'downloadAndExit'
-    const state = await fresh()
-    state.beginAppUpdateCheck()
-    assert.equal(state.finishAppUpdateCheck(result({ update: { ...offer, install_mode: mode }, recovery_required: true })), undefined)
-    assert.equal(state.appUpdateState.stage, 'stageFailed')
-    assert.equal(state.appUpdateState.update.install_mode, mode)
-    assert.equal(state.canExitForAppUpdate('apply'), false)
-    assert.equal(state.canExitForAppUpdate('website'), true)
-    assert.equal(state.appUpdateBlocksOperations(), true)
-})
-
-test('browser or untrusted install target leaves the modal open with manual download actions', async () => {
-  {
-    const tag = 'update.adminInstallUnavailable'
-    const state = await fresh()
-    state.beginAppUpdateCheck()
-    state.finishAppUpdateCheck(result())
-    state.finishBackgroundAppUpdate({ update: verified })
-    assert.equal(state.beginAppUpdateExit('apply'), true)
-    const error = tag
-    state.finishAppUpdateExit('ready', error, tag)
-    assert.equal(state.appUpdateState.error, error)
-    assert.equal(state.appUpdateState.stage, 'stageFailed')
-    assert.equal(state.canExitForAppUpdate('apply'), false)
-  }
-  const state = await fresh()
-  state.beginAppUpdateCheck()
-  state.finishAppUpdateCheck(result({ update: { ...offer, install_mode: 'manual' } }))
-  assert.equal(state.beginAppUpdateExit('website'), true)
-  state.finishAppUpdateExit('stageFailed', 'update.pageOpenFailed')
-  assert.equal(state.appUpdateState.error, 'update.pageOpenFailed')
-  assert.equal(state.appUpdateState.stage, 'stageFailed')
-  assert.equal(state.appUpdateBlocksOperations(), true)
-  assert.equal(state.beginAppUpdateExit('website'), true)
-  state.finishAppUpdateExit('stageFailed')
-  assert.equal(state.appUpdateState.stage, 'handoff')
-})
-
-test('one application modal owns update actions; the title bar owns background progress', () => {
-  const app = source('src/App.vue')
-  assert.match(app, /initializeAppUpdates\(\)/)
-  assert.match(source('src/views/SettingsView.vue'), /await checkForAppUpdate\(\)/)
-  assert.match(app, /<AppCloseGuard v-slot="\{ updateExit, confirmingClose \}">\s*<AppTitleBar[^>]+ @update-exit="updateExit"\s*\/>\s*<UpdatePrompt :confirming-close="confirmingClose" @update-exit="updateExit"/)
-  assert.match(app, /:inert="choosingLanguage \|\| appUpdateBlocksOperations\(\)"/)
-  const prompt = source('src/components/UpdatePrompt.vue')
-  assert.match(prompt, /:show="appUpdatePromptOpen && !confirmingClose" :closable="false" :mask-closable="false"/)
-  assert.match(prompt, /<AppUpdateNotes :update="update"/)
-  assert.match(source('src/components/AppUpdateNotes.vue'), /<MarkdownBody v-if="entry.notes"[^>]+:source="entry.notes"/)
-  assert.match(prompt, /v-if="showLater"[^>]*data-testid="app-update-install-later" @click="deferAppUpdate\(\)"/)
-  assert.doesNotMatch(prompt, /dialogs\.openReleasePage/)
-  assert.match(prompt, /data-testid="app-update-website" @click="emit\('update-exit', 'website'\)"/)
-  assert.match(prompt, /data-testid="app-update-quit-to-reboot" @click="emit\('update-exit', 'reboot'\)"/)
-  assert.doesNotMatch(prompt, /<TitleBarProgressTable\b/)
-  const status = source('src/components/AppUpdateStatus.vue')
-  assert.match(status, /data-testid="app-update-failed-open-website" @click="openWebsite"/)
-  assert.match(status, /data-testid="app-update-failed-open-website"[^>]*>[\s\S]*?t\('update\.goToWebsite'\)/)
-  assert.match(source('src-tauri/src/app_update/recovery_links.rs'), /OFFICIAL_WEBSITE: &str = "https:\/\/oc2modmanager\.ch3ng\.top"/)
-  assert.match(status, /<TitleBarProgressTable\b/)
-  assert.match(status, /case 'ready': return t\(appUpdateState.deferred \? 'update.installPending' : 'update.actionRequired'\)/)
-  assert.match(status, /<template v-if="stagedForExit">\s*<AppUpdateNotes[^>]+:update="appUpdateState.update"/)
-  assert.match(status, /data-testid="app-update-preview-apply"\s*@click="applyUpdate"/)
-  assert.match(status, /function applyUpdate\(\) \{\s*if \(!canExitForAppUpdate\('apply'\)\) return\s*open.value = false\s*emit\('update-exit', 'apply'\)/)
-  const title = source('src/components/AppTitleBar.vue')
-  assert.match(title, /computed\(\(\) => appUpdateBlocksOperations\(\)\)/)
-  assert.match(title, /<AppUpdateStatus @update-exit="emit\('update-exit', \$event\)"\s*\/>\s*<AnnouncementStatus\b[^>]+\/>\s*<LevelCompressionStatus :disabled="props\.choosingLanguage \|\| updateBusy"\s*\/>\s*<RecycleBinStatus \/>/)
-  assert.match(title, /\.titlebar--mac \.toolbar-group \{ flex-direction: row-reverse; \}/)
-  assert.match(source('src/components/LevelCompressionStatus.vue'), /<TitleBarProgressTable\b/)
-})
-
-test('update prompts distinguish immediate reopening from installation on quit and preserve native target details', () => {
-  const { adminInstallHelp, installOnExitHelp } = updateMessages
-  const { adminInstallConfirm, adminInstallOnQuitConfirm } = nativeMessages
-  for (const translations of [adminInstallHelp, installOnExitHelp, adminInstallConfirm, adminInstallOnQuitConfirm]) {
+test('normal and restricted administrator prompts describe different restart behavior in all twelve languages', () => {
+  const { adminInstallConfirm, repairInstallConfirm, rebootRequired, restartFailed, installFailed, goToWebsite } = nativeMessages
+  for (const translations of [adminInstallConfirm, repairInstallConfirm, rebootRequired, restartFailed, installFailed, goToWebsite,
+    updateMessages.adminInstallHelp, updateMessages.installHelp, updateMessages.requiredToContinue,
+    updateMessages.retryOnline, updateMessages.downloadAndExitHelp, updateMessages.quit]) {
     assert.deepEqual(Object.keys(translations).sort(), [...LOCALE_CODES].sort())
     for (const locale of LOCALE_CODES) assert.ok(translations[locale].trim(), locale)
   }
   for (const locale of LOCALE_CODES) {
-    for (const translations of [adminInstallConfirm, adminInstallOnQuitConfirm]) {
-      assert.match(translations[locale], /v\{version\}/, locale)
-      assert.match(translations[locale], /\n\n[^\n]*\{path\}$/, locale)
-    }
+    assert.match(adminInstallConfirm[locale], /v\{version\}/, locale)
+    assert.match(adminInstallConfirm[locale], /\n\n[^\n]*\{path\}$/, locale)
+    assert.doesNotMatch(adminInstallConfirm[locale] + updateMessages.adminInstallHelp[locale], /NSIS|MSI/)
   }
-  assert.match(installOnExitHelp['zh-CN'], /立即更新.*尝试重开管理器.*稍后更新.*继续使用.*正常退出时再安装.*不重开/)
-  assert.match(adminInstallHelp['zh-CN'], /已验签.*只替换主程序.*尝试以原账户和权限重开.*继续使用.*正常退出时再安装.*不重开/)
-  assert.match(adminInstallConfirm['zh-CN'], /尝试以原账户和权限重开/)
-  assert.match(adminInstallOnQuitConfirm['zh-CN'], /正常退出时.*不会重开/)
+  const nativeKeys = new Set()
+  for (const path of sourceFiles('src-tauri/src/app_update', ['.rs'])) {
+    const native = readText(path)
+    if (!native.includes('native_message')) continue
+    for (const [, key] of native.matchAll(/\b(?:native_message|message)\(\s*"(\w+)"/g)) nativeKeys.add(key)
+  }
+  assert.ok(nativeKeys.has('repairInstallConfirm') && nativeKeys.has('adminInstalled') && nativeKeys.has('repairInstalled'))
+  for (const key of nativeKeys) {
+    assert.ok(nativeMessages[key], `Missing native update message: ${key}`)
+    assert.deepEqual(Object.keys(nativeMessages[key]).sort(), [...LOCALE_CODES].sort(), key)
+    for (const locale of LOCALE_CODES) assert.ok(nativeMessages[key][locale].trim(), `${key}/${locale}`)
+  }
+  for (const locale of LOCALE_CODES) {
+    assert.match(repairInstallConfirm[locale], /v\{version\}[^\n]*\n[^\n]*\{source\}\n[^\n]*\{path\}$/, locale)
+    assert.match(nativeMessages.adminInstalled[locale], /\n\{path\}$/, locale)
+    assert.match(nativeMessages.repairInstalled[locale], /\n\{path\}$/, locale)
+    assert.match(restartFailed[locale], /\{reason\}/, locale)
+  }
+  assert.equal(nativeMessages.adminInstallOnQuitConfirm, undefined)
+  assert.equal(updateMessages.installLater, undefined)
+  assert.match(updateMessages.installHelp['zh-CN'], /安装成功后.*重开/)
+  assert.match(updateMessages.adminInstallHelp['zh-CN'], /不会自动重开/)
+  assert.match(adminInstallConfirm['zh-CN'], /不会自动重开/)
+  assert.equal(updateMessages.retryOnline['zh-CN'], '联网重试')
+  assert.equal(goToWebsite['zh-CN'], '去官网下载')
+  assert.match(updateMessages.downloadAndExitHelp['zh-CN'], /联网.*官网.*覆盖安装/)
 })
 
-test('manual download uses a version-bound IPC and only exits after accepting the official website', () => {
+test('native handoffs have separate commands and the offline website action needs no version', () => {
   const services = source('src/services/tauri.ts')
-  assert.match(services, /openAppUpdateWebsiteAndExit: \(version: string\) =>\s*invoke<void>\('open_app_update_website_and_exit', \{ version \}\)/)
+  assert.match(services, /openAppUpdateWebsiteAndExit: \(\) => invoke<void>\('open_app_update_website_and_exit'\)/)
+  assert.match(services, /openAppUpdateWebsite: \(\) => invoke<void>\('open_app_update_website'\)/)
   assert.match(services, /exitApp: \(\) => invoke<void>\('exit_app'\)/)
-  assert.match(services, /deferStagedAppUpdate: \(version: string, locale: string\) =>\s*invoke<void>\('defer_staged_app_update', \{ version, locale \}\)/)
-  const update = source('src-tauri/src/commands/update.rs')
-  const command = update.slice(update.indexOf('fn open_app_update_website_and_exit'))
-  assert.match(command, /request_user_exit\([\s\S]*?ExitAction::OpenRecoveryWebsite/)
-  assert.doesNotMatch(update, /fn (?:install_update_as_administrator|finish_app_update_recovery)/)
+  assert.doesNotMatch(services, /deferStagedAppUpdate|defer_staged_app_update/)
+  const commands = source('src-tauri/src/commands/update.rs')
+  assert.match(commands, /fn open_app_update_website_and_exit[^]*?ExitAction::OpenRecoveryWebsite/)
+  assert.match(commands, /"update\.websiteOpenFailed",\s*&\[\("url", recovery_links::OFFICIAL_WEBSITE\)\]/)
+  for (const language of LOCALE_CODES) assert.match(updateMessages.websiteOpenFailed[language], /\{url\}/)
+  assert.match(source('src-tauri/src/lib.rs'), /commands::update::open_app_update_website,/)
+  assert.match(source('src-tauri/src/app_update/recovery_links.rs'), /OFFICIAL_WEBSITE: &str = "https:\/\/oc2modmanager\.ch3ng\.top"/)
   const system = source('src-tauri/src/commands/system.rs')
-  assert.match(system, /quiesce_for_exit\(\);[\s\S]*?state\.operation\.lock\(\)[\s\S]*?restore_map_compression_for_exit\(&compression, &state\)\?;[\s\S]*?closing\.wait_for_download\(UPDATE_DOWNLOAD_EXIT_TIMEOUT\)\?/)
-  assert.match(system, /ExitAction::OpenRecoveryWebsite[\s\S]*?open_web_page\(\s*crate::app_update::recovery_links::OFFICIAL_WEBSITE,\s*crate::shell_open::WebPageKind::Release,\s*\)\?;[\s\S]*?exit_process\(&app\)/)
+  assert.match(system, /quiesce_for_exit\(\);[^]*?state\.operation\.lock\(\)[^]*?restore_map_compression_for_exit\(&compression, &state\)\?;/)
+  assert.match(system, /ExitAction::OpenRecoveryWebsite => \{\s*super::update::open_app_update_website\(\)\?;[^]*?exit_process\(&app\)/)
+  assert.match(commands, /fn open_app_update_website\(\)[^]*?open_web_page\(\s*recovery_links::OFFICIAL_WEBSITE,\s*shell_open::WebPageKind::External/)
   const shell = source('src-tauri/src/shell_open.rs')
   assert.match(shell, /execute_association\("open", std::ffi::OsStr::new\(target\), None, None, false\)/)
-  assert.match(shell, /info\.fMask = SEE_MASK_NOASYNC \| SEE_MASK_FLAG_NO_UI;[\s\S]*?ShellExecuteExW\(&mut info\)/)
+  assert.match(shell, /info\.fMask = SEE_MASK_NOASYNC \| SEE_MASK_FLAG_NO_UI;[^]*?ShellExecuteExW\(&mut info\)/)
 })

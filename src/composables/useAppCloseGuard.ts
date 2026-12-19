@@ -2,9 +2,8 @@ import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
-  appUpdateBlocksOperations, appUpdateState, beginAppUpdateExit, beginDeferredAppUpdateExit, canExitForAppUpdate, finishAppUpdateExit,
-  isRequiredAppUpdate, presentAppUpdate,
-  type UpdateExitAction,
+  appUpdateBlocksOperations, appUpdateExitInProgress, appUpdateState, beginAppUpdateExit, canExitForAppUpdate,
+  finishAppUpdateExit, recordExitRecovery, type UpdateExitAction,
 } from '../appUpdateState'
 import { useModChanges } from '../modChanges/store'
 import { isChangePlanLocked } from '../modChanges/workflow'
@@ -15,13 +14,14 @@ import { api } from '../services/tauri'
 import { useNotify } from '../useNotify'
 
 interface PageCloseGuard {
-  requestLeave: (allowRequiredUpdate?: boolean) => Promise<boolean>
-  blocked: (allowRequiredUpdate?: boolean) => boolean
+  requestLeave: (exitingApp?: boolean) => Promise<boolean>
+  blocked: (exitingApp?: boolean) => boolean
 }
 
 const pageGuards: PageCloseGuard[] = []
 
-export const appCloseBlocked = (allowRequiredUpdate = false) => appUpdateBlocksOperations(allowRequiredUpdate)
+// Closing the entire application is never a bypass back to the outdated UI.
+export const appCloseBlocked = (exitingApp = false) => (exitingApp ? appUpdateExitInProgress() : appUpdateBlocksOperations())
   || isChangePlanLocked(useModChanges().state.value?.phase)
 
 /** Route transitions can briefly overlap page lifetimes. The newest mounted
@@ -35,8 +35,7 @@ export function registerPageLeaveGuard(guard: PageCloseGuard): () => void {
 }
 
 /** App owns the only native close listener, including routes without a draft.
- * exitApp restores pending map files before exiting; failure keeps this window
- * and listener alive, so users can resolve the error and retry. */
+ * Native exit restores pending map files; failure keeps this listener alive. */
 export function useAppCloseGuard() {
   const message = useNotify()
   const confirmingClose = shallowRef(false)
@@ -49,54 +48,40 @@ export function useAppCloseGuard() {
     else unlisten.push(stop)
   }
 
-  async function requestExit(action?: UpdateExitAction) {
-    const fromUpdate = action !== undefined
-    if (disposed || closing || appCloseBlocked(fromUpdate)) return
-    if (!fromUpdate && isRequiredAppUpdate()) {
-      presentAppUpdate()
-      return
-    }
-    if (!fromUpdate && appUpdateState.stage === 'downloading') {
-      message.warning('update.waitForDownload')
-      return
-    }
-    if (action && !canExitForAppUpdate(action)) return
-    const chosenUpdate = fromUpdate ? appUpdateState.update : null
+  async function requestExit(action: UpdateExitAction = 'quit') {
+    if (disposed || closing || appCloseBlocked(true)) return
+    if (action !== 'quit' && !canExitForAppUpdate(action)) return
+    const previousStage = appUpdateState.stage
+    const chosenUpdate = appUpdateState.update
     const guard = pageGuards.at(-1)
-    if (guard?.blocked(fromUpdate)) return
+    if (guard?.blocked(true)) return
     closing = true
-    let startedUpdateExit = false
-    let previousStage = appUpdateState.stage
+    let started = false
     try {
       if (guard) {
         confirmingClose.value = true
-        if (!await guard.requestLeave(fromUpdate)) return
+        if (!await guard.requestLeave(true)) return
       }
       confirmingClose.value = false
-      // A route change, save or update may start while its dialog is open.
-      if (disposed || appCloseBlocked(fromUpdate) || guard !== pageGuards.at(-1) || guard?.blocked(fromUpdate)) return
-      if (!fromUpdate && (appUpdateState.stage === 'downloading' || isRequiredAppUpdate())) return
-      if (action) {
-        previousStage = appUpdateState.stage
-        if (!chosenUpdate || chosenUpdate !== appUpdateState.update || !beginAppUpdateExit(action)) return
-        startedUpdateExit = true
-        if (action === 'website') {
-          await api.openAppUpdateWebsiteAndExit(chosenUpdate.version)
-        }
-        else if (action === 'reboot') await api.exitApp()
-        else await api.applyStagedAppUpdate(locale.value)
-      } else {
-        previousStage = appUpdateState.stage
-        startedUpdateExit = beginDeferredAppUpdateExit()
+      // A route change, save or transaction may start during confirmation.
+      if (disposed || appCloseBlocked(true) || guard !== pageGuards.at(-1) || guard?.blocked(true)) return
+      if (action === 'quit') {
         await api.exitApp()
+        return
       }
-      if (startedUpdateExit) finishAppUpdateExit(previousStage)
+      if (previousStage !== appUpdateState.stage || chosenUpdate !== appUpdateState.update || !beginAppUpdateExit(action)) return
+      started = true
+      if (action === 'website') await api.openAppUpdateWebsiteAndExit()
+      else await api.applyStagedAppUpdate(locale.value)
+      finishAppUpdateExit(previousStage)
     } catch (reason) {
-      const rejected = reason ?? (startedUpdateExit ? 'update.installFailedManual' : 'update.inProgress')
-      const error = typeof rejected === 'string' ? rejected : rejected instanceof Error ? rejected.message : backendMessageOf(rejected)
-      const tag = backendPayloadOf(rejected)?.tag ?? error
-      if (startedUpdateExit) finishAppUpdateExit(previousStage, error, tag)
-      else if (!disposed) message.error(backendMessageOf(rejected))
+      if (started) {
+        const failure = reason || (action === 'apply' ? 'update.installFailed' : 'update.pageOpenFailed')
+        finishAppUpdateExit(previousStage, failure, backendPayloadOf(failure)?.tag)
+      } else if (!disposed) {
+        if (action === 'quit' && recordExitRecovery(reason, backendPayloadOf(reason)?.tag)) return
+        message.error(backendMessageOf(reason))
+      }
     } finally {
       confirmingClose.value = false
       closing = false

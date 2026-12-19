@@ -46,26 +46,81 @@ fn does_not_overwrite_a_renamed_manager() {
     let work = tempfile::tempdir().unwrap();
     let renamed = work.path().join("other.exe");
     assert!(
-        matches!(validated_destination(&renamed, "exe"), Err(reason) if reason == "update.formatUnsupported")
+        matches!(target::select(&renamed, "exe", false), Err(reason) if reason == "update.formatUnsupported")
     );
 }
 
 #[test]
-fn successful_exit_installation_never_tries_to_reopen() {
-    use crate::app_update::receipt::Outcome;
+fn install_mode_only_needs_a_known_package_and_interactive_token() {
+    use AppUpdateInstallMode::{Administrator, Deferred, Unavailable};
+    for kind in ["exe", "msi"] {
+        assert_eq!(mode_for(kind, PermissionRoute::User), Deferred);
+        assert_eq!(
+            mode_for(kind, PermissionRoute::Administrator),
+            Administrator
+        );
+        assert_eq!(mode_for(kind, PermissionRoute::Unsupported), Unavailable);
+    }
+    assert_eq!(mode_for("app", PermissionRoute::Administrator), Unavailable);
+}
 
+#[test]
+fn a_restricted_attempt_must_be_a_direct_child_of_its_trusted_root() {
     let work = tempfile::tempdir().unwrap();
     let source = work.path().join(MANAGER_EXECUTABLE);
     let attempt = Attempt::create(work.path(), &source, &source, "99.1.0", "exe", false).unwrap();
-    for administrator in [false, true] {
-        restart::after_install(
-            &attempt,
-            Outcome::Installed,
-            None,
-            administrator,
-            Err("no restart token"),
-            &|_| panic!("an exit installation must not record a restart failure"),
-        )
-        .unwrap();
+    assert!(administrator::check_work(work.path(), &attempt).is_ok());
+    assert!(administrator::check_work(&work.path().join("unrelated"), &attempt).is_err());
+}
+
+#[test]
+fn installation_retries_transient_locks_but_not_invalid_input() {
+    let mut calls = 0;
+    retry_io(|| {
+        calls += 1;
+        if calls == 1 {
+            Err(io::Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, 2);
+    let mut calls = 0;
+    let result: io::Result<()> = retry_io(|| {
+        calls += 1;
+        Err(io::Error::new(io::ErrorKind::InvalidData, "invalid image"))
+    });
+    assert!(result.is_err());
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn native_success_and_repair_messages_are_distinct_from_errors() {
+    let message = crate::app_update::staged::native_message;
+    for locale in [
+        "zh-CN", "zh-TW", "en", "de", "fr", "it", "es-ES", "ko", "ja", "pl", "ru", "pt-BR",
+    ] {
+        for key in ["adminInstalled", "repairInstalled", "repairInstallConfirm"] {
+            let text = message(key, locale);
+            assert!(text.contains("{path}"), "{key}/{locale}");
+            assert_ne!(text, message("restartFailed", locale));
+            assert_ne!(text, message("installFailed", locale));
+        }
+        assert!(message("repairInstallConfirm", locale).contains("{source}"));
+    }
+}
+
+#[test]
+fn administrator_success_is_a_notice_not_a_restart_failure() {
+    let work = tempfile::tempdir().unwrap();
+    let source = work.path().join(MANAGER_EXECUTABLE);
+    for restart in [false, true] {
+        let attempt =
+            Attempt::create(work.path(), &source, &source, "99.1.0", "exe", restart).unwrap();
+        assert!(!restart::should_reopen(&attempt, true));
+        assert_eq!(restart::should_reopen(&attempt, false), restart);
+        let relay = Attempt::create_elevated_handoff(work.path(), &attempt).unwrap();
+        assert_eq!(restart::should_reopen(&relay, true), restart);
     }
 }

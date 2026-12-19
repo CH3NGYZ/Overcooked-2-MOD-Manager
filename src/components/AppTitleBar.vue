@@ -14,7 +14,7 @@ import { useUiZoom, ZOOM_STEPS } from '../composables/useUiZoom'
 import { useDashboard } from '../composables/useDashboardStore'
 import { api } from '../services/tauri'
 import { isTauri, safeTauri, safeTauriSync } from '../runtime'
-import { appUpdateBlocksOperations, type UpdateExitAction } from '../appUpdateState'
+import { appUpdateBlocksOperations } from '../appUpdateState'
 import { isMacWindow } from '../platform'
 import appIcon from '../assets/app-icon.png'
 import LevelCompressionStatus from './LevelCompressionStatus.vue'
@@ -26,7 +26,6 @@ import { demoActive, withDemoGame } from '../tutorial/demo'
 import { openTransactionRecovery, transactionRecoveries, transactionRecoveryReadError, transactionRecoveryUnavailable } from '../modChanges/transactionRecovery'
 
 const props = defineProps<{ version: string; choosingLanguage: boolean }>()
-const emit = defineEmits<{ 'update-exit': [action: UpdateExitAction] }>()
 
 /**
  * 标题栏三个弹层（缩放 / 语言 / 主题色）的层级。
@@ -95,7 +94,6 @@ async function toggleMaximize() {
 }
 const updateBusy = computed(() => appUpdateBlocksOperations())
 async function close() {
-  if (updateBusy.value) return
   await safeTauri(async () => appWindow?.close())
 }
 /** 浏览器预览不显示窗口控制（无窗口可控制）。 */
@@ -236,11 +234,13 @@ defineExpose({ onUnmountedCleanup })
       显示与外观：缩放 / 语言 / 明暗 / 主题色。
       整组包一层，macOS 上靠 `order` 提到左侧、跟在窗控后面（右侧留给身份与主操作）。
     -->
-    <div class="toolbar-group" :inert="props.choosingLanguage || updateBusy">
-      <AppUpdateStatus @update-exit="emit('update-exit', $event)" />
-      <AnnouncementStatus v-if="canControlWindow" :disabled="props.choosingLanguage || updateBusy" />
-      <LevelCompressionStatus :disabled="props.choosingLanguage || updateBusy" />
-      <RecycleBinStatus />
+    <div class="toolbar-group" :inert="props.choosingLanguage">
+      <AppUpdateStatus />
+      <template v-if="!updateBusy && !props.choosingLanguage">
+        <AnnouncementStatus v-if="canControlWindow" :disabled="false" />
+        <LevelCompressionStatus :disabled="false" />
+        <RecycleBinStatus />
+      </template>
       <button v-if="transactionRecoveries.length || transactionRecoveryReadError" type="button"
         class="pill icon-only transaction-recovery-entry" data-transaction-recovery-entry
         :class="{ 'transaction-recovery-pending': transactionRecoveries.some(record => !record.archived) }"
@@ -249,7 +249,7 @@ defineExpose({ onUnmountedCleanup })
         <WarningOutline width="16" height="16" aria-hidden="true" />
       </button>
       <!-- 界面缩放：下拉选择（与语言下拉一致） -->
-      <n-dropdown :options="zoomOptions" :value="zoomKey" trigger="click" :z-index="TITLEBAR_MENU_Z_INDEX"
+      <n-dropdown v-if="!updateBusy" :options="zoomOptions" :value="zoomKey" trigger="click" :z-index="TITLEBAR_MENU_Z_INDEX"
         @select="onZoomSelect">
         <button class="pill" type="button" data-tutorial="titlebar-zoom" :title="t('nav.uiScale')">
           <ExpandOutline width="15" height="15" />
@@ -308,7 +308,6 @@ defineExpose({ onUnmountedCleanup })
       <span class="sep"></span>
       <button v-for="action in chromeActions" :key="action" class="win-btn"
         :class="`chrome-${action}`" type="button"
-        :disabled="action === 'close' && updateBusy"
         :title="chromeTitle(action)" :aria-label="chromeTitle(action)" @click="runChrome(action)">
         <CloseOutline v-if="action === 'close'" width="17" height="17" />
         <ContractOutline v-else-if="action === 'maximize' && maximized" width="15" height="15" />

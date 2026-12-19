@@ -95,16 +95,15 @@ impl Drop for Workspace {
 }
 
 #[test]
-fn redirects_only_plugins_installations_to_the_default_directory() {
+fn manual_installer_migration_never_accepts_a_normal_application_directory_as_legacy() {
     let workspace = Workspace::new();
-    let normal = workspace.target().join("OC2ModManager.exe");
-    assert_eq!(update_executable(&normal).unwrap(), normal);
-    let unsafe_exe = workspace.source().join("OC2ModManager.exe");
+    let normal = workspace.target();
+    workspace.write(&normal.join(MANAGER_EXECUTABLE), b"old manager");
+    assert!(Migration::prepare(&normal, &workspace.0.join("other"), &workspace.work()).is_err());
+    assert!(!workspace.work().exists());
     assert_eq!(
-        update_executable(&unsafe_exe).unwrap(),
-        dirs::data_local_dir()
-            .unwrap()
-            .join("OC2ModManager/OC2ModManager.exe")
+        fs::read(normal.join(MANAGER_EXECUTABLE)).unwrap(),
+        b"old manager"
     );
 }
 

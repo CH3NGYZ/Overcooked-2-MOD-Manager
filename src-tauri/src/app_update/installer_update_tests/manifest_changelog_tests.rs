@@ -218,9 +218,9 @@ fn history_cannot_bypass_platform_url_signature_or_newer_version_checks() {
     ] {
         let mut valid = fixture(Provider::Github);
         valid["changelog"] = history;
-        for current in ["9.0.0", "10.0.0"] {
-            assert!(inspect(&valid, current).unwrap().is_none());
-        }
+        assert!(inspect(&valid, "9.0.0").unwrap().is_none());
+        // A stale mirror must not unlock a newer running client.
+        assert!(inspect(&valid, "10.0.0").is_err());
         let key = target().manifest_key();
         let mut invalid_url = valid.clone();
         invalid_url["platforms"][&key]["url"] = json!(
@@ -235,7 +235,10 @@ fn history_cannot_bypass_platform_url_signature_or_newer_version_checks() {
         let whitespace_info = inspect(&whitespace_signature, "1.0.0").unwrap().unwrap();
         assert_eq!(whitespace_info.installer_signature, "");
         assert_eq!(whitespace_info.installer_url, None);
-        assert_eq!(whitespace_info.install_mode, AppUpdateInstallMode::Manual);
+        assert_eq!(
+            whitespace_info.install_mode,
+            AppUpdateInstallMode::Unavailable
+        );
         let mut missing_signature = valid.clone();
         missing_signature["platforms"][&key]
             .as_object_mut()
@@ -244,7 +247,7 @@ fn history_cannot_bypass_platform_url_signature_or_newer_version_checks() {
         let unsigned = inspect(&missing_signature, "1.0.0").unwrap().unwrap();
         assert_eq!(unsigned.version, "9.0.0");
         assert!(!unsigned.has_signed_package());
-        assert_eq!(unsigned.install_mode, AppUpdateInstallMode::Manual);
+        assert_eq!(unsigned.install_mode, AppUpdateInstallMode::Unavailable);
         let mut missing_platform = valid.clone();
         missing_platform["platforms"]
             .as_object_mut()
@@ -253,7 +256,10 @@ fn history_cannot_bypass_platform_url_signature_or_newer_version_checks() {
         let without_package = inspect(&missing_platform, "1.0.0").unwrap().unwrap();
         assert_eq!(without_package.version, "9.0.0");
         assert!(!without_package.has_signed_package());
-        assert_eq!(without_package.install_mode, AppUpdateInstallMode::Manual);
+        assert_eq!(
+            without_package.install_mode,
+            AppUpdateInstallMode::Unavailable
+        );
         valid["version"] = "9.0.0-beta".into();
         assert_eq!(
             inspect(&valid, "1.0.0").unwrap_err(),
@@ -306,7 +312,7 @@ fn manifest_discovery_only_validates_the_selected_package() {
     assert!(inspect(&document).unwrap().unwrap().has_signed_package());
 
     document.as_object_mut().unwrap().remove("platforms");
-    let manual = inspect(&document).unwrap().unwrap();
-    assert_eq!(manual.version, "9.0.0");
-    assert!(!manual.has_signed_package());
+    let unavailable = inspect(&document).unwrap().unwrap();
+    assert_eq!(unavailable.version, "9.0.0");
+    assert!(!unavailable.has_signed_package());
 }

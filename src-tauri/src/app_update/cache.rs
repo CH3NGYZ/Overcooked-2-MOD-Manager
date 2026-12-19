@@ -1,44 +1,50 @@
-use crate::app_state::AppState;
-use crate::app_state::CachedAppUpdateCheck;
-use crate::app_update::channels::InstallerRegion;
+//! A short-lived confirmation for repeated checks in this process only. No disk or offline fallback.
 use crate::models::AppUpdateCheckResult;
-use crate::release_cache::freshness::cache_is_fresh;
-use crate::release_cache::freshness::now_millis;
+use std::time::{Duration, Instant};
 
-/// 程序更新检查结果的缓存时限。
-///
-/// 启动时恒检测，所以「启动 → 立刻点检查 → 再切回设置页」会在几十秒内
-/// 反复打同一份安装器清单；5 分钟内重复调用直接复用上一次的成功结果。
-/// 手动检测传 `force = true` 绕过（与仓库刷新同一条规则）。
-pub(crate) const APP_UPDATE_CACHE_TTL_MS: i64 = 5 * 60 * 1000;
+pub(crate) const APP_UPDATE_CACHE_TTL_MS: u64 = 5 * 60 * 1000;
 
-/// 命中的缓存结果；地区不一致或已过期都算未命中。
-pub(crate) fn app_update_cache_get(
-    state: &AppState,
-    region: InstallerRegion,
-) -> Option<AppUpdateCheckResult> {
-    let guard = state.app_update_check.lock().ok()?;
-    let cached = guard.as_ref()?;
-    if cached.region != region.as_str() {
-        return None;
-    }
-    if !cache_is_fresh(
-        Some(cached.checked_at),
-        now_millis(),
-        APP_UPDATE_CACHE_TTL_MS,
-    ) {
-        return None;
-    }
-    Some(cached.result.clone())
+pub(super) struct CachedCurrent {
+    verified: Instant,
+    result: AppUpdateCheckResult,
 }
 
-pub(crate) fn app_update_cache_store(state: &AppState, result: &AppUpdateCheckResult) {
-    let Ok(mut guard) = state.app_update_check.lock() else {
-        return;
-    };
-    *guard = Some(CachedAppUpdateCheck {
-        region: result.region.clone(),
-        checked_at: now_millis(),
+pub(super) fn app_update_cache_get(
+    cached: &CachedCurrent,
+    region: &str,
+) -> Option<AppUpdateCheckResult> {
+    (cached.result.region == region
+        && Instant::now()
+            .checked_duration_since(cached.verified)
+            .is_some_and(|age| age < Duration::from_millis(APP_UPDATE_CACHE_TTL_MS)))
+    .then(|| cached.result.clone())
+}
+
+pub(super) fn app_update_cache_store(result: &AppUpdateCheckResult) -> CachedCurrent {
+    debug_assert!(
+        !result.all_failed && result.update.is_none() && result.installation_status.is_none()
+    );
+    CachedCurrent {
+        verified: Instant::now(),
         result: result.clone(),
-    });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cache_hit_does_not_renew_the_online_confirmation() {
+        let mut result = crate::app_update::distribution::store_check("cn");
+        result.distribution = crate::models::AppDistribution::Standalone;
+        let mut cached = app_update_cache_store(&result);
+        let original = cached.verified;
+        assert!(app_update_cache_get(&cached, "cn").is_some());
+        assert_eq!(cached.verified, original);
+        cached.verified = original + Duration::from_secs(60);
+        assert!(app_update_cache_get(&cached, "cn").is_none());
+        cached.verified = original - Duration::from_millis(APP_UPDATE_CACHE_TTL_MS);
+        assert!(app_update_cache_get(&cached, "cn").is_none());
+    }
 }

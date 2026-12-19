@@ -66,6 +66,8 @@ registerHooks({
 const { default: ToolsView } = await import('../src/views/ToolsView.vue')
 const { toolsUiDataReset } = await import('../src/locale/tools/dataReset.ts')
 const { appUpdateState, beginAppUpdateCheck, finishAppUpdateCheck } = await import('../src/appUpdateState.ts')
+beginAppUpdateCheck()
+finishAppUpdateCheck({ distribution: 'standalone', all_failed: false, update: null })
 const renderer = createRenderer({
   patchProp() {}, insert() {}, remove() {}, createElement: () => ({}), createText: () => ({}),
   createComment: () => ({}), setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null,
@@ -398,7 +400,7 @@ test('a mandatory update closes unconfirmed data actions and ignores a late dire
   const previousUpdate = { ...toRaw(appUpdateState) }
   t.after(() => Object.assign(toRaw(appUpdateState), previousUpdate))
   assert.equal(beginAppUpdateCheck(), true)
-  finishAppUpdateCheck({ update: { install_mode: 'manual' }, all_failed: false })
+  finishAppUpdateCheck({ distribution: 'standalone', update: { install_mode: 'unavailable' }, all_failed: false })
   assert.equal(await clear.onPositiveClick(), false)
   assert.equal(confirming.destroyed, undefined)
   inProgress.reject('update.inProgress')

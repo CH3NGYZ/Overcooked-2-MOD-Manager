@@ -1,28 +1,16 @@
+//! Each live check replaces the authorization to run or install. Nothing from a
+//! previous process, a failed check or a closing webview can authorize either.
+use super::cache::{CachedCurrent, app_update_cache_get, app_update_cache_store};
 use super::receipt::Attempt;
 #[cfg(windows)]
 use super::receipt::Outcome;
-use super::{UpdateTarget, download::VerifiedInstallerDownload};
-use crate::models::{AppUpdateInfo, AppUpdateInstallMode};
+use super::{UpdateTarget, distribution, download::VerifiedInstallerDownload};
+use crate::models::{AppDistribution, AppUpdateCheckResult, AppUpdateInfo, AppUpdateInstallMode};
+use semver::Version;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::AppHandle;
-
-pub(crate) fn release_single_instance(app: &AppHandle) {
-    static RELEASED: std::sync::Once = std::sync::Once::new();
-    RELEASED.call_once(|| tauri_plugin_single_instance::destroy(app));
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn native_message(key: &str, locale: &str) -> &'static str {
-    static MESSAGES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../../src/locale/updateNative.json"))
-            .expect("bundled update translations")
-    });
-    MESSAGES[key][locale]
-        .as_str()
-        .expect("complete update translations")
-}
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_quit;
@@ -30,7 +18,6 @@ pub(crate) mod mac_quit;
 mod macos;
 #[cfg(windows)]
 pub(crate) mod windows;
-
 #[cfg(target_os = "macos")]
 use macos::Prepared;
 #[cfg(windows)]
@@ -41,16 +28,225 @@ const IN_PROGRESS: &str = "update.inProgress";
 
 #[derive(Default)]
 pub(crate) struct AppUpdates {
-    slot: Mutex<Slot>,
-    stage_finished: Condvar,
+    session: Mutex<Session>,
+    download_finished: Condvar,
 }
 
 #[derive(Default)]
-struct Slot {
+struct Session {
+    decision: Decision,
+    highest: Option<Version>,
     download: Option<Arc<AtomicBool>>,
-    ready: Option<Arc<StagedInstaller>>,
-    offer: Option<AppUpdateInfo>,
     closing: bool,
+}
+
+#[derive(Default)]
+enum Decision {
+    #[default]
+    Locked,
+    Checking,
+    Current(Box<CachedCurrent>),
+    Required {
+        offer: Box<AppUpdateInfo>,
+        ready: Option<Arc<StagedInstaller>>,
+    },
+}
+
+impl AppUpdates {
+    fn lock(&self) -> Result<MutexGuard<'_, Session>, String> {
+        self.session.lock().map_err(|_| "lock.poisoned".into())
+    }
+
+    fn is_current(&self) -> Result<bool, String> {
+        Ok(matches!(self.lock()?.decision, Decision::Current(_)))
+    }
+
+    pub(crate) fn ensure_current(&self) -> Result<(), String> {
+        if tauri::is_dev()
+            || distribution::current()? == AppDistribution::MicrosoftStore
+            || self.is_current()?
+        {
+            return Ok(());
+        }
+        Err("update.requiredToContinue".into())
+    }
+
+    pub(crate) fn begin_check(&self) -> Result<Check<'_>, String> {
+        let mut session = self.lock()?;
+        if session.closing
+            || session.download.is_some()
+            || matches!(session.decision, Decision::Checking)
+        {
+            return Err(IN_PROGRESS.into());
+        }
+        let previous = std::mem::replace(&mut session.decision, Decision::Checking);
+        drop(session);
+        let cache = match previous {
+            Decision::Current(cache) => Some(cache),
+            _ => None,
+        };
+        Ok(Check {
+            updates: self,
+            cache,
+            hit: false,
+            completed: false,
+        })
+    }
+
+    pub(crate) fn start_download(
+        &self,
+        channel: &str,
+        mode: AppUpdateInstallMode,
+    ) -> Result<DownloadStart<'_>, String> {
+        let mut session = self.lock()?;
+        if session.closing || session.download.is_some() {
+            return Err(IN_PROGRESS.into());
+        }
+        let Decision::Required { offer, ready } = &session.decision else {
+            return Err(UNAVAILABLE.into());
+        };
+        if !mode.stages_installer()
+            || offer.install_mode != mode
+            || offer.source_channel.as_deref() != Some(channel)
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        if let Some(ready) = ready {
+            return Ok(DownloadStart::Ready(Box::new(ready.info.clone())));
+        }
+        let info = offer.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        session.download = Some(cancelled.clone());
+        Ok(DownloadStart::Started(StageGuard {
+            updates: self,
+            cancelled,
+            info,
+        }))
+    }
+
+    pub(crate) fn closing(&self) -> Result<Closing<'_>, String> {
+        let mut session = self.lock()?;
+        if session.closing {
+            return Err(IN_PROGRESS.into());
+        }
+        session.closing = true;
+        Ok(Closing(self))
+    }
+}
+
+/// Block new work at the IPC boundary, even before the first webview check.
+/// Allow startup, diagnostics, closing and completion of already-running work.
+pub(crate) fn requires_current(command: &str) -> bool {
+    !matches!(
+        command,
+        "get_config"
+            | "get_install_language"
+            | "refresh_user_region"
+            | "get_app_distribution"
+            | "check_app_update"
+            | "stage_app_update"
+            | "apply_staged_app_update"
+            | "open_app_update_website_and_exit"
+            | "open_app_update_website"
+            | "open_update_repository"
+            | "exit_app"
+            | "write_frontend_log"
+            | "record_ipc_failure"
+            | "record_file_drop"
+            | "get_mod_change_recoveries"
+            | "pause_mod_change_recovery"
+            | "retry_mod_change_recovery"
+            | "abandon_mod_change_recovery"
+            | "get_level_compression_progress"
+            | "get_level_compression_recoveries"
+            | "retry_level_compression_recovery"
+            | "ignore_level_compression_recovery"
+            // Saving on close requires a session and revision obtained before
+            // the gate closed. Opening, initializing and deleting stay blocked.
+            | "validate_diychef_draft"
+            | "save_diychef_config"
+            | "cancel_mod_changes"
+            | "cancel_download"
+            | "cancel_startup_probe"
+            | "discard_map_source"
+    )
+}
+
+pub(crate) struct Check<'a> {
+    updates: &'a AppUpdates,
+    cache: Option<Box<CachedCurrent>>,
+    hit: bool,
+    completed: bool,
+}
+
+impl Check<'_> {
+    pub(crate) fn cached(&mut self, region: &str) -> Option<AppUpdateCheckResult> {
+        let result = app_update_cache_get(self.cache.as_deref()?, region);
+        self.hit = result.is_some();
+        result
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        mut result: AppUpdateCheckResult,
+    ) -> Result<AppUpdateCheckResult, String> {
+        let mut session = self.updates.lock()?;
+        if session.closing {
+            return Err(IN_PROGRESS.into());
+        }
+        let candidate = result
+            .update
+            .as_ref()
+            .map(|info| Version::parse(&info.version))
+            .transpose()
+            .map_err(|_| "update.manifestPlatformMismatch")?;
+        if !result.all_failed
+            && session.highest.as_ref().is_some_and(|floor| {
+                candidate
+                    .as_ref()
+                    .is_none_or(|version| version.cmp_precedence(floor).is_lt())
+            })
+        {
+            log::warn!("[update] 当前渠道落后于本次会话已发现的版本，必须重新联网确认");
+            result.all_failed = true;
+        }
+        if result.all_failed {
+            result.update = None;
+        } else if let Some(version) = candidate {
+            session.highest = Some(version);
+        }
+        session.decision = if result.all_failed || result.installation_status.is_some() {
+            Decision::Locked
+        } else if let Some(info) = &mut result.update {
+            if !info.has_signed_package() {
+                info.install_mode = AppUpdateInstallMode::Unavailable;
+            }
+            Decision::Required {
+                offer: Box::new(info.clone()),
+                ready: None,
+            }
+        } else {
+            let cached = self
+                .cache
+                .take()
+                .filter(|_| self.hit)
+                .unwrap_or_else(|| Box::new(app_update_cache_store(&result)));
+            Decision::Current(cached)
+        };
+        self.completed = true;
+        Ok(result)
+    }
+}
+
+impl Drop for Check<'_> {
+    fn drop(&mut self) {
+        if !self.completed
+            && let Ok(mut session) = self.updates.lock()
+            && matches!(session.decision, Decision::Checking)
+        {
+            session.decision = Decision::Locked;
+        }
+    }
 }
 
 pub(crate) enum DownloadStart<'a> {
@@ -58,156 +254,21 @@ pub(crate) enum DownloadStart<'a> {
     Started(StageGuard<'a>),
 }
 
-impl AppUpdates {
-    pub(crate) fn start_download(&self, version: &str) -> Result<DownloadStart<'_>, String> {
-        let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        slot.check_staging(version)?;
-        if slot.closing || slot.download.is_some() {
-            return Err(IN_PROGRESS.into());
-        }
-        if let Some(ready) = &slot.ready {
-            return Ok(DownloadStart::Ready(Box::new(ready.info.clone())));
-        }
-        let cancelled = Arc::new(AtomicBool::new(false));
-        slot.download = Some(cancelled.clone());
-        Ok(DownloadStart::Started(StageGuard {
-            updates: self,
-            cancelled,
-        }))
-    }
-
-    pub(crate) fn closing(&self) -> Result<Closing<'_>, String> {
-        let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        if slot.closing {
-            return Err(IN_PROGRESS.into());
-        }
-        slot.closing = true;
-        Ok(Closing(self))
-    }
-
-    pub(crate) fn defer(
-        &self,
-        version: &str,
-        mode: AppUpdateInstallMode,
-        approve: impl FnOnce(&StagedInstaller) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let staged = {
-            let slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-            let ready = slot.deferrable(version, mode)?;
-            if ready.install_on_quit {
-                return Ok(());
-            }
-            Arc::clone(ready)
-        };
-        approve(&staged)?;
-        let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        if !Arc::ptr_eq(slot.deferrable(version, mode)?, &staged) {
-            return Err(UNAVAILABLE.into());
-        }
-        drop(staged);
-        Arc::get_mut(slot.ready.as_mut().ok_or(UNAVAILABLE)?)
-            .ok_or(IN_PROGRESS)?
-            .install_on_quit = true;
-        Ok(())
-    }
-
-    pub(crate) fn confirm_offer(
-        &self,
-        checked: Option<AppUpdateInfo>,
-        receipt_offer: Option<AppUpdateInfo>,
-        mode: AppUpdateInstallMode,
-    ) -> Result<Option<AppUpdateInfo>, String> {
-        let mut slot = self.slot.lock().map_err(|_| "lock.poisoned")?;
-        if slot.closing {
-            return Ok(slot.offer.clone());
-        }
-        slot.consider_offer(checked, true);
-        slot.consider_offer(receipt_offer, false);
-        if let Some(offer) = &mut slot.offer {
-            offer.install_mode = match mode {
-                mode if mode.stages_installer() && !offer.has_signed_package() => {
-                    AppUpdateInstallMode::Manual
-                }
-                mode => mode,
-            };
-        }
-        if slot.ready.as_ref().is_some_and(|ready| {
-            slot.offer
-                .as_ref()
-                .is_none_or(|offer| !matches_package(offer, &ready.info))
-        }) {
-            slot.ready = None;
-        }
-        Ok(slot.offer.clone())
-    }
-
-    pub(crate) fn offer(&self) -> Result<Option<AppUpdateInfo>, String> {
-        Ok(self.slot.lock().map_err(|_| "lock.poisoned")?.offer.clone())
-    }
+pub(crate) struct StageGuard<'a> {
+    updates: &'a AppUpdates,
+    cancelled: Arc<AtomicBool>,
+    pub(crate) info: Box<AppUpdateInfo>,
 }
 
+// The download transport validates the URL of each official mirror independently.
+// Only route metadata can change between confirmation and publication.
 fn matches_package(offer: &AppUpdateInfo, staged: &AppUpdateInfo) -> bool {
     offer.install_mode.stages_installer()
         && offer.install_mode == staged.install_mode
         && offer.version == staged.version
         && offer.installer_type == staged.installer_type
         && offer.installer_name == staged.installer_name
-        && offer.installer_url == staged.installer_url
         && offer.installer_signature == staged.installer_signature
-}
-
-impl Slot {
-    fn deferrable(
-        &self,
-        version: &str,
-        mode: AppUpdateInstallMode,
-    ) -> Result<&Arc<StagedInstaller>, String> {
-        if self.closing {
-            return Err(IN_PROGRESS.into());
-        }
-        let offer = self.offer.as_ref().ok_or(UNAVAILABLE)?;
-        let ready = self.ready.as_ref().ok_or(UNAVAILABLE)?;
-        if offer.version != version
-            || offer.install_mode != mode
-            || !matches_package(offer, &ready.info)
-        {
-            return Err(UNAVAILABLE.into());
-        }
-        Ok(ready)
-    }
-
-    fn consider_offer(&mut self, candidate: Option<AppUpdateInfo>, accept_same_version: bool) {
-        if let Some(candidate) = candidate
-            && let Ok(version) = semver::Version::parse(&candidate.version)
-            && self
-                .offer
-                .as_ref()
-                .and_then(|offer| semver::Version::parse(&offer.version).ok())
-                .is_none_or(|previous| {
-                    let order = version.cmp_precedence(&previous);
-                    order.is_gt() || accept_same_version && order.is_eq()
-                })
-        {
-            self.offer = Some(candidate);
-        }
-    }
-
-    fn check_staging(&self, version: &str) -> Result<(), String> {
-        if self
-            .offer
-            .as_ref()
-            .is_some_and(|offer| offer.install_mode.stages_installer() && offer.version == version)
-        {
-            Ok(())
-        } else {
-            Err(UNAVAILABLE.into())
-        }
-    }
-}
-
-pub(crate) struct StageGuard<'a> {
-    updates: &'a AppUpdates,
-    cancelled: Arc<AtomicBool>,
 }
 
 impl StageGuard<'_> {
@@ -216,28 +277,27 @@ impl StageGuard<'_> {
     }
 
     pub(crate) fn publish(&self, staged: StagedInstaller) -> Result<AppUpdateInfo, String> {
-        let mut slot = self.updates.slot.lock().map_err(|_| "lock.poisoned")?;
-        if self.cancelled() || slot.closing {
+        let mut session = self.updates.lock()?;
+        if session.closing || self.cancelled() {
             return Err("download.cancelled".into());
         }
-        if !slot
-            .offer
-            .as_ref()
-            .is_some_and(|offer| matches_package(offer, &staged.info))
-        {
+        let Decision::Required { offer, ready } = &mut session.decision else {
+            return Err(UNAVAILABLE.into());
+        };
+        if !matches_package(offer, &staged.info) {
             return Err(UNAVAILABLE.into());
         }
         let info = staged.info.clone();
-        slot.ready = Some(Arc::new(staged));
+        *ready = Some(Arc::new(staged));
         Ok(info)
     }
 }
 
 impl Drop for StageGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.updates.slot.lock() {
-            slot.download = None;
-            self.updates.stage_finished.notify_all();
+        if let Ok(mut session) = self.updates.lock() {
+            session.download = None;
+            self.updates.download_finished.notify_all();
         }
     }
 }
@@ -245,44 +305,41 @@ impl Drop for StageGuard<'_> {
 pub(crate) struct Closing<'a>(&'a AppUpdates);
 
 impl Closing<'_> {
-    pub(crate) fn installs_on_quit(&self) -> Result<bool, String> {
-        let slot = self.0.slot.lock().map_err(|_| "lock.poisoned")?;
-        Ok(slot
-            .ready
-            .as_ref()
-            .is_some_and(|ready| ready.install_on_quit))
-    }
-
     pub(crate) fn wait_for_download(&self, timeout: Duration) -> Result<bool, String> {
-        let slot = self.0.slot.lock().map_err(|_| "lock.poisoned")?;
-        if let Some(cancelled) = &slot.download {
+        let session = self.0.lock()?;
+        if let Some(cancelled) = &session.download {
             cancelled.store(true, Ordering::Release);
         }
-        let (slot, _) = self
+        let (session, _) = self
             .0
-            .stage_finished
-            .wait_timeout_while(slot, timeout, |slot| slot.download.is_some())
+            .download_finished
+            .wait_timeout_while(session, timeout, |session| session.download.is_some())
             .map_err(|_| "lock.poisoned")?;
-        Ok(slot.download.is_none())
+        Ok(session.download.is_none())
     }
 
-    pub(crate) fn ready(&self, version: &str) -> Result<Arc<StagedInstaller>, String> {
-        let slot = self.0.slot.lock().map_err(|_| "lock.poisoned")?;
-        slot.check_staging(version)?;
-        slot.ready.clone().ok_or_else(|| UNAVAILABLE.into())
+    pub(crate) fn ready(&self) -> Result<Arc<StagedInstaller>, String> {
+        match &self.0.lock()?.decision {
+            Decision::Required {
+                ready: Some(ready), ..
+            } => Ok(ready.clone()),
+            _ => Err(UNAVAILABLE.into()),
+        }
     }
 
     pub(crate) fn discard_ready(&self) {
-        if let Ok(mut slot) = self.0.slot.lock() {
-            slot.ready = None;
+        if let Ok(mut session) = self.0.lock()
+            && let Decision::Required { ready, .. } = &mut session.decision
+        {
+            *ready = None;
         }
     }
 }
 
 impl Drop for Closing<'_> {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.0.slot.lock() {
-            slot.closing = false;
+        if let Ok(mut session) = self.0.lock() {
+            session.closing = false;
         }
     }
 }
@@ -290,7 +347,6 @@ impl Drop for Closing<'_> {
 pub(crate) struct StagedInstaller {
     info: AppUpdateInfo,
     prepared: Prepared,
-    install_on_quit: bool,
 }
 
 impl StagedInstaller {
@@ -298,74 +354,48 @@ impl StagedInstaller {
         download: VerifiedInstallerDownload,
         info: AppUpdateInfo,
     ) -> Result<Self, String> {
-        if !info.install_mode.stages_installer() {
+        if !info.install_mode.stages_installer() || !info.has_signed_package() {
             return Err(UNAVAILABLE.into());
         }
         let prepared = Prepared::prepare(download, &info)?;
-        Ok(Self {
-            info,
-            prepared,
-            install_on_quit: false,
-        })
+        Ok(Self { info, prepared })
     }
 
-    pub(crate) fn confirm(
-        &self,
-        app: &AppHandle,
-        locale: Option<&str>,
-        on_quit: bool,
-    ) -> Result<(), String> {
+    pub(crate) fn handoff(&self, app: &AppHandle, locale: Option<&str>) -> Result<(), String> {
+        let target = UpdateTarget::current()?;
+        if target.kind != self.info.installer_type
+            || target.install_mode() != self.info.install_mode
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        if let Some(record) = super::receipt::status(target) {
+            record.status.ensure_retryable()?;
+        }
         #[cfg(windows)]
         if self.info.install_mode == AppUpdateInstallMode::Administrator {
-            let locale = crate::manager_data::native_notice_language(locale);
+            let language = crate::manager_data::native_notice_language(locale);
             if !windows::administrator::confirm(
                 app,
-                &locale,
+                &language,
                 &self.info.version,
                 self.prepared.destination(),
-                on_quit,
             )? {
                 return Err("update.adminInstallCancelled".into());
             }
-        }
-        let _ = (app, locale, on_quit);
-        Ok(())
-    }
-
-    pub(crate) fn handoff(
-        &self,
-        app: &AppHandle,
-        restart: bool,
-        locale: Option<&str>,
-    ) -> Result<(), String> {
-        let mode = UpdateTarget::current()?.install_mode();
-        if !mode.stages_installer() || self.info.install_mode != mode {
-            return Err(UNAVAILABLE.into());
-        }
-        if restart {
-            self.confirm(app, locale, false)?;
-        } else if !self.install_on_quit {
-            return Err(UNAVAILABLE.into());
-        }
-        #[cfg(windows)]
-        if mode == AppUpdateInstallMode::Administrator {
-            let attempt = self.prepared.begin_restricted_attempt(restart)?;
-            return self.start_windows(&attempt);
+            return self.start_windows(&self.prepared.begin_restricted_attempt(false)?);
         }
         let attempt = Attempt::begin(
             self.prepared.source(),
             self.prepared.destination(),
             &self.info.version,
             &self.info.installer_type,
-            restart,
+            true,
         )?;
         #[cfg(windows)]
-        {
-            let _ = app;
-            self.start_windows(&attempt)
-        }
+        return self.start_windows(&attempt);
         #[cfg(target_os = "macos")]
         {
+            let _ = locale;
             self.prepared.apply(app, &attempt)
         }
     }
@@ -373,11 +403,26 @@ impl StagedInstaller {
     #[cfg(windows)]
     fn start_windows(&self, attempt: &Attempt) -> Result<(), String> {
         if let Err(error) = self.prepared.start(attempt) {
-            attempt.record_outcome(Outcome::Abandoned)?;
+            let _ = attempt.record_outcome(Outcome::Abandoned);
             return Err(error);
         }
         Ok(())
     }
+}
+
+pub(crate) fn release_single_instance(app: &AppHandle) {
+    static RELEASED: std::sync::Once = std::sync::Once::new();
+    RELEASED.call_once(|| tauri_plugin_single_instance::destroy(app));
+}
+
+fn native_message(key: &str, locale: &str) -> &'static str {
+    static MESSAGES: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../src/locale/updateNative.json"))
+            .expect("bundled update translations")
+    });
+    MESSAGES[key][locale]
+        .as_str()
+        .expect("complete update translations")
 }
 
 #[cfg(test)]

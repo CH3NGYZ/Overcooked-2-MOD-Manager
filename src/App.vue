@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NConfigProvider, NDialogProvider, NMessageProvider, NScrollbar } from 'naive-ui'
 import { getVersion } from '@tauri-apps/api/app'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { CloudUploadOutline } from '@vicons/ionicons5'
 import AppSidebar from './components/AppSidebar.vue'
@@ -27,8 +27,9 @@ import { endNavigation, expectPageScroll, pageAnimation } from './pageTransition
 import { pageTitleOverride, resetPageHeader } from './pageHeader'
 import { api, watchDataProvider } from './services/tauri'
 import { isTauri } from './runtime'
-import { appUpdateBlocksOperations } from './appUpdateState'
+import { appUpdateBlocksOperations, appUpdateState } from './appUpdateState'
 import { initializeAppUpdates } from './composables/useAppUpdates'
+import { restoreUiZoom } from './composables/useUiZoom'
 import { loadAnnouncements } from './announcements/state'
 import { naiveTheme, themeOverrides } from './theme'
 import { locale, naiveDateLocale, naiveLocale, t } from './i18n'
@@ -125,27 +126,41 @@ let providerUnlisten: (() => void) | undefined
 let providerDisposed = false
 onBeforeUnmount(() => { providerDisposed = true; providerUnlisten?.() })
 
-async function startOnboarding() {
-  const desktop = isTauri()
-  const config = desktop ? await api.config().catch(() => null) : null
-  if (providerDisposed) return
-  startTutorialIfFirstRun(config?.tutorial_watched_steps ?? [])
-  onTutorialSettled(() => { void startupPreflight.start() })
-  if (desktop) initializeAppUpdates()
-}
-
 function finishLanguageSelection() {
   choosingLanguage.value = false
-  void startOnboarding()
+  initializeAppUpdates()
 }
 
-if (isTauri()) watch(locale, language => { void loadAnnouncements(language, api.announcements) }, { immediate: true })
-
-onMounted(() => {
+// Mount pages once, only after an online confirmation or Store detection. A later
+// manual check locks the existing page without discarding drafts or active work.
+const applicationStarted = ref(false)
+const accessGranted = computed(() => !choosingLanguage.value && !appUpdateBlocksOperations())
+const startupConfig = shallowRef<Awaited<ReturnType<typeof api.config>> | null>()
+watch(accessGranted, async allowed => {
+  if (!allowed || applicationStarted.value) return
+  applicationStarted.value = true
   startGameWatch()
-  if (isTauri()) void watchDataProvider(() => { void useDashboard().reloadConfig() })
+  const desktop = isTauri()
+  if (desktop) void watchDataProvider(() => { void useDashboard().reloadConfig() })
     .then(unlisten => { if (providerDisposed) unlisten(); else providerUnlisten = unlisten })
     .catch(() => undefined)
+  startupConfig.value = desktop ? await api.config().catch(() => null) : null
+}, { immediate: true })
+
+// A manual check may have relocked the page while the first config read was pending.
+watch([accessGranted, startupConfig], ([allowed, config]) => {
+  if (!allowed || config === undefined) return
+  startupConfig.value = undefined
+  void restoreUiZoom(config?.ui_zoom)
+  startTutorialIfFirstRun(config?.tutorial_watched_steps ?? [])
+  onTutorialSettled(() => { void startupPreflight.start() })
+}, { immediate: true })
+
+if (isTauri()) watch([accessGranted, locale], ([allowed, language]) => {
+  if (allowed) void loadAnnouncements(language, api.announcements)
+}, { immediate: true })
+
+onMounted(() => {
   /*
    * 教程进度写回 config.toml：引擎只负责「哪些步骤看过了」，落盘在这里接。
    * 写失败不影响播放 —— 进度是新版教程的体验优化，不是启动前提。
@@ -156,7 +171,7 @@ onMounted(() => {
   if (isTauri()) {
     getVersion().then((value) => { version.value = value }).catch(() => undefined)
   }
-  if (!choosingLanguage.value) void startOnboarding()
+  if (!choosingLanguage.value) initializeAppUpdates()
 })
 </script>
 
@@ -175,12 +190,13 @@ onMounted(() => {
         <AppWebLinks />
         <div class="app-shell">
           <AppCloseGuard v-slot="{ updateExit, confirmingClose }">
-            <AppTitleBar :version="version" :choosing-language="choosingLanguage" @update-exit="updateExit" />
-            <UpdatePrompt :confirming-close="confirmingClose" @update-exit="updateExit" />
+            <AppTitleBar :version="version" :choosing-language="choosingLanguage" />
+            <UpdatePrompt v-if="!choosingLanguage" :confirming-close="confirmingClose" @update-exit="updateExit" />
           </AppCloseGuard>
-          <div class="app-body" :inert="choosingLanguage || appUpdateBlocksOperations()">
+          <div v-if="applicationStarted" class="app-body" :inert="appUpdateBlocksOperations()">
             <AppSidebar />
-            <main class="app-main">              <header class="page-header">
+            <main class="app-main">
+              <header class="page-header">
                 <div class="page-header-title">
                   <!--
                     标题固定在这里，不参与页面的滑动过渡。
@@ -201,7 +217,7 @@ onMounted(() => {
                 <Transition :name="pageAnimation" mode="out-in" @before-enter="onPageBeforeEnter"
                   @after-enter="endNavigation">
                   <div class="page-body" :key="String($route.name)">
-                    <router-view v-if="!choosingLanguage" />
+                    <router-view />
                   </div>
                 </Transition>
               </n-scrollbar>
@@ -218,11 +234,13 @@ onMounted(() => {
             </div>
           </Transition>
         </div>
-        <GameOperationDialog />
-        <DependencyNavigationDialog />
-        <ChangePlanDialog />
-        <TransactionRecoveryDialog />
-        <StartupPreflightDialog :state="startupPreflightState" :gate="startupPreflight" />
+        <template v-if="applicationStarted">
+          <GameOperationDialog />
+          <DependencyNavigationDialog />
+          <ChangePlanDialog />
+          <StartupPreflightDialog :state="startupPreflightState" :gate="startupPreflight" />
+        </template>
+        <TransactionRecoveryDialog v-if="applicationStarted || appUpdateState.recoveryPending === 'transaction'" />
         <StartupLanguageDialog v-if="choosingLanguage" @confirmed="finishLanguageSelection" />
         <TutorialOverlay v-else-if="!appUpdateBlocksOperations()" />
       </n-dialog-provider>

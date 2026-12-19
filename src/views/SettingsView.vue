@@ -38,8 +38,7 @@ const diyLevelTarget = computed(() => withDemoDiyLevelTarget(dashboard.diyLevelT
 const version = ref('')
 const checkPending = ref(false)
 const checking = computed(() => checkPending.value || appUpdateState.stage === 'checking')
-const updateUnavailable = computed(() => ['downloading', 'ready'].includes(appUpdateState.stage)
-  || appUpdateBlocksOperations())
+const updateUnavailable = computed(appUpdateBlocksOperations)
 const realConfig = ref<PublicConfig | null>(null)
 const config = computed({ get: () => withDemoConfig(realConfig.value), set: value => { realConfig.value = value } })
 const savingPath = ref(false)
@@ -265,7 +264,6 @@ async function checkUpdate() {
   try {
     await checkForAppUpdate()
     if (appUpdateState.stage === 'current') message.success(t('dialogs.youAreUpToDate'))
-    else if (appUpdateState.stage === 'checkFailed') message.error(t('dialogs.updateCheckFailed'))
   } catch (reason) { fail(reason) } finally { checkPending.value = false }
 }
 

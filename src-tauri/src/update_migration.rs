@@ -17,22 +17,6 @@ pub(crate) struct Migration {
     shared_plugins: bool,
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn update_executable(executable: &Path) -> Result<PathBuf, String> {
-    let directory = executable
-        .parent()
-        .ok_or("migrate.invalidInstallDirectory")?;
-    if !install_guard::is_plugins_directory(directory)? {
-        install_guard::validate_install_dir(directory)?;
-        return Ok(executable.to_owned());
-    }
-    let target = dirs::data_local_dir()
-        .ok_or("migrate.defaultDirectoryUnknown")?
-        .join("OC2ModManager");
-    install_guard::validate_install_dir(&target)?;
-    Ok(target.join(MANAGER_EXECUTABLE))
-}
-
 fn resolved(path: &Path) -> Result<PathBuf, String> {
     game::resolve_existing_ancestor(&std::path::absolute(path).map_err(|e| e.to_string())?)
 }

@@ -334,7 +334,7 @@ export const ENTRIES = {
   '单个安装包下载超过 30 秒，已跳过当前渠道': 'update.downloadTimeout',
   '当前已是最新版本': 'update.alreadyLatest',
   '程序更新安装失败': 'update.installFailed',
-  '程序更新安装失败，请手动更新': 'update.installFailedManual',
+  '程序更新安装失败，请手动更新': 'update.installFailed',
   '更新安装器已启动，请等待安装完成': 'update.installerStarted',
 
   // ===== 安装与回滚（补充）=====

@@ -1,205 +1,163 @@
 import { readonly, shallowReactive } from 'vue'
 import type { AppDistribution, AppUpdateCheckResult, AppUpdateInfo, DownloadProgress } from './types.ts'
 
+type InstallerStatus = 'systemApplying' | 'systemReboot' | 'restartFailed'
 export type UpdateStage = 'idle' | 'checking' | 'current' | 'checkFailed' | 'downloading' | 'stageFailed'
-  | 'ready' | 'deferring' | 'applying' | 'openingWebsite' | 'exitingForReboot' | 'handoff' | 'systemReboot' | 'systemApplying' | 'restartFailed'
-export type UpdateExitAction = 'apply' | 'website' | 'reboot'
+  | 'ready' | 'applying' | 'openingWebsite' | 'handoff' | InstallerStatus
+export type UpdateExitAction = 'apply' | 'website' | 'quit'
 
-const exitStages = { apply: 'applying', website: 'openingWebsite', reboot: 'exitingForReboot' } as const
-const pendingExitStages: readonly UpdateStage[] = Object.values(exitStages)
-
+// Development builds cannot install signed releases. Match the native dev gate;
+// missing build metadata is never permission to bypass a production check.
+export const updatePreview = import.meta.env?.DEV === true
 const state = shallowReactive<{
   distribution: AppDistribution | null
   update: AppUpdateInfo | null
   stage: UpdateStage
-  error: string
   progress: DownloadProgress | null
-  recheckingStatus: boolean
-  deferred: boolean
-  notesRequested: boolean
-  resolvingExitBlock: boolean
-}>({
-  distribution: null, update: null, stage: 'idle', error: '', progress: null,
-  recheckingStatus: false, deferred: false, notesRequested: false, resolvingExitBlock: false,
-})
-
+  error: unknown
+  recoveryPending: 'map' | 'transaction' | null
+}>({ distribution: null, update: null, stage: 'idle', progress: null, error: '', recoveryPending: null })
 export const appUpdateState = readonly(state)
 
-export function stagesInstaller(update: AppUpdateInfo): boolean {
-  return update.install_mode === 'deferred' || update.install_mode === 'administrator'
-}
-
-export function isRequiredAppUpdate(): boolean {
-  return state.distribution !== 'microsoft_store' && !!state.update
-    && (['stageFailed', 'systemApplying', 'systemReboot'].includes(state.stage)
-      || (state.stage === 'ready' && !state.deferred))
-}
-
-export function appUpdateExitInProgress(): boolean {
-  return pendingExitStages.includes(state.stage)
-}
-
-export function appUpdateBlocksOperations(allowRequiredUpdate = false): boolean {
-  return state.stage === 'handoff' || state.stage === 'deferring' || appUpdateExitInProgress()
-    || (!allowRequiredUpdate && !state.resolvingExitBlock && state.stage !== 'ready' && isRequiredAppUpdate())
-}
-
-export function presentAppUpdate(): void {
-  if (!state.resolvingExitBlock) return
-  state.resolvingExitBlock = false
-  if (state.stage === 'ready') state.notesRequested = true
+export function appUpdateBlocksOperations(): boolean {
+  return !updatePreview && state.distribution !== 'microsoft_store' && state.stage !== 'current'
 }
 
 export function setAppDistribution(distribution: AppDistribution): void {
   state.distribution = distribution
+  if (distribution === 'microsoft_store') {
+    state.update = null
+    state.stage = 'idle'
+    state.error = ''
+    state.progress = null
+    state.recoveryPending = null
+  }
+}
+
+export function appUpdateExitInProgress(): boolean {
+  return state.stage === 'applying' || state.stage === 'openingWebsite' || state.stage === 'handoff'
 }
 
 export function canCheckAppUpdate(): boolean {
-  return !state.recheckingStatus && ['idle', 'current', 'checkFailed', 'stageFailed', 'systemReboot', 'systemApplying', 'restartFailed'].includes(state.stage)
+  return state.distribution !== 'microsoft_store' && !appUpdateExitInProgress()
+    && state.stage !== 'checking' && state.stage !== 'downloading' && state.stage !== 'ready'
 }
 
+// An unreachable server does not prove that the previous installer finished.
+let previousInstaller: InstallerStatus | undefined
 export function beginAppUpdateCheck(): boolean {
-  if (state.distribution === 'microsoft_store' || !canCheckAppUpdate()) return false
-  if (isRequiredAppUpdate()) state.recheckingStatus = true
-  else state.stage = 'checking'
+  if (!canCheckAppUpdate()) return false
+  const stage = state.stage
+  previousInstaller = stage === 'systemApplying' || stage === 'systemReboot' || stage === 'restartFailed' ? stage : undefined
+  state.stage = 'checking'
+  state.update = null
   state.error = ''
+  state.recoveryPending = null
   return true
 }
 
-export function finishAppUpdateCheck(result?: AppUpdateCheckResult): string | undefined {
-  if (state.stage !== 'checking' && !state.recheckingStatus) return
-  state.recheckingStatus = false
-  if (result?.distribution) setAppDistribution(result.distribution)
-  if (state.distribution === 'microsoft_store') {
-    state.update = null
-    state.stage = 'idle'
-    return
-  }
-  if (!result || (result.all_failed && !result.update)) {
-    state.error = 'dialogs.updateCheckFailed'
-    if (!isRequiredAppUpdate()) state.stage = 'checkFailed'
-    return
-  }
-  const update = result.update ?? state.update
-  state.update = update
-  if (result.installation_status === 'reboot_required') state.stage = 'systemReboot'
-  else if (result.installation_status === 'applying') state.stage = 'systemApplying'
-  else if (!update) state.stage = result.installation_status === 'restart_failed' ? 'restartFailed' : 'current'
-  else if (update.install_mode === 'downloadAndExit') finishPreparationWithError('update.adminInstallUnavailable')
-  else if (result.installation_status === 'restart_failed' || result.recovery_required) {
-    finishPreparationWithError('update.installFailedManual')
-  } else if (stagesInstaller(update) && update.source_channel) return startBackgroundAppUpdate(update.source_channel)
-  else finishPreparationWithError('update.manualUpdateRequired')
-}
-
-function startBackgroundAppUpdate(channel: string): string {
-  state.error = ''
+function fail(error: unknown, tag = error, fallback: UpdateStage = 'stageFailed'): void {
   state.progress = null
-  state.stage = 'downloading'
-  return channel
-}
-
-function finishPreparationWithError(error: string, tag = error): void {
   state.error = error
-  state.progress = null
-  state.deferred = false
-  state.notesRequested = false
-  state.resolvingExitBlock = false
-  state.stage = tag === 'update.rebootRequired' ? 'systemReboot'
-    : tag === 'update.inProgress' ? 'systemApplying' : 'stageFailed'
+  state.stage = tag === 'update.inProgress' ? 'systemApplying' : tag === 'update.rebootRequired' ? 'systemReboot'
+    : tag === 'update.restartFailed' ? 'restartFailed' : fallback
+}
+
+function packageError(update: AppUpdateInfo): string | undefined {
+  if (!update.installer_url?.trim() || !update.installer_signature?.trim()) return 'update.manifestOrSignatureUnavailable'
+  if (update.install_mode !== 'deferred' && update.install_mode !== 'administrator') return 'update.formatUnsupported'
+  if (!update.version?.trim()) return 'update.manifestInvalid'
+}
+
+export function finishAppUpdateCheck(result?: AppUpdateCheckResult, error?: unknown, tag = error): string | undefined {
+  if (state.stage !== 'checking') return
+  if (result?.distribution === 'microsoft_store') {
+    setAppDistribution(result.distribution)
+    return
+  }
+  if (result?.distribution === 'standalone') setAppDistribution(result.distribution)
+  const status = result?.installation_status
+  if (status === 'applying') state.stage = 'systemApplying'
+  else if (status === 'reboot_required') state.stage = 'systemReboot'
+  else if (status === 'restart_failed') {
+    state.stage = 'restartFailed'
+    if (result?.restart_path) state.error = { tag: 'update.restartFailed', params: { reason: result.restart_path } }
+  } else if (status != null || result?.distribution !== 'standalone' || result.all_failed !== false || result.update === undefined) {
+    fail(error || result?.channels?.find(channel => channel.error)?.error || 'dialogs.updateCheckFailed', tag, previousInstaller ?? 'checkFailed')
+  } else if (result.update === null) {
+    // Only an explicit, fresh no-update reply is authoritative. Rust retains the highest confirmed offer across mirrors.
+    state.stage = 'current'
+  } else {
+    state.update = result.update
+    const reason = packageError(result.update)
+    if (reason) fail(reason)
+    else if (!result.update.source_channel?.trim()) fail('update.channelUnavailable')
+    else {
+      state.stage = 'downloading'
+      return result.update.source_channel
+    }
+  }
 }
 
 export function setBackgroundAppUpdateProgress(progress: DownloadProgress): void {
   if (state.stage === 'downloading') state.progress = progress
 }
 
-export function finishBackgroundAppUpdate(outcome: { update: AppUpdateInfo | null } | { error: string; tag?: string }): void {
+export function finishBackgroundAppUpdate(outcome: { update: AppUpdateInfo | null } | { error: unknown; tag?: string }): void {
   if (state.stage !== 'downloading') return
   state.progress = null
-  if ('error' in outcome) finishPreparationWithError(outcome.error, outcome.tag)
-  else if (outcome.update) setReadyUpdate(outcome.update)
-  else finishPreparationWithError('update.stagedUnavailable')
+  if ('error' in outcome) return fail(outcome.error || 'update.stageFailed', outcome.tag)
+  if (!outcome.update) return fail('update.stagedUnavailable')
+  const reason = packageError(outcome.update)
+  if (reason) return fail(reason)
+  const offer = state.update
+  const staged = outcome.update
+  // A fallback mirror can change the route, but never the package shown for confirmation.
+  if (!offer || offer.version !== staged.version || offer.install_mode !== staged.install_mode
+    || offer.installer_signature !== staged.installer_signature || offer.installer_name !== staged.installer_name
+    || offer.installer_type !== staged.installer_type) return fail('update.stagedUnavailable')
+  state.update = staged
+  state.stage = 'ready'
 }
 
-function setReadyUpdate(update: AppUpdateInfo): void {
-  state.update = update
-  if (update.install_mode === 'manual') finishPreparationWithError('update.manualUpdateRequired')
-  else {
-    state.stage = 'ready'
-    state.notesRequested = stagesInstaller(update) && !state.deferred
-  }
+export function canExitForAppUpdate(action: 'apply' | 'website'): boolean {
+  if (state.distribution === 'microsoft_store') return false
+  if (action === 'website') return state.stage === 'checkFailed' || state.stage === 'stageFailed'
+    || (state.stage === 'ready' && state.recoveryPending === 'transaction')
+  return state.stage === 'ready' && !!state.update && !packageError(state.update)
 }
 
-export function canExitForAppUpdate(action: UpdateExitAction): boolean {
-  if (state.distribution === 'microsoft_store' || !state.update || state.recheckingStatus) return false
-  if (action === 'reboot') return state.stage === 'systemReboot'
-  if (action === 'website') return state.stage === 'stageFailed'
-  return state.stage === 'ready' && stagesInstaller(state.update)
-}
-
-export function beginDeferringAppUpdate(): string | undefined {
-  if (state.stage !== 'ready' || !state.update || !stagesInstaller(state.update) || state.resolvingExitBlock) return
-  state.stage = 'deferring'
-  return state.update.version
-}
-
-export function finishDeferringAppUpdate(error?: string, tag = error): void {
-  if (state.stage !== 'deferring') return
-  if (tag === 'update.adminInstallCancelled') state.stage = 'ready'
-  else if (tag === 'update.inProgress') {
-    state.stage = 'ready'
-    state.error = error ?? tag
-  }
-  else if (error) finishPreparationWithError(error, tag)
-  else {
-    state.stage = 'ready'
-    state.deferred = true
-    state.notesRequested = false
-    state.error = ''
-  }
-}
-
-export function beginDeferredAppUpdateExit(): boolean {
-  return state.deferred && beginAppUpdateExit('apply')
-}
-
-export function beginAppUpdateExit(action: UpdateExitAction): boolean {
+export function beginAppUpdateExit(action: 'apply' | 'website'): boolean {
   if (!canExitForAppUpdate(action)) return false
   state.error = ''
-  state.resolvingExitBlock = false
-  if (action !== 'apply') state.progress = null
-  state.stage = exitStages[action]
+  state.recoveryPending = null
+  state.stage = action === 'apply' ? 'applying' : 'openingWebsite'
   return true
 }
 
-export function finishAppUpdateExit(previousStage: UpdateStage, error?: string, tag = error): void {
-  if (!pendingExitStages.includes(state.stage)) return
+// Recovery is the only work the locked prompt may expose. It never resumes a business plan.
+export function recordExitRecovery(error: unknown, tag = error): boolean {
+  if (!appUpdateBlocksOperations()) return false
+  if (tag === 'modChanges.recoveryRequired') state.recoveryPending = 'transaction'
+  else if (tag === 'assetBundle.recoveryPending' || tag === 'levelSet.recoveryRequired') state.recoveryPending = 'map'
+  else return false
+  state.error = error
+  return true
+}
+
+export function clearExitRecovery(kind: 'map' | 'transaction'): void {
+  if (state.recoveryPending !== kind) return
+  state.recoveryPending = null
+  state.error = ''
+}
+
+export function finishAppUpdateExit(previousStage: UpdateStage, error?: unknown, tag = error): void {
+  if (state.stage !== 'applying' && state.stage !== 'openingWebsite') return
   if (error === undefined) {
     state.stage = 'handoff'
-    return
-  }
-  if (tag === 'update.adminInstallCancelled') {
+  } else if (tag === 'update.adminInstallCancelled' || recordExitRecovery(error, tag)) {
     state.stage = previousStage
-    state.notesRequested = !state.deferred
-    return
-  }
-  if (previousStage === 'ready' && tag === 'update.inProgress') {
-    state.stage = 'ready'
-    state.error = error
-    return
-  }
-  if (tag === 'assetBundle.recoveryPending' || tag === 'modChanges.recoveryRequired' || tag === 'levelSet.recoveryRequired') {
-    state.stage = previousStage
-    state.error = error
-    state.notesRequested = false
-    state.resolvingExitBlock = true
-    return
-  }
-  const whileApplying = state.stage === 'applying'
-  if (whileApplying || tag === 'update.rebootRequired' || tag === 'update.inProgress') {
-    finishPreparationWithError(error, tag)
   } else {
-    state.stage = previousStage
-    state.error = error
+    fail(error, tag, state.stage === 'openingWebsite' && previousStage === 'checkFailed' ? 'checkFailed' : 'stageFailed')
   }
 }

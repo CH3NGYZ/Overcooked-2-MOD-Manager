@@ -1,6 +1,9 @@
-use super::{administrator, lock_file, matches_installed_version, protected, wide};
+use super::{
+    administrator, lock_file, matches_installed_version, protected, retry_io, target, wide,
+};
 use crate::archive;
 use crate::elevation::owned_handle;
+use crate::file_metadata::FileIdentity;
 use std::fs::File;
 use std::io::{self, Seek};
 use std::mem::{offset_of, size_of};
@@ -31,6 +34,16 @@ pub(super) struct Payload {
 }
 
 impl Payload {
+    #[cfg(test)]
+    pub(super) fn fixture(directory: &Path, bytes: &[u8]) -> Self {
+        let path = directory.join(PAYLOAD);
+        std::fs::write(&path, bytes).unwrap();
+        Self {
+            file: lock_file(&path).unwrap(),
+            digest: archive::sha256_reader(bytes).unwrap(),
+        }
+    }
+
     pub(super) fn extract(package: &Path, version: &str, elevated: bool) -> io::Result<Self> {
         let work = package
             .parent()
@@ -44,14 +57,16 @@ impl Payload {
         };
         let path = work.join(PAYLOAD);
         (|| {
-            let status = command.args(["/S", "/OC2ExtractUpdate"]).status()?;
+            command.args(["/S", "/OC2ExtractUpdate"]);
+            let status = retry_io(|| command.spawn())?.wait()?;
             if !status.success() {
                 return Err(io::Error::other(format!(
                     "NSIS payload extraction failed: {status}"
                 )));
             }
-            let file = lock_file(&path)?;
-            if !matches_installed_version(&path, version) {
+            let file = retry_io(|| lock_file(&path))?;
+            protected::single_link(&file)?;
+            if !target::manager_image(&path, version) {
                 return Err(io::Error::other(
                     "NSIS payload version does not match its signed package",
                 ));
@@ -64,6 +79,7 @@ impl Payload {
 
     pub(super) fn verify_installed(&self, destination: &Path) -> io::Result<File> {
         let image = lock_file(destination)?;
+        protected::single_link(&image)?;
         if archive::sha256_reader(&image)? != self.digest {
             return Err(io::Error::other(
                 "Installed EXE differs from the signed NSIS payload",
@@ -78,62 +94,102 @@ impl Payload {
         Ok(self.digest.clone())
     }
 
-    pub(super) fn replace(&self, destination: &Path, previous: File) -> io::Result<()> {
+    pub(super) fn publish(
+        &self,
+        destination: &Path,
+        previous: Option<File>,
+        elevated: bool,
+    ) -> io::Result<()> {
         let directory = destination
             .parent()
             .ok_or_else(|| io::Error::other("Missing NSIS destination"))?;
         let temporary = directory.join(format!(".oc2-update-{}.tmp", Uuid::new_v4()));
-        let descriptor = protected::Descriptor::new(protected::PRIVATE)?;
-        let handle = unsafe {
-            CreateFileW(
-                wide(temporary.as_os_str()).as_ptr(),
-                GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | WRITE_OWNER,
-                0,
-                &mut descriptor.attributes(),
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let mut staged = File::from(owned_handle(handle)?);
+        let preserve = elevated && previous.is_some();
+        let descriptor = preserve
+            .then(|| protected::Descriptor::new(protected::PRIVATE))
+            .transpose()?;
+        let mut security = descriptor.as_ref().map(protected::Descriptor::attributes);
+        let rights = if preserve { WRITE_DAC | WRITE_OWNER } else { 0 };
+        let mut staged = retry_io(|| {
+            let handle = unsafe {
+                CreateFileW(
+                    wide(temporary.as_os_str()).as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE | DELETE | rights,
+                    0,
+                    security.as_mut().map_or(null_mut(), |attrs| attrs),
+                    CREATE_NEW,
+                    FILE_ATTRIBUTE_NORMAL,
+                    null_mut(),
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(File::from(owned_handle(handle)?))
+        })?;
         let result = (|| {
+            (&self.file).rewind()?;
             io::copy(&mut &self.file, &mut staged)?;
             staged.sync_all()?;
-            preserve_access(&previous, &staged)?;
+            staged.rewind()?;
+            if archive::sha256_reader(&staged)? != self.digest {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Staged EXE differs from signed payload",
+                ));
+            }
+            let expected = previous.as_ref().map(FileIdentity::from_file).transpose()?;
+            if let Some(original) = previous.as_ref().filter(|_| preserve) {
+                preserve_access(original, &staged)?;
+            }
             drop(previous);
-            rename_over(&staged, destination)
+            retry_io(|| {
+                if expected.is_some() && FileIdentity::capture(destination)? != expected {
+                    return Err(io::Error::other(
+                        "The original EXE was replaced during installation",
+                    ));
+                }
+                rename(&staged, destination, expected.is_some())
+            })
         })();
         if result.is_err() {
-            let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-            unsafe {
-                SetFileInformationByHandle(
-                    staged.as_raw_handle().cast(),
-                    FileDispositionInfo,
-                    (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
-                    size_of::<FILE_DISPOSITION_INFO>() as u32,
-                );
-            }
+            let _ = remove_by_handle(&staged);
         }
-        result
+        result?;
+        drop(staged);
+        Ok(())
     }
 }
 
 pub(super) fn verify_package(path: &Path, version: &str) -> Result<(), String> {
     let _package = lock_file(path).map_err(super::start_error)?;
-    if !super::installer::supports_background(path, "exe")
-        || !matches_installed_version(path, version)
-        || crate::file_metadata::read_version_string(path, "OC2UpdatePayload").as_deref()
-            != Some("1")
+    if !matches_installed_version(path, version)
+        || ["OC2DeferredUpdate", "OC2UpdatePayload"]
+            .into_iter()
+            .any(|key| crate::file_metadata::read_version_string(path, key).as_deref() != Some("1"))
     {
-        return Err("update.deferredUnsupported".into());
+        return Err("update.formatUnsupported".into());
     }
     Ok(())
 }
 
-fn rename_over(file: &File, destination: &Path) -> io::Result<()> {
+pub(super) fn remove_by_handle(file: &File) -> io::Result<()> {
+    let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle().cast(),
+            FileDispositionInfo,
+            (&mut disposition as *mut FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
     let name = wide(destination.as_os_str());
     let bytes = offset_of!(FILE_RENAME_INFO, FileName) + size_of::<u16>() * name.len();
     let mut storage = vec![
@@ -144,7 +200,7 @@ fn rename_over(file: &File, destination: &Path) -> io::Result<()> {
     ];
     let data = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
-        (*data).ReplaceIfExists = 1;
+        (*data).ReplaceIfExists = if replace { 1 } else { 0 };
         (*data).FileNameLength = ((name.len() - 1) * size_of::<u16>()) as u32;
         copy_nonoverlapping(
             name.as_ptr(),
@@ -226,17 +282,91 @@ mod tests {
     use std::{fs, os::windows::fs::OpenOptionsExt};
 
     #[test]
+    fn temporary_occupancy_is_retried_without_displacing_the_old_file() {
+        let work = tempfile::tempdir().unwrap();
+        let destination = work.path().join("OC2ModManager.exe");
+        fs::write(&destination, b"old").unwrap();
+        let payload = Payload::fixture(work.path(), b"new");
+        let previous = lock_file(&destination).unwrap();
+        let occupant = lock_file(&destination).unwrap();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            drop(occupant);
+        });
+        payload
+            .publish(&destination, Some(previous), false)
+            .unwrap();
+        worker.join().unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new");
+    }
+
+    #[test]
+    fn an_unrelated_uninstaller_uses_the_payload_route_without_executing_the_package() {
+        use super::super::installer::apply_and_observe;
+        use crate::app_update::receipt::{Attempt, Outcome};
+        let work = tempfile::tempdir().unwrap();
+        let destination = work.path().join("OC2ModManager.exe");
+        let unrelated = work.path().join("uninstall.exe");
+        fs::write(&destination, b"old").unwrap();
+        fs::write(&unrelated, b"keep").unwrap();
+        let payload = Payload::fixture(work.path(), b"new");
+        let mut attempt = Attempt::create(
+            work.path(),
+            &destination,
+            &destination,
+            "99.1.0",
+            "exe",
+            true,
+        )
+        .unwrap();
+        let (outcome, details) = apply_and_observe(
+            &mut attempt,
+            &work.path().join("missing.exe"),
+            0,
+            Some(&payload),
+            lock_file(&destination).unwrap(),
+            false,
+        );
+        assert_eq!(outcome, Outcome::Installed, "{details}");
+        assert!(!details.contains("native="));
+        assert_eq!(fs::read(destination).unwrap(), b"new");
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn invalid_staged_bytes_or_an_occupied_repair_target_never_replace_the_original() {
+        let work = tempfile::tempdir().unwrap();
+        let destination = work.path().join("OC2ModManager.exe");
+        let source = work.path().join(PAYLOAD);
+        fs::write(&destination, b"old bytes").unwrap();
+        fs::write(&source, b"new bytes").unwrap();
+        let mut payload = Payload {
+            file: lock_file(&source).unwrap(),
+            digest: "wrong".into(),
+        };
+        assert!(
+            payload
+                .publish(&destination, Some(lock_file(&destination).unwrap()), false)
+                .is_err()
+        );
+        assert_eq!(fs::read(&destination).unwrap(), b"old bytes");
+        payload.digest = archive::sha256_reader(&b"new bytes"[..]).unwrap();
+        assert!(payload.publish(&destination, None, false).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"old bytes");
+        payload
+            .publish(&destination, Some(lock_file(&destination).unwrap()), false)
+            .unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new bytes");
+        assert_eq!(fs::read_dir(work.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn replacement_keeps_only_the_verified_exe_and_blocks_an_open_target() {
         let work = tempfile::tempdir().unwrap();
         let destination = work.path().join("管理器 with spaces.exe");
-        let payload_path = work.path().join(PAYLOAD);
         let staged = work.path().join("stage.tmp");
         fs::write(&destination, b"old bytes").unwrap();
-        fs::write(&payload_path, b"signed new bytes").unwrap();
-        let payload = Payload {
-            file: lock_file(&payload_path).unwrap(),
-            digest: archive::sha256_reader(&b"signed new bytes"[..]).unwrap(),
-        };
+        let payload = Payload::fixture(work.path(), b"signed new bytes");
         assert!(payload.verify_installed(&destination).is_err());
         payload.copy_to(&staged).unwrap();
         let staged_file = fs::OpenOptions::new()
@@ -246,10 +376,10 @@ mod tests {
             .unwrap();
         let original = lock_file(&destination).unwrap();
         preserve_access(&original, &staged_file).unwrap();
-        assert!(rename_over(&staged_file, &destination).is_err());
+        assert!(rename(&staged_file, &destination, true).is_err());
         assert_eq!(fs::read(&destination).unwrap(), b"old bytes");
         drop(original);
-        rename_over(&staged_file, &destination).unwrap();
+        rename(&staged_file, &destination, true).unwrap();
         drop(staged_file);
         let installed = payload.verify_installed(&destination).unwrap();
         assert!(fs::write(&destination, b"different bytes").is_err());

@@ -1,48 +1,140 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
+import { compileScript, parse } from '@vue/compiler-sfc'
+import { createRenderer, nextTick, ref } from 'vue'
 
-/**
- * 启动更新检查的契约。
- *
- * 「启动时检查程序更新」开关已按用户要求删除 —— 启动恒检测；省请求交给后端：
- * `check_app_update` 按地区缓存成功结果 5 分钟，前端只有用户手动检测时才传
- * `force: true` 绕过缓存。
- *
- * 两件事都在真实源码上钉住：谁把开关读回来、谁让手动检测也吃缓存，这里先红。
- */
-const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
-const settings = readFileSync(new URL('../src/views/SettingsView.vue', import.meta.url), 'utf8')
-const services = readFileSync(new URL('../src/services/tauri.ts', import.meta.url), 'utf8')
-const updates = readFileSync(new URL('../src/composables/useAppUpdates.ts', import.meta.url), 'utf8')
-const commands = readFileSync(new URL('../src-tauri/src/app_update/cache.rs', import.meta.url), 'utf8')
+const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+const appSource = read('src/App.vue')
+const services = read('src/services/tauri.ts')
+const updates = read('src/composables/useAppUpdates.ts')
+const commands = read('src-tauri/src/app_update/cache.rs')
+const boundary = globalThis.__startupGate = { calls: [], language: false, locale: ref('en'), blocked: ref(true) }
 
-test('启动更新检查恒开，不再有开关门控', () => {
-  const startup = app.slice(app.indexOf('async function startOnboarding('), app.indexOf('</script>'))
-  assert.equal(app.includes('check_updates_on_start'), false, 'App.vue 仍在读已删除的开关')
-  assert.match(startup, /api\.config\(\)/, '启动路径要读配置中的教程进度')
-  assert.match(startup, /initializeAppUpdates\(\)/, '启动流程始终发起一次检查')
-  assert.match(startup, /onMounted\(\(\) => \{[\s\S]*if \(!choosingLanguage\.value\) void startOnboarding\(\)/)
+// Exercise the actual root setup, including its lifecycle and watchers. No business IPC is allowed
+// before the updater grants access, even if the user's first check or first retry is offline.
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('/src/App.vue') && specifier !== 'vue') {
+      return { url: `startup-test:${specifier}`, shortCircuit: true }
+    }
+    return next(specifier, context)
+  },
+  load(url, context, next) {
+    if (url.endsWith('/src/App.vue')) {
+      const { descriptor, errors } = parse(appSource)
+      assert.deepEqual(errors, [])
+      return { format: 'module-typescript', shortCircuit: true, source: compileScript(descriptor, { id: 'startup-test' }).content }
+    }
+    if (!url.startsWith('startup-test:')) return next(url, context)
+    const fake = source => ({ format: 'module', shortCircuit: true, source: `const b=globalThis.__startupGate; const call=(v)=>b.calls.push(v); ${source}` })
+    const specifier = url.slice('startup-test:'.length)
+    if (specifier.endsWith('.vue')) return fake('export default {}')
+    return fake({
+      'naive-ui': 'export const NConfigProvider={},NDialogProvider={},NMessageProvider={},NScrollbar={}',
+      '@tauri-apps/api/app': 'export const getVersion=async()=>"1.0.0"',
+      'vue-router': 'export const useRoute=()=>({name:"overview",meta:{}})',
+      '@vicons/ionicons5': 'export const CloudUploadOutline={}',
+      './runtime': 'export const isTauri=()=>true',
+      './locale/state': 'export const hasStoredLocale=()=>b.language',
+      './appUpdateState': 'export const appUpdateBlocksOperations=()=>b.blocked.value, appUpdateState={recoveryPending:null}',
+      './composables/useAppUpdates': 'export const initializeAppUpdates=()=>call("update")',
+      './composables/useStartupPreflight': 'export const startupPreflightState={},useStartupPreflight=()=>({start:()=>call("probe")})',
+      './composables/useDashboardStore': 'export const useDashboard=()=>({}),startGameWatch=()=>call("game")',
+      './composables/useMapSources': 'export const requestMapSourcesStartupRefresh=()=>call("maps")',
+      './composables/useModRepositoryRefresh': 'export const useModRepositoryRefresh=()=>({requestStartupRefresh:()=>call("mods")})',
+      './composables/useUiZoom': 'export const restoreUiZoom=()=>call("zoom")',
+      './services/tauri': 'export const api={config:async()=>{call("config");return b.config ?? {}},announcements:()=>{}},watchDataProvider=async()=>{call("watch");return ()=>{}}',
+      './announcements/state': 'export const loadAnnouncements=language=>call("news:"+language)',
+      './tutorial/engine': 'export const setTutorialProgressSink=()=>{},onTutorialSettled=fn=>fn(),startTutorialIfFirstRun=()=>call("tutorial")',
+      './i18n': 'export const locale=b.locale,naiveDateLocale={},naiveLocale={},t=String',
+      './theme': 'export const naiveTheme={},themeOverrides={}',
+      './dropAccept': 'export const acceptLabel=String',
+      './composables/useFileDrop': 'export const dragActive={},dropAcceptTypes={},dropHintSource={}',
+      './pageTransition': 'export const endNavigation=()=>{},expectPageScroll=()=>{},pageAnimation={}',
+      './pageHeader': 'export const pageTitleOverride={},resetPageHeader=()=>{}',
+    }[specifier])
+  },
+})
+const { default: App } = await import('../src/App.vue')
+const renderer = createRenderer({
+  patchProp() {}, insert() {}, remove() {}, createElement: () => ({}), createText: () => ({}),
+  createComment: () => ({}), setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null,
+})
+const tick = async () => { await nextTick(); await new Promise(resolve => setImmediate(resolve)) }
+
+for (const stored of [false, true]) test(`startup waits for language and access, not config or business APIs (stored language: ${stored})`, async t => {
+  boundary.language = stored
+  boundary.locale.value = 'en'
+  boundary.blocked.value = true
+  boundary.calls.length = 0
+  const app = renderer.createApp({ ...App, render: () => null })
+  app.mount({})
+  t.after(() => app.unmount())
+  await tick()
+  if (!stored) {
+    assert.deepEqual(boundary.calls, [])
+    app._instance.setupState.finishLanguageSelection()
+  }
+  boundary.locale.value = 'de'
+  await tick()
+  assert.deepEqual(boundary.calls, ['update'])
+  boundary.blocked.value = false
+  await tick()
+  for (const operation of ['config', 'game', 'watch', 'tutorial', 'probe', 'news:de']) assert.ok(boundary.calls.includes(operation), operation)
+  assert.ok(boundary.calls.indexOf('tutorial') < boundary.calls.indexOf('probe'))
+  boundary.blocked.value = true
+  await tick()
+  boundary.locale.value = 'ko'
+  await tick()
+  assert.equal(boundary.calls.includes('news:ko'), false)
+  boundary.blocked.value = false
+  await tick()
+  assert.equal(boundary.calls.at(-1), 'news:ko')
+  for (const op of ['update', 'config', 'game', 'tutorial', 'probe']) assert.equal(boundary.calls.filter(v => v === op).length, 1, op)
+})
+
+test('a recheck during the first config read postpones tutorial and preflight until access returns', async t => {
+  boundary.language = true
+  boundary.calls.length = 0
+  boundary.blocked.value = false
+  let finish
+  boundary.config = new Promise(resolve => { finish = resolve })
+  const app = renderer.createApp({ ...App, render: () => null })
+  app.mount({})
+  t.after(() => { app.unmount(); delete boundary.config })
+  await tick()
+  boundary.blocked.value = true
+  finish({})
+  await tick()
+  for (const op of ['tutorial', 'probe']) assert.ok(!boundary.calls.includes(op), op)
+  boundary.blocked.value = false
+  await tick()
+  for (const op of ['config', 'game', 'tutorial', 'probe']) assert.equal(boundary.calls.filter(v => v === op).length, 1, op)
+})
+
+test('only explicit development builds bypass the production startup gate, including desktop dev without installer metadata', () => {
+  assert.match(read('src/appUpdateState.ts'), /export const updatePreview = import\.meta\.env\?\.DEV === true\r?\n/)
+  assert.match(read('src-tauri/src/app_update/staged.rs'), /fn ensure_current\([^]*?if tauri::is_dev\(\)\s*\|\| distribution::current\(\)\? == AppDistribution::MicrosoftStore\s*\|\| self\.is_current\(\)\?/)
+})
+
+test('gate prevents initial route mounts and keeps mounted drafts inert on subsequent checks', () => {
+  assert.doesNotMatch(appSource, /check_updates_on_start/)
+  assert.match(appSource, /<div v-if="applicationStarted" class="app-body" :inert="appUpdateBlocksOperations\(\)"/)
+  assert.match(appSource, /<UpdatePrompt v-if="!choosingLanguage"/)
+  assert.match(appSource, /<TransactionRecoveryDialog v-if="applicationStarted \|\| appUpdateState\.recoveryPending === 'transaction'"/)
+  assert.match(appSource, /<main class="app-main">\r?\n +<header class="page-header">/)
+  assert.doesNotMatch(read('src/composables/useUiZoom.ts'), /api\.config\(\)/)
+})
+
+test('automatic startup keeps the process cache contract; manual checking and failure retries force online validation', () => {
+  assert.match(services, /checkAppUpdate: \(force = false\)/)
+  assert.match(read('src/views/SettingsView.vue'), /await checkForAppUpdate\(\)/)
   assert.match(updates, /void checkForAppUpdate\(false\)/)
-})
-
-test('手动检测绕过 5 分钟缓存', () => {
-  assert.match(
-    services,
-    /checkAppUpdate: \(force = false\)/,
-    '服务层 checkAppUpdate 必须带 force 参数（默认走缓存）',
-  )
-  assert.match(
-    settings,
-    /await checkForAppUpdate\(\)/,
-    '设置页「检查更新」必须传 force: true，否则会拿缓存当结论',
-  )
   assert.match(updates, /function checkForAppUpdate\(force = true\)/)
-  assert.match(updates, /api\.checkAppUpdate\(force\)/)
-})
-
-test('后端按地区缓存更新检查结果 5 分钟', () => {
-  assert.match(commands, /const APP_UPDATE_CACHE_TTL_MS: i64 = 5 \* 60 \* 1000;/, '缺少 5 分钟缓存常量')
-  assert.match(commands, /fn app_update_cache_get\(/, '缺少缓存读取实现')
-  assert.match(commands, /fn app_update_cache_store\(/, '缺少缓存写入实现')
+  assert.match(commands, /const APP_UPDATE_CACHE_TTL_MS: u64 = 5 \* 60 \* 1000;/)
+  assert.match(commands, /!result\.all_failed && result\.update\.is_none\(\) && result\.installation_status\.is_none\(\)/)
+  assert.match(commands, /fn app_update_cache_get\(/)
+  assert.match(commands, /fn app_update_cache_store\(/)
 })

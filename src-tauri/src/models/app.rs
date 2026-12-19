@@ -52,8 +52,7 @@ pub struct AppUpdateInfo {
 pub enum AppUpdateInstallMode {
     Deferred,
     Administrator,
-    DownloadAndExit,
-    Manual,
+    Unavailable,
 }
 
 impl AppUpdateInstallMode {
@@ -64,7 +63,10 @@ impl AppUpdateInstallMode {
 
 impl AppUpdateInfo {
     pub(crate) fn has_signed_package(&self) -> bool {
-        self.installer_url.is_some() && !self.installer_signature.is_empty()
+        self.installer_url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty())
+            && !self.installer_signature.trim().is_empty()
     }
 }
 
@@ -99,10 +101,10 @@ pub struct AppUpdateCheckResult {
     pub region: String,
     #[serde(default)]
     pub distribution: AppDistribution,
-    #[serde(default)]
-    pub recovery_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_status: Option<AppUpdateInstallationStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

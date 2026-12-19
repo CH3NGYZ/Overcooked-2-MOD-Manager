@@ -168,7 +168,7 @@ fn tauri_manifest_metadata_covers_all_desktop_formats_and_rejects_mismatches() {
             "version": "1.2.0", "current_version": "1.1.0",
             "installer_name": name, "installer_type": kind,
             "installer_url": url, "installer_signature": signature,
-            "install_mode": "manual",
+            "install_mode": "unavailable",
         }))
         .unwrap();
         assert!(validate_update_metadata("1.2.0", url, signature, &info).is_ok());
@@ -182,6 +182,51 @@ fn tauri_manifest_metadata_covers_all_desktop_formats_and_rejects_mismatches() {
     }
     assert!(release.download_url("android-aarch64").is_err());
     assert!(release.download_url("ios-aarch64").is_err());
+}
+
+/// Point OC2_UPDATE_FIXTURES at an unpacked release (latest.json + the four assets).
+/// This only reads the files. It must not run an installer or an extraction command.
+#[test]
+#[ignore = "requires a locally downloaded official release"]
+fn real_release_matches_the_bundled_key_and_all_four_platforms() {
+    use super::channels::{InstallerRegion, installer_manifest_sources};
+    use std::{fs, path::PathBuf};
+    let root = PathBuf::from(std::env::var_os("OC2_UPDATE_FIXTURES").expect("OC2_UPDATE_FIXTURES"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("latest.json")).unwrap()).unwrap();
+    let channel = installer_manifest_sources(None, InstallerRegion::International)
+        .into_iter()
+        .next()
+        .expect("official direct channel");
+    for target in [
+        target("windows", "x86_64", "exe"),
+        target("windows", "x86_64", "msi"),
+        target("macos", "x86_64", "app"),
+        target("macos", "aarch64", "app"),
+    ] {
+        let info = manifest::inspect_installer_manifest(
+            &channel,
+            &manifest,
+            target,
+            &Version::new(0, 0, 0),
+        )
+        .unwrap()
+        .expect("released target");
+        assert!(info.has_signed_package());
+        let path = root.join(&info.installer_name);
+        let bytes = fs::read(&path).unwrap();
+        verify_download(&bytes, &info.installer_signature, &info.version).unwrap();
+        #[cfg(windows)]
+        if target.os == "windows" {
+            staged::windows::verify_installer_format(&path, target.kind, &info.version).unwrap();
+        }
+        println!(
+            "{} {} verified: {} bytes",
+            info.version,
+            target.manifest_key(),
+            bytes.len()
+        );
+    }
 }
 
 // Public fixtures generated solely for this test; no production private key.

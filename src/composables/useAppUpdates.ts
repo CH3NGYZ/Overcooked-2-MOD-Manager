@@ -1,69 +1,44 @@
 import { computed } from 'vue'
-import { useDialogReactiveList } from 'naive-ui'
 import {
-  appUpdateExitInProgress, appUpdateState, beginAppUpdateCheck, beginDeferringAppUpdate, finishAppUpdateCheck, finishBackgroundAppUpdate,
-  finishDeferringAppUpdate, isRequiredAppUpdate, setAppDistribution, setBackgroundAppUpdateProgress,
+  appUpdateState, beginAppUpdateCheck, finishAppUpdateCheck, finishBackgroundAppUpdate,
+  setAppDistribution, setBackgroundAppUpdateProgress, updatePreview,
 } from '../appUpdateState.ts'
-import { appModalOpen } from '../dialogBusy'
-import { backendMessageOf, backendPayloadOf } from '../locale/backend'
-import { locale } from '../i18n'
+import { backendPayloadOf } from '../locale/backend'
 import { useModChanges } from '../modChanges/store'
+import { showTransactionRecovery } from '../modChanges/transactionRecovery'
 import { isChangePlanLocked } from '../modChanges/workflow'
 import { api } from '../services/tauri'
-import { demoActive } from '../tutorial/demo'
 
 export function useAppUpdatePromptOpen() {
-  const dialogs = useDialogReactiveList()
   const changes = useModChanges()
-  return computed(() => {
-    if (appUpdateState.resolvingExitBlock || isChangePlanLocked(changes.state.value?.phase)) return false
-    if (appUpdateState.stage === 'deferring' || (appUpdateState.stage !== 'ready' && isRequiredAppUpdate())) return true
-    if (appUpdateExitInProgress()) {
-      return appUpdateState.stage !== 'applying' || appUpdateState.notesRequested
-    }
-    return appUpdateState.stage === 'ready' && appUpdateState.notesRequested && !appModalOpen.value && !dialogs.value.length
-      && !demoActive.value && !changes.state.value
-  })
+  // Only a running transaction takes precedence. A completed plan or a hidden dialog
+  // must never keep the update prompt waiting for a user who cannot reach it.
+  return computed(() => !updatePreview && appUpdateState.distribution !== 'microsoft_store'
+    && !isChangePlanLocked(changes.state.value?.phase) && !showTransactionRecovery.value
+    && !['current', 'handoff'].includes(appUpdateState.stage))
 }
 
 let check: Promise<void> | undefined
 let openingStore: Promise<void> | undefined
 let distribution: Promise<void> | undefined
-const REATTACH_INTERVAL_MS = 2000
-const REATTACH_ATTEMPTS = 60
 
 async function stageUpdate(channel: string): Promise<void> {
-  for (let attempt = 0; appUpdateState.stage === 'downloading'; attempt += 1) {
-    try {
-      const update = await api.stageAppUpdate(channel, setBackgroundAppUpdateProgress)
-      finishBackgroundAppUpdate({ update })
-      return
-    } catch (reason) {
-      const error = typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : backendMessageOf(reason)
-      const tag = backendPayloadOf(reason)?.tag ?? error
-      if (tag !== 'update.inProgress' || attempt >= REATTACH_ATTEMPTS) {
-        finishBackgroundAppUpdate({ error: error || 'update.stageFailed', tag })
-        return
-      }
-      await new Promise(resolve => setTimeout(resolve, REATTACH_INTERVAL_MS))
-    }
-  }
-}
-
-export async function deferAppUpdate(): Promise<void> {
-  const version = beginDeferringAppUpdate()
-  if (!version) return
+  // Rust exhausts the eligible mirrors and verifies the package. Never spin or try to
+  // launch another installer on a busy/reboot receipt. Ignore late channel events.
+  let active = true
   try {
-    await api.deferStagedAppUpdate(version, locale.value)
-    finishDeferringAppUpdate()
+    const update = await api.stageAppUpdate(channel, progress => {
+      if (active) setBackgroundAppUpdateProgress(progress)
+    })
+    finishBackgroundAppUpdate({ update })
   } catch (reason) {
-    const error = typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : backendMessageOf(reason)
-    finishDeferringAppUpdate(error || 'update.stagedUnavailable', backendPayloadOf(reason)?.tag)
+    finishBackgroundAppUpdate({ error: reason, tag: backendPayloadOf(reason)?.tag })
+  } finally {
+    active = false
   }
 }
 
 export function openAppUpdatePage(version?: string): Promise<void> {
-  if (isRequiredAppUpdate()) return Promise.reject(new Error('update.requiredToContinue'))
   const open = (targetVersion?: string) => api.openUpdateRepository(targetVersion).then(result => {
     if (!result.ok) throw new Error(result.message)
   })
@@ -72,13 +47,20 @@ export function openAppUpdatePage(version?: string): Promise<void> {
 }
 
 async function runCheck(force: boolean): Promise<void> {
-  await distribution
+  if (appUpdateState.stage === 'idle' && distribution) await distribution
   if (appUpdateState.distribution === 'microsoft_store') {
     if (force) await openAppUpdatePage()
     return
   }
+  const online = force || !['idle', 'current'].includes(appUpdateState.stage)
   if (!beginAppUpdateCheck()) return
-  const result = await api.checkAppUpdate(force).catch(() => undefined)
+  let result
+  try {
+    result = await api.checkAppUpdate(online)
+  } catch (reason) {
+    finishAppUpdateCheck(undefined, reason, backendPayloadOf(reason)?.tag)
+    return
+  }
   const channel = finishAppUpdateCheck(result)
   if (channel) void stageUpdate(channel)
   else if (force && result?.distribution === 'microsoft_store') await openAppUpdatePage()
@@ -89,6 +71,7 @@ export function checkForAppUpdate(force = true): Promise<void> {
 }
 
 export function initializeAppUpdates(): void {
-  distribution ??= api.getAppDistribution().then(setAppDistribution).catch(() => undefined)
+  if (updatePreview || distribution) return
+  distribution = api.getAppDistribution().then(setAppDistribution).catch(() => undefined)
   void checkForAppUpdate(false)
 }

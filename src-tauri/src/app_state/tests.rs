@@ -31,10 +31,9 @@ fn clone_keeps_every_lock_observer_and_cache_shared() {
     assert!(Arc::ptr_eq(&state.diychef_watch, &cloned.diychef_watch));
     assert!(Arc::ptr_eq(&state.recycle_watch, &cloned.recycle_watch));
     assert!(Arc::ptr_eq(&state.release_cache, &cloned.release_cache));
-    assert!(Arc::ptr_eq(
-        &state.app_update_check,
-        &cloned.app_update_check
-    ));
+    assert!(Arc::ptr_eq(&state.app_updates, &cloned.app_updates));
+    let _check = state.app_updates.begin_check().unwrap();
+    assert!(cloned.app_updates.begin_check().is_err());
 
     let _repository = state.repository_cache.try_lock().unwrap();
     assert!(cloned.repository_cache.try_lock().is_err());
@@ -60,10 +59,9 @@ fn independently_constructed_states_do_not_share_runtime_state() {
     assert!(!Arc::ptr_eq(&first.diychef_watch, &second.diychef_watch));
     assert!(!Arc::ptr_eq(&first.recycle_watch, &second.recycle_watch));
     assert!(!Arc::ptr_eq(&first.release_cache, &second.release_cache));
-    assert!(!Arc::ptr_eq(
-        &first.app_update_check,
-        &second.app_update_check
-    ));
+    assert!(!Arc::ptr_eq(&first.app_updates, &second.app_updates));
     assert!(first.game_state.lock().unwrap().is_none());
-    assert!(first.app_update_check.lock().unwrap().is_none());
+    let _first_check = first.app_updates.begin_check().unwrap();
+    let mut independent = second.app_updates.begin_check().unwrap();
+    assert!(independent.cached("cn").is_none());
 }

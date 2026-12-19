@@ -70,7 +70,7 @@ impl Prepared {
             );
             let _ = attempt.record_outcome(Outcome::Failed);
             restore_window(app);
-            return Err("update.installFailedManual".into());
+            return Err("update.installFailed".into());
         }
 
         let _ = attempt.record_outcome(Outcome::Installed);

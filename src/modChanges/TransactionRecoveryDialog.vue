@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { NAlert, NButton, NTag } from 'naive-ui'
+import { clearExitRecovery } from '../appUpdateState'
 import AppModal from '../components/AppModal.vue'
 import { useDashboard } from '../composables/useDashboardStore'
 import { t } from '../i18n'
@@ -95,8 +96,11 @@ watch(records, () => {
 })
 watch(() => dashboard.game.value?.path, () => { confirming.value = null }, { flush: 'sync' })
 watch(showTransactionRecovery, shown => {
-  if (!shown) { confirming.value = null; visible.value = false }
-  else { operationError.value = null; void refresh() }
+  if (!shown) {
+    confirming.value = null
+    visible.value = false
+    if (!loading.value && !readError.value && !records.value.length) clearExitRecovery('transaction')
+  } else { operationError.value = null; void refresh() }
 })
 onMounted(async () => {
   if (!isTauri()) return

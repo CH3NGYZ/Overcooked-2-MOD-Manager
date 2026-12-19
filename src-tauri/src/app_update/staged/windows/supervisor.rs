@@ -1,7 +1,7 @@
 use super::{
     Attempt, InstallerSlot, PermissionRoute, SUPERVISOR_FILE, UNAVAILABLE, WAIT_MS, administrator,
-    ensure_process, installer, lock_directory, lock_file, matches_installed_version, package_path,
-    payload, read_signature, restart, start_error, validated_destination, verify_installer_format,
+    ensure_process, installer, lock_directory, lock_file, package_path, payload, read_signature,
+    restart, retry_io, start_error, target, verify_installer_format,
 };
 use crate::app_update::receipt::Outcome;
 use crate::app_update::windows_session::owner_route;
@@ -22,23 +22,22 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
     } else {
         None
     };
-    let attempt = match &root {
+    let mut attempt = match &root {
         Some(root) => Attempt::read_at(root.path(), id)?,
         None => Attempt::read(id)?,
     };
-    let work = attempt.work_path();
+    let work_path = attempt.work_path().to_owned();
+    let work = work_path.as_path();
     let _work_lock = lock_directory(work).map_err(start_error)?;
     let attempt_lock = attempt.lock_work()?;
     let current = std::env::current_exe().map_err(start_error)?;
     if !same_file::is_same_file(&current, work.join(SUPERVISOR_FILE)).map_err(start_error)?
         || UpdateTarget::current()?.kind != attempt.installer_type
-        || (if administrator {
+        || (if administrator && attempt.installer_type == "exe" {
             &attempt.version
         } else {
             &attempt.source_version
         }) != env!("CARGO_PKG_VERSION")
-        || validated_destination(&attempt.source, &attempt.installer_type)? != attempt.destination
-        || (administrator && attempt.installer_type != "exe")
     {
         return Err(UNAVAILABLE.into());
     }
@@ -56,38 +55,17 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
             .map(Some)
             .map_err(|error| format!("Could not capture the original manager token: {error}"))
     } else {
-        Ok(administrator.then_some(restart::Original::Administrator))
+        Ok(None)
     };
     if let Err(error) = &original {
         eprintln!("OC2 update supervisor: {error}");
     }
     let installer_slot = InstallerSlot::enter()?;
-    let (source_file, _target_directories) = if administrator {
-        let administrator::Target {
-            image,
-            _directories,
-        } = if elevated_only_for_install {
-            administrator::checked_target(
-                &attempt.source,
-                &attempt.destination,
-                &attempt.source_version,
-                None,
-            )?
-        } else {
-            administrator::target(
-                &attempt.source,
-                &attempt.destination,
-                &attempt.source_version,
-            )?
-        };
-        (image, _directories)
-    } else {
-        (lock_file(&attempt.source).map_err(start_error)?, Vec::new())
-    };
-    if !matches_installed_version(&attempt.source, &attempt.source_version) {
-        return Err(UNAVAILABLE.into());
-    }
-    if !administrator {
+    let target::Target {
+        image: source_file,
+        directories: _target_directories,
+    } = target::pin(&attempt, administrator)?;
+    if !administrator || attempt.installer_type == "msi" {
         let source_digest = archive::sha256_reader(&source_file).map_err(start_error)?;
         if archive::sha256_reader(lock_file(&current).map_err(start_error)?).map_err(start_error)?
             != source_digest
@@ -97,23 +75,18 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
     }
 
     let path = package_path(work, &attempt.installer_type)?;
-    let mut package = lock_file(&path).map_err(start_error)?;
+    let mut package = retry_io(|| lock_file(&path)).map_err(start_error)?;
     let signature = read_signature(work)?;
     let mut bytes = Vec::new();
     package.read_to_end(&mut bytes).map_err(start_error)?;
     verify_download(&bytes, &signature, &attempt.version)?;
     drop(bytes);
-    verify_installer_format(
-        &path,
-        &attempt.installer_type,
-        &attempt.version,
-        administrator,
-    )?;
+    verify_installer_format(&path, &attempt.installer_type, &attempt.version)?;
     let extracted = (attempt.installer_type == "exe")
         .then(|| payload::Payload::extract(&path, &attempt.version, administrator))
         .transpose()
         .map_err(start_error)?;
-    if administrator {
+    if administrator && attempt.installer_type == "exe" {
         extracted
             .as_ref()
             .ok_or(UNAVAILABLE)?
@@ -137,7 +110,7 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
             })
             .ok()
     });
-    let record = |outcome| {
+    let record = |attempt: &Attempt, outcome| {
         let result = attempt.record_outcome(outcome);
         if let Some(original) = ordinary {
             if let Err(error) =
@@ -149,7 +122,7 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
         result
     };
     if let Err(error) = wait_for(&owner_handle, WAIT_MS, "The previous manager did not exit") {
-        let receipt_error = record(Outcome::Failed).err();
+        let receipt_error = record(&attempt, Outcome::Failed).err();
         installer::write_diagnostic(
             &attempt,
             installer::WINDOWS_RESULT,
@@ -162,27 +135,15 @@ pub(super) fn run(owner: &ManagerProcess, id: Uuid, administrator: bool) -> Resu
         restart::offer_manual_update(&attempt, Some(&error.to_string()), administrator);
         return Err(start_error(error));
     }
-    let (outcome, details) = if administrator {
-        let result = extracted.as_ref().ok_or(UNAVAILABLE)?;
-        let replacement = result
-            .replace(&attempt.destination, source_file)
-            .and_then(|()| result.verify_installed(&attempt.destination));
-        let outcome = if replacement.is_ok() {
-            Outcome::Installed
-        } else {
-            Outcome::Failed
-        };
-        (
-            outcome,
-            format!(
-                "version={} verified NSIS payload replacement={replacement:?}",
-                attempt.version
-            ),
-        )
-    } else {
-        drop(source_file);
-        installer::apply_and_observe(&attempt, &path, owner.pid, extracted.as_ref())
-    };
+    let (outcome, details) = installer::apply_and_observe(
+        &mut attempt,
+        &path,
+        owner.pid,
+        extracted.as_ref(),
+        source_file,
+        administrator,
+    );
+    let record = |outcome| record(&attempt, outcome);
     finish_install(&attempt, path, package, outcome, &details, &record);
     drop(owner_handle);
     drop(installer_slot);

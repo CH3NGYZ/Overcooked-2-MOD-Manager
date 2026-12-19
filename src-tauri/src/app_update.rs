@@ -62,57 +62,23 @@ impl UpdateTarget {
     }
 
     pub(crate) fn install_mode(self) -> AppUpdateInstallMode {
-        use AppUpdateInstallMode::{Deferred, Manual};
-
         if tauri::is_dev() {
-            return Manual;
+            return AppUpdateInstallMode::Unavailable;
         }
+        // Decide who may install this package, not whether a directory happens to
+        // be writable now. The installer validates the actual destination at handoff.
         match (self.os, self.kind, bundle_type()) {
             #[cfg(windows)]
-            ("windows", _, bundle) => {
-                use windows_session::PermissionRoute;
-
-                match windows_session::permission_route() {
-                    Ok(PermissionRoute::User) => match (self.kind, bundle) {
-                        ("exe", Some(BundleType::Nsis)) | ("msi", Some(BundleType::Msi)) => {
-                            Deferred
-                        }
-                        _ => Manual,
-                    },
-                    Ok(PermissionRoute::Administrator)
-                        if self.kind == "exe" && bundle == Some(BundleType::Nsis) =>
-                    {
-                        if staged::windows::administrator::eligible() {
-                            AppUpdateInstallMode::Administrator
-                        } else {
-                            AppUpdateInstallMode::DownloadAndExit
-                        }
-                    }
-                    Ok(route) => {
-                        log::info!(
-                            "[update] Windows 权限路线不支持自动安装：{route:?}，格式={}",
-                            self.kind
-                        );
-                        AppUpdateInstallMode::DownloadAndExit
-                    }
-                    Err(error) => {
-                        log::warn!("[update] 无法确认 Windows 更新权限：{error}");
-                        if crate::is_elevated() {
-                            AppUpdateInstallMode::DownloadAndExit
-                        } else {
-                            Manual
-                        }
-                    }
-                }
-            }
+            ("windows", "exe", Some(BundleType::Nsis))
+            | ("windows", "msi", Some(BundleType::Msi)) => staged::windows::install_mode(self.kind),
             ("darwin", "app", Some(BundleType::App))
                 if std::env::current_exe()
                     .ok()
                     .is_some_and(|exe| receipt::bundle_root(&exe).is_some()) =>
             {
-                Deferred
+                AppUpdateInstallMode::Deferred
             }
-            _ => Manual,
+            _ => AppUpdateInstallMode::Unavailable,
         }
     }
 
@@ -199,6 +165,7 @@ pub(crate) fn verify_with_key(
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn updater_error_details(error: &tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error;
     match error {

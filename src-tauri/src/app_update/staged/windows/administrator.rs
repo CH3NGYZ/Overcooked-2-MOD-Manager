@@ -1,116 +1,63 @@
-use super::{installer, matches_installed_version, protected, validated_destination};
-use crate::app_update::{installer_directory, staged::native_message, windows_session};
+use super::{installer, protected, target};
+use crate::app_update::{installer_directory, staged::native_message};
+use crate::display_path::display_path;
 use crate::elevation::wide;
-use crate::update_migration::MANAGER_EXECUTABLE;
 use std::ffi::OsStr;
-use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 use std::process::Command;
 use tauri::{AppHandle, Manager};
 use winapi::um::winuser::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW};
-use winreg::{RegKey, enums::*};
 
-const UNAVAILABLE: &str = "update.adminInstallUnavailable";
-const UNINSTALLER: &str = "uninstall.exe";
-
-pub(in crate::app_update) fn eligible() -> bool {
-    let check = || -> Result<(), String> {
-        let source = std::env::current_exe().map_err(refused)?;
-        let destination = validated_destination(&source, "exe")?;
-        target(&source, &destination, env!("CARGO_PKG_VERSION"))?;
-        protected_root(false)?;
-        Ok(())
-    };
-    if let Err(reason) = check() {
-        log::info!("[update] 管理员 NSIS 原位安装不符合条件：{reason}");
-        return false;
-    }
-    true
-}
+pub(super) const UNAVAILABLE: &str = "update.adminInstallUnavailable";
 
 pub(crate) fn protected_root(create: bool) -> Result<Option<protected::Root>, String> {
     protected::root(create).map_err(refused)
 }
 
-pub(super) struct Target {
-    pub(super) image: File,
-    pub(super) _directories: Vec<File>,
+pub(super) fn authenticated_supervisor(
+    package: &Path,
+    helper: &Path,
+    attempt: &super::Attempt,
+) -> Result<String, String> {
+    use super::{lock_file, payload, read_signature, retry_io, start_error};
+    use std::io::Read;
+    let work = attempt.work_path();
+    // Re-authenticate the locked copy before the first high-integrity process
+    // (the extract-only entry point), not merely in the child after launch.
+    let mut bytes = Vec::new();
+    let mut locked = retry_io(|| lock_file(package)).map_err(start_error)?;
+    locked.read_to_end(&mut bytes).map_err(start_error)?;
+    crate::app_update::verify_download(&bytes, &read_signature(work)?, &attempt.version)?;
+    drop(bytes);
+    payload::verify_package(package, &attempt.version)?;
+    let payload =
+        payload::Payload::extract(package, &attempt.version, true).map_err(start_error)?;
+    let digest = payload.copy_to(helper).map_err(start_error)?;
+    drop(payload);
+    retry_io(|| std::fs::remove_file(work.join(payload::PAYLOAD))).map_err(start_error)?;
+    Ok(digest)
 }
 
-pub(super) fn target(source: &Path, destination: &Path, version: &str) -> Result<Target, String> {
-    let account = windows_session::current_account().map_err(refused)?;
-    checked_target(source, destination, version, Some(&account))
-}
-
-pub(super) fn checked_target(
-    source: &Path,
-    destination: &Path,
-    version: &str,
-    account: Option<&str>,
-) -> Result<Target, String> {
-    let directory = installer_directory(source)?;
-    if source != destination
-        || source.file_name() != Some(OsStr::new(MANAGER_EXECUTABLE))
-        || directory.as_os_str().len() > 230
-    {
-        return Err(refused(
-            "Restricted update requires the existing main EXE at an in-place NSIS target",
-        ));
-    }
-    let directories = protected::pin_directories(directory, account).map_err(refused)?;
-    let image = protected::pin_file(source, account).map_err(refused)?;
-    let uninstall = directory.join(UNINSTALLER);
-    let _uninstaller = protected::pin_file(&uninstall, account).map_err(refused)?;
-    if !matches_installed_version(source, version) || !registered(directory, &uninstall) {
-        return Err(refused(
-            "Current version or NSIS registration does not match the running installation",
-        ));
-    }
-    verify_entries(directory)?;
-    Ok(Target {
-        image,
-        _directories: directories,
-    })
-}
-
-pub(super) fn verify_entries(directory: &Path) -> Result<(), String> {
-    for entry in fs::read_dir(directory).map_err(refused)? {
-        let name = entry.map_err(refused)?.file_name();
-        if name != MANAGER_EXECUTABLE && !name.eq_ignore_ascii_case(UNINSTALLER) {
-            return Err(refused(
-                "Unexpected files in the restricted NSIS installation directory",
-            ));
-        }
+pub(super) fn check_work(root: &Path, attempt: &super::Attempt) -> Result<(), String> {
+    if attempt.work_path() != root.join(attempt.id.to_string()) {
+        return Err(UNAVAILABLE.into());
     }
     Ok(())
 }
 
-fn registered(directory: &Path, uninstall: &Path) -> bool {
-    let matches = |key: &RegKey, name, path: &Path| {
-        key.get_value::<String, _>(name).is_ok_and(|value| {
-            path.to_str().is_some_and(|path| {
-                value
-                    .strip_prefix('"')
-                    .and_then(|value| value.strip_suffix('"'))
-                    .unwrap_or(&value)
-                    .eq_ignore_ascii_case(path)
-            })
-        })
-    };
-    [KEY_WOW64_32KEY, KEY_WOW64_64KEY].into_iter().any(|view| {
-        RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey_with_flags(
-                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OC2ModManager",
-                KEY_READ | view,
-            )
-            .is_ok_and(|key| {
-                key.get_value::<String, _>("MainBinaryName").as_deref().ok()
-                    == Some(MANAGER_EXECUTABLE)
-                    && matches(&key, "InstallLocation", directory)
-                    && matches(&key, "UninstallString", uninstall)
-            })
-    })
+// Only a machine-protected, already running manager can act as the UAC relay.
+// The per-user repair path never asks Windows to elevate the previous image.
+pub(super) fn authorization_target(
+    source: &Path,
+    destination: &Path,
+    version: &str,
+) -> Result<target::Target, String> {
+    if source != destination {
+        return Err(UNAVAILABLE.into());
+    }
+    target::safe_location(installer_directory(source)?)?;
+    target::pin_existing(source, version, None)
 }
 
 pub(super) fn command(executable: &Path, work: &Path) -> io::Result<Command> {
@@ -135,21 +82,46 @@ pub(in crate::app_update) fn confirm(
     locale: &str,
     version: &str,
     destination: &Path,
-    on_quit: bool,
 ) -> Result<bool, String> {
     let window = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
     let owner = window.hwnd().map_err(refused)?;
-    let key = if on_quit {
-        "adminInstallOnQuitConfirm"
-    } else {
-        "adminInstallConfirm"
-    };
-    let body = native_message(key, locale)
+    let source = std::env::current_exe().map_err(refused)?;
+    let mut body = native_message("adminInstallConfirm", locale)
         .replace("{version}", version)
-        .replace("{path}", &crate::display_path::display_path(destination));
+        .replace("{path}", &display_path(destination));
+    if source != destination {
+        body.push_str("\n\n");
+        body.push_str(&repair_message(locale, version, &source, destination));
+    }
+    ask(owner.0.cast(), &body)
+}
+
+pub(super) fn confirm_repair(
+    source: &Path,
+    destination: &Path,
+    version: &str,
+) -> Result<(), String> {
+    let locale = crate::manager_data::native_notice_language(None);
+    if !ask(
+        std::ptr::null_mut(),
+        &repair_message(&locale, version, source, destination),
+    )? {
+        return Err("update.adminInstallCancelled".into());
+    }
+    Ok(())
+}
+
+fn repair_message(locale: &str, version: &str, source: &Path, destination: &Path) -> String {
+    native_message("repairInstallConfirm", locale)
+        .replace("{version}", version)
+        .replace("{source}", &display_path(source))
+        .replace("{path}", &display_path(destination))
+}
+
+fn ask(owner: winapi::shared::windef::HWND, body: &str) -> Result<bool, String> {
     let result = unsafe {
         MessageBoxW(
-            owner.0.cast(),
+            owner,
             wide(body.as_ref()).as_ptr(),
             wide(OsStr::new("OC2 MOD Manager")).as_ptr(),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
@@ -162,6 +134,6 @@ pub(in crate::app_update) fn confirm(
 }
 
 pub(super) fn refused(reason: impl std::fmt::Display) -> String {
-    log::warn!("[update] 受限 NSIS 更新被拒绝：{reason}");
+    log::warn!("[update] 受限 Windows 更新被拒绝：{reason}");
     UNAVAILABLE.into()
 }

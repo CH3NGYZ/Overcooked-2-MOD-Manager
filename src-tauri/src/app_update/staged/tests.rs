@@ -1,233 +1,294 @@
 use super::*;
+use crate::models::{AppDistribution, AppUpdateCheckResult, AppUpdateInstallationStatus};
 
 fn offer(version: &str) -> AppUpdateInfo {
     serde_json::from_value(serde_json::json!({
-        "version": version,
-        "current_version": "99.0.0",
+        "version": version, "current_version": "99.0.0",
         "installer_name": format!("OC2ModManager_{version}_x64-setup.exe"),
-        "installer_type": "exe",
-        "installer_url": "https://example.test/signed-installer",
-        "installer_signature": "fixture",
-        "install_mode": "manual",
+        "installer_type": "exe", "installer_url": "https://example.test/signed-installer",
+        "installer_signature": "fixture", "source_channel": "primary",
+        "install_mode": "deferred",
     }))
     .unwrap()
 }
 
-fn confirm(updates: &AppUpdates, version: &str) {
+fn response(update: Option<AppUpdateInfo>) -> AppUpdateCheckResult {
+    AppUpdateCheckResult {
+        update,
+        channels: vec![],
+        region: "cn".into(),
+        distribution: AppDistribution::Standalone,
+        all_failed: false,
+        installation_status: None,
+        restart_path: None,
+    }
+}
+
+fn check(updates: &AppUpdates, update: Option<AppUpdateInfo>) -> AppUpdateCheckResult {
     updates
-        .confirm_offer(Some(offer(version)), None, AppUpdateInstallMode::Deferred)
-        .unwrap();
+        .begin_check()
+        .unwrap()
+        .finish(response(update))
+        .unwrap()
 }
 
 fn start(updates: &AppUpdates) -> StageGuard<'_> {
-    match updates.start_download("99.1.0").unwrap() {
+    match updates
+        .start_download("primary", AppUpdateInstallMode::Deferred)
+        .unwrap()
+    {
         DownloadStart::Started(guard) => guard,
-        DownloadStart::Ready(_) => panic!("fresh update slot should start a download"),
+        DownloadStart::Ready(_) => panic!("a new offer must not inherit a staged package"),
     }
 }
 
 #[test]
-fn only_one_background_download_runs_and_retry_can_acquire_the_slot() {
+fn locked_ipc_allows_update_recovery_and_quit_but_not_new_work_or_unknown_commands() {
+    for allowed in [
+        "get_config",
+        "get_install_language",
+        "get_app_distribution",
+        "check_app_update",
+        "stage_app_update",
+        "apply_staged_app_update",
+        "open_app_update_website_and_exit",
+        "exit_app",
+        "cancel_download",
+        "validate_diychef_draft",
+        "save_diychef_config",
+        "retry_mod_change_recovery",
+    ] {
+        assert!(!requires_current(allowed), "{allowed}");
+    }
+    for denied in [
+        "evaluate_mod_changes",
+        "execute_mod_changes",
+        "open_diychef_editor",
+        "initialize_diychef_config",
+        "delete_diychef_resource",
+        "migrate_diychef_resources",
+        "install_local_mod",
+        "launch_normal",
+        "launch_no_mod",
+        "refresh_mod_repository",
+        "get_dashboard",
+        "migrate_manager_data",
+        "clear_all_config",
+        "relaunch_as_admin",
+        "open_devtools",
+        "future_business_command",
+    ] {
+        assert!(requires_current(denied), "{denied}");
+    }
+}
+
+#[test]
+fn only_a_successful_live_check_opens_the_gate_and_failures_revoke_the_cache() {
     let updates = AppUpdates::default();
-    confirm(&updates, "99.1.0");
+    assert!(!updates.is_current().unwrap());
+    let mut first = updates.begin_check().unwrap();
+    assert!(first.cached("cn").is_none());
+    assert!(updates.begin_check().is_err());
+    assert!(!updates.is_current().unwrap());
+    first.finish(response(None)).unwrap();
+    assert!(updates.is_current().unwrap());
+    let mut retry = updates.begin_check().unwrap();
+    assert!(retry.cached("cn").is_some());
+    assert!(retry.cached("global").is_none());
+    assert!(!updates.is_current().unwrap());
+    drop(retry); // timeout, cancellation or an early ?
+    let mut next = updates.begin_check().unwrap();
+    assert!(next.cached("cn").is_none());
+    next.finish(AppUpdateCheckResult {
+        all_failed: true,
+        ..response(None)
+    })
+    .unwrap();
+    assert!(!updates.is_current().unwrap());
+    check(&updates, None);
+    assert!(updates.is_current().unwrap());
+}
+
+#[test]
+fn in_progress_reboot_and_restart_are_never_a_version_confirmation() {
+    let updates = AppUpdates::default();
+    for status in [
+        AppUpdateInstallationStatus::Applying,
+        AppUpdateInstallationStatus::RebootRequired,
+        AppUpdateInstallationStatus::RestartFailed,
+    ] {
+        updates
+            .begin_check()
+            .unwrap()
+            .finish(AppUpdateCheckResult {
+                installation_status: Some(status),
+                ..response(None)
+            })
+            .unwrap();
+        assert!(!updates.is_current().unwrap());
+        assert!(updates.closing().unwrap().ready().is_err());
+    }
+}
+
+#[test]
+fn a_failed_check_or_stale_mirror_cannot_unlock_or_downgrade_a_known_newer_version() {
+    let updates = AppUpdates::default();
+    check(&updates, Some(offer("99.2.0")));
+    drop(updates.begin_check().unwrap());
+    assert!(check(&updates, None).all_failed);
+    assert!(check(&updates, Some(offer("99.1.0"))).all_failed);
+    assert!(!updates.is_current().unwrap());
+    assert!(
+        updates
+            .start_download("primary", AppUpdateInstallMode::Deferred)
+            .is_err()
+    );
+    assert_eq!(
+        check(&updates, Some(offer("99.2.0")))
+            .update
+            .unwrap()
+            .version,
+        "99.2.0"
+    );
+    assert_eq!(start(&updates).info.version, "99.2.0");
+}
+
+#[test]
+fn an_unsigned_update_is_mandatory_but_never_executable() {
+    let updates = AppUpdates::default();
+    for signature in ["", " \t"] {
+        let result = check(
+            &updates,
+            Some(AppUpdateInfo {
+                installer_signature: signature.into(),
+                ..offer("99.1.0")
+            }),
+        );
+        assert_eq!(
+            result.update.unwrap().install_mode,
+            AppUpdateInstallMode::Unavailable
+        );
+        assert!(!updates.is_current().unwrap());
+        assert!(
+            updates
+                .start_download("primary", AppUpdateInstallMode::Deferred)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn only_one_transfer_can_run_and_failure_releases_the_slot_for_online_retry() {
+    let updates = AppUpdates::default();
+    check(&updates, Some(offer("99.1.0")));
+    assert!(
+        updates
+            .start_download("other", AppUpdateInstallMode::Deferred)
+            .is_err()
+    );
+    assert!(
+        updates
+            .start_download("primary", AppUpdateInstallMode::Administrator)
+            .is_err()
+    );
     let first = start(&updates);
-    assert!(matches!(updates.start_download("99.1.0"), Err(error) if error == IN_PROGRESS));
+    assert!(updates.begin_check().is_err());
+    assert!(
+        matches!(updates.start_download("primary", AppUpdateInstallMode::Deferred), Err(error) if error == IN_PROGRESS)
+    );
     assert!(!first.cancelled());
     drop(first);
+    check(&updates, Some(offer("99.1.0")));
     assert!(!start(&updates).cancelled());
 }
 
 #[test]
-fn exit_validates_before_cancel_and_waits_for_the_download_to_release_its_slot() {
+fn quit_during_check_cannot_publish_after_the_exit_guard_is_taken() {
     let updates = AppUpdates::default();
-    confirm(&updates, "99.1.0");
+    let check = updates.begin_check().unwrap();
+    let closing = updates.closing().unwrap();
+    assert!(check.finish(response(None)).is_err());
+    drop(closing);
+    assert!(!updates.is_current().unwrap());
+    assert!(updates.begin_check().is_ok());
+}
+
+#[test]
+fn quit_cancels_the_download_and_does_not_schedule_an_install() {
+    let updates = AppUpdates::default();
+    check(&updates, Some(offer("99.1.0")));
     let download = start(&updates);
     let closing = updates.closing().unwrap();
     assert!(!download.cancelled());
-    assert!(matches!(updates.start_download("99.1.0"), Err(error) if error == IN_PROGRESS));
-    assert!(matches!(updates.closing(), Err(error) if error == IN_PROGRESS));
+    assert!(updates.closing().is_err());
     assert!(!closing.wait_for_download(Duration::ZERO).unwrap());
     assert!(download.cancelled());
     std::thread::scope(|scope| {
         scope.spawn(move || drop(download));
         assert!(closing.wait_for_download(Duration::from_secs(5)).unwrap());
     });
-    assert!(matches!(closing.ready("99.1.0"), Err(error) if error == UNAVAILABLE));
+    assert!(closing.ready().is_err());
     drop(closing);
     assert!(!start(&updates).cancelled());
 }
 
 #[test]
-fn quit_installation_cannot_be_deferred_before_staging() {
-    for mode in [
-        AppUpdateInstallMode::Deferred,
-        AppUpdateInstallMode::Administrator,
+fn a_mirror_can_change_the_route_but_not_the_signed_identity_or_privilege() {
+    let expected = offer("99.1.0");
+    let mut alternative = expected.clone();
+    alternative.installer_url = Some("https://mirror.test/signed-installer".into());
+    alternative.source_channel = Some("backup".into());
+    assert!(matches_package(&expected, &alternative));
+    for changed in [
+        AppUpdateInfo {
+            installer_signature: "other".into(),
+            ..alternative.clone()
+        },
+        AppUpdateInfo {
+            installer_type: "msi".into(),
+            ..alternative.clone()
+        },
+        AppUpdateInfo {
+            installer_name: "other.exe".into(),
+            ..alternative.clone()
+        },
+        AppUpdateInfo {
+            install_mode: AppUpdateInstallMode::Administrator,
+            ..alternative.clone()
+        },
+        AppUpdateInfo {
+            version: "99.0.1".into(),
+            ..alternative
+        },
     ] {
-        let updates = AppUpdates::default();
-        assert!(
-            matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE)
-        );
-        updates
-            .confirm_offer(Some(offer("99.1.0")), None, mode)
-            .unwrap();
-        let _download = start(&updates);
-        assert!(
-            matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == UNAVAILABLE)
-        );
-        let closing = updates.closing().unwrap();
-        assert!(
-            matches!(updates.defer("99.1.0", mode, |_| panic!()), Err(error) if error == IN_PROGRESS)
-        );
-        assert!(!closing.installs_on_quit().unwrap());
+        assert!(!matches_package(&expected, &changed));
     }
 }
 
-#[test]
-fn lower_or_offline_checks_cannot_clear_a_confirmed_newer_update() {
-    let updates = AppUpdates::default();
-    confirm(&updates, "99.2.0");
-    confirm(&updates, "99.1.0");
-    let retained = updates
-        .confirm_offer(None, None, AppUpdateInstallMode::Deferred)
-        .unwrap()
-        .unwrap();
-    assert_eq!(retained.version, "99.2.0");
-    assert!(matches!(updates.start_download("99.1.0"), Err(error) if error == UNAVAILABLE));
-}
-
-#[test]
-fn a_newer_release_without_a_signed_package_stays_mandatory_but_never_stages() {
-    let updates = AppUpdates::default();
-    confirm(&updates, "99.1.0");
-    let missing = AppUpdateInfo {
-        installer_url: None,
-        installer_signature: String::new(),
-        ..offer("99.2.0")
-    };
-    let manual = updates
-        .confirm_offer(Some(missing), None, AppUpdateInstallMode::Deferred)
-        .unwrap()
-        .unwrap();
-    assert_eq!(manual.version, "99.2.0");
-    assert_eq!(manual.install_mode, AppUpdateInstallMode::Manual);
-    assert!(matches!(updates.start_download("99.2.0"), Err(error) if error == UNAVAILABLE));
-    assert!(matches!(updates.start_download("99.1.0"), Err(error) if error == UNAVAILABLE));
-}
-
-#[test]
-fn receipt_offer_cannot_replace_an_equal_or_newer_manifest_offer() {
-    let updates = AppUpdates::default();
-    confirm(&updates, "99.1.0");
-    let receipt = |version| AppUpdateInfo {
-        installer_url: None,
-        installer_signature: String::new(),
-        ..offer(version)
-    };
-    let retained = updates
-        .confirm_offer(
-            None,
-            Some(receipt("99.1.0")),
-            AppUpdateInstallMode::Deferred,
-        )
-        .unwrap()
-        .unwrap();
-    assert!(retained.has_signed_package());
-    let newer = updates
-        .confirm_offer(
-            None,
-            Some(receipt("99.2.0")),
-            AppUpdateInstallMode::Deferred,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(newer.version, "99.2.0");
-    assert_eq!(newer.install_mode, AppUpdateInstallMode::Manual);
-}
-
-#[test]
-fn staged_identity_requires_the_same_signed_package_as_the_confirmed_offer() {
-    let staged = AppUpdateInfo {
-        install_mode: AppUpdateInstallMode::Deferred,
-        ..offer("99.1.0")
-    };
-    assert!(matches_package(&staged, &staged));
-    let replaced = AppUpdateInfo {
-        installer_signature: "new signature".into(),
-        ..staged.clone()
-    };
-    assert!(!matches_package(&replaced, &staged));
-    let manual = AppUpdateInfo {
-        install_mode: AppUpdateInstallMode::Manual,
-        ..staged.clone()
-    };
-    assert!(!matches_package(&manual, &staged));
-}
-
 #[cfg(windows)]
-fn publish_fixture(
-    updates: &AppUpdates,
-    mode: AppUpdateInstallMode,
-    signature: &str,
-) -> AppUpdateInfo {
-    let info = updates
-        .confirm_offer(
-            Some(AppUpdateInfo {
-                installer_signature: signature.into(),
-                ..offer("99.1.0")
-            }),
-            None,
-            mode,
-        )
-        .unwrap()
-        .unwrap();
-    start(updates)
+#[test]
+fn rechecking_revokes_even_an_already_verified_payload_and_never_reuses_consent() {
+    let updates = AppUpdates::default();
+    let info = offer("99.1.0");
+    check(&updates, Some(info.clone()));
+    start(&updates)
         .publish(StagedInstaller {
-            info,
+            info: info.clone(),
             prepared: Prepared::test_fixture(),
-            install_on_quit: false,
-        })
-        .unwrap()
-}
-
-#[cfg(windows)]
-#[test]
-fn cancel_does_not_schedule_the_administrator_update_but_confirm_does() {
-    let updates = AppUpdates::default();
-    let mode = AppUpdateInstallMode::Administrator;
-    let info = publish_fixture(&updates, mode, "verified-a");
-    assert!(
-        matches!(updates.defer(&info.version, AppUpdateInstallMode::Deferred, |_| panic!()), Err(error) if error == UNAVAILABLE)
-    );
-    let cancelled = "update.adminInstallCancelled";
-    assert_eq!(
-        updates.defer(&info.version, mode, |_| Err(cancelled.into())),
-        Err(cancelled.into())
-    );
-    assert!(!updates.closing().unwrap().installs_on_quit().unwrap());
-    updates
-        .defer(&info.version, mode, |stage| {
-            assert!(matches_package(&info, &stage.info));
-            Ok(())
         })
         .unwrap();
-    assert!(updates.closing().unwrap().installs_on_quit().unwrap());
-    updates
-        .defer(&info.version, mode, |_| {
-            panic!("same package already approved")
-        })
-        .unwrap();
-}
-
-#[cfg(windows)]
-#[test]
-fn changed_package_cannot_inherit_administrator_confirmation_even_at_the_same_version() {
-    let updates = AppUpdates::default();
-    let mode = AppUpdateInstallMode::Administrator;
-    let first = publish_fixture(&updates, mode, "verified-a");
-    let defer = updates.defer(&first.version, mode, |_| {
-        publish_fixture(&updates, mode, "verified-b");
-        Ok(())
-    });
-    assert_eq!(defer, Err(UNAVAILABLE.into()));
-    assert!(!updates.closing().unwrap().installs_on_quit().unwrap());
+    assert!(updates.closing().unwrap().ready().is_ok());
+    assert!(matches!(
+        updates.start_download("primary", info.install_mode),
+        Ok(DownloadStart::Ready(_))
+    ));
+    check(
+        &updates,
+        Some(AppUpdateInfo {
+            installer_signature: "replacement".into(),
+            ..info
+        }),
+    );
+    assert!(updates.closing().unwrap().ready().is_err());
+    assert_eq!(start(&updates).info.installer_signature, "replacement");
 }

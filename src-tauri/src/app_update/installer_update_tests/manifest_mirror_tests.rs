@@ -2,11 +2,11 @@ use super::*;
 
 #[test]
 fn official_mirrors_can_share_a_manifest_and_plan_by_package_provider() {
-    for manifest_provider in [Provider::Gitee, Provider::Github, Provider::Gitcode] {
-        for package_provider in [Provider::Gitee, Provider::Github, Provider::Gitcode] {
+    for manifest_provider in INSTALLER_PROVIDERS {
+        for package_provider in INSTALLER_PROVIDERS {
             let mut document = fixture(package_provider.clone());
             if package_provider == Provider::Gitcode {
-                // The supplied GitCode manifest and package use different official repositories.
+                // Both the current and the historical official GitCode repository are valid.
                 document["platforms"]["windows-x86_64-nsis"]["url"] =
                     "https://gitcode.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/download/v9.0.0/OC2ModManager_9.0.0_x64-setup.exe".into();
             }
@@ -32,275 +32,325 @@ fn official_mirrors_can_share_a_manifest_and_plan_by_package_provider() {
     }
 }
 
+fn json(document: serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(&document).unwrap()
+}
+
+fn mainland(server: &Server) -> Vec<InstallerChannel> {
+    installer_manifest_sources(None, InstallerRegion::MainlandChina)
+        .into_iter()
+        .map(|mut channel| {
+            channel.endpoint = format!("{}/{}", server.base, channel.id);
+            channel
+        })
+        .collect()
+}
+
+async fn discover(
+    channels: &[InstallerChannel],
+    current: &str,
+    statuses: &mut Vec<AppUpdateChannelStatus>,
+) -> Result<Option<AppUpdateInfo>, String> {
+    compare_all_installer_manifest_routes(
+        &client(),
+        channels,
+        target(),
+        &semver::Version::parse(current).unwrap(),
+        || false,
+        |status| statuses.push(status),
+    )
+    .await
+}
+
 #[tokio::test]
-async fn anonymous_latest_json_follows_mainland_order_and_closes_unused_statuses() {
-    for winner in [Provider::Gitee, Provider::Gitcode, Provider::Github] {
-        let paths = [
-            "/gitee/latest.json",
-            "/gitcode/latest.json",
-            "/github/latest.json",
-        ];
-        let providers = [Provider::Gitee, Provider::Gitcode, Provider::Github];
-        let winner_index = providers
-            .iter()
-            .position(|provider| provider == &winner)
-            .unwrap();
-        let server = Server::new(
-            paths
-                .iter()
-                .enumerate()
-                .map(|(index, path)| {
-                    (
-                        path.to_string(),
-                        if index == winner_index {
-                            response(200, serde_json::to_vec(&fixture(winner.clone())).unwrap())
-                        } else {
-                            response(503, Vec::new())
-                        },
-                    )
-                })
-                .collect(),
-        );
-        let mut channels =
-            installer_manifest_sources(&direct_test_policy(), InstallerRegion::MainlandChina);
-        assert_eq!(
-            channels
-                .iter()
-                .map(|channel| channel.provider.clone())
-                .collect::<Vec<_>>(),
-            providers
-        );
-        for (channel, path) in channels.iter_mut().zip(paths) {
-            channel.endpoint = format!("{}{path}", server.base);
-        }
-        let mut statuses = Vec::new();
-        let result = run_installer_manifest_routes(
-            &reqwest::Client::new(),
-            &channels,
-            target(),
-            &semver::Version::new(1, 0, 0),
-            || false,
-            |status| statuses.push(status),
-            |info| std::future::ready(Ok(info)),
-            &crate::models::NetworkConfig::default(),
-        )
+async fn direct_manifests_start_together_and_equal_signed_releases_keep_region_priority() {
+    let server = Server::new(HashMap::from([
+        (
+            "/gitee-direct".into(),
+            delayed(200, json(fixture(Provider::Gitee)), 100),
+        ),
+        (
+            "/gitcode-direct".into(),
+            response(200, json(fixture(Provider::Gitcode))),
+        ),
+        (
+            "/github-direct".into(),
+            response(200, json(fixture(Provider::Github))),
+        ),
+    ]));
+    let mut statuses = Vec::new();
+    let info = discover(&mainland(&server), "1.0.0", &mut statuses)
         .await
+        .unwrap()
         .unwrap();
-        let InstallerRouteResult::Updated(info) = result else {
-            panic!("no update: {statuses:?}")
-        };
-        assert_eq!(info.provider, Some(winner));
-        assert_eq!(info.version, "9.0.0");
-        assert_eq!(info.body.as_deref(), Some("Release notes"));
-        let requests = server.requests.lock().unwrap();
-        assert_eq!(requests.len(), winner_index + 1);
-        for (request, path) in requests.iter().zip(paths) {
-            assert!(request.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
-            assert!(!request.to_ascii_lowercase().contains("authorization:"));
-            assert!(!request.contains("access_token"));
-        }
-        for (index, channel) in channels.iter().enumerate() {
-            let status = statuses
-                .iter()
-                .rev()
-                .find(|status| status.id == channel.id)
-                .unwrap();
-            assert_eq!(
-                status.status,
-                if index < winner_index {
-                    "failed"
-                } else if index == winner_index {
-                    "update_available"
-                } else {
-                    "skipped"
-                }
-            );
-        }
+    assert_eq!(info.provider, Some(Provider::Gitee));
+    assert_eq!(info.body.as_deref(), Some("Release notes"));
+    assert_eq!(statuses.len(), 6);
+    assert!(statuses[..3].iter().all(|s| s.status == "checking"));
+    assert!(statuses[3..].iter().all(|s| s.status == "update_available"));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for request in requests.iter() {
+        assert_anonymous(request);
+        let request = request.to_ascii_lowercase();
+        assert!(request.contains("cache-control: no-cache, no-store"));
+        assert!(request.contains("pragma: no-cache"));
+        assert!(!request.contains("if-none-match:"));
     }
 }
 
 #[tokio::test]
-async fn sequential_manifest_fallback_starts_with_a_fresh_timeout() {
-    let manifest = serde_json::to_vec(&fixture(Provider::Github)).unwrap();
-    let server = Server::new(HashMap::from([
-        ("/slow".into(), delayed(200, manifest.clone(), 1000)),
-        ("/next".into(), delayed(200, manifest, 100)),
-    ]));
-    let mut channels = [server.route("/slow", None), server.route("/next", None)];
-    for channel in &mut channels {
-        channel.execution = DownloadExecution {
-            max_parallelism: 1,
-            race: false,
-        };
+async fn slow_newer_manifest_wins_over_stale_or_current_mirrors_even_without_a_package() {
+    let mut older = fixture(Provider::Gitee);
+    older["version"] = "8.0.0".into();
+    older["platforms"][target().manifest_key()]["url"] =
+        "https://gitee.com/ch3ngyz/Overcooked-2-MOD-Manager/releases/download/v8.0.0/OC2ModManager_8.0.0_x64-setup.exe".into();
+    for field in [None, Some("signature"), Some("url"), Some("platform")] {
+        let mut latest = fixture(Provider::Github);
+        let key = target().manifest_key();
+        match field {
+            Some("platform") => {
+                latest["platforms"].as_object_mut().unwrap().remove(&key);
+            }
+            Some(field) => {
+                latest["platforms"][&key]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+            }
+            None => {}
+        }
+        let server = Server::new(HashMap::from([
+            ("/gitee-direct".into(), response(200, json(older.clone()))),
+            (
+                "/gitcode-direct".into(),
+                response(200, json(serde_json::json!({"version":"1.0.0"}))),
+            ),
+            ("/github-direct".into(), delayed(200, json(latest), 35)),
+        ]));
+        let info = discover(&mainland(&server), "1.0.0", &mut Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.version, "9.0.0");
+        assert_eq!(info.source_channel.as_deref(), Some("github-direct"));
+        assert_eq!(info.has_signed_package(), field.is_none());
     }
-    let timeout = Duration::from_millis(500);
-    let started = std::time::Instant::now();
+}
+
+#[tokio::test]
+async fn same_version_prefers_a_signed_package_and_never_needs_a_proxy_if_direct_succeeds() {
+    let mut unsigned = fixture(Provider::Gitee);
+    unsigned["platforms"][target().manifest_key()]["signature"] = " ".into();
+    let server = Server::new(HashMap::from([
+        ("/gitee-direct".into(), response(200, json(unsigned))),
+        ("/gitcode-direct".into(), response(503, Vec::new())),
+        (
+            "/github-direct".into(),
+            response(200, json(fixture(Provider::Github))),
+        ),
+    ]));
+    let mut channels = mainland(&server);
+    channels.push(server.route("/blocked", Some("release")));
     let mut statuses = Vec::new();
-    let result = run_installer_manifest_routes(
-        &crate::releases::build_client(timeout).unwrap(),
+    let info = discover(&channels, "1.0.0", &mut statuses)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(info.provider, Some(Provider::Github));
+    assert!(info.has_signed_package());
+    assert!(
+        statuses
+            .iter()
+            .any(|s| s.id == "github-proxy:release" && s.status == "skipped")
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn transient_direct_failure_recovers_on_retry_without_any_policy_or_proxies() {
+    let server = Server::fail_once(
+        HashMap::from([(
+            "/github".into(),
+            response(200, json(fixture(Provider::Github))),
+        )]),
+        "/github",
+    );
+    let channel = server.route("/github", None);
+    let mut statuses = Vec::new();
+    let info = discover(&[channel], "1.0.0", &mut statuses)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(info.version, "9.0.0");
+    assert_eq!(server.paths(), ["/github", "/github"]);
+    assert_eq!(
+        statuses
+            .iter()
+            .map(|s| s.status.as_str())
+            .collect::<Vec<_>>(),
+        ["checking", "failed", "checking", "update_available"]
+    );
+}
+
+#[tokio::test]
+async fn timed_out_direct_gets_a_fresh_retry_budget_and_the_best_fallback_wins() {
+    let server = Server::new(HashMap::from([
+        (
+            "/slow".into(),
+            delayed(200, json(fixture(Provider::Github)), 700),
+        ),
+        (
+            "/current".into(),
+            response(200, json(serde_json::json!({"version":"1.0.0"}))),
+        ),
+        (
+            "/new".into(),
+            delayed(200, json(fixture(Provider::Github)), 45),
+        ),
+    ]));
+    let channels = [
+        server.route("/slow", None),
+        server.route("/current", Some("current")),
+        server.route("/new", Some("new")),
+    ];
+    let timeout = Duration::from_millis(300);
+    let mut statuses = Vec::new();
+    let result = compare_all_installer_manifest_routes(
+        &reqwest::Client::builder()
+            .no_proxy()
+            .timeout(timeout)
+            .build()
+            .unwrap(),
         &channels,
         target(),
         &semver::Version::new(1, 0, 0),
         || false,
-        |status| statuses.push(status),
-        |info| std::future::ready(Ok(info)),
-        &NetworkConfig::default(),
+        |s| statuses.push(s),
     )
     .await
+    .unwrap()
     .unwrap();
-    let InstallerRouteResult::Updated(info) = result else {
-        panic!("no update: {statuses:?}");
-    };
-    assert_eq!(info.source_channel.as_deref(), Some("/next"));
-    assert!(started.elapsed() >= timeout);
-    assert_eq!(
+    assert_eq!(result.source_channel.as_deref(), Some("github-proxy:new"));
+    assert!(
         statuses
             .iter()
-            .map(|status| status.status.as_str())
-            .collect::<Vec<_>>(),
-        ["checking", "failed", "checking", "update_available"]
+            .any(|s| s.id == "/slow" && s.status == "failed")
     );
-    let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].starts_with("GET /slow "));
-    assert!(requests[1].starts_with("GET /next "));
+    assert_eq!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("GET /slow "))
+            .count(),
+        2
+    );
 }
 
 #[tokio::test]
-async fn newest_manual_release_wins_over_an_older_signed_package() {
-    let key = target().manifest_key();
-    let mut without_signature = fixture(Provider::Github);
-    without_signature["platforms"][&key]
-        .as_object_mut()
-        .unwrap()
-        .remove("signature");
-    let mut without_package = fixture(Provider::Github);
-    without_package["platforms"]
-        .as_object_mut()
-        .unwrap()
-        .remove(&key);
-    let mut without_url = fixture(Provider::Github);
-    without_url["platforms"][&key]
-        .as_object_mut()
-        .unwrap()
-        .remove("url");
-    compare_newest_release(without_signature, false).await;
-    compare_newest_release(without_package, false).await;
-    compare_newest_release(without_url, false).await;
-}
-
-#[tokio::test]
-async fn discovery_compares_all_providers_and_keeps_the_newest_release() {
-    compare_newest_release(fixture(Provider::Github), true).await;
-}
-
-async fn compare_newest_release(latest: serde_json::Value, signed: bool) {
-    let key = target().manifest_key();
-    let mut outdated = fixture(Provider::Gitee);
-    outdated["version"] = "8.0.0".into();
-    outdated["platforms"][&key]["url"] =
-        "https://gitee.com/ch3ngyz/Overcooked-2-MOD-Manager/releases/download/v8.0.0/OC2ModManager_8.0.0_x64-setup.exe"
-            .into();
-    outdated["platforms"][&key]["signature"] = "outdated signature".into();
+async fn all_failed_is_an_error_only_after_direct_retry_and_all_release_fallbacks() {
     let server = Server::new(HashMap::from([
-        (
-            "/gitee/latest.json".into(),
-            response(200, serde_json::to_vec(&outdated).unwrap()),
-        ),
-        (
-            "/github/latest.json".into(),
-            response(200, serde_json::to_vec(&latest).unwrap()),
-        ),
+        ("/bad".into(), response(200, b"not JSON".to_vec())),
+        ("/blocked".into(), response(403, Vec::new())),
+        ("/down".into(), response(503, Vec::new())),
     ]));
-    let mut channels =
-        installer_manifest_sources(&direct_test_policy(), InstallerRegion::MainlandChina)
-            .into_iter()
-            .filter(|channel| channel.provider != Provider::Gitcode)
-            .collect::<Vec<_>>();
-    for channel in &mut channels {
-        channel.endpoint = match channel.provider {
-            Provider::Gitee => format!("{}/gitee/latest.json", server.base),
-            _ => format!("{}/github/latest.json", server.base),
-        };
-        channel.execution = DownloadExecution {
-            max_parallelism: 1,
-            race: false,
-        };
-    }
+    let channels = [
+        server.route("/bad", None),
+        server.route("/blocked", Some("a")),
+        server.route("/down", Some("b")),
+    ];
     let mut statuses = Vec::new();
-    let result = compare_all_installer_manifest_routes(
-        &reqwest::Client::new(),
-        &channels,
-        target(),
-        &semver::Version::new(1, 0, 0),
-        |status| statuses.push(status),
-        &NetworkConfig::default(),
-    )
-    .await
-    .unwrap();
-    let InstallerRouteResult::Updated(info) = result else {
-        panic!("no update: {statuses:?}")
-    };
-    assert_eq!(info.version, "9.0.0");
-    assert_eq!(info.manifest_url, channels[1].endpoint);
-    assert_eq!(info.has_signed_package(), signed);
+    assert!(discover(&channels, "1.0.0", &mut statuses).await.is_err());
+    for channel in &channels {
+        let last = statuses.iter().rev().find(|s| s.id == channel.id).unwrap();
+        assert_eq!(last.status, "failed");
+        assert!(last.error.is_some());
+    }
+    let requests = server.requests.lock().unwrap();
     assert_eq!(
-        statuses
+        requests
             .iter()
-            .map(|status| (status.id.as_str(), status.status.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            (channels[0].id.as_str(), "checking"),
-            (channels[0].id.as_str(), "update_available"),
-            (channels[1].id.as_str(), "checking"),
-            (channels[1].id.as_str(), "update_available"),
-        ]
+            .filter(|r| r.starts_with("GET /bad "))
+            .count(),
+        2
     );
+    assert!(requests.iter().any(|r| r.starts_with("GET /blocked ")));
+    assert!(requests.iter().any(|r| r.starts_with("GET /down ")));
 }
 
 #[tokio::test]
-async fn equal_versions_prefer_the_signed_package_across_providers() {
-    let mut manual = fixture(Provider::Gitee);
-    manual["platforms"]["windows-x86_64-nsis"]["signature"] = " ".into();
-    let signed = fixture(Provider::Github);
+async fn no_stale_manifest_can_confirm_the_current_version_or_undo_a_newer_offer() {
     let server = Server::new(HashMap::from([
         (
-            "/gitee/latest.json".into(),
-            response(200, serde_json::to_vec(&manual).unwrap()),
+            "/old".into(),
+            delayed(200, json(serde_json::json!({"version":"1.0.0"})), 30),
         ),
         (
-            "/github/latest.json".into(),
-            response(200, serde_json::to_vec(&signed).unwrap()),
+            "/equal".into(),
+            response(200, json(serde_json::json!({"version":"2.0.0"}))),
+        ),
+        (
+            "/new".into(),
+            response(200, json(fixture(Provider::Github))),
         ),
     ]));
-    let mut channels =
-        installer_manifest_sources(&direct_test_policy(), InstallerRegion::MainlandChina)
-            .into_iter()
-            .filter(|channel| channel.provider != Provider::Gitcode)
-            .collect::<Vec<_>>();
-    for channel in &mut channels {
-        channel.endpoint = match channel.provider {
-            Provider::Gitee => format!("{}/gitee/latest.json", server.base),
-            _ => format!("{}/github/latest.json", server.base),
-        };
-        channel.execution = DownloadExecution {
-            max_parallelism: 1,
-            race: false,
-        };
-    }
-    let result = compare_all_installer_manifest_routes(
-        &reqwest::Client::new(),
-        &channels,
-        target(),
-        &semver::Version::new(1, 0, 0),
-        |_| {},
-        &NetworkConfig::default(),
+    let old = server.route("/old", None);
+    assert!(
+        discover(std::slice::from_ref(&old), "2.0.0", &mut Vec::new())
+            .await
+            .is_err()
+    );
+    let equal = server.route("/equal", None);
+    assert!(
+        discover(std::slice::from_ref(&equal), "2.0.0", &mut Vec::new())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let info = discover(
+        &[server.route("/new", None), old, equal],
+        "2.0.0",
+        &mut Vec::new(),
     )
     .await
+    .unwrap()
     .unwrap();
-    let InstallerRouteResult::Updated(info) = result else {
-        panic!("no update")
+    assert_eq!(info.version, "9.0.0");
+}
+
+#[tokio::test]
+async fn cancellation_drops_the_inflight_direct_checks_and_never_starts_fallbacks() {
+    let server = Server::new(HashMap::from([
+        ("/gitee-direct".into(), delayed(503, Vec::new(), 450)),
+        ("/gitcode-direct".into(), delayed(503, Vec::new(), 450)),
+        ("/github-direct".into(), delayed(503, Vec::new(), 450)),
+    ]));
+    let mut channels = mainland(&server);
+    channels.push(server.route("/never", Some("fallback")));
+    let cancelled = AtomicBool::new(false);
+    let client = client();
+    let current = semver::Version::new(1, 0, 0);
+    let checking = compare_all_installer_manifest_routes(
+        &client,
+        &channels,
+        target(),
+        &current,
+        || cancelled.load(Ordering::Acquire),
+        |_| {},
+    );
+    let cancel = async {
+        while server.requests.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancelled.store(true, Ordering::Release);
     };
-    assert!(info.has_signed_package());
-    assert_eq!(info.provider, Some(Provider::Github));
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(checking, cancel)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err(), "download.cancelled");
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
 }

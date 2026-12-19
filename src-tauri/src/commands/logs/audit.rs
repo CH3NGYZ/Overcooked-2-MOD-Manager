@@ -1,5 +1,5 @@
 use std::{collections::HashSet, path::PathBuf, sync::OnceLock};
-use tauri::{Runtime, ipc::Invoke};
+use tauri::{Manager, Runtime, ipc::Invoke};
 
 static COMMANDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
 
@@ -19,15 +19,18 @@ pub enum FileDropResult {
 #[serde(rename_all = "camelCase")]
 pub enum UpdateStage {
     Idle,
-    Required,
-    Installing,
-    Handoff,
-    Manual,
-    BackgroundRequired,
+    Checking,
+    Current,
+    CheckFailed,
     Downloading,
     StageFailed,
     Ready,
     Applying,
+    OpeningWebsite,
+    Handoff,
+    SystemApplying,
+    SystemReboot,
+    RestartFailed,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -72,6 +75,18 @@ pub(crate) fn trace_ipc<R: Runtime>(
     let registered = COMMANDS.get_or_init(|| command_names(commands));
     move |invoke| {
         let command = invoke.message.command();
+        if registered.contains(command)
+            && crate::app_update::staged::requires_current(command)
+            && let Err(error) = invoke
+                .message
+                .webview_ref()
+                .try_state::<crate::app_state::AppState>()
+                .ok_or_else(|| "update.requiredToContinue".to_owned())
+                .and_then(|state| state.app_updates.ensure_current())
+        {
+            invoke.resolver.reject(error);
+            return true;
+        }
         if !matches!(
             command,
             "list_log_files"

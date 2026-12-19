@@ -15,7 +15,7 @@ use winapi::um::fileapi::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, GetDriveTypeW, GetFileInformationByHandle,
     GetFinalPathNameByHandleW,
 };
-use winapi::um::knownfolders::FOLDERID_ProgramFiles;
+use winapi::um::knownfolders::{FOLDERID_LocalAppData, FOLDERID_ProgramFiles};
 use winapi::um::minwinbase::SECURITY_ATTRIBUTES;
 use winapi::um::securitybaseapi::{
     GetAce, GetAclInformation, GetSecurityDescriptorControl, IsWellKnownSid,
@@ -28,10 +28,11 @@ use winapi::um::winnt::{
     ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACE_HEADER,
     ACL_SIZE_INFORMATION, AclSizeInformation, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION,
     DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_GENERIC_READ,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA,
-    GENERIC_ALL, GENERIC_WRITE, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, READ_CONTROL, SE_DACL_PROTECTED, WRITE_DAC, WRITE_OWNER,
-    WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinCreatorOwnerSid, WinLocalSystemSid,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_EA, GENERIC_ALL, GENERIC_WRITE, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, READ_CONTROL, SE_DACL_PROTECTED,
+    WRITE_DAC, WRITE_OWNER, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
+    WinCreatorOwnerSid, WinLocalSystemSid,
 };
 
 const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
@@ -49,22 +50,23 @@ impl Root {
     }
 }
 
-pub(super) fn root(create: bool) -> io::Result<Option<Root>> {
+fn default_folder(id: &winapi::shared::guiddef::GUID) -> io::Result<PathBuf> {
     let mut raw = null_mut();
-    let result = unsafe {
-        SHGetKnownFolderPath(
-            &FOLDERID_ProgramFiles,
-            KF_FLAG_DEFAULT_PATH,
-            null_mut(),
-            &mut raw,
-        )
-    };
+    let result = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT_PATH, null_mut(), &mut raw) };
     if result < 0 || raw.is_null() {
-        return Err(denied("Cannot locate machine Program Files"));
+        return Err(denied("Cannot locate the Windows default directory"));
     }
     let path = unsafe { wide_string(raw) };
     unsafe { CoTaskMemFree(raw.cast()) };
-    let program_files = PathBuf::from(path?);
+    path.map(PathBuf::from)
+}
+
+pub(super) fn local_app_data() -> io::Result<PathBuf> {
+    default_folder(&FOLDERID_LocalAppData)
+}
+
+pub(super) fn root(create: bool) -> io::Result<Option<Root>> {
+    let program_files = default_folder(&FOLDERID_ProgramFiles)?;
     let mut directories = pin_directories(&program_files, None)?;
     let path = program_files.join("OC2ModManager-UpdateAttempts");
     if create {
@@ -94,6 +96,26 @@ pub(super) fn root(create: bool) -> io::Result<Option<Root>> {
 }
 
 pub(super) fn pin_directories(path: &Path, account: Option<&str>) -> io::Result<Vec<File>> {
+    let handles = pin_chain(path, |part| pin(part, true, part != path, false, account))?;
+    crate::file_metadata::write_volume(path)
+        .map_err(|error| io::Error::other(format!("Unverified update volume: {error:?}")))?;
+    Ok(handles)
+}
+
+pub(super) fn pin_local_path(path: &Path) -> io::Result<Vec<File>> {
+    // Repair reads the running image, not a listing or the ACL of every ancestor.
+    pin_chain(path, |part| {
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(part)?;
+        super::check_type(&file, true)?;
+        Ok(file)
+    })
+}
+
+fn pin_chain(path: &Path, open: impl Fn(&Path) -> io::Result<File>) -> io::Result<Vec<File>> {
     let mut chain = path.ancestors().collect::<Vec<_>>();
     chain.reverse();
     let root = chain.first().filter(|root| {
@@ -116,7 +138,7 @@ pub(super) fn pin_directories(path: &Path, account: Option<&str>) -> io::Result<
     }
     let handles = chain
         .into_iter()
-        .map(|part| pin(part, true, part != path, false, account))
+        .map(open)
         .collect::<io::Result<Vec<_>>>()?;
     let directory = handles
         .last()
@@ -141,13 +163,16 @@ pub(super) fn pin_directories(path: &Path, account: Option<&str>) -> io::Result<
     {
         return Err(denied("Update path uses a redirected drive or alias"));
     }
-    crate::file_metadata::write_volume(path)
-        .map_err(|error| io::Error::other(format!("Unverified update volume: {error:?}")))?;
     Ok(handles)
 }
 
 pub(super) fn pin_file(path: &Path, account: Option<&str>) -> io::Result<File> {
     let file = pin(path, false, false, false, account)?;
+    single_link(&file)?;
+    Ok(file)
+}
+
+pub(super) fn single_link(file: &File) -> io::Result<()> {
     let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
     if unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), info.as_mut_ptr()) } == 0 {
         return Err(io::Error::last_os_error());
@@ -155,7 +180,7 @@ pub(super) fn pin_file(path: &Path, account: Option<&str>) -> io::Result<File> {
     if unsafe { info.assume_init() }.nNumberOfLinks != 1 {
         return Err(denied("Update target has multiple hard links"));
     }
-    Ok(file)
+    Ok(())
 }
 
 fn pin(
@@ -166,7 +191,7 @@ fn pin(
     account: Option<&str>,
 ) -> io::Result<File> {
     let access = if directory {
-        READ_CONTROL | FILE_READ_ATTRIBUTES
+        READ_CONTROL | FILE_READ_ATTRIBUTES | FILE_TRAVERSE
     } else {
         FILE_GENERIC_READ
     };
@@ -365,7 +390,7 @@ mod tests {
 
     #[test]
     fn a_per_user_update_target_is_accepted_only_for_its_own_account() {
-        let user_dir = tempfile::tempdir_in(dirs::data_local_dir().unwrap()).unwrap();
+        let user_dir = tempfile::tempdir().unwrap();
         let account = crate::app_update::windows_session::current_account().unwrap();
         if let Err(error) = pin_directories(user_dir.path(), Some(&account)) {
             panic!("Could not verify the per-user installation directory: {error}");

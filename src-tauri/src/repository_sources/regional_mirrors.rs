@@ -107,6 +107,16 @@ pub(crate) fn official_regional_mirror_target(
     counterpart(config, repo).is_some()
 }
 
+/// Trust the catalog pair, not a guess about which endpoint supplied a loose DLL.
+pub(crate) fn official_regional_mirror_pair(
+    config: &AppConfig,
+    left: &ModRepositoryConfig,
+    right: &ModRepositoryConfig,
+) -> bool {
+    counterpart(config, left).is_some_and(|peer| peer.id == right.id)
+        || counterpart(config, right).is_some_and(|peer| peer.id == left.id)
+}
+
 /// The GUID pairs the two catalog entries. The old manifest's binding proves
 /// which of those actual Release endpoints supplied the installation.
 pub(crate) fn regional_mirror_binding(

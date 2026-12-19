@@ -381,7 +381,7 @@ fn commit_inner(
                 }
                 session
                     .release_target_claims
-                    .verify_reinstalled_paths(state, &roots, &written, &changes)?;
+                    .verify_reinstalled_paths(state, &roots, solved, &written, &changes)?;
                 super::file_relations::verify(session, solved, &[])?;
                 if session.release_target_claims.switches_source() {
                     let (current_root, config) = freshness::current_target(state)?;

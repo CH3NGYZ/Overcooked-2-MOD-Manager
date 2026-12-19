@@ -2,6 +2,7 @@ use super::historical_manifests::HistoricalManifest;
 use super::loose_files::{LooseFile, exact_replacement};
 use super::manifest_replacement::ManifestReplacement;
 use super::missing_install::{MissingInstallRecord, endpoints};
+use super::search::map_retirements::{self, MapRetirement};
 use super::*;
 use crate::config::repository_id_is_configured;
 use crate::mod_changes::progress::PreparationError;
@@ -423,9 +424,22 @@ impl ReleaseTargetClaims {
         &self,
         state: &AppState,
         roots: &TransactionRoots,
+        solved: &Inventory,
         written: &BTreeMap<String, String>,
         changes: &[OwnedMutation],
     ) -> Result<(), String> {
+        for map in solved
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Map)
+        {
+            for copy in self.retirements.get(&map.id).into_iter().flatten() {
+                let canonical = mods::canonical_dll_name(&copy.dll_file);
+                for variant in endpoints(&canonical) {
+                    verify_missing_dll_variant(roots, &map.id, &canonical, &variant)?;
+                }
+            }
+        }
         let config = self
             .missing_records
             .values()
@@ -507,15 +521,48 @@ impl ReleaseTargetClaims {
         roots: TransactionRoots,
         solved: &Inventory,
     ) -> Result<Self, ReleaseTargetError> {
-        if !solved
+        let has_release = solved
             .nodes
             .iter()
-            .any(|node| selected_release(session, node).is_some())
-        {
+            .any(|node| selected_release(session, node).is_some());
+        let projected_dll = session
+            .map_payload
+            .as_ref()
+            .is_some_and(|payload| payload.explicit.is_some())
+            && session
+                .trusted
+                .inventory
+                .nodes
+                .iter()
+                .zip(&solved.nodes)
+                .any(|(before, after)| {
+                    before.kind == NodeKind::Mod
+                        && !before.is_registered_map_plugin()
+                        && before.current.is_some()
+                        && after.current.is_none()
+                });
+        if !has_release && !projected_dll {
             return Ok(Self::default());
         }
         let mut builder = Builder::indexed(session, roots, map_roots(session, solved)?)?;
-        let ordinary = Self::collect_indexed(&builder, solved);
+        // A map must prove the old DLL unclaimed against the original records,
+        // even if another package is authorized to replace a historical manifest.
+        let maps = if projected_dll {
+            let final_levels = final_package(solved)?.map(|root| format!("{root}/levels"));
+            map_retirements::collect(&builder)
+                .into_iter()
+                .filter(|claim| {
+                    solved.nodes[claim.previous].current.is_none()
+                        && claim.selected(session, solved, final_levels.as_deref())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ordinary = Self::collect_indexed(&builder, solved, &maps);
+        if !has_release {
+            return ordinary;
+        }
         if ordinary.as_ref().is_err_and(|error| match error {
             ReleaseTargetError::ForeignManifest { .. } => false,
             ReleaseTargetError::Unverified(message) => {
@@ -529,7 +576,7 @@ impl ReleaseTargetClaims {
             return ordinary;
         }
         builder.exclude_historical_records(historical.keys().map(String::as_str).collect());
-        let Ok(mut claims) = Self::collect_indexed(&builder, solved) else {
+        let Ok(mut claims) = Self::collect_indexed(&builder, solved, &maps) else {
             return ordinary;
         };
         if historical.values().any(|record| {
@@ -546,19 +593,30 @@ impl ReleaseTargetClaims {
     fn collect_indexed(
         builder: &Builder<'_>,
         solved: &Inventory,
+        maps: &[MapRetirement<'_>],
     ) -> Result<Self, ReleaseTargetError> {
         let session = builder.session;
-        let mut releases = solved
-            .nodes
-            .iter()
-            .filter_map(|node| selected_release(session, node));
-        let Some(first) = releases.next() else {
-            return Ok(Self::default());
-        };
         let mut result = Self::default();
         let mut seen = BTreeSet::new();
+        for claim in maps {
+            let owner = &solved.nodes[claim.map].id;
+            if !seen.insert(path_key(Path::new(&claim.copy.dll_file))) {
+                return Err(InstallBlock::PathCollision
+                    .report(owner, &claim.copy.dll_file)
+                    .into());
+            }
+            result
+                .retirements
+                .entry(owner.clone())
+                .or_default()
+                .push(claim.copy.clone());
+        }
         let mut reserved_records = BTreeSet::new();
-        for (node, payload) in std::iter::once(first).chain(releases) {
+        for (node, payload) in solved
+            .nodes
+            .iter()
+            .filter_map(|node| selected_release(session, node))
+        {
             let current = node
                 .current
                 .as_ref()
@@ -566,7 +624,19 @@ impl ReleaseTargetClaims {
             let levels = crate::mod_changes::level_trees::selected_bundled_level_root(
                 &node.id, solved, current, payload,
             )?;
-            let recovery = if node.kind == NodeKind::Mod {
+            let loose_switch = session
+                .trusted
+                .duplicate_releases
+                .unrecorded_source_switch(&node.id, &payload.candidate.id);
+            if let Some(copy) = loose_switch {
+                let frozen = Fingerprint::capture(&game(&copy.dll_file).resolve(&builder.roots)?)?;
+                if frozen != copy.fingerprint {
+                    return Err(InstallBlock::VerificationChanged
+                        .report(&node.id, &copy.dll_file)
+                        .into());
+                }
+            }
+            let recovery = if node.kind == NodeKind::Mod && loose_switch.is_none() {
                 match builder.source_switch_record(&node.id, payload, levels.as_deref())? {
                     Some(record) => Some(record),
                     None if session
@@ -663,6 +733,16 @@ impl ReleaseTargetClaims {
                 && before.current.is_some()
                 && after.current.is_none()
                 && !result.consumes(&before.id)
+                && !(before.is_registered_map_plugin()
+                    && session.trusted.files[&before.id]
+                        .summary
+                        .bundle_parent_node_id
+                        .as_ref()
+                        .is_some_and(|parent| {
+                            session
+                                .selected_map_batches(solved)
+                                .any(|batch| batch.node_ids.contains(parent))
+                        }))
             {
                 return Err(InstallBlock::Unverified
                     .report(&before.id, before.id.trim_start_matches("dll:"))

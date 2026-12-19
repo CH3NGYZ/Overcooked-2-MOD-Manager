@@ -29,6 +29,10 @@ impl Builder<'_> {
             .trusted
             .duplicate_releases
             .guid_zip(owner, &payload.candidate.id);
+        let loose_switch = session
+            .trusted
+            .duplicate_releases
+            .unrecorded_source_switch(owner, &payload.candidate.id);
         let mut copies = Vec::new();
         let registered = std::cell::OnceCell::new();
         let resources = std::cell::OnceCell::new();
@@ -73,7 +77,8 @@ impl Builder<'_> {
                 let Some(key) = &previous.member_key else {
                     continue;
                 };
-                if !select_old(index, key)
+                if loose_switch.is_some_and(|copy| !local || copy.member_key != *key)
+                    || !select_old(index, key)
                     || previous.guid.trim().is_empty()
                     || (!guid_zip
                         && known.is_some_and(|copies| {
@@ -89,7 +94,20 @@ impl Builder<'_> {
                     && !guid_zip
                     && (!relocated_local || recovery.is_some() || files.manifests.is_empty())
                 {
-                    continue;
+                    let Some(copy) = loose_switch.filter(|copy| local && copy.member_key == *key)
+                    else {
+                        continue;
+                    };
+                    let staged = payload
+                        .release_files
+                        .as_ref()
+                        .and_then(|files| files.get(&path_key(Path::new(key))))
+                        .ok_or_else(|| {
+                            InstallBlock::NeedsVerifiedRelease.report(owner, &copy.dll_file)
+                        })?;
+                    if copy.fingerprint.same_content(staged) {
+                        continue;
+                    }
                 }
                 let Some(member) = files
                     .summary
@@ -113,6 +131,15 @@ impl Builder<'_> {
                     })
                 {
                     continue;
+                }
+                if loose_switch.is_some()
+                    && self
+                        .records
+                        .portable_claims(&member.dll_file)
+                        .next()
+                        .is_some()
+                {
+                    return Err(InstallBlock::InstallRecord.report(owner, &member.dll_file));
                 }
                 let registry = registered.get_or_init(|| self.registered_map_plugins());
                 let registry = registry.as_ref().map_err(|_| {

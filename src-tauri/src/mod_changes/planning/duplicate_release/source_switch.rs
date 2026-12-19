@@ -138,9 +138,6 @@ fn project(
         || node.kind != NodeKind::Mod
         || !node.mutable
         || node.id.starts_with("map-dll:")
-        || trusted
-            .declared_bundle_switch_members
-            .contains_key(&node.id)
         || dependency_request.is_some_and(|request| {
             request
                 .roots
@@ -157,8 +154,27 @@ fn project(
     let Some(files) = trusted.files.get(&node.id) else {
         return Ok(false);
     };
-    let [manifest] = files.manifests.as_slice() else {
-        return Ok(false);
+    let declared = trusted.declared_bundle_switch_members.get(&node.id);
+    let manifest = match files.manifests.as_slice() {
+        [manifest] if declared.is_none() => Some(manifest),
+        [] if dependency_request.is_none()
+            && node.enabled
+            && plugin.enabled
+            && files.summary.repository_id.as_deref().is_some_and(|id| {
+                crate::config::unique_mod_repository_by_id(&trusted.config, id).is_some_and(
+                    |previous| {
+                        crate::config::official_regional_mirror_pair(
+                            &trusted.config,
+                            previous,
+                            repo,
+                        )
+                    },
+                )
+            }) =>
+        {
+            None
+        }
+        _ => return Ok(false),
     };
     let Some(key) = plugin.member_key.as_deref() else {
         return Ok(false);
@@ -166,7 +182,7 @@ fn project(
     let Some(item) = representative(trusted, repo, files).filter(|item| {
         !item.is_dependency
             && item.bundled_with_dll.is_none()
-            && item.package_id.as_deref() == Some(manifest.repository_id.as_str())
+            && item.package_id.as_deref() == manifest.map(|record| record.repository_id.as_str())
             && item
                 .guid
                 .as_deref()
@@ -174,7 +190,8 @@ fn project(
     }) else {
         return Ok(false);
     };
-    let regional = regional_release_source(&trusted.config, repo, manifest).is_some()
+    let regional = manifest
+        .is_none_or(|record| regional_release_source(&trusted.config, repo, record).is_some())
         && mods::repository_matches_mod(
             repo,
             item.guid.as_deref(),
@@ -182,7 +199,8 @@ fn project(
             item.original_filename.as_deref(),
             item.version.as_deref(),
         );
-    let automatic = regional || item.replacement_repository_id.as_deref() == Some(repository_id);
+    let automatic = regional
+        || (manifest.is_some() && item.replacement_repository_id.as_deref() == Some(repository_id));
     candidates.retain(|candidate| {
         let (Some(tag), Some(prerelease)) = (
             candidate.tag.as_deref(),
@@ -197,7 +215,9 @@ fn project(
             && repo.channel.allows_prerelease(prerelease)
             && zip_candidate(repo, candidate, asset_name))
             || (dependency_request.is_none()
-                && related_release_source(&trusted.config, repo, manifest, tag, prerelease))
+                && manifest.is_some_and(|record| {
+                    related_release_source(&trusted.config, repo, record, tag, prerelease)
+                }))
     });
     if candidates.is_empty() {
         return Ok(false);
@@ -222,13 +242,21 @@ fn project(
         .clone_from(&target.summary.name_i18n);
     let mut projected = node.clone();
     projected.candidates_complete = target_node.candidates_complete;
+    let previous_id = node.id.clone();
+    let declared = declared.cloned();
     let proof = Consolidation {
         node: projected,
         files: summary,
         retired: vec![],
-        replaced_ids: BTreeSet::from([node.id.clone(), target_id]),
+        replaced_ids: BTreeSet::from([previous_id.clone(), target_id.clone()]),
         guid_zip: false,
     };
     attach(trusted, repository_id, candidates, proof, Some(retired));
+    if let Some(keys) = declared {
+        trusted.declared_bundle_switch_members.remove(&previous_id);
+        trusted
+            .declared_bundle_switch_members
+            .insert(target_id, keys);
+    }
     Ok(true)
 }

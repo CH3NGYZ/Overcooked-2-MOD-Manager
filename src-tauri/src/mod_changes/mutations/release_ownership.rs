@@ -130,7 +130,7 @@ enum PackageProof<'a> {
         legacy_diylevel_core: Option<&'a str>,
     },
     /// Same installed and verified incoming core, at the exact same path.
-    Replacement,
+    Replacement { identical_only: bool },
 }
 
 struct PackageScope<'a> {
@@ -187,7 +187,10 @@ impl PackageScope<'_> {
         }
         let changed = !before.same_content(digest);
         match self.proof {
-            PackageProof::Replacement => Ok(if changed {
+            PackageProof::Replacement {
+                identical_only: true,
+            } if changed => Err(InstallBlock::ResidueDiffers),
+            PackageProof::Replacement { .. } => Ok(if changed {
                 FileReplacement::VerifiedSource
             } else {
                 FileReplacement::Identical
@@ -437,10 +440,16 @@ impl Builder<'_> {
                 })
                 .ok_or_else(|| unknown.into());
         };
+        let proven_mirror = self
+            .session
+            .trusted
+            .duplicate_releases
+            .unrecorded_source_switch(owner, &payload.candidate.id)
+            .is_some_and(|previous| previous.member_key == primary_key && old.manifests.is_empty());
         if installed.next().is_some()
             || installed_node.id != owner
             || !installed_node.mutable
-            || candidate.source_id.as_ref() != Some(&core.repo.id)
+            || (candidate.source_id.as_ref() != Some(&core.repo.id) && !proven_mirror)
             || installed_core.member_key.as_deref() != Some(primary_key)
             || old.manifests.len() > 1
             || old.manifests.iter().any(|previous| {
@@ -494,7 +503,9 @@ impl Builder<'_> {
         Ok(PackageScope {
             directory,
             primary_key,
-            proof: PackageProof::Replacement,
+            proof: PackageProof::Replacement {
+                identical_only: proven_mirror,
+            },
         })
     }
 }

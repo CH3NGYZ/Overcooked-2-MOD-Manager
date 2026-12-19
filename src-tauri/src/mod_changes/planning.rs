@@ -1098,6 +1098,10 @@ fn resolve_inner(
         &session.plan.result.actions,
         solved.as_ref(),
     );
+    super::map_file_conflicts::exclude_retired(
+        &mut file_removals,
+        &session.plan.retired_mod_copies,
+    );
     session.plan.file_conflict_removals = file_removals;
     session.solved = solved;
     Ok(())

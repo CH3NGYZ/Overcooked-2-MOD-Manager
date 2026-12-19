@@ -4,7 +4,8 @@ use crate::models::AppConfig;
 use std::path::{Path, PathBuf};
 
 pub(crate) use crate::repository_sources::regional_mirrors::{
-    official_regional_mirror_target, regional_mirror_binding, regional_mirror_digests,
+    official_regional_mirror_pair, official_regional_mirror_target, regional_mirror_binding,
+    regional_mirror_digests,
 };
 
 mod availability;

@@ -3,10 +3,13 @@ use super::claims::ReleaseTargetError;
 use super::loose_files::{exact_replacement, keeps_provider};
 use super::*;
 
+pub(super) mod map_retirements;
+
 pub(in crate::mod_changes) struct LooseReleaseSearch<'a> {
     session: &'a PlanSession,
     roots: TransactionRoots,
     by_owner: BTreeMap<usize, BTreeMap<String, Vec<Provider>>>,
+    map_retirements: Vec<map_retirements::MapRetirement<'a>>,
     accepted_claims: Option<ReleaseTargetClaims>,
     rejection: Option<String>,
 }
@@ -27,6 +30,7 @@ impl<'a> LooseReleaseSearch<'a> {
             session,
             roots: transaction_roots(state, session)?,
             by_owner: BTreeMap::new(),
+            map_retirements: Vec::new(),
             accepted_claims: None,
             rejection: None,
         };
@@ -183,6 +187,22 @@ impl<'a> LooseReleaseSearch<'a> {
                 }));
             }
         }
+        if session
+            .map_payload
+            .as_ref()
+            .and_then(|payload| payload.explicit.as_ref())
+            .is_some_and(|batch| batch.member_files.values().any(|paths| !paths.is_empty()))
+        {
+            let builder = match &builder {
+                Some(builder) => builder,
+                None => builder.insert(Builder::indexed(
+                    session,
+                    self.roots.clone(),
+                    installed_map_roots(session)?,
+                )?),
+            };
+            self.map_retirements = map_retirements::collect(builder);
+        }
         if registry.get().is_some_and(Result::is_err) {
             // A failed read can change which branch the solver chooses, even
             // before it encounters a conflict in an otherwise valid solution.
@@ -279,7 +299,7 @@ impl<'a> LooseReleaseSearch<'a> {
         original: &Inventory,
         projected: &mut BTreeSet<usize>,
     ) {
-        if self.by_owner.is_empty() {
+        if self.by_owner.is_empty() && self.map_retirements.is_empty() {
             return;
         }
         // A later branch can turn the selected owner off or restore its old
@@ -321,6 +341,18 @@ impl<'a> LooseReleaseSearch<'a> {
                     }
                     _ => {}
                 }
+            }
+        }
+        for claim in &self.map_retirements {
+            let index = claim.previous;
+            if inventory.nodes[index] == original.nodes[index]
+                && !retired.contains_key(&index)
+                && final_levels
+                    .as_ref()
+                    .is_none_or(|levels| !within(&claim.copy.dll_file, levels))
+                && claim.selected(self.session, inventory, final_levels.as_deref())
+            {
+                projected.insert(index);
             }
         }
         for &index in projected.iter() {

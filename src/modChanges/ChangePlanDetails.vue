@@ -113,8 +113,8 @@ function describeCondition(reason: Reason) {
             <th scope="col">{{ t('modChanges.column.reason') }}</th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.key" :class="{ 'is-child': row.bundled || row.retired, 'diagnostic-start': row.diagnostic?.start }"
+        <tbody v-for="row in rows" :key="row.key">
+          <tr :class="{ 'is-child': row.bundled || row.retired, 'diagnostic-start': row.diagnostic?.start }"
             :data-diagnostic-path="row.diagnostic?.path" :data-diagnostic-depth="row.diagnostic?.depth"
             :data-change-node="row.bundled || row.retired ? undefined : row.nodeId"
             :data-change-parent="row.bundled || row.retired ? row.nodeId : undefined"
@@ -134,9 +134,6 @@ function describeCondition(reason: Reason) {
               <span v-if="row.retired" class="details-member">{{ row.label || t('modChanges.unnamedItem') }}</span>
               <strong v-else-if="!row.bundled">{{ row.label || t('modChanges.unnamedItem') }}</strong>
               <span v-if="row.memberOnly || row.bundled" class="details-member" :title="row.member?.path">{{ row.member?.name || t('modChanges.unnamedPlugin') }}</span>
-              <ul v-if="row.retiredPaths" class="details-paths details-secondary">
-                <li v-for="path in row.retiredPaths" :key="path"><code>{{ path }}</code></li>
-              </ul>
             </th>
             <td class="details-version oc2-table-version">{{ row.version ? `${row.version.from ? `${row.version.from} → ` : ''}${row.version.to || '—'}` : row.diagnostic?.edge && !row.diagnostic.providers?.length ? '—' : '' }}</td>
             <td class="details-reason">
@@ -164,7 +161,7 @@ function describeCondition(reason: Reason) {
                   <span v-if="reason.requirement || reason.prerelease != null" class="reason-condition"> · {{ describeCondition(reason) }}</span>
                 </li>
               </ul>
-              <span v-else-if="row.retired">{{ t('modChanges.retireReason') }}</span>
+              <span v-else-if="row.retired && !row.fileConflictWith">{{ t('modChanges.retireReason') }}</span>
               <span v-else-if="row.bundleReason">{{ t(`modChanges.bundle.${row.bundleReason}`) }}</span>
               <span v-else-if="row.selected">{{ t('modChanges.detailsSelection') }}</span>
               <template v-else>
@@ -172,6 +169,13 @@ function describeCondition(reason: Reason) {
                 <span v-if="row.causes?.length" class="details-secondary">{{ t('modChanges.causedBy', { names: listFormat.format(row.causes) }) }}</span>
               </template>
               <span v-if="row.remainsDisabled" class="details-secondary">{{ t('modChanges.remainsDisabled') }}</span>
+            </td>
+          </tr>
+          <tr v-if="row.paths?.length" class="details-path-row">
+            <td colspan="6">
+              <ul class="details-paths details-secondary">
+                <li v-for="path in row.paths" :key="path"><code>{{ path }}</code></li>
+              </ul>
             </td>
           </tr>
         </tbody>
@@ -217,7 +221,14 @@ function describeCondition(reason: Reason) {
 .details-secondary, .reason-condition { color: var(--oc2-text-2); }
 .details-secondary { display: block; font-size: 12px; }
 .reason-list, .details-paths { list-style: none; padding: 0; margin: 0; }
-.details-paths { font-weight: 400; }
+.details-table .details-path-row td { border-block-start: 0; padding-block: 0 4px; padding-inline-start: 24px; }
+.details-paths { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .details-scroll:has(.details-path-row) { --oc2-table-cell-padding: 4px 6px; }
+  .details-table:has(.details-path-row) :is(.details-category, .plan-row-status) { padding-inline: 5px; }
+  .details-table:has(.details-path-row) .is-child .details-item { padding-inline-start: 12px; }
+  .details-table:has(.details-path-row) thead th:last-child { inline-size: 24%; }
+}
 .details-empty { margin: 0; }
 .reason-list li + li { margin-top: 4px; }
 </style>

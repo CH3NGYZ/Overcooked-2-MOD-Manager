@@ -49,6 +49,15 @@ impl DuplicateReleases {
             .as_ref()
     }
 
+    pub(in crate::mod_changes) fn unrecorded_source_switch(
+        &self,
+        node_id: &str,
+        candidate_id: &str,
+    ) -> Option<&RetiredModCopy> {
+        self.source_switch(node_id, candidate_id)
+            .filter(|copy| copy.manifest_id.is_none())
+    }
+
     pub(in crate::mod_changes) fn selected(
         &self,
         original: &Inventory,

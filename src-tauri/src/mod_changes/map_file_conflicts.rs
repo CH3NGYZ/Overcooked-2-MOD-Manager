@@ -408,10 +408,31 @@ pub(super) fn verify_current(
     verify(roots, session, &InstallRecords::read(roots, session)?)
 }
 
+pub(super) fn exclude_retired(
+    removals: &mut Vec<FileConflictRemoval>,
+    retirements: &BTreeMap<String, Vec<inventory::RetiredModCopy>>,
+) {
+    // The same verified original needs one confirmation row and one journal write.
+    removals.retain(|removal| {
+        let key = inventory::key(&removal.path);
+        !retirements.values().flatten().any(|copy| {
+            copy.recycle
+                && copy.fingerprint == removal.expected
+                && inventory::key(&copy.dll_file) == key
+                && copy.identities.iter().any(|(target, identity)| {
+                    target.root == RootKind::Game
+                        && inventory::key(&target.relative) == key
+                        && *identity == removal.identity
+                })
+        })
+    });
+}
+
 pub(super) fn verify_matches(session: &PlanSession, solved: &Inventory) -> Result<(), String> {
     // The inventory revision uses file metadata. A content-only change can
     // create a hash match and invalidate an approved path fallback.
-    let current = collect(session, solved).map_err(|_| "modChanges.targetChanged")?;
+    let mut current = collect(session, solved).map_err(|_| "modChanges.targetChanged")?;
+    exclude_retired(&mut current, &session.plan.retired_mod_copies);
     if current != session.plan.file_conflict_removals {
         return Err("modChanges.targetChanged".into());
     }

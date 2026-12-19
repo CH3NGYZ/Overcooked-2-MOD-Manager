@@ -27,6 +27,11 @@ pub(super) enum FileReplacement {
 }
 
 impl LooseFile {
+    pub(in crate::mod_changes::mutations) fn is_identical_at(&self, destination: &str) -> bool {
+        self.replacement == FileReplacement::Identical
+            && inventory::key(&self.relative) == inventory::key(destination)
+    }
+
     pub(super) fn backup_target(&self, operation: &str) -> Option<TransactionPath> {
         self.conflict.as_ref().map(|_| {
             data(&format!(
@@ -91,6 +96,12 @@ impl Builder<'_> {
             .trusted
             .duplicate_releases
             .copies_for(&node.id, &current.id);
+        let loose_switch = self
+            .session
+            .trusted
+            .duplicate_releases
+            .unrecorded_source_switch(&node.id, &current.id)
+            .is_some();
         let scoped_release =
             current.tag.is_some() && !current.raw && payload.candidate.source_id.is_some();
         if scoped_release
@@ -180,6 +191,7 @@ impl Builder<'_> {
                 && own
                 && old.manifests.is_empty()
                 && old.summary.members.len() == 1
+                && !loose_switch
                 && !self
                     .session
                     .trusted
@@ -216,7 +228,7 @@ impl Builder<'_> {
             }
             let target = if is_dll { &canonical } else { source };
             let proof = package.get_or_init(|| self.package_scope(&node.id, payload));
-            if own && proof.is_err() {
+            if own && proof.is_err() && !loose_switch {
                 // Existing scanned owners still use the ordinary replacement
                 // checks when a scoped claim is unavailable (e.g. no digest).
                 continue;

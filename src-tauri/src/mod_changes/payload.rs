@@ -304,12 +304,10 @@ fn stage_asset(
         let retiring = trusted
             .duplicate_releases
             .copies_for(node_id, &candidate.id);
-        let replaced = retiring.or_else(|| {
-            trusted
-                .duplicate_releases
-                .source_switch(node_id, &candidate.id)
-                .map(std::slice::from_ref)
-        });
+        let source_switch = trusted
+            .duplicate_releases
+            .source_switch(node_id, &candidate.id);
+        let replaced = retiring.or_else(|| source_switch.map(std::slice::from_ref));
         let primary = repo.map(|repo| repo.plugin_guid.as_str());
         let (mut provides, member_roles) = read_members(
             trusted,
@@ -348,6 +346,16 @@ fn stage_asset(
                 1 => (),
                 _ => return Err(package_identity_conflict(node_id, primary, matches)),
             }
+        }
+        if let Some(previous) = source_switch.filter(|copy| copy.manifest_id.is_none()) {
+            retired_copies::verify_loose_mirror(
+                previous,
+                primary.ok_or(retired_copies::INVALID)?,
+                &provides,
+                trusted.declared_bundle_members(node_id),
+                candidate.tag.as_deref(),
+                is_zip && asset_digest_verified,
+            )?;
         }
         let framework = super::level_trees::unique_framework_member(node_id, &provides)?;
         let framework_version = framework

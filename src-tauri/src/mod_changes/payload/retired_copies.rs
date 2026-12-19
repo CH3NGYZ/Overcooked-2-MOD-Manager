@@ -12,6 +12,37 @@ pub(super) fn contains(copies: Option<&[RetiredModCopy]>, plugin: &ProvidedPlugi
     })
 }
 
+pub(super) fn verify_loose_mirror<'a>(
+    previous: &RetiredModCopy,
+    guid: &str,
+    actual: &[ProvidedPlugin],
+    mut siblings: impl Iterator<Item = &'a ProvidedPlugin>,
+    tag: Option<&str>,
+    verified_zip: bool,
+) -> Result<(), String> {
+    use crate::releases::compare_release_versions;
+    let version = actual
+        .iter()
+        .find(|member| member.enabled && same_guid(&member.guid, guid))
+        .and_then(|member| member.version.as_deref())
+        .ok_or(INVALID)?;
+    if !verified_zip
+        || !tag.is_some_and(|tag| compare_release_versions(version, tag) == Some(Ordering::Equal))
+        || !compare_release_versions(version, &previous.version).is_some_and(Ordering::is_ge)
+        // A catalog bundle declaration is not permission to move or remove another DLL.
+        || siblings.any(|old| {
+            !actual.iter().any(|new| {
+                new.member_key == old.member_key
+                    && same_guid(&new.guid, &old.guid)
+                    && new.enabled == old.enabled
+            })
+        })
+    {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 /// Advertised tags do not authorize retiring a DLL. Check the real core and
 /// reject a package that would reinstall a GUID it is meant to retire.
 pub(super) fn verify(

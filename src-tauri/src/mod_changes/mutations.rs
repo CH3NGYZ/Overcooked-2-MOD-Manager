@@ -115,6 +115,17 @@ pub(super) fn assemble(
         .stage_historical_removals(&mut builder)?;
     let migration = roots::prepare(&mut builder, solved)?;
     for node in &solved.nodes {
+        if node.kind == NodeKind::Map
+            && let Some(copies) = retirements.get(&node.id)
+        {
+            for copy in copies {
+                let previous = copy
+                    .previous_owner
+                    .as_deref()
+                    .ok_or("modChanges.targetChanged")?;
+                builder.retire_copy(&node.id, previous, copy, migration.as_ref())?;
+            }
+        }
         if session.release_target_claims.consumes(&node.id) {
             continue;
         }
@@ -662,6 +673,17 @@ impl Builder<'_> {
                 .session
                 .release_target_claims
                 .get(&node.id, &ownership_key);
+            if let Some(loose) = loose.filter(|loose| loose.is_identical_at(&destination))
+                && self
+                    .session
+                    .trusted
+                    .duplicate_releases
+                    .unrecorded_source_switch(&node.id, &current.id)
+                    .is_some()
+            {
+                final_files.push(loose.relative.clone());
+                continue;
+            }
             let claims = &self.session.release_target_claims;
             let restoring_owned = claims.restores_path(&node.id, &ownership_key);
             let restoring_missing = if let Some(record) = reinstall {

@@ -11,6 +11,8 @@ mod filename_relations;
 mod identity;
 #[path = "live_game/map_dependencies.rs"]
 mod map_dependencies;
+#[path = "live_game/map_loose_dll.rs"]
+mod map_loose_dll;
 #[path = "live_game/map_payload.rs"]
 mod map_payload;
 

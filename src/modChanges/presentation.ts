@@ -69,7 +69,7 @@ interface ChangePlanDetailRow {
   bundled?: boolean
   bundledParentId?: string
   retired?: string
-  retiredPaths?: readonly string[]
+  paths?: readonly string[]
   remainsDisabled?: boolean
   fileConflictWith?: string
   bundleReason?: 'enabled' | 'disabled' | 'included'
@@ -206,6 +206,7 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
       else memberActions.set(nodeId, [action])
     } else if (!parentActions.has(nodeId) || isPackageAction(action)) parentActions.set(nodeId, action)
   }
+  const showsRetirementPaths = (id: string) => plan.prepared && !!plan.retired_mod_copies?.[id]?.length
   const actionRow = (action: DeepReadonly<ChangeAction>, bundled = false): ChangePlanDetailRow => {
     const { node_id: nodeId, member_key: memberKey, kind } = action
     const item = items.get(nodeId)
@@ -221,8 +222,10 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
     coveredNodes.add(nodeId)
     if (version?.to) coveredTags.set(nodeId, version.to)
     const category = memberKey && (node?.kind === 'map' || node?.presentation_kind === 'mod_package') ? memberCategory(member) : nodeCategory(node)
+    const path = !bundled && changesVersion && showsRetirementPaths(nodeId) && node?.kind === 'mod' && node.members?.length === 1
+      ? node.members[0]?.dll_file : undefined
     return { key: JSON.stringify([nodeId, kind, memberKey ?? null]), nodeId, statusKey, kind, category, label: labels.get(nodeId),
-      member: plugin, memberOnly: !!memberKey, bundled, bundledParentId: bundled ? nodeId : undefined, reason: action.reason, reasons, causes, version,
+      member: plugin, memberOnly: !!memberKey, paths: path ? [path] : undefined, bundled, bundledParentId: bundled ? nodeId : undefined, reason: action.reason, reasons, causes, version,
       remainsDisabled: !memberKey && changesVersion && node?.kind === 'map' && node.enabled === false,
       preparationStage: changesVersion ? item?.stage : undefined, waitsForPackage: changesVersion }
   }
@@ -235,11 +238,13 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
     const copies = plan.retired_mod_copies?.[nodeId]
     if (!copies?.length || !isPackageAction(action) || shownRetirements.has(nodeId)) return
     shownRetirements.add(nodeId)
+    const map = nodes.get(nodeId)?.kind === 'map'
     for (const copy of copies) {
       const statusKey = changeStatusKey(nodeId, copy.member_key)
       rows.push({ key: `retire:${statusKey}`, nodeId, statusKey, kind: copy.recycle ? 'recycle_file' : 'retire', category: 'mod', retired: copy.member_key,
-        label: labels.get(nodeId) || copy.label.trim() || namedPlugin(copy.dll_file)?.name,
-        retiredPaths: [copy.dll_file, ...(copy.resource_files ?? [])], version: versionPair(undefined, copy.version) })
+        label: (!map && labels.get(nodeId)) || copy.label.trim() || namedPlugin(copy.dll_file)?.name,
+        fileConflictWith: map ? labels.get(nodeId) : undefined,
+        paths: [copy.dll_file, ...(copy.resource_files ?? [])], version: versionPair(undefined, copy.version) })
     }
   }
   for (const [parentId, bundled] of Object.entries(progress?.bundled_dlls ?? plan.bundled_dlls ?? {})) {
@@ -261,6 +266,7 @@ export function changePlanDetails(plan: DeepReadonly<ChangePlan>, progress?: Dee
       const child = actionRow(sourceAction, true)
       const file = namedPlugin(bundled.dll_file)
       rows.push({ ...child, key: JSON.stringify([parentId, child.key, bundled.member_key]), member: file,
+        paths: showsRetirementPaths(parentId) || showsRetirementPaths(sourceAction.node_id) ? [bundled.dll_file] : undefined,
         bundledParentId: parentId,
         category: bundled.role === 'dependency' ? 'dependency' : bundled.role ? 'plugin' : undefined,
         bundleReason: isPackageAction(sourceAction) ? 'included' : sourceAction.kind === 'enable' ? 'enabled' : 'disabled',

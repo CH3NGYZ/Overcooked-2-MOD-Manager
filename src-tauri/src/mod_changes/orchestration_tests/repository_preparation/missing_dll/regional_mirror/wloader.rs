@@ -186,10 +186,14 @@ impl WLoaderFixture {
         )
     }
 
-    async fn prepare(&self) -> PreparationOutcome {
+    fn plan_switch(&self) -> ChangePlan {
         let mut selection = request(self.next_id, Some(&self.next.tag), true);
         selection.roots[0].asset_name = Some(self.asset.into());
-        let plan = planning::create(&self.fixture.state, selection).unwrap();
+        planning::create(&self.fixture.state, selection).unwrap()
+    }
+
+    async fn prepare(&self) -> PreparationOutcome {
+        let plan = self.plan_switch();
         preparation::prepare(self.fixture.state.clone(), plan.plan_id, |_| {}).await
     }
 
@@ -231,6 +235,9 @@ impl WLoaderFixture {
         );
     }
 }
+
+#[path = "wloader/unrecorded.rs"]
+mod unrecorded;
 
 #[tokio::test]
 async fn wloader_mirrors_move_only_the_manifest_in_both_directions() {

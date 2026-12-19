@@ -9,6 +9,7 @@ use std::path::Path;
 /// Avoid preparing downloads for MOD actions the trusted solver already knows about.
 pub(super) fn check_plan(state: &AppState, session: &PlanSession) -> Result<(), String> {
     if !session.plan.file_conflict_removals.is_empty()
+        || !session.plan.retired_mod_copies.is_empty()
         || session.plan.result.actions.iter().any(|action| {
             session
                 .trusted

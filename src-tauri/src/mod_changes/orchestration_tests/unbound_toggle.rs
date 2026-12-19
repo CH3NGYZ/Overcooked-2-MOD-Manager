@@ -117,6 +117,7 @@ fn map(f: &Fixture, enabled: bool, relations: Vec<RepositoryRelation>) -> std::p
                         relations,
                         file_conflicts: Vec::new(),
                         release_relations: vec![],
+                        installed_release_published_at: None,
                         installed_mapset_version: metadata.version,
                     },
                 )]),

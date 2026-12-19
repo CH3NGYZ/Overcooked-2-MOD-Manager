@@ -125,6 +125,7 @@ async fn inspect_staged_zip(
         let origin = if let Some((map, tag)) = release {
             let primary = validate_map_release_sets(&sets, &map)?;
             Some(MapInstallOrigin {
+                release_published_at: crate::map_sources::independent_published_at(&map, &tag),
                 repository_id: Some(map.id),
                 mapid: map.mapid,
                 level_set_name: primary.name.clone(),

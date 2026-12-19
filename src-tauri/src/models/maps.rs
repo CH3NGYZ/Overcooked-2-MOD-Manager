@@ -291,6 +291,8 @@ pub struct MapRelationSnapshot {
     /// 只靠 info 版本无法判断装的是不是最新资产，所以安装时记下来。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub installed_mapset_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_release_published_at: Option<String>,
 }
 
 /// `<data_root>/manifests/map-relations.json` 的整份内容。

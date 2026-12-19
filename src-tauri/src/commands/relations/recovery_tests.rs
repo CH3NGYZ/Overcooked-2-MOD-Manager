@@ -136,6 +136,7 @@ fn dependency_snapshot_sync_keeps_explicit_map_origin_without_an_asset_version()
         file_conflicts: Vec::new(),
         release_relations: vec![],
         installed_mapset_version: String::new(),
+        installed_release_published_at: None,
     };
     let id = format!("{}map", level_sets::INSTALLED_PREFIX);
     let cleared = format!("{}cleared", level_sets::INSTALLED_PREFIX);

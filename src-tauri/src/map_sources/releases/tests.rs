@@ -177,3 +177,22 @@ fn source_reload_preserves_same_binding_cache_with_explicit_names_taking_precede
     assert!(merged[0].cached_releases.is_empty());
     assert!(map_to_info(&merged[0]).level_names.is_empty());
 }
+
+#[test]
+fn independent_map_publication_order_survives_renumbering_and_excludes_previews() {
+    let mut source = map();
+    let mut old = release("v5.2", false, String::new());
+    old.release_published_at = Some("2026-12-18T04:10:48Z".into());
+    let mut new = release("v1.7.0", false, String::new());
+    new.release_published_at = Some("2026-12-19T00:44:58+08:00".into());
+    let mut beta = release("v6.0-beta.1", true, String::new());
+    beta.release_published_at = Some("2026-12-20T00:00:00Z".into());
+    let history = [old, beta, new];
+    source.cached_releases = super::project_map_releases(&source, &history).unwrap();
+    assert_eq!(source.cached_releases.len(), 2);
+    assert_eq!(map_to_info(&source).latest_tag.as_deref(), Some("v1.7.0"));
+    assert!(super::independent_published_at(&source, "v5.2").is_some());
+    assert!(super::independent_published_at(&source, "v5.20").is_none());
+    source.tag = Some("all-maps".into());
+    assert!(super::independent_published_at(&source, "v5.2").is_none());
+}

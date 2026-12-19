@@ -266,3 +266,27 @@ test('page actions consume captured mapId/tag and all-source highlights retain l
   assert.match(engine, /replaceMap\(item\.id, snapshot\)/)
   assert.doesNotMatch(engine, /finalize:[\s\S]{0,80}loadMaps/)
 })
+
+test('独立发布的地图按同源 Tag 和发布时间更新，删除旧包不影响比较', () => {
+  const local = installed({ installed_repository_id: 'kx', installed_mapset_version: 'v5.2',
+    installed_release_published_at: '2026-12-18T04:10:48Z', version: '5.2' })
+  const latest = { tag_name: 'v1.7.0', release_published_at: '2026-12-18T16:44:58Z', assets: [] }
+  const map = online('kx', '', { shared_release_notes: false, release_derived: false,
+    asset_versions: [], latest_tag: latest.tag_name, latest_release: latest, cached_releases: [latest] })
+  const order = (s = {}, m = {}) => aggregate([{ ...map, ...m }], { ...local, ...s }).order
+  assert.equal(mapCardState(map, [local]), 'update_available')
+  assert.equal(order(), 'update_available')
+  assert.equal(order({ installed_mapset_version: latest.tag_name, installed_release_published_at: null }), 'latest')
+  assert.equal(order({ installed_release_published_at: '2026-12-19T04:10:48Z' }), 'ahead')
+  assert.equal(order({ installed_release_published_at: latest.release_published_at }), 'unknown')
+  assert.equal(order({ installed_release_published_at: undefined }), 'unknown')
+  assert.equal(order({ installed_release_published_at: undefined }, { cached_releases: [latest,
+    { tag_name: 'v5.2', release_published_at: local.installed_release_published_at }] }), 'update_available')
+  assert.equal(order({ installed_repository_id: undefined, map_id: 'kx' }), 'unknown')
+  assert.equal(order({ installed_repository_id: 'other' }), 'unknown')
+  assert.equal(order({}, { latest_release: { ...latest, release_published_at: null, published_at: latest.release_published_at } }), 'unknown')
+  assert.equal(order({}, { shared_release_notes: true }), 'unknown')
+  assert.equal(order({}, { release_derived: true }), 'unknown')
+  assert.equal(order({}, { asset_versions: rows(['v1.7.0', '1.7.0'], ['v5.2', '5.2']) }), 'ahead')
+  assert.equal(order({}, { asset_versions: rows(['v5.2', '5.2']) }), 'unknown')
+})

@@ -114,6 +114,26 @@ fn matching_level_names(map: &MapRepositoryConfig, body: &str) -> Vec<LevelName>
     }
 }
 
+fn independent_releases(map: &MapRepositoryConfig) -> bool {
+    !map.release_derived && map_tag(map).is_none() && map.asset_versions.is_empty()
+}
+
+fn publication(release: &ReleaseInfo) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let date = release.release_published_at.as_deref()?;
+    chrono::DateTime::parse_from_rfc3339(date).ok()
+}
+
+pub(crate) fn independent_published_at(map: &MapRepositoryConfig, tag: &str) -> Option<String> {
+    if !independent_releases(map) || tag.is_empty() {
+        return None;
+    }
+    let release = map
+        .cached_releases
+        .iter()
+        .find(|r| !r.draft && r.tag_name == tag)?;
+    publication(release).map(|date| date.to_rfc3339())
+}
+
 /// One projection for fresh source declarations and individual map refreshes.
 pub(super) fn project_map_releases(
     map: &MapRepositoryConfig,
@@ -127,10 +147,17 @@ pub(super) fn project_map_releases(
          * 硬过滤只会让写了 tag 的条目在 stable 渠道下整条消失。
          */
         Some(tag) => synthesize_releases(map, tag, releases),
-        None => Ok(crate::releases::filter_channel(
-            releases.to_vec(),
-            &map.channel,
-        )),
+        None => {
+            let mut eligible = crate::releases::filter_channel(releases.to_vec(), &map.channel);
+            if independent_releases(map)
+                && eligible
+                    .iter()
+                    .all(|release| publication(release).is_some())
+            {
+                eligible.sort_by_cached_key(|release| std::cmp::Reverse(publication(release)));
+            }
+            Ok(eligible)
+        }
     }
 }
 

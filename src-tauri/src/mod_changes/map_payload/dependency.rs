@@ -150,6 +150,15 @@ fn verify(
                 level_set_name_zh: primary.metadata.name_zh.clone().unwrap_or_default(),
                 author: primary.metadata.author.clone(),
                 mapset_version: candidate.tag.clone().ok_or("mapSource.releaseMissing")?,
+                release_published_at: candidate.source_id.as_ref().and_then(|id| {
+                    let map = session
+                        .trusted
+                        .config
+                        .map_repositories
+                        .iter()
+                        .find(|map| &map.id == id)?;
+                    crate::map_sources::independent_published_at(map, candidate.tag.as_deref()?)
+                }),
             }),
         };
         let inspection = DownloadInspection {

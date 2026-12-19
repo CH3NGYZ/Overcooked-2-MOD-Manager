@@ -402,6 +402,7 @@ export interface LevelSetInfo {
    * 本地 ZIP 导入或老版本装的没有记录，为空串。
    */
   installed_mapset_version?: string
+  installed_release_published_at?: string | null
   local_import?: boolean
   /** MD5(baseUID + version)：随版本变化，不能当稳定身份。 */
   uid: string

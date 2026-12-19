@@ -29,6 +29,7 @@ fn origin(set: &ImportedLevelSet, version: &str) -> crate::models::MapInstallOri
         level_set_name_zh: set.metadata.name_zh.clone().unwrap_or_default(),
         author: set.metadata.author.clone(),
         mapset_version: version.to_string(),
+        release_published_at: None,
     }
 }
 
@@ -311,6 +312,7 @@ fn installed_asset_version_follows_identity_and_survives_missing_entries() {
             file_conflicts: Vec::new(),
             release_relations: Vec::new(),
             installed_mapset_version: String::new(),
+            installed_release_published_at: None,
         },
     );
     crate::archive::write_map_relation_snapshots(&dir, &snapshots).unwrap();
@@ -341,4 +343,45 @@ fn installed_asset_version_follows_identity_and_survives_missing_entries() {
     );
 
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn installed_publication_survives_refresh_and_is_cleared_by_local_replacement() {
+    use crate::level_sets::installed_versions::preserve_installed_publications;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut primary = imported("kx", "kx");
+    primary.metadata.name_zh = Some("kx".into());
+    let mut online = origin(&primary, "v5.2");
+    online.repository_id = Some("kx-source".into());
+    online.level_set_name_zh = "kx".into();
+    record_installed_mapset_versions(dir, &[&primary], Some(&online));
+    let mut map: crate::models::MapRepositoryConfig = serde_json::from_value(serde_json::json!({
+        "id": "another", "username": "fixtures", "repository": "maps", "channel": "stable",
+        "level_set_name": "kx", "level_set_name_zh": "kx", "author": "kx",
+        "asset_rules": [{"type":"glob", "value":"kx-v*.zip"}],
+        "cached_releases": [{"tag_name":"v5.2", "name":"kx", "body":"", "published_at":"2026-12-18T04:10:48Z",
+            "release_published_at":"2026-12-18T04:10:48Z", "prerelease":false, "draft":false, "assets":[]}]
+    })).unwrap();
+    let recorded = || {
+        let snapshots = crate::archive::read_map_relation_snapshots(dir);
+        snapshots
+            .entries
+            .iter()
+            .find(|(key, _)| key.starts_with("installed:"))
+            .and_then(|(_, entry)| entry.installed_release_published_at.clone())
+    };
+    preserve_installed_publications(dir, std::slice::from_ref(&map)).unwrap();
+    assert_eq!(recorded(), None);
+    map.id = "kx-source".into();
+    preserve_installed_publications(dir, std::slice::from_ref(&map)).unwrap();
+    map.cached_releases.clear();
+    preserve_installed_publications(dir, &[map]).unwrap();
+    assert!(recorded().unwrap().starts_with("2026-12-18T04:10:48"));
+    online.mapset_version = "v1.7.0".into();
+    online.release_published_at = Some("2026-12-18T16:44:58Z".into());
+    record_installed_mapset_versions(dir, &[&primary], Some(&online));
+    assert_eq!(recorded(), online.release_published_at);
+    record_installed_mapset_versions(dir, &[&primary], None);
+    assert_eq!(recorded(), None);
 }

@@ -122,6 +122,7 @@ fn map_request(fixture: &Fixture, online: bool) -> PlanRequest {
                 level_set_name: MAP.into(),
                 level_set_name_zh: String::new(),
                 author: AUTHOR.into(),
+                release_published_at: None,
                 mapset_version: "v2.24".into(),
             }),
         }),

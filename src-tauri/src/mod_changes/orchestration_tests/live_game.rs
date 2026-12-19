@@ -251,6 +251,7 @@ async fn online_bundle_uses_secondary_map_requirements_without_its_stale_source_
         level_set_name: MAP_NAME.into(),
         level_set_name_zh: String::new(),
         author: AUTHOR.into(),
+        release_published_at: None,
         mapset_version: "v1.0.0".into(),
     });
     let plan = planning::create(&fixture.state, request).unwrap();

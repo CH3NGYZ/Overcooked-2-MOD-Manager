@@ -144,6 +144,10 @@ pub async fn refresh_map_sources(
                         })
                         .cloned(),
                 );
+                crate::level_sets::preserve_installed_publications(
+                    &state.config.manifests_dir(),
+                    &config.map_repositories,
+                )?;
                 let changed =
                     crate::map_sources::replace_maps_keeping_runtime_state(&mut config, maps);
                 if changed {
@@ -263,6 +267,10 @@ pub async fn refresh_map_releases(
             Ok(refreshed) => {
                 // release-tags declarations (version table, dependencies, labels)
                 // belong to the same API snapshot as the asset projection.
+                crate::level_sets::preserve_installed_publications(
+                    &state.config.manifests_dir(),
+                    std::slice::from_ref(target),
+                )?;
                 if target.release_derived {
                     *target = refreshed;
                 } else {

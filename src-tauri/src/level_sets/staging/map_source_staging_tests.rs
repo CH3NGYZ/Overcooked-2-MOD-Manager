@@ -191,6 +191,7 @@ fn real_pear_bundle_install_and_scan_keep_versions_separate() {
         level_set_name_zh: primary.metadata.name_zh.clone().unwrap_or_default(),
         author: primary.metadata.author.clone(),
         mapset_version: "11.0".into(),
+        release_published_at: None,
     };
     let root = std::env::temp_dir().join(format!("oc2-real-pear-{}", uuid::Uuid::new_v4()));
     let game = root.join("game");

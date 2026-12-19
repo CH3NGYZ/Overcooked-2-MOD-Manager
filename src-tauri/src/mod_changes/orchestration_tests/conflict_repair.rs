@@ -204,6 +204,7 @@ fn install_map_with_files(
                     relations,
                     file_conflicts,
                     release_relations: vec![],
+                    installed_release_published_at: None,
                     installed_mapset_version: version.into(),
                 },
             )]),

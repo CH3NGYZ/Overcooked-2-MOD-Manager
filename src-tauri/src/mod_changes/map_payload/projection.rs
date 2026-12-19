@@ -126,6 +126,7 @@ pub(super) fn seed_snapshots(
                     file_conflicts: map.file_conflicts.clone(),
                     release_relations: map.release_relations.clone(),
                     installed_mapset_version,
+                    installed_release_published_at: None,
                 },
             );
         }

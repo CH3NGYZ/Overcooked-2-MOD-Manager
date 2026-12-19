@@ -34,8 +34,8 @@ pub(crate) use info_cache::read_info_metadata;
 pub(crate) use info_cache::seed_info_metadata;
 pub(crate) use install::install_parsed_sets;
 pub use installed_versions::installed_mapset_version;
-pub(crate) use installed_versions::installed_repository_id;
 pub(crate) use installed_versions::{INSTALLED_PREFIX, LOCAL_IMPORT_PREFIX, is_local_import};
+pub(crate) use installed_versions::{installed_repository_id, preserve_installed_publications};
 pub use operations::locate_level_set_directory;
 pub use operations::remove_level_set;
 #[cfg(test)]

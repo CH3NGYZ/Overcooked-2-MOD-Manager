@@ -70,6 +70,7 @@ async fn developer_map_install_and_upgrade_keep_the_local_source_binding() {
                 level_set_name: primary.metadata.name.clone(),
                 level_set_name_zh: primary.metadata.name_zh.clone().unwrap_or_default(),
                 author: primary.metadata.author.clone(),
+                release_published_at: None,
                 mapset_version: release.tag_name.clone(),
             };
             let receipt = uuid::Uuid::new_v4();

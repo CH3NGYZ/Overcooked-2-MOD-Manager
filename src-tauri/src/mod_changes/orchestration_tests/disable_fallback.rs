@@ -88,6 +88,7 @@ fn setup() -> DisableFixture {
                     relations: vec![requires("fixture-dependent", ">=1.0.0")],
                     file_conflicts: Vec::new(),
                     release_relations: vec![],
+                    installed_release_published_at: None,
                     installed_mapset_version: "1.0.0".into(),
                 },
             )]),

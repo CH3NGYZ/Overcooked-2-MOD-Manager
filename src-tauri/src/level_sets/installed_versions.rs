@@ -48,6 +48,62 @@ pub(crate) fn installed_repository_id<'a>(
     ids.all(|id| id == first).then_some(first)
 }
 
+/// Only the install marker proves which repository supplied this copy.
+pub(super) fn installed_publication(
+    snapshots: &MapRelationSnapshots,
+    repository_id: &str,
+    info: &crate::models::LevelSetInfo,
+) -> Option<String> {
+    snapshots
+        .entries
+        .iter()
+        .find(|(key, entry)| {
+            key.starts_with(INSTALLED_PREFIX)
+                && entry.repository_id == repository_id
+                && !info.installed_mapset_version.is_empty()
+                && entry.installed_mapset_version == info.installed_mapset_version
+                && exact_identity(entry, &info.name, info.name_zh.as_deref(), &info.author)
+        })
+        .and_then(|(_, entry)| entry.installed_release_published_at.clone())
+}
+
+/// Capture a withdrawn Release before refreshing the cache. The caller holds the
+/// operation lock; never infer provenance from a matching display name or tag alone.
+pub(crate) fn preserve_installed_publications(
+    manifests: &Path,
+    maps: &[crate::models::MapRepositoryConfig],
+) -> Result<(), String> {
+    let mut snapshots = crate::archive::read_map_relation_snapshots(manifests);
+    let mut changed = false;
+    for (key, entry) in &mut snapshots.entries {
+        if !key.starts_with(INSTALLED_PREFIX)
+            || entry.repository_id.is_empty()
+            || entry.installed_mapset_version.is_empty()
+            || entry.installed_release_published_at.is_some()
+        {
+            continue;
+        }
+        if let Some(map) = maps.iter().find(|map| {
+            map.id == entry.repository_id
+                && exact_identity(
+                    entry,
+                    &map.level_set_name,
+                    Some(&map.level_set_name_zh),
+                    &map.author,
+                )
+        }) && let Some(date) =
+            crate::map_sources::independent_published_at(map, &entry.installed_mapset_version)
+        {
+            entry.installed_release_published_at = Some(date);
+            changed = true;
+        }
+    }
+    if changed {
+        crate::archive::write_map_relation_snapshots(manifests, &snapshots)?;
+    }
+    Ok(())
+}
+
 fn exact_identity(
     entry: &MapRelationSnapshot,
     name: &str,
@@ -162,6 +218,7 @@ pub(super) fn record_installed_mapset_versions(
                 matched = true;
                 entry.installed_mapset_version = version.to_string();
                 if key.starts_with(INSTALLED_PREFIX) {
+                    entry.installed_release_published_at = None;
                     entry.repository_id.clear();
                     entry.mapid = None;
                 } else if Some(key.as_str()) == repository_id {
@@ -172,6 +229,7 @@ pub(super) fn record_installed_mapset_versions(
                 && exact_identity(entry, &metadata.name, None, &metadata.author)
             {
                 entry.installed_mapset_version.clear();
+                entry.installed_release_published_at = None;
             }
         }
         let identity = identity_suffix(
@@ -203,6 +261,8 @@ pub(super) fn record_installed_mapset_versions(
                     file_conflicts: Vec::new(),
                     release_relations: Vec::new(),
                     installed_mapset_version: version.to_string(),
+                    installed_release_published_at: installed
+                        .and_then(|source| source.release_published_at.clone()),
                 },
             );
         }

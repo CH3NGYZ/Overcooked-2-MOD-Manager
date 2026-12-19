@@ -3,7 +3,7 @@ import { cachedInstallRelease, matchedReleaseAssets } from './repositoryAssets.t
 import type { AssetVersionEntry, LevelSetInfo, MapInfo } from './types'
 
 export type MapVersionOrder = 'latest' | 'update_available' | 'ahead' | 'unknown'
-export type MapVersionEvidence = 'table' | 'info' | 'unknown'
+export type MapVersionEvidence = 'table' | 'info' | 'release' | 'unknown'
 export interface MapVersionRef {
   tag: string
   assetVersions?: readonly AssetVersionEntry[]
@@ -176,6 +176,22 @@ export interface LevelSetVersionAggregate {
   pending: boolean
   failed: boolean
 }
+function independentReleaseOrder(set: LevelSetInfo, map: MapInfo): MapVersionOrder {
+  const installed = set.installed_mapset_version?.trim()
+  const target = map.latest_tag?.trim()
+  if (!installed || !target || !set.installed_repository_id || set.installed_repository_id !== map.id
+    || map.shared_release_notes || map.release_derived || map.asset_versions?.length) return 'unknown'
+  if (installed === target) return 'latest'
+  const releaseTime = (tag: string) => {
+    const release = map.latest_release?.tag_name === tag ? map.latest_release
+      : map.cached_releases?.find(row => row.tag_name === tag)
+    return release?.release_published_at
+  }
+  const from = Date.parse(set.installed_release_published_at || releaseTime(installed) || '')
+  const to = Date.parse(releaseTime(target) || '')
+  return Number.isFinite(from) && Number.isFinite(to) && from !== to ? orderOf(from - to) : 'unknown'
+}
+
 export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapInfo[], refreshing?: MapRefreshHint): LevelSetVersionAggregate {
   const matching = mapSourcesForInstalledMap(set, maps)
   const sourceOrder = new Map((refreshing?.sourceOrder ?? []).map((id, i) => [id, i]))
@@ -197,10 +213,12 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
     const infoVersion = target?.info_version.trim() ?? ''
     const targetVersion = target?.mapset_version.trim() || ref.tag
     const canSwitch = !isMapSourceSwitch(set, map) || mapSourceCanDownload(map, ref.tag)
-    const result = !ambiguousIdentity && infoVersion && canSwitch && !set.error && ref.tag
-      && !map.last_error && !isPending(map) && !refreshing?.entryStateUnavailable
+    const ready = !ambiguousIdentity && canSwitch && !set.error && ref.tag && !map.last_error
+      && !isPending(map) && !refreshing?.entryStateUnavailable
+    const order = ready && !infoVersion ? independentReleaseOrder(set, map) : 'unknown'
+    const result = ready && infoVersion
       ? compareEvidence(set.version, set.installed_mapset_version, infoVersion, targetVersion, tables)
-      : { order: 'unknown' as const, evidence: 'unknown' as const }
+      : { order, evidence: order === 'unknown' ? 'unknown' as const : 'release' as const }
     return { map, mapId: map.id, tag: ref.tag, infoVersion, targetVersion, ...result }
   })
   const updates = candidates.filter(candidate => candidate.order === 'update_available')

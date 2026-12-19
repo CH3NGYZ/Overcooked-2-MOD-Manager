@@ -343,6 +343,7 @@ fn switch_request(f: &Fixture, directory: &Path, source_id: &str) -> PlanRequest
         level_set_name: MAP_NAME.into(),
         level_set_name_zh: CN_NAME.into(),
         author: AUTHOR.into(),
+        release_published_at: None,
         mapset_version: "v2.0.0".into(),
     };
     let receipt = uuid::Uuid::new_v4();

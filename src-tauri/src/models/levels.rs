@@ -84,6 +84,8 @@ pub struct LevelSetInfo {
     /// 导入、老数据），前端退回比 info 版本。
     #[serde(default)]
     pub installed_mapset_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_release_published_at: Option<String>,
     /// info 里的 uid（= MD5(baseUID + version)，随版本变化，不能当稳定身份）。
     #[serde(default)]
     pub uid: String,
@@ -257,6 +259,8 @@ pub struct MapInstallOrigin {
     pub level_set_name_zh: String,
     pub author: String,
     pub mapset_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_published_at: Option<String>,
 }
 
 /// 一个已解析完、可以导入的地图来源（本地 ZIP 或下载直链）。

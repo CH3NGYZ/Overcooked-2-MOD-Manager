@@ -50,6 +50,7 @@ pub(crate) fn level_set_to_info(set: crate::level_sets::LevelSetOnDisk) -> Level
         has_map_source_snapshot: false,
         local_import: false,
         installed_mapset_version: String::new(),
+        installed_release_published_at: None,
         // 分组与依赖一样由 `bind_map_relation_snapshot` 补：它需要配置与快照，
         // 这里只负责把磁盘扫描结果转成模型；都查不到时前端回退 info 的 author
         map_group_i18n: BTreeMap::new(),
@@ -188,6 +189,8 @@ pub(crate) fn bind_map_relation_snapshot(
         &info.author,
     )
     .to_string();
+    info.installed_release_published_at = installed_repository_id
+        .and_then(|id| super::installed_versions::installed_publication(snapshots, id, info));
     info.has_map_source_snapshot = snapshot_has_source
         || installed_repository_id.is_some_and(|id| !id.trim().is_empty())
         || !info.installed_mapset_version.is_empty();

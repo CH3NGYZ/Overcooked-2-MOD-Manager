@@ -104,6 +104,7 @@ async fn local_zip_without_chinese_name_preserves_another_map_and_its_asset_vers
         level_set_name: MAP_NAME.into(),
         level_set_name_zh: CHINESE_NAME.into(),
         author: AUTHOR.into(),
+        installed_release_published_at: None,
         installed_mapset_version: "0.9.0-fix".into(),
         group_i18n: Default::default(),
         group: String::new(),

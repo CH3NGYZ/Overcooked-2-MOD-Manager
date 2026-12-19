@@ -71,6 +71,7 @@ fn configure_map_requirements(
                     relations,
                     file_conflicts: Vec::new(),
                     release_relations: vec![],
+                    installed_release_published_at: None,
                     installed_mapset_version: metadata.version.clone(),
                 },
             )]),

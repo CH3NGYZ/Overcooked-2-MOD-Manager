@@ -34,6 +34,7 @@ fn map_relation_snapshots_are_not_install_manifests() {
             file_conflicts: Vec::new(),
             release_relations: Vec::new(),
             installed_mapset_version: String::new(),
+            installed_release_published_at: None,
         },
     );
     write_map_relation_snapshots(&dir, &snapshots).unwrap();
@@ -60,6 +61,7 @@ fn map_relation_snapshots_round_trip_and_tolerate_broken_files() {
             file_conflicts: Vec::new(),
             release_relations: Vec::new(),
             installed_mapset_version: String::new(),
+            installed_release_published_at: None,
         },
     );
     write_map_relation_snapshots(&dir, &snapshots).unwrap();

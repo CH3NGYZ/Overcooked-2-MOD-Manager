@@ -311,6 +311,10 @@ test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库�
   let totalRepos = 0
   let totalPlatformLines = 0
   const macOnly = []
+  const expectedWindowsOnly = new Set([
+    'kfyangc/Overcooked2-AutoAudioDevice',
+    'CH3NGY2/Overcooked-2-RandomSize',
+  ])
   for (const file of files) {
     const text = readFileSync(new URL(file, dir), 'utf8').replace(/\r\n/g, '\n')
     // 按 [[mods]] 切块，逐块检查
@@ -320,10 +324,11 @@ test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库�
       const platform = block.match(/^platform = "(.*)"$/m)
       if (platform) totalPlatformLines += 1
       const repo = block.match(/^repository = "(.*)"$/m)?.[1]
+      const owner = block.match(/^username = "(.*)"$/m)?.[1]
       const target = platform?.[1].trim()
       if (target === 'macos') macOnly.push(repo ?? '(unknown)')
-      if (repo === 'Overcooked2-AutoAudioDevice' && /^username = "kfyangc"$/m.test(block)) {
-        assert.equal(target, 'windows', '自动切换音频输出设备仅支持 Windows')
+      if (expectedWindowsOnly.delete(`${owner}/${repo}`)) {
+        assert.equal(target, 'windows', `${repo} 仅支持 Windows`)
       } else if (target && target !== 'macos') {
         assert.fail(`${file} 出现非预期平台限定：${target}`)
       }
@@ -331,6 +336,7 @@ test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库�
   }
 
   assert.equal(totalRepos, totalPlatformLines, '每个仓库都应有 platform 字段')
+  assert.deepEqual([...expectedWindowsOnly], [], '已知的 Windows 专用仓库必须包含在内置源')
   // 已知的 macOS 专用仓库必须确实被标记（漏标会让它出现在 Windows 列表里）
   assert.ok(
     macOnly.includes('Overcooked-2-MacosControllerFix'),

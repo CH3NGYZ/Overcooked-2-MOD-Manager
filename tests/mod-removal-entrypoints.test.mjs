@@ -151,29 +151,55 @@ test('running game blocks both opening and confirming manual removal', async () 
   assert.deepEqual(fixture.calls, []); assert.deepEqual(fixture.busy.value, {}); assert.equal(fixture.state.refreshes, 0)
 })
 
-for (const flag of ['requires_package_confirmation', 'requires_confirmation']) test(`${flag} preserves the second confirmation and retries the clicked DLL`, async () => {
-  const fixture = setup({ responses: [{ ok: false, [flag]: true, package_mod_names: ['Target', 'Shared'] }, { ok: true, message: 'Removed package' }] })
+const unmanaged = {
+  ok: false, requires_confirmation: true, requires_package_confirmation: false,
+  message: 'mods.unmanagedConfirmation', package_mod_names: [],
+}
+const bundled = {
+  ok: false, requires_confirmation: false, requires_package_confirmation: true,
+  message: 'mods.packageConfirmation', package_mod_names: ['Shared'],
+}
+
+for (const warning of [unmanaged, bundled]) test(`${warning.message} confirms the correct scope and retries the clicked DLL`, async () => {
+  const fixture = setup({ responses: [warning, { ok: true, message: 'Removed' }] })
   fixture.removeCardMod(fixture.target)
   await fixture.dialogs[0].onPositiveClick()
   assert.deepEqual(fixture.calls, [['Target.dll']]); assert.equal(fixture.dialogs.length, 2)
-  assert.equal(fixture.dialogs[1].title, 'modsLocal.thisModBelongsToAPackage')
+  const second = fixture.dialogs[1]
+  if (warning === unmanaged) {
+    assert.equal(second.title, 'modsLocal.deleteMod')
+    assert.equal(second.content, 'mods.unmanagedConfirmation')
+    assert.equal(second.positiveText, fixture.dialogs[0].positiveText)
+  } else {
+    assert.equal(second.title, 'modsLocal.thisModBelongsToAPackage')
+    assert.equal(second.content, 'modsLocal.itSharesAPackageWithModsDeleteThemTogether')
+    assert.equal(second.positiveText, 'modsLocal.deletePackage')
+  }
   fixture.state.blocked = true
-  assert.equal(await fixture.dialogs[1].onPositiveClick(), false)
-  assert.deepEqual(fixture.calls, [['Target.dll']], 'starting the game before package confirmation still blocks')
+  assert.equal(await second.onPositiveClick(), false)
+  assert.deepEqual(fixture.calls, [['Target.dll']], 'starting the game before confirmation still blocks')
   fixture.state.blocked = false
-  await fixture.dialogs[1].onPositiveClick()
+  await second.onPositiveClick()
   assert.deepEqual(fixture.calls, [['Target.dll'], ['Target.dll', true]])
-  assert.equal(fixture.dialogs[1].loading, true)
+  assert.equal(second.loading, true)
   assert.equal(fixture.state.refreshes, 2, 'both completed attempts use the existing dashboard reload')
-  assert.deepEqual(fixture.notices, [['success', 'Removed package']])
+  assert.deepEqual(fixture.notices, [['success', 'Removed']])
 })
 
-test('cancelling the package confirmation never grants allow_unmanaged', async () => {
-  const fixture = setup({ responses: [{ ok: false, requires_package_confirmation: true }] })
+for (const warning of [unmanaged, bundled]) test(`cancelling ${warning.message} never grants allow_unmanaged`, async () => {
+  const fixture = setup({ responses: [warning] })
   fixture.removeCardMod(fixture.target)
   await fixture.dialogs[0].onPositiveClick()
   fixture.dialogs[1].onNegativeClick?.()
   assert.deepEqual(fixture.calls, [['Target.dll']]); assert.equal(fixture.state.refreshes, 1)
+})
+
+test('a package warning without a member list uses the backend text instead of claiming zero peers', async () => {
+  const fixture = setup({ responses: [{ ...bundled, package_mod_names: undefined }] })
+  fixture.removeCardMod(fixture.target)
+  await fixture.dialogs[0].onPositiveClick()
+  assert.equal(fixture.dialogs[1].content, 'mods.packageConfirmation')
+  assert.deepEqual(fixture.calls, [['Target.dll']])
 })
 
 test('an uninstall error releases the clicked MOD busy state and reports the error', async () => {

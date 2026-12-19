@@ -1,20 +1,6 @@
 /**
- * 卸载本地 MOD 的统一流程（含后端要求的二次确认）。
- *
- * 「删除 MOD」在三个地方出现：MOD 管理的卡片、MOD 管理的包标题、
- * MOD 安装页的「卸载冲突的 MOD」。三处除了标题和文案不同，后续流程完全一样：
- *
- *   1. 弹第一层确认（文案随「删除后进回收站」开关变化）
- *   2. 调 `uninstall_local_mod`
- *   3. 后端可能返回两种需要再确认的结果：
- *        requires_package_confirmation —— 该 DLL 属于多文件 MOD 包
- *        requires_confirmation         —— 共享依赖 / 同 GUID 等风险
- *      两者都要先弹「整包删除」二级确认，只有都不需要才真正删除
- *   4. 刷新 Dashboard
- *
- * 这段流程之前只写在 MOD 管理页里，冲突卸载另写了一份简化版 ——
- * 那份缺少包确认分支，遇到包内 DLL 会直接报错。抽到一处后，
- * 任何新入口只要提供文案就能获得完整的确认链。
+ * 从 MOD 卡片卸载时，后端可能要求确认整包范围或只处理未托管的 DLL。
+ * 两者共用确认后的重试流程，但只有前者可以提示整包删除。
  */
 import { useDialog } from 'naive-ui'
 import { api } from '../services/tauri'
@@ -64,8 +50,9 @@ export function useModRemoval(options: ModRemovalOptions) {
   function remove(mod: InstalledMod, copy?: RemovalCopy) {
     if (options.gameBlocked?.()) return
     const fallback = options.deleteCopy()
+    const title = copy?.title ?? t('modsLocal.deleteMod')
     const instance = dialog.warning({
-      title: copy?.title ?? t('modsLocal.deleteMod'),
+      title,
       content: copy ? copy.body(options.titleOf(mod)) : fallback.body(options.titleOf(mod)),
       positiveText: fallback.action,
       negativeText: t('recycle.cancel'),
@@ -77,29 +64,31 @@ export function useModRemoval(options: ModRemovalOptions) {
           const result = copy?.duplicateOnly
             ? await api.uninstallLocalMod(mod.dll_file, false, true)
             : await api.uninstallLocalMod(mod.dll_file)
-          if (copy?.duplicateOnly && result.requires_package_confirmation) {
+          const wholePackage = result.requires_package_confirmation
+          if (copy?.duplicateOnly && wholePackage) {
             message.error(translateBackendMessage(result.message))
             await options.onDone()
             return
           }
-          if (result.requires_package_confirmation || result.requires_confirmation) {
+          if (wholePackage || result.requires_confirmation) {
             // 后端此时还没删任何东西（ok=false），确认后才带 allow_unmanaged 重试
-            const packageInstance = dialog.warning({
-              title: copy?.duplicateOnly ? copy.title : t('modsLocal.thisModBelongsToAPackage'),
-              content: copy?.duplicateOnly ? translateBackendMessage(result.message) : t('modsLocal.itSharesAPackageWithModsDeleteThemTogether', {
-                count: result.package_mod_names?.length ?? 0,
-              }),
-              positiveText: copy?.duplicateOnly ? fallback.action : t('modsLocal.deletePackage'),
+            const count = result.package_mod_names?.length
+            const confirmation = dialog.warning({
+              title: wholePackage ? t('modsLocal.thisModBelongsToAPackage') : title,
+              content: wholePackage && count
+                ? t('modsLocal.itSharesAPackageWithModsDeleteThemTogether', { count })
+                : translateBackendMessage(result.message),
+              positiveText: wholePackage ? t('modsLocal.deletePackage') : fallback.action,
               negativeText: t('recycle.cancel'),
               async onPositiveClick() {
                 if (options.gameBlocked?.()) return false
-                markDialogBusy(packageInstance)
-                const packageResult = copy?.duplicateOnly
+                markDialogBusy(confirmation)
+                const confirmed = copy?.duplicateOnly
                   ? await api.uninstallLocalMod(mod.dll_file, true, true)
                   : await api.uninstallLocalMod(mod.dll_file, true)
-                packageResult.ok
-                  ? message.success(translateBackendMessage(packageResult.message) || fallback.done)
-                  : message.error(translateBackendMessage(packageResult.message))
+                confirmed.ok
+                  ? message.success(translateBackendMessage(confirmed.message) || fallback.done)
+                  : message.error(translateBackendMessage(confirmed.message))
                 await options.onDone()
               },
             })

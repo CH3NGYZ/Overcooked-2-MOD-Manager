@@ -80,7 +80,9 @@ fn direct(provider: Provider) -> InstallerChannel {
         &installer_manifest_url(&provider),
     )
     .unwrap()
-    .remove(0)
+    .into_iter()
+    .find(|channel| channel.route == AssetDownloadRoute::Direct)
+    .unwrap()
 }
 
 fn direct_test_policy() -> NetworkPolicy {
@@ -99,16 +101,21 @@ fn region_order_uses_only_direct_sources_and_shared_proxy_fallbacks() {
     let international = installer_manifest_sources(policy, InstallerRegion::International);
     assert_eq!(mainland[0].id, "gitee-direct");
     assert_eq!(mainland[1].id, "gitcode-direct");
-    assert_eq!(mainland[2].id, "github-direct");
+    assert_eq!(mainland[2].id, "github-proxy:oc2gh-release-public-edgeone");
+    assert_eq!(mainland[3].id, "github-direct");
+    assert_eq!(
+        mainland[4].id,
+        "github-proxy:oc2gh-release-public-cloudflare"
+    );
     assert!(mainland[0].endpoint.starts_with("https://gitee.com/"));
     assert!(mainland[1].endpoint.starts_with("https://gitcode.com/"));
-    assert!(mainland[2].endpoint.starts_with("https://github.com/"));
-    assert!(mainland[3].endpoint.starts_with("https://oc2gh.ch3ng.top/"));
     assert!(
-        mainland[4]
+        mainland[2]
             .endpoint
             .starts_with("https://oc2gh.5882778.xyz/")
     );
+    assert!(mainland[3].endpoint.starts_with("https://github.com/"));
+    assert!(mainland[4].endpoint.starts_with("https://oc2gh.ch3ng.top/"));
     assert!(mainland.iter().all(|channel| !channel.execution.race));
     assert!(
         mainland
@@ -121,21 +128,21 @@ fn region_order_uses_only_direct_sources_and_shared_proxy_fallbacks() {
             .map(|channel| channel.id.as_str())
             .collect::<Vec<_>>(),
         [
+            "github-proxy:oc2gh-release-edgeone",
             "github-direct",
-            "github-proxy:oc2gh-release-cloudflare",
-            "github-proxy:oc2gh-release-edgeone"
+            "github-proxy:oc2gh-release-cloudflare"
         ]
     );
-    assert!(international[0].endpoint.starts_with("https://github.com/"));
     assert!(
-        international[1]
+        international[0]
             .endpoint
-            .starts_with("https://oc2gh.ch3ng.top/")
+            .starts_with("https://oc2gh.5882778.xyz/")
     );
+    assert!(international[1].endpoint.starts_with("https://github.com/"));
     assert!(
         international[2]
             .endpoint
-            .starts_with("https://oc2gh.5882778.xyz/")
+            .starts_with("https://oc2gh.ch3ng.top/")
     );
     assert!(international.iter().all(|channel| !channel.execution.race));
     assert!(
@@ -194,22 +201,17 @@ fn each_released_format_is_selected_from_json_without_api_size_or_digest() {
             assert_eq!(info.download_size, None);
             let candidates = package_channels(&info, InstallerRegion::International);
             assert_eq!(candidates.len(), if github { 3 } else { 1 });
-            assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
+            let direct = &candidates[usize::from(github)];
+            assert_eq!(direct.route, AssetDownloadRoute::Direct);
             assert_eq!(
-                Some(candidates[0].endpoint.as_str()),
+                Some(direct.endpoint.as_str()),
                 info.installer_url.as_deref()
             );
             if github {
-                let path = candidates[0]
-                    .endpoint
-                    .strip_prefix("https://github.com")
-                    .unwrap();
-                for (candidate, host) in candidates[1..]
-                    .iter()
-                    .zip(["oc2gh.ch3ng.top", "oc2gh.5882778.xyz"])
-                {
-                    assert_eq!(candidate.route, AssetDownloadRoute::Proxy);
-                    assert_eq!(candidate.endpoint, format!("https://{host}{path}"));
+                let path = direct.endpoint.strip_prefix("https://github.com").unwrap();
+                for (index, host) in [(0, "oc2gh.5882778.xyz"), (2, "oc2gh.ch3ng.top")] {
+                    assert_eq!(candidates[index].route, AssetDownloadRoute::Proxy);
+                    assert_eq!(candidates[index].endpoint, format!("https://{host}{path}"));
                 }
             }
         }
@@ -228,8 +230,9 @@ fn manifest_winner_does_not_restrict_the_independent_package_pool() {
         .iter()
         .map(installer_candidate)
         .collect();
-    assert!(expected.len() > 1);
-    assert_eq!(expected[0].route, AssetDownloadRoute::Direct);
+    assert!(expected.len() > 2);
+    assert_eq!(expected[0].route, AssetDownloadRoute::Proxy);
+    assert_eq!(expected[1].route, AssetDownloadRoute::Direct);
     for route in installer_manifest_sources(NetworkPolicy::shared().unwrap(), region)
         .iter()
         .filter(|channel| {

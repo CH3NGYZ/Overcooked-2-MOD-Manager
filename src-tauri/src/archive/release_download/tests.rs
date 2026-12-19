@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+mod race_ranges;
 pub(crate) mod reuse_tests;
 
 fn asset(name: &str) -> ReleaseAsset {
@@ -542,14 +543,16 @@ async fn dropping_download_cleans_completed_and_inflight_volumes() {
 }
 
 #[tokio::test]
-async fn ordinary_single_file_keeps_exact_bytes_and_has_no_outer_retry() {
+async fn known_small_asset_skips_range_probes_and_keeps_exact_bytes() {
     let dir = TempDir::new();
-    let payload = b"a plain DLL payload".to_vec();
+    let payload = vec![7; crate::archive::transfer::RANGE_SIZE_THRESHOLD as usize];
     let server = Server::new(vec![payload.clone()], false);
+    let mut asset = asset("single.dll");
+    asset.size = payload.len() as u64;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let path = download(
         &client,
-        vec![asset("single.dll")],
+        vec![asset],
         &dir.0,
         None,
         "test",
@@ -562,7 +565,7 @@ async fn ordinary_single_file_keeps_exact_bytes_and_has_no_outer_retry() {
                     route: DownloadRoute::Direct,
                     url: format!("{}/0", server.url),
                 }],
-                download_threads: 1,
+                download_threads: 4,
                 execution: DownloadExecution {
                     max_parallelism: 1,
                     race: false,

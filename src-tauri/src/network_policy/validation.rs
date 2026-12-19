@@ -67,6 +67,7 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             continue;
         }
         let route = plan.route(intent)?;
+        let threads = route.download_threads();
         if intent == Intent::Avatar {
             let endpoint = format!(
                 "{}{{owner}}.png",
@@ -75,7 +76,7 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             if route.url_template.as_deref() != Some(endpoint.as_str())
                 || route.race
                 || route.max_parallelism != 1
-                || route.download_threads != 1
+                || threads != 1
                 || route.cache_seconds.is_some()
                 || route.route.first() != Some(&Step::Direct)
                 || (plan.provider != Provider::Github && route.route != [Step::Direct])
@@ -87,12 +88,10 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
         }
         if route.route.is_empty()
             || route.route.len() > 128
-            || route.download_threads == 0
-            || route.download_threads > 32
-            || (route.race && route.download_threads != 1)
-            || (intent == Intent::Api && route.download_threads != 1)
-            || route.max_parallelism == 0
-            || route.max_parallelism > 3
+            || !(1..=32).contains(&threads)
+            || !(1..=3).contains(&route.max_parallelism)
+            || (route.race && threads * route.max_parallelism > 8)
+            || (intent == Intent::Api && threads != 1)
             || (!route.race && route.max_parallelism != 1)
             || (intent == Intent::Api && (route.race || route.max_parallelism != 1))
             || (intent != Intent::Api && route.cache_seconds.is_some())

@@ -257,7 +257,7 @@ fn plan_repository_file(
         .collect();
     Ok(RepositoryDownloadPlan {
         candidates,
-        download_threads: route.download_threads,
+        download_threads: route.download_threads(),
         execution: super::DownloadExecution {
             max_parallelism: route.max_parallelism,
             race: route.race,

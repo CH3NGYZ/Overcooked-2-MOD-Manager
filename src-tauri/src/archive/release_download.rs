@@ -231,6 +231,14 @@ where
             let race_session = race_session.as_ref();
             async move {
                 let expected_size = expected_size(&asset);
+                // Known small assets cannot use ranges, so avoid a HEAD before each GET.
+                let threads = if expected_size
+                    .is_some_and(|size| size <= super::transfer::RANGE_SIZE_THRESHOLD)
+                {
+                    1
+                } else {
+                    planned.download_threads
+                };
                 for retry in 0..=if split { 3 } else { 0 } {
                     if super::is_download_cancelled() {
                         return Err("download.cancelled".into());
@@ -241,7 +249,6 @@ where
                         |candidate, reporter| {
                             let digest = asset.digest.clone();
                             let zip = !split && is_zip(&asset);
-                            let threads = planned.download_threads;
                             async move {
                                 let path =
                                     super::download_to_temp_with_threads_and_first_byte_timeout(

@@ -414,13 +414,22 @@ fn serve_policy(
         documents.insert(format!("/{path}"), body);
     }
     documents.insert("/proxies.toml".to_owned(), index);
-    let plans = SourceLocation::parse("network-plans.toml")
+    let bundled = SourceLocation::parse("network-plans.toml")
         .unwrap()
         .bundled_text()
+        .unwrap();
+    let mut plans: toml::Value = toml::from_str(bundled).unwrap();
+    let international = plans["request_plans"]
+        .as_array_mut()
         .unwrap()
-        .replacen("download_threads = 1", "download_threads = 2", 1)
-        .replacen("race = true", "race = false", 1)
-        .replacen("max_parallelism = 3", "max_parallelism = 1", 1);
+        .iter_mut()
+        .find(|plan| plan["id"].as_str() == Some("github-public"))
+        .unwrap();
+    international["release"]
+        .as_table_mut()
+        .unwrap()
+        .insert("download_threads".into(), toml::Value::Integer(2));
+    let plans = toml::to_string(&plans).unwrap();
     documents.insert(
         "/network-plans.toml".to_owned(),
         if bad_plans {
@@ -515,7 +524,9 @@ async fn typed_provider_loads_the_complete_closure_and_failed_refresh_keeps_snap
                 &NetworkPlanSelection::default(),
             )
             .unwrap();
-        assert_eq!(plan.release.download_threads, 2);
+        assert_eq!(plan.release.download_threads(), 2);
+        assert!(plan.release.race);
+        assert_eq!(plan.release.max_parallelism, 2);
         assert!(
             selected
                 .proxies

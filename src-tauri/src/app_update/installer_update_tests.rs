@@ -63,7 +63,9 @@ fn direct(provider: Provider) -> InstallerChannel {
         &provider,
         &installer_manifest_url(&provider),
     )
-    .remove(0)
+    .into_iter()
+    .find(|channel| channel.route == AssetDownloadRoute::Direct)
+    .unwrap()
 }
 
 // The updater must work even if the bundled or saved policy is unparseable.
@@ -104,9 +106,9 @@ access = "public"
 route = [{{kind="official"}}]
 max_parallelism = 1
 [request_plans.release]
-route = [{{kind="direct"}}, {{kind="proxy", id="{prefix}-cloudflare"}}, {{kind="proxy", id="{prefix}-edgeone"}}]
+route = [{{kind="proxy", id="{prefix}-edgeone"}}, {{kind="direct"}}, {{kind="proxy", id="{prefix}-cloudflare"}}]
 race = true
-max_parallelism = 3
+max_parallelism = 2
 [request_plans.raw]
 route = [{{kind="direct"}}]
 max_parallelism = 1
@@ -148,13 +150,13 @@ fn installer_channels_follow_the_configured_region_per_call() {
             "gitee-direct",
             "gitcode-direct",
             "github-direct",
-            "github-proxy:oc2gh-release-public-cloudflare",
             "github-proxy:oc2gh-release-public-edgeone",
+            "github-proxy:oc2gh-release-public-cloudflare",
         ];
         let international = [
             "github-direct",
-            "github-proxy:oc2gh-release-cloudflare",
             "github-proxy:oc2gh-release-edgeone",
+            "github-proxy:oc2gh-release-cloudflare",
         ];
         assert_eq!(
             ids,
@@ -173,6 +175,12 @@ fn installer_channels_follow_the_configured_region_per_call() {
                 .len()
         );
         for channel in &sources {
+            let github = channel.provider == Provider::Github;
+            assert_eq!(channel.execution.race, github);
+            assert_eq!(
+                channel.execution.max_parallelism,
+                if github { 2 } else { 1 }
+            );
             if channel.route == AssetDownloadRoute::Direct {
                 assert_eq!(channel.endpoint, installer_manifest_url(&channel.provider));
             } else {
@@ -294,19 +302,17 @@ fn each_released_format_is_selected_from_json_without_api_size_or_digest() {
             assert_eq!(info.download_size, None);
             let candidates = package_channels(&info, InstallerRegion::International);
             assert_eq!(candidates.len(), if github { 3 } else { 1 });
-            assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
+            let direct = &candidates[0];
+            assert_eq!(direct.route, AssetDownloadRoute::Direct);
             assert_eq!(
-                Some(candidates[0].endpoint.as_str()),
+                Some(direct.endpoint.as_str()),
                 info.installer_url.as_deref()
             );
             if github {
-                let path = candidates[0]
-                    .endpoint
-                    .strip_prefix("https://github.com")
-                    .unwrap();
+                let path = direct.endpoint.strip_prefix("https://github.com").unwrap();
                 for (candidate, host) in candidates[1..]
                     .iter()
-                    .zip(["oc2gh.ch3ng.top", "oc2gh.5882778.xyz"])
+                    .zip(["oc2gh.5882778.xyz", "oc2gh.ch3ng.top"])
                 {
                     assert_eq!(candidate.route, AssetDownloadRoute::Proxy);
                     assert_eq!(candidate.endpoint, format!("https://{host}{path}"));
@@ -331,8 +337,10 @@ fn manifest_winner_does_not_restrict_the_independent_package_pool() {
             .iter()
             .map(installer_candidate)
             .collect::<Vec<_>>();
-        assert!(candidates.len() > 1);
+        assert_eq!(candidates.len(), 3);
         assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
+        assert_eq!(candidates[1].route, AssetDownloadRoute::Proxy);
+        assert_eq!(candidates[2].route, AssetDownloadRoute::Proxy);
         assert_eq!(
             expected.get_or_insert_with(|| candidates.clone()),
             &candidates

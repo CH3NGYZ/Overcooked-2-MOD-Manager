@@ -157,14 +157,14 @@ async fn every_fallback_candidate_can_announce_context_before_waiting() {
         rows.iter()
             .all(|row| row.phase == archive::DownloadSourcePhase::Connecting)
     );
-    assert_eq!(rows[0].route, archive::DownloadRoute::Direct);
+    assert_eq!(rows[0].route, archive::DownloadRoute::Proxy);
     assert_eq!(
         rows.iter()
             .map(|event| event.source.as_deref())
             .collect::<Vec<_>>(),
         [
+            Some("oc2gh.5882778.xyz"),
             Some("github.com"),
-            Some("git.yylx.win"),
             Some("cdn.gh-proxy.org")
         ]
     );
@@ -192,7 +192,7 @@ async fn pool_stops_on_success_and_cancel() {
     assert_eq!(result.unwrap(), PathBuf::from("downloaded"));
     assert_eq!(
         tried,
-        [AssetDownloadRoute::Direct, AssetDownloadRoute::Proxy]
+        [AssetDownloadRoute::Proxy, AssetDownloadRoute::Direct]
     );
 
     let candidates = release_race(2);

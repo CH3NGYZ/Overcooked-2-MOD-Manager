@@ -383,11 +383,11 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
             .collect::<Vec<_>>(),
         [
             (
-                "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
+                "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
                 None,
             ),
             (
-                "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
+                "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
                 None,
             ),
         ]

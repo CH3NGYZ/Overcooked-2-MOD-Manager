@@ -92,20 +92,14 @@ fn shared_candidate_ordering_deduplicates_each_automatic_mode() {
 #[test]
 fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
     use crate::models::RepositoryKind;
-    for (url, first_proxy, global_path) in [
-        (
-            DIRECT,
-            "https://git.yylx.win/https://github.com/example/mod/releases/download/v1/mod.zip",
-            "/example/mod/releases/download/v1/mod.zip",
-        ),
+    for (url, asset_path) in [
+        (DIRECT, "/example/mod/releases/download/v1/mod.zip"),
         (
             "https://github.com/example/mod/releases/latest/download/mod.zip",
-            "https://git.yylx.win/https://github.com/example/mod/releases/latest/download/mod.zip",
             "/example/mod/releases/latest/download/mod.zip",
         ),
         (
             "https://raw.githubusercontent.com/acme/mod/refs/heads/main/bin/Hello%20World.dll",
-            "https://wget.la/https://raw.githubusercontent.com/acme/mod/main/bin/Hello%20World.dll",
             "/acme/mod/raw/refs/heads/main/bin/Hello%20World.dll",
         ),
     ] {
@@ -113,27 +107,30 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
             let parsed = Url::parse(url).unwrap();
             let url_kind = classify_remote_url(url);
             let mainland = plan_pasted_file(&parsed, url_kind, kind, "cn").unwrap();
-            assert_eq!(mainland.candidates[0].url, url);
-            assert_eq!(mainland.candidates[1].url, first_proxy);
-            assert_eq!(mainland.download_threads, 1);
-            assert_eq!(mainland.execution.max_parallelism, 3);
-            assert!(mainland.execution.race);
             let global = plan_pasted_file(&parsed, url_kind, kind, "global").unwrap();
-            assert_eq!(global.candidates[0].url, mainland.candidates[0].url);
             assert_ne!(
                 global.candidates[0].identity,
                 mainland.candidates[0].identity
             );
             assert_eq!(global.candidates.len(), 3);
-            for (candidate, host) in global.candidates[1..]
-                .iter()
-                .zip(["oc2gh.ch3ng.top", "oc2gh.5882778.xyz"])
-            {
-                assert_eq!(candidate.route, DownloadRoute::Proxy);
-                assert_eq!(candidate.url, format!("https://{host}{global_path}"));
+            assert!(
+                mainland.candidates[2]
+                    .url
+                    .starts_with("https://cdn.gh-proxy.org/")
+            );
+            for plan in [mainland, global] {
+                let first = &plan.candidates[0];
+                assert_eq!(first.route, DownloadRoute::Proxy);
+                assert_eq!(first.url, format!("https://oc2gh.5882778.xyz{asset_path}"));
+                assert_eq!(plan.candidates[1].route, DownloadRoute::Direct);
+                assert_eq!(plan.candidates[1].url, url);
+                let last = plan.candidates.last().unwrap();
+                assert_eq!(last.route, DownloadRoute::Proxy);
+                assert_eq!(last.url, format!("https://oc2gh.ch3ng.top{asset_path}"));
+                assert_eq!(plan.download_threads, 4);
+                assert!(plan.execution.race);
+                assert_eq!(plan.execution.max_parallelism, 2);
             }
-            assert!(global.execution.race);
-            assert_eq!(global.execution.max_parallelism, 3);
         }
     }
     for url in [
@@ -235,15 +232,15 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
         [
             (
                 DownloadRoute::Proxy,
-                "https://oc2gh.ch3ng.top/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
+                "https://oc2gh.5882778.xyz/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
             ),
             (
                 DownloadRoute::Proxy,
-                "https://oc2gh.5882778.xyz/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
+                "https://oc2gh.ch3ng.top/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
             ),
         ]
     );
-    assert_eq!(plan.download_threads, 1);
+    assert_eq!(plan.download_threads, 4);
     assert!(!plan.execution.race);
     assert_eq!(plan.execution.max_parallelism, 1);
     assert!(
@@ -319,11 +316,11 @@ fn map_source_documents_preserve_proxy_only_order_and_raw_url_encoding() {
                 [
                     (
                         DownloadRoute::Proxy,
-                        format!("https://oc2gh.ch3ng.top/{suffix}")
+                        format!("https://oc2gh.5882778.xyz/{suffix}")
                     ),
                     (
                         DownloadRoute::Proxy,
-                        format!("https://oc2gh.5882778.xyz/{suffix}")
+                        format!("https://oc2gh.ch3ng.top/{suffix}")
                     ),
                 ]
             );

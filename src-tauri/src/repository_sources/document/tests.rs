@@ -255,7 +255,7 @@ url = "mods/child.toml"
         .resolve(&entry.provider, entry.kind, "cn", &entry.network_plan)
         .unwrap();
     assert_eq!(plan.id, "github-public");
-    assert_eq!(plan.release.download_threads, 4);
+    assert_eq!(plan.release.download_threads(), 4);
     let child = policy
         .resolve(
             &entry.provider,
@@ -265,7 +265,7 @@ url = "mods/child.toml"
         )
         .unwrap();
     assert_eq!(child.id, "github-public");
-    assert_eq!(child.release.download_threads, 1);
+    assert_eq!(child.release.download_threads(), 4);
     assert!(
         parse_document(
             &text.replace("type = \"mod\"", "type = \"map\""),
@@ -303,5 +303,5 @@ asset_rules = [{ type = "exact", value = "mod.dll" }]
         .resolve(&entry.provider, entry.kind, "cn", &entry.network_plan)
         .unwrap();
     assert_eq!(plan.id, "github-public");
-    assert_eq!(plan.release.download_threads, 4);
+    assert_eq!(plan.release.download_threads(), 4);
 }

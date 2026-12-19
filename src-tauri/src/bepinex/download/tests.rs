@@ -1,6 +1,6 @@
 use super::*;
 use crate::archive::DownloadRoute;
-use crate::network_policy::Step;
+use crate::network_policy::Route;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -12,16 +12,15 @@ const PRELOADER_NAME: &str = "BepInEx.Preloader.dll";
 async fn public_macos_downloads_finish_the_shared_progress_only_after_the_last_file() {
     let mut config = crate::config::default_config();
     let mut policy = NetworkPolicy::bundled().unwrap();
+    let release: Route =
+        toml::from_str("route = [{ kind = 'direct' }]\nmax_parallelism = 1\ndownload_threads = 1")
+            .unwrap();
     for provider in [Provider::Github, Provider::Gitee] {
         for region in ["cn", "global"] {
             let plan = policy
                 .resolve(&provider, RepositoryKind::Mod, region, &Default::default())
                 .unwrap();
-            let release = &mut policy.plans.get_mut(&plan.id).unwrap().release;
-            release.route = vec![Step::Direct];
-            release.race = false;
-            release.max_parallelism = 1;
-            release.download_threads = 1;
+            policy.plans.get_mut(&plan.id).unwrap().release = release.clone();
         }
     }
     config.network_policy = Some(Arc::new(policy));

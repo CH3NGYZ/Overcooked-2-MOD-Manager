@@ -20,9 +20,14 @@ fn official_mirrors_can_share_a_manifest_and_plan_by_package_provider() {
             .unwrap();
             assert_eq!(info.provider, Some(package_provider.clone()));
             let candidates = package_channels(&info, InstallerRegion::MainlandChina);
-            if package_provider != Provider::Github {
-                assert_eq!(candidates.len(), 1);
-            }
+            assert_eq!(
+                candidates.len(),
+                if package_provider == Provider::Github {
+                    3
+                } else {
+                    1
+                }
+            );
             assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
             assert_eq!(
                 Some(candidates[0].endpoint.as_str()),

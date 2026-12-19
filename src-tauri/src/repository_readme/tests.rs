@@ -263,7 +263,7 @@ fn readme_plan_expands_the_repository_raw_override_with_the_exact_branch() {
         )]
     );
     assert!(plan.execution.race);
-    assert_eq!(plan.execution.max_parallelism, 3);
+    assert_eq!(plan.execution.max_parallelism, 2);
 }
 
 #[tokio::test]

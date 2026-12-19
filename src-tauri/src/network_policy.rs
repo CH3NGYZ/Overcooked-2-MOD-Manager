@@ -83,8 +83,8 @@ pub(crate) struct Route {
     /// Explicitly race this whole route group; otherwise try in listed order.
     #[serde(default)]
     pub race: bool,
-    #[serde(default = "single_thread")]
-    pub download_threads: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    download_threads: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_seconds: Option<u32>,
 }
@@ -187,10 +187,6 @@ fn deserialize_kinds<'de, D: serde::Deserializer<'de>>(
     Ok(kinds)
 }
 
-fn single_thread() -> u32 {
-    1
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefaultPlan {
@@ -202,6 +198,16 @@ struct DefaultPlan {
 }
 
 impl Route {
+    pub(crate) fn download_threads(&self) -> u32 {
+        // Omit the field in shared two-route plans so older clients still use one thread.
+        self.download_threads
+            .unwrap_or(if self.race && self.max_parallelism == 2 {
+                4
+            } else {
+                1
+            })
+    }
+
     fn apply(&mut self, patch: Option<&RouteOverride>) {
         if let Some(patch) = patch {
             if let Some(route) = &patch.route {
@@ -213,9 +219,7 @@ impl Route {
             if let Some(value) = patch.max_parallelism {
                 self.max_parallelism = value;
             }
-            if let Some(value) = patch.download_threads {
-                self.download_threads = value;
-            }
+            self.download_threads = patch.download_threads.or(self.download_threads);
             if let Some(value) = patch.cache_seconds {
                 self.cache_seconds = Some(value);
             }

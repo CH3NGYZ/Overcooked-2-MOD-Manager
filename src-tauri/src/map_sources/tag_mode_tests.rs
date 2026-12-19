@@ -678,7 +678,7 @@ repository = "r"
     let plan = policy
         .resolve(&probe.provider, probe.kind, "cn", &probe.network_plan)
         .unwrap();
-    assert_eq!(plan.release.download_threads, 4);
+    assert_eq!(plan.release.download_threads(), 4);
     let child = super::release_tags::declaration_request(&document.map_sources[0]);
     assert_eq!(child.kind, crate::models::RepositoryKind::Map);
     let plan = policy

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const FIRST_BYTE_TIMEOUT_ERROR: &str = "download.firstByteTimeout";
+pub(super) const RANGE_SIZE_THRESHOLD: u64 = 1024 * 1024;
 
 /// One deadline covers connection, response headers and the first nonempty payload.
 pub(crate) async fn send_before_first_byte_deadline(
@@ -156,7 +157,7 @@ pub async fn download_to_temp_with_threads_and_first_byte_timeout(
                     None
                 }
             })
-            .filter(|total| *total > 1024 * 1024);
+            .filter(|total| *total > RANGE_SIZE_THRESHOLD);
         if let Some(total) = total {
             log::info!("分片下载文件大小：{} 字节，任务={}", total, label);
             let range_request = client

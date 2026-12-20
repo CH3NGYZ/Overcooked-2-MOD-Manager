@@ -363,10 +363,13 @@ mod tests {
     #[test]
     fn replacement_keeps_only_the_verified_exe_and_blocks_an_open_target() {
         let work = tempfile::tempdir().unwrap();
-        let destination = work.path().join("管理器 with spaces.exe");
-        let staged = work.path().join("stage.tmp");
+        let install = work.path().join("install");
+        let account = crate::app_update::windows_session::current_account().unwrap();
+        protected::create_test_user_directory(&install, &account);
+        let destination = install.join("管理器 with spaces.exe");
+        let staged = install.join("stage.tmp");
         fs::write(&destination, b"old bytes").unwrap();
-        let payload = Payload::fixture(work.path(), b"signed new bytes");
+        let payload = Payload::fixture(&install, b"signed new bytes");
         assert!(payload.verify_installed(&destination).is_err());
         payload.copy_to(&staged).unwrap();
         let staged_file = fs::OpenOptions::new()

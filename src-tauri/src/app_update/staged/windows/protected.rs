@@ -376,6 +376,19 @@ fn denied(reason: &str) -> io::Error {
 }
 
 #[cfg(test)]
+pub(super) fn create_test_user_directory(path: &Path, account: &str) {
+    // CI's TEMP can sit under an unrelated owner or grant write access to other users.
+    let descriptor = Descriptor::new(&format!("O:{account}D:P(A;OICI;FA;;;{account})")).unwrap();
+    let created = unsafe {
+        CreateDirectoryW(
+            wide(path.as_os_str()).as_ptr(),
+            &mut descriptor.attributes(),
+        )
+    };
+    assert_ne!(created, 0, "{}", io::Error::last_os_error());
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -391,16 +404,8 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let path = workspace.path().join("install");
         let account = crate::app_update::windows_session::current_account().unwrap();
-        // CI's TEMP can sit under an unrelated owner or grant write access to other users.
-        // Give the test directory its own ACL and check the directory itself, not TEMP's ancestors.
-        let descriptor = Descriptor::new(&format!("O:{account}D:P(A;;FA;;;{account})")).unwrap();
-        let created = unsafe {
-            CreateDirectoryW(
-                wide(path.as_os_str()).as_ptr(),
-                &mut descriptor.attributes(),
-            )
-        };
-        assert_ne!(created, 0, "{}", io::Error::last_os_error());
+        create_test_user_directory(&path, &account);
+        // Check the fixture directory itself, not TEMP's ancestors.
         pin(&path, true, false, false, Some(&account)).unwrap();
         for account in [Some("S-1-5-7"), None] {
             assert_eq!(

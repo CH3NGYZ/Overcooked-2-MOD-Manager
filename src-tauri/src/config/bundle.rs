@@ -100,6 +100,9 @@ fn serialize_repository_bundle(bundle: &ModRepositoryBundle) -> Result<String, C
         if let Some(group) = &repo.repository_group {
             append_toml_field(&mut text, "repository_group", group)?;
         }
+        if let Some(region) = &repo.cross_region_for {
+            append_toml_field(&mut text, "cross_region_for", region)?;
+        }
         if let Some(region) = &repo.region {
             append_toml_field(&mut text, "region", region)?;
         }
@@ -217,6 +220,7 @@ impl ConfigService {
             .map(|repo| ModRepositoryExport {
                 replaces: Vec::new(),
                 repository_group: repo.repository_group.clone(),
+                cross_region_for: repo.cross_region_for.clone(),
                 release_asset_digests: repo.release_asset_digests.clone(),
                 release_prerelease_metadata: repo.release_prerelease_metadata.clone(),
                 network_plan: repo.network_plan.clone(),

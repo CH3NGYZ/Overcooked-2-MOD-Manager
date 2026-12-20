@@ -97,6 +97,9 @@ pub struct ModRepositoryConfig {
     /// One explicit [[mods]] declaration, independent of display group and repository ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_group: Option<String>,
+    /// User region allowed to choose out-of-region members; omitted allows both regions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_region_for: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) release_asset_digests: ReleaseAssetDigests,
     #[serde(rename = "type", default)]
@@ -245,6 +248,9 @@ impl ModRepositoryConfig {
 pub struct ModRepositoryExport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_group: Option<String>,
+    /// User region allowed to choose out-of-region members; omitted allows both regions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_region_for: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) release_asset_digests: ReleaseAssetDigests,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

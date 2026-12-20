@@ -162,6 +162,7 @@ fn ambiguous_coordinates_invalid_rows_and_shared_pins_fail_closed() {
         format!("{COMMON}{FIRST}platform = 'linux'"),
         format!("{COMMON}{FIRST}version_regex = '['"),
         format!("{COMMON}{FIRST}asset_rules = []"),
+        format!("{COMMON}{FIRST}").replace("[[mods]]", "[[mods]]\ncross_region_for = 'anywhere'"),
         format!("{COMMON}{FIRST}release_asset_digests.bad.zip = 'invalid'"),
         format!(
             "{COMMON}{FIRST}[mods.repositories.release_asset_digests.v1]\n'../file.zip' = '{}'",
@@ -187,7 +188,8 @@ fn ambiguous_coordinates_invalid_rows_and_shared_pins_fail_closed() {
 fn same_region_members_survive_config_ipc_and_flat_backup_without_rekeying() {
     let first = FIRST.replace("global", "cn");
     let second = SECOND.replace("beta", "stable");
-    let source = format!("{COMMON}{first}{second}");
+    let source =
+        format!("{COMMON}{first}{second}").replace("[[mods]]", "[[mods]]\ncross_region_for = 'cn'");
     let repositories = decode_fixture(&source);
     let single = COMMON.replace(
         "[[mods]]",
@@ -201,6 +203,7 @@ fn same_region_members_survive_config_ipc_and_flat_backup_without_rekeying() {
     assert!(legacy[0].repository_group.is_none());
     let old = serde_json::to_value(&legacy[0]).unwrap();
     assert!(old.get("repository_group").is_none());
+    assert!(old.get("cross_region_for").is_none());
     assert!(old.get("release_asset_digests").is_none());
     let temp = tempfile::tempdir().unwrap();
     let service = ConfigService::for_test(temp.path().to_owned());
@@ -224,6 +227,8 @@ fn same_region_members_survive_config_ipc_and_flat_backup_without_rekeying() {
     assert_eq!(left.id, id);
     assert_eq!(left.releases_cached_at, Some(111));
     assert_eq!(right.releases_cached_at, None);
+    assert_eq!(left.cross_region_for.as_deref(), Some("cn"));
+    assert_eq!(right.cross_region_for.as_deref(), Some("cn"));
     assert!(same_repository_group(left, right));
     let mut cloned = right.clone();
     cloned.source_id = Some("unrelated".into());

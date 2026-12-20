@@ -29,23 +29,19 @@ async fn refresh(state: &AppState, source_id: &str) {
 }
 
 #[tokio::test]
-async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historical_github_id() {
+async fn official_refresh_keeps_the_historical_wloader_github_id_and_gitee_pins() {
     let location = SourceLocation::parse("mods/mods-guojia99.toml").unwrap();
     let document =
         crate::repository_sources::parse_document(TEXT, &location, &Default::default()).unwrap();
-    let endpoints = document
+    let mut old = document
         .repositories
         .into_iter()
-        .filter(|repo| repo.plugin_guid == GUID)
-        .collect::<Vec<_>>();
-    assert_eq!(endpoints.len(), 2);
-    let mut old = endpoints
-        .into_iter()
-        .find(|repo| repo.provider == Provider::Github)
+        .find(|repo| repo.plugin_guid == GUID && repo.provider == Provider::Github)
         .unwrap();
     assert_eq!(old.region.as_deref(), Some("global"));
     old.region = None;
     old.repository_group = None;
+    old.cross_region_for = None;
 
     let temp = tempfile::tempdir().unwrap();
     let state = AppState::with_config(ConfigService::for_test(temp.path().join("data")));
@@ -102,6 +98,27 @@ async fn official_refresh_projects_one_wloader_per_region_and_keeps_the_historic
     let github_binding = ModRepositoryBinding::from_release(&github, "v4.2.0").unwrap();
     let gitee_binding = ModRepositoryBinding::from_release(&gitee, "4.2.0").unwrap();
 
+    let mirrors = || {
+        config
+            .repositories
+            .iter()
+            .filter(|repo| repo.plugin_guid == GUID)
+    };
+    if mirrors().any(|repo| repo.provider == Provider::Gitcode) {
+        assert_eq!(
+            mirrors()
+                .map(|repo| repo.provider.clone())
+                .collect::<Vec<_>>(),
+            [Provider::Gitcode, Provider::Gitee, Provider::Github]
+        );
+        assert!(mirrors().all(|repo| repo.cross_region_for.as_deref() == Some("cn")));
+        assert!(mirrors().all(|repo| repo.repository_group == github.repository_group));
+    }
+    // Check the legacy two-endpoint auto-pair separately. A three-way group
+    // instead uses the exact endpoint selected in the install plan.
+    config
+        .repositories
+        .retain(|repo| repo.plugin_guid != GUID || repo.provider != Provider::Gitcode);
     for (region, active, opposite, old) in [
         ("cn", &gitee, &github, &github_binding),
         ("global", &github, &gitee, &gitee_binding),

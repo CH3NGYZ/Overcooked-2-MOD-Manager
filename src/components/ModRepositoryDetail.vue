@@ -75,7 +75,7 @@ watch([() => props.repo?.id, () => props.installGuide?.request, () => props.init
 }, { immediate: true })
 const selectedRelease = computed(() => {
   const repo = props.repo
-  return repo ? cachedInstallRelease(repo.cached_releases, selectedTagOverride.value, repo.pinned_version) ?? null : null
+  return repo ? cachedInstallRelease(repo.cached_releases, selectedTagOverride.value, repo.pinned_version, repo.asset_rules) ?? null : null
 })
 const selectedTag = computed(() => selectedTagOverride.value ?? selectedRelease.value?.tag_name ?? null)
 const relationSubject = computed(() => props.repo && selectedRelease.value?.tag_name

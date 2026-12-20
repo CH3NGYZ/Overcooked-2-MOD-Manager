@@ -21,6 +21,50 @@ pub(super) fn is_wloader_document(source: &RepositorySource) -> bool {
     package_path(source).is_some_and(|path| path.eq_ignore_ascii_case(WLOADER_SOURCE))
 }
 
+fn official_source(config: &AppConfig, repo: &ModRepositoryConfig) -> bool {
+    let Some(source_id) = repo.source_id.as_deref() else {
+        return false;
+    };
+    let mut sources = config
+        .repository_sources
+        .iter()
+        .filter(|source| source.id == source_id);
+    sources.next().is_some_and(|source| {
+        sources.next().is_none()
+            && (replacements::is_official_root(config, source)
+                || replacements::was_authorized(config, source))
+    })
+}
+
+pub(crate) fn official_release_group(config: &AppConfig, repo: &ModRepositoryConfig) -> bool {
+    repo.repository_group
+        .as_deref()
+        .is_some_and(|group| !group.trim().is_empty())
+        && repo.download_mode == ModDownloadMode::Release
+        && !repo.plugin_guid.trim().is_empty()
+        && official_source(config, repo)
+}
+
+/// A deliberate switch names both endpoints; only the trusted declaration can
+/// authorize replacing files belonging to another publisher's Release.
+pub(crate) fn official_group_switch(
+    config: &AppConfig,
+    next: &ModRepositoryConfig,
+    previous: &ModRepositoryConfig,
+) -> bool {
+    official_release_group(config, next)
+        && crate::config::explicit_repository::same_members(next, previous)
+        && (next.provider != previous.provider
+            || !next.username.eq_ignore_ascii_case(&previous.username)
+            || !next.repository.eq_ignore_ascii_case(&previous.repository))
+        && crate::config::explicit_repository::selectable(config, next)
+        && mod_repository_is_available(
+            config,
+            previous,
+            previous.region.as_deref().unwrap_or(&config.region),
+        )
+}
+
 fn counterpart<'a>(
     config: &'a AppConfig,
     repo: &ModRepositoryConfig,
@@ -28,18 +72,7 @@ fn counterpart<'a>(
     if repo.download_mode != ModDownloadMode::Release
         || repo.plugin_guid.trim().is_empty()
         || !mod_repository_is_available(config, repo, &config.region)
-    {
-        return None;
-    }
-    let source_id = repo.source_id.as_deref()?;
-    let mut sources = config
-        .repository_sources
-        .iter()
-        .filter(|source| source.id == source_id);
-    let source = sources.next()?;
-    if sources.next().is_some()
-        || (!replacements::is_official_root(config, source)
-            && !replacements::was_authorized(config, source))
+        || !official_source(config, repo)
     {
         return None;
     }

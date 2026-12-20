@@ -73,6 +73,22 @@ test('no cross-region back door through missing, duplicate or region-restricted 
   }
 })
 
+test('one-way MOD mirrors offer GitCode, Gitee, GitHub in mainland China and only GitHub internationally', () => {
+  const gitcode = repo('gitcode', { cross_region_for: 'cn' })
+  const gitee = repo('gitee', { provider: 'gitee', cross_region_for: 'cn' })
+  for (const region of ['global', undefined]) {
+    const github = mirror({ region, cross_region_for: 'cn' })
+    const config = configFor([gitcode, gitee, github])
+    const [mainland] = modGroups(config)
+    assert.deepEqual(ids(mainland.members), ['gitcode', 'gitee', 'global'])
+    assert.equal(selectedSource(mainland), gitcode)
+    assert.equal(selectedSource(mainland, github.id), github)
+    const [international] = modGroups({ ...config, region: 'global' }, [{ repository_id: gitee.id }])
+    assert.deepEqual(ids(international.members), ['global'])
+    assert.equal(selectedSource(international, gitee.id), github)
+  }
+})
+
 test('binding wins over replacement/possible IDs; grouped time uses all members, not the selected release', () => {
   const current = repo('cn'), foreign = mirror(), other = repo('middle', { repository_group: 'other',
     cached_releases: [release('v12', '2026-06-01')] })

@@ -18,7 +18,7 @@ function parseTimestamp(value: string | null | undefined): number | null {
 
 export function onlineModRelease(repo: ModRepository) {
   if (repo.download_mode === 'repository_file') return undefined
-  return cachedInstallRelease(repo.cached_releases, undefined, repo.pinned_version)
+  return cachedInstallRelease(repo.cached_releases, undefined, repo.pinned_version, repo.asset_rules)
 }
 
 export function modVersionTime(repo: ModRepository): OnlineVersionTime | null {

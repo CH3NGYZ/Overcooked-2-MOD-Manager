@@ -286,6 +286,7 @@ pub fn save_mod_repository(
         cached_releases: Vec::new(),
         cached_releases_complete: false,
         repository_group: None,
+        cross_region_for: None,
         release_asset_digests: Default::default(),
         release_prerelease_metadata: Default::default(),
         releases_cached_at: None,
@@ -311,6 +312,7 @@ pub fn save_mod_repository(
                 && item.install_target == existing.install_target
             {
                 item.repository_group = existing.repository_group.clone();
+                item.cross_region_for = existing.cross_region_for.clone();
                 item.release_asset_digests = existing.release_asset_digests.clone();
             }
         }

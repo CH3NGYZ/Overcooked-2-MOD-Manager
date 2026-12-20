@@ -61,6 +61,7 @@ fn explicit_repository_only_relaxes_the_repository_region_for_a_matching_group()
         "platform",
         "peer platform",
         "ancestor",
+        "mainland-only cross-region choice",
         "ambiguous ID",
     ] {
         let mut config = config.clone();
@@ -79,6 +80,7 @@ fn explicit_repository_only_relaxes_the_repository_region_for_a_matching_group()
             "different members" => target.bundled_plugin_guids.push("com.example.extra".into()),
             "different channel" => target.channel = Channel::Stable,
             "different directory" => target.install_target = "BepInEx/core".into(),
+            "mainland-only cross-region choice" => target.cross_region_for = Some("cn".into()),
             "disabled" => target.enabled = false,
             "platform" => target.platform = Some(wrong_platform.into()),
             "peer disabled" => {
@@ -198,6 +200,42 @@ async fn explicit_repository_switch_keeps_the_original_until_commit_and_rebinds_
     mods::rebind_installed_mods(&config, &mut installed);
     assert!(installed[0].repository_id.is_none());
     assert!(!installed[0].update_available);
+}
+
+#[tokio::test]
+async fn explicit_official_switch_names_the_target_in_a_three_way_group() {
+    let mut test = grouped();
+    test.install_previous_release();
+    let state = &test.fixture.state;
+    let service = &state.config;
+    let mut config = service.load().unwrap();
+    for repo in &mut config.repositories {
+        repo.cross_region_for = Some("cn".into());
+    }
+    let mut gitcode = selected(&config).clone();
+    gitcode.id = uuid::Uuid::new_v4().to_string();
+    gitcode.provider = Provider::Gitcode;
+    gitcode.username = "MirrorOwner".into();
+    gitcode.repository = "MirrorRepository".into();
+    config.repositories.insert(0, gitcode);
+    service
+        .save_with_selection(&mut config, Some("cn"), None)
+        .unwrap();
+    crate::repository_sources::replacements::authorize_child_sources(
+        &mut config,
+        crate::repository_sources::DEFAULT_INDEX_ID,
+        &[SOURCE_ID.into()],
+        service.data_selection().1,
+    );
+    service.save(&config).unwrap();
+    assert!(!crate::config::official_regional_mirror_target(
+        &config,
+        selected(&config)
+    ));
+    let ready = test.ready_mirror().await;
+    let mut session = take(&test.fixture, &ready);
+    execution::commit(state, &mut session, |_| {}).unwrap();
+    test.assert_new_install();
 }
 
 #[tokio::test]

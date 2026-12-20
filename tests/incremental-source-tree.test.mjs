@@ -213,6 +213,10 @@ test('bound checks follow a deliberately installed regional repository, not a ma
   await dashboard.load()
   assert.equal((await engine.refreshBoundRepositories()).targets, 0)
   local.package_id = original.id
+  original.cross_region_for = 'global'
+  await dashboard.load()
+  assert.equal((await engine.refreshBoundRepositories()).targets, 0)
+  delete original.cross_region_for
   mirror.enabled = false
   await dashboard.load()
   assert.equal((await engine.refreshBoundRepositories()).targets, 0)

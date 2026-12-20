@@ -166,6 +166,7 @@ export interface ModRepository {
   id: string
   /** 同一个 [[mods]] 下显式声明的仓库共享此标识；与展示分组无关。 */
   repository_group?: string
+  cross_region_for?: 'cn' | 'global'
   name: string
   name_i18n?: Record<string, string>
   group?: string

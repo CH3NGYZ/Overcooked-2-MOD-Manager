@@ -76,6 +76,7 @@ pub(super) fn binding_repository() -> crate::models::ModRepositoryConfig {
         cached_releases: Vec::new(),
         cached_releases_complete: false,
         repository_group: None,
+        cross_region_for: None,
         release_asset_digests: Default::default(),
         release_prerelease_metadata: Default::default(),
         releases_cached_at: None,

@@ -1,7 +1,7 @@
 import { mapSourceKeys } from './mapSourceIdentity.ts'
 import { boundMapSourceId, exactMapSourceMatches } from './mapVersion.ts'
 import { matchesRepositoryIdentity } from './modStatus.ts'
-import { modRepositoryIsAvailable, repositoryGroupKey } from './repositoryAvailability.ts'
+import { allowsCrossRegionChoice, modRepositoryIsAvailable, repositoryGroupKey } from './repositoryAvailability.ts'
 import { mapVersionTime, modVersionTime, type OnlineVersionTime } from './onlineReleaseTime.ts'
 import type { InstalledMod, LevelSetInfo, MapInfo, ModRepository, PublicConfig } from './types'
 
@@ -59,7 +59,7 @@ export function onlineModGroups(visible: readonly ModRepository[], config: Pick<
   const extra = config?.repositories.filter(repo => {
     const key = repositoryGroupKey(repo)
     return key && keys.has(key) && !current.has(repo.id) && uniqueRepo(repo.id) && uniqueSource(repo.source_id!)
-      && repo.download_mode === 'release' && (repo.region === 'cn' || repo.region === 'global') && repo.region !== config.region
+      && allowsCrossRegionChoice(repo, config.region)
       && modRepositoryIsAvailable(repo, config.repository_sources, repo.region, config.platform)
   }) ?? []
   const installed = (repo: ModRepository) => mods.some(mod => !mod.is_dependency && !mod.release_companion &&

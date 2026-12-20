@@ -12,7 +12,7 @@ import { prioritizeInstalledModRepositories } from '../modRepositoryPriority'
 import { matchesRepositoryIdentity, updateRepositoryForMod } from '../modStatus'
 import { demoActive, isDemoId } from '../tutorial/demo'
 import {
-  modRepositoryIsAvailable, repositoryGroupKey, sourceMatchesRegion,
+  allowsCrossRegionChoice, modRepositoryIsAvailable, repositoryGroupKey, sourceMatchesRegion,
 } from '../repositoryAvailability'
 import type { ModRepository, ModRepositoryReleaseSnapshot, PublicConfig, RepositorySource } from '../types'
 
@@ -297,7 +297,8 @@ async function refreshBoundRepositories(): Promise<BoundRefreshSummary> {
         if (!available) {
           const key = repositoryGroupKey(repo)
           const binding = mod.repository_binding
-          if (!key || mod.package_id !== repo.id || mod.repository_id !== repo.id || !binding?.tag?.trim()
+          if (!key || !allowsCrossRegionChoice(repo, region.value)
+            || mod.package_id !== repo.id || mod.repository_id !== repo.id || !binding?.tag?.trim()
             || binding.channel !== repo.channel || !matchesRepositoryIdentity(repo, binding)
             || !modRepositoryIsAvailable(repo, sources.value, repo.region, platform.value)
             || !repositories.value.some(peer => peer.id !== repo.id && repositoryGroupKey(peer) === key

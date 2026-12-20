@@ -77,6 +77,19 @@ pub(crate) fn validate_mod_repository(repo: &ModRepositoryExport) -> Result<(), 
             &[("reason", "repository_group 无效")],
         )));
     }
+    if repo
+        .cross_region_for
+        .as_deref()
+        .is_some_and(|region| repo.repository_group.is_none() || !matches!(region, "cn" | "global"))
+    {
+        return Err(ConfigError::Invalid(crate::locale_tag::with_params(
+            "source.tomlInvalid",
+            &[(
+                "reason",
+                "cross_region_for 仅可用于仓库组，取值为 cn 或 global",
+            )],
+        )));
+    }
     validate_release_asset_digests(repo)?;
     validate_bundled_plugin_guids(&repo.name, &repo.plugin_guid, &repo.bundled_plugin_guids)?;
     validate_repository_replacements(repo)?;

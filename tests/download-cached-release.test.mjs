@@ -99,6 +99,15 @@ test('cached selection follows explicit tag, pinned tag/version, then first snap
   assert.equal(cachedInstallRelease([], 'v2.0'), undefined)
 })
 
+test('MOD default skips a metadata-only mirrored tag but explicit and pinned tags stay exact', () => {
+  const releases = [release('v4.2.0', { assets: [] }), release('4.2.0')]
+  const rules = [{ type: 'glob', value: '*.zip' }]
+  assert.equal(cachedInstallRelease(releases, undefined, undefined, rules), releases[1])
+  assert.equal(cachedInstallRelease(releases, undefined, '4.2.0', rules), releases[1])
+  assert.equal(cachedInstallRelease(releases, 'v4.2.0', undefined, rules), releases[0])
+  assert.equal(cachedInstallRelease(releases, undefined, 'v4.2.0', rules), releases[0])
+})
+
 test('unset Rust Option values select the latest snapshot instead of a null-version release', () => {
   const releases = [release('v2.0'), release('custom-tag', { version: null })]
   assert.equal(cachedInstallRelease(releases, null, null), releases[0])

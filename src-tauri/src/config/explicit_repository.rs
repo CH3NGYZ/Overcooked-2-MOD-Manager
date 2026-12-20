@@ -12,6 +12,10 @@ pub(crate) fn selectable(config: &AppConfig, repo: &ModRepositoryConfig) -> bool
         return false;
     };
     if repo.repository_group.is_none()
+        || repo
+            .cross_region_for
+            .as_deref()
+            .is_some_and(|region| region != config.region)
         || source.trim().is_empty()
         || repo.plugin_guid.trim().is_empty()
         || repo.download_mode != ModDownloadMode::Release

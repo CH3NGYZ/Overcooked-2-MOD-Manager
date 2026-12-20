@@ -185,6 +185,7 @@ fn unsafe_install_target_is_rejected() {
     let result = validate_mod_repository(&ModRepositoryExport {
         replaces: Vec::new(),
         repository_group: None,
+        cross_region_for: None,
         release_asset_digests: Default::default(),
         release_prerelease_metadata: Default::default(),
         network_plan: Default::default(),

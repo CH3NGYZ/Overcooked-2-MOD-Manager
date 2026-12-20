@@ -5,13 +5,16 @@ export function cachedInstallRelease(
   releases: readonly ReleaseInfo[],
   tag?: string | null,
   pinnedVersion?: string | null,
+  assetRules?: readonly AssetRule[],
 ): ReleaseInfo | undefined {
   // Rust Option fields arrive as null when unset; only strings select a version.
   if (tag != null) return releases.find((release) => release.tag_name === tag)
   if (pinnedVersion != null) {
-    return releases.find((release) => release.tag_name === pinnedVersion || release.version === pinnedVersion)
+    return releases.find((release) => release.tag_name === pinnedVersion)
+      ?? releases.find((release) => release.version === pinnedVersion)
   }
-  return releases[0]
+  // Some mirrors publish a metadata-only tag next to the Release with the actual ZIP.
+  return (assetRules && releases.find(release => matchedReleaseAssets(release, assetRules).length > 0)) ?? releases[0]
 }
 
 /**

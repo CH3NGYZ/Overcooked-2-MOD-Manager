@@ -34,6 +34,7 @@ pub(in crate::mod_changes) fn regional_release_source<'a>(
     config: &AppConfig,
     next: &ModRepositoryConfig,
     manifest: &'a archive::InstallManifest,
+    explicit_root: bool,
 ) -> Option<&'a ModRepositoryBinding> {
     let binding = source_binding(config, next, manifest)?;
     if next.repository_group.is_some() {
@@ -44,12 +45,12 @@ pub(in crate::mod_changes) fn regional_release_source<'a>(
         {
             return None;
         }
-        if !crate::config::mod_repository_is_available(config, next, &config.region) {
-            // Reverse the *same* trusted pair; never switch the process region or
-            // grant a custom source the official mirror's file takeover rights.
-            return (crate::config::explicit_repository::selectable(config, next)
-                && crate::config::official_regional_mirror_target(config, previous))
-            .then_some(binding);
+        if explicit_root
+            && crate::repository_sources::regional_mirrors::official_group_switch(
+                config, next, previous,
+            )
+        {
+            return Some(binding);
         }
     }
     crate::config::regional_mirror_binding(config, next, binding).then_some(binding)
@@ -229,7 +230,8 @@ impl Builder<'_> {
                 });
                 let regional = downloaded_zip
                     && channel_allows
-                    && regional_release_source(&trusted.config, core.repo, manifest).is_some()
+                    && regional_release_source(&trusted.config, core.repo, manifest, explicit_root)
+                        .is_some()
                     && (matches_installed
                         || (vacant_owner
                             && self

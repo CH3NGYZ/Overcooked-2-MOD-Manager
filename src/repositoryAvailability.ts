@@ -136,6 +136,12 @@ export function repositoryGroupKey(repo: ModRepository) {
   return JSON.stringify([repo.source_id, group, guid, repo.download_mode, repo.channel, repo.install_target, repo.bundled_plugin_guids ?? []])
 }
 
+/** Explicit cross-region Release selection follows config::explicit_repository. */
+export function allowsCrossRegionChoice(repo: ModRepository, region: string | undefined): boolean {
+  return repo.download_mode === 'release' && (repo.region === 'cn' || repo.region === 'global')
+    && repo.region !== region && (repo.cross_region_for === undefined || repo.cross_region_for === region)
+}
+
 /** Locate the same loaded card the online MOD page can show, without a refresh
  * or a cached-release requirement. Navigation does not perform installation. */
 export function modRepositoryForGuid(

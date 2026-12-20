@@ -64,6 +64,7 @@ pub(crate) fn same_repository_group(
 pub(crate) fn repo_key(repo: &ModRepositoryConfig) -> String {
     let export = ModRepositoryExport {
         repository_group: None,
+        cross_region_for: None,
         release_asset_digests: Default::default(),
         release_prerelease_metadata: repo.release_prerelease_metadata.clone(),
         network_plan: repo.network_plan.clone(),
@@ -139,6 +140,7 @@ pub(crate) fn mod_repository_from_export(
 ) -> ModRepositoryConfig {
     ModRepositoryConfig {
         repository_group: repo.repository_group.clone(),
+        cross_region_for: repo.cross_region_for.clone(),
         release_asset_digests: repo.release_asset_digests.clone(),
         network_plan: repo.network_plan.clone(),
         kind: repo.kind,

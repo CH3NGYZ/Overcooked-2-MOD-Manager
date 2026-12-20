@@ -5,6 +5,7 @@ fn base_export(relations: Vec<RepositoryRelation>) -> ModRepositoryExport {
     ModRepositoryExport {
         replaces: Vec::new(),
         repository_group: None,
+        cross_region_for: None,
         release_asset_digests: Default::default(),
         release_prerelease_metadata: Default::default(),
         network_plan: Default::default(),

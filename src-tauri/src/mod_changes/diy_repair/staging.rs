@@ -58,11 +58,27 @@ impl RepositoryIdentity {
 }
 
 fn web_repository(config: &AppConfig) -> Result<&ModRepositoryConfig, String> {
-    let matches = config.repositories.iter().filter(|repo| {
+    let mut matches = config.repositories.iter().filter(|repo| {
         repo.plugin_guid.eq_ignore_ascii_case(RUNTIME_WLOADER_GUID)
-            && crate::config::official_regional_mirror_target(config, repo)
+            && crate::config::mod_repository_is_available(config, repo, &config.region)
+            && (crate::repository_sources::regional_mirrors::official_release_group(config, repo)
+                || crate::config::official_regional_mirror_target(config, repo))
     });
-    unique_repository(config, matches)
+    let mut preferred = matches.next().ok_or("source.repositoryMissing")?;
+    if crate::config::unique_mod_repository_by_id(config, &preferred.id).is_none() {
+        return Err(INVALID_PACKAGE.into());
+    }
+    for peer in matches {
+        if !crate::config::explicit_repository::same_members(preferred, peer)
+            || crate::config::unique_mod_repository_by_id(config, &peer.id).is_none()
+        {
+            return Err(INVALID_PACKAGE.into());
+        }
+        if preferred.cached_releases.is_empty() && !peer.cached_releases.is_empty() {
+            preferred = peer;
+        }
+    }
+    Ok(preferred)
 }
 
 fn unique_repository<'a>(

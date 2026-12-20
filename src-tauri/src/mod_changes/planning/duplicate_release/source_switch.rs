@@ -190,15 +190,16 @@ fn project(
     }) else {
         return Ok(false);
     };
-    let regional = manifest
-        .is_none_or(|record| regional_release_source(&trusted.config, repo, record).is_some())
-        && mods::repository_matches_mod(
-            repo,
-            item.guid.as_deref(),
-            item.product_name.as_deref(),
-            item.original_filename.as_deref(),
-            item.version.as_deref(),
-        );
+    let regional = manifest.is_none_or(|record| {
+        regional_release_source(&trusted.config, repo, record, dependency_request.is_none())
+            .is_some()
+    }) && mods::repository_matches_mod(
+        repo,
+        item.guid.as_deref(),
+        item.product_name.as_deref(),
+        item.original_filename.as_deref(),
+        item.version.as_deref(),
+    );
     let automatic = regional
         || (manifest.is_some() && item.replacement_repository_id.as_deref() == Some(repository_id));
     candidates.retain(|candidate| {

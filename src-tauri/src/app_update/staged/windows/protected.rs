@@ -380,22 +380,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn private_descriptors_are_valid_and_user_writable_targets_are_rejected() {
+    fn private_descriptors_are_valid_and_network_paths_are_rejected() {
         assert!(Descriptor::new(PRIVATE).is_ok());
         assert!(Descriptor::new(EVENTS).is_ok());
-        let user_dir = tempfile::tempdir().unwrap();
-        assert!(pin_directories(user_dir.path(), None).is_err());
         assert!(pin_directories(Path::new(r"\\server\share"), None).is_err());
     }
 
     #[test]
     fn a_per_user_update_target_is_accepted_only_for_its_own_account() {
-        let user_dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().join("install");
         let account = crate::app_update::windows_session::current_account().unwrap();
-        if let Err(error) = pin_directories(user_dir.path(), Some(&account)) {
-            panic!("Could not verify the per-user installation directory: {error}");
+        // CI's TEMP can sit under an unrelated owner or grant write access to other users.
+        // Give the test directory its own ACL and check the directory itself, not TEMP's ancestors.
+        let descriptor = Descriptor::new(&format!("O:{account}D:P(A;;FA;;;{account})")).unwrap();
+        let created = unsafe {
+            CreateDirectoryW(
+                wide(path.as_os_str()).as_ptr(),
+                &mut descriptor.attributes(),
+            )
+        };
+        assert_ne!(created, 0, "{}", io::Error::last_os_error());
+        pin(&path, true, false, false, Some(&account)).unwrap();
+        for account in [Some("S-1-5-7"), None] {
+            assert_eq!(
+                pin(&path, true, false, false, account).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
         }
-        assert!(pin_directories(user_dir.path(), Some("S-1-5-7")).is_err());
+        assert!(pin_directories(&path, None).is_err());
     }
 
     #[test]

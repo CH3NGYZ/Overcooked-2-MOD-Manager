@@ -87,84 +87,112 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
 
 #[tokio::test]
 async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() {
-    use crate::models::RepositoryKind;
-    use crate::network_policy::NetworkPolicy;
+    use crate::models::{PlanStep, RepositoryKind};
+    use crate::network_policy::{Access, Intent, NetworkPolicy, Proxy, TokenTransport};
     let cache = RepoReleaseCache::default();
-
-    let mut mod_repo = api_test_repository();
-    mod_repo.provider = Provider::Github;
-    mod_repo.username = " Owner ".into();
-    mod_repo.repository = "Repo".into();
-    mod_repo.kind = RepositoryKind::Mod;
-    mod_repo.network_plan = toml::from_str("mainland = 'github-public'").unwrap();
-    let mut map_repo = mod_repo.clone();
-    map_repo.username = "owner".into();
-    map_repo.repository = "repo".into();
-    map_repo.kind = RepositoryKind::Map;
-    let authenticated = release_cache_key_for_test(&mod_repo, "cn", Some("fixture-a"));
-    assert_eq!(
-        authenticated,
-        release_cache_key_for_test(&map_repo, "cn", Some("fixture-a"))
-    );
-    assert_ne!(
-        authenticated,
-        release_cache_key_for_test(&map_repo, "cn", None)
-    );
-    assert_ne!(
-        authenticated,
-        release_cache_key_for_test(&mod_repo, "cn", Some("fixture-b"))
-    );
-
-    map_repo.network_plan = toml::from_str("mainland = 'qingyuqingxue-map-proxy-only'").unwrap();
-    let proxy_only = release_cache_key_for_test(&map_repo, "cn", Some("fixture-a"));
-    assert_eq!(
-        proxy_only,
-        release_cache_key_for_test(&map_repo, "cn", None)
-    );
     let mut policy = NetworkPolicy::shared().unwrap().clone();
-    policy
+    let proxy = Proxy {
+        id: "fixture-api".into(),
+        name: "Fixture API".into(),
+        provider: Provider::Github,
+        intent: Intent::Api,
+        access: Access::Public,
+        template: "https://release-cache.example/{url_path}".into(),
+        token_transport: TokenTransport::MatchingPlatformToken,
+        description: String::new(),
+        enabled: true,
+        regions: vec![],
+    };
+    let proxy_step = PlanStep::Proxy {
+        id: proxy.id.clone(),
+    };
+    policy.proxies.insert(proxy.id.clone(), proxy);
+    for (plan_id, route) in [
+        (
+            "github-public",
+            vec![PlanStep::Official, proxy_step.clone()],
+        ),
+        ("qingyuqingxue-map-proxy-only", vec![proxy_step]),
+    ] {
+        policy.plans.get_mut(plan_id).unwrap().api.route = route;
+    }
+    let mut changed_policy = policy.clone();
+    changed_policy
         .proxies
-        .get_mut("oc2ghapi-cloudflare")
+        .get_mut("fixture-api")
         .unwrap()
         .template = "https://alternate.example/{url_path}".into();
-    let changed_proxy = NetworkPolicy::with_snapshot(Arc::new(policy), || {
-        release_cache_key_for_test(&map_repo, "cn", None)
-    });
-    assert_ne!(proxy_only, changed_proxy);
-    let client = api_test_client();
-    let ordinary = seed_test_snapshot(&cache, authenticated, "v1.0.0").await;
-    map_repo.network_plan = mod_repo.network_plan.clone();
-    let (shared, _) = cached_releases_with_expiry(
-        &cache,
-        &client,
-        &map_repo,
-        "cn",
-        Some("fixture-a"),
-        Some("same-pass"),
-        false,
-        Some(&std::collections::BTreeMap::new()),
-    )
-    .await
-    .unwrap();
-    assert!(Arc::ptr_eq(&ordinary, &shared));
 
-    let changed = seed_test_snapshot(&cache, proxy_only.clone(), "v2.0.0").await;
-    map_repo.network_plan = toml::from_str("mainland = 'qingyuqingxue-map-proxy-only'").unwrap();
-    let (shared, _) = cached_releases_with_expiry(
-        &cache,
-        &client,
-        &map_repo,
-        "cn",
-        None,
-        Some("same-pass"),
-        false,
-        Some(&std::collections::BTreeMap::new()),
-    )
-    .await
-    .unwrap();
-    assert!(Arc::ptr_eq(&changed, &shared));
-    assert_eq!(ordinary[0].tag_name, "v1.0.0");
-    assert_eq!(changed[0].tag_name, "v2.0.0");
+    NetworkPolicy::in_snapshot(Arc::new(policy), async {
+        let mut mod_repo = api_test_repository();
+        mod_repo.provider = Provider::Github;
+        mod_repo.username = " Owner ".into();
+        mod_repo.repository = "Repo".into();
+        mod_repo.kind = RepositoryKind::Mod;
+        mod_repo.network_plan = toml::from_str("mainland = 'github-public'").unwrap();
+        let mut map_repo = mod_repo.clone();
+        map_repo.username = "owner".into();
+        map_repo.repository = "repo".into();
+        map_repo.kind = RepositoryKind::Map;
+        let authenticated = release_cache_key_for_test(&mod_repo, "cn", Some("fixture-a"));
+        assert_eq!(
+            authenticated,
+            release_cache_key_for_test(&map_repo, "cn", Some("fixture-a"))
+        );
+        assert_ne!(
+            authenticated,
+            release_cache_key_for_test(&map_repo, "cn", None)
+        );
+        assert_ne!(
+            authenticated,
+            release_cache_key_for_test(&mod_repo, "cn", Some("fixture-b"))
+        );
+        let client = api_test_client();
+        let ordinary = seed_test_snapshot(&cache, authenticated.clone(), "v1.0.0").await;
+        let (shared, _) = cached_releases_with_expiry(
+            &cache,
+            &client,
+            &map_repo,
+            "cn",
+            Some("fixture-a"),
+            Some("same-pass"),
+            false,
+            Some(&std::collections::BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        assert!(Arc::ptr_eq(&ordinary, &shared));
+
+        map_repo.network_plan =
+            toml::from_str("mainland = 'qingyuqingxue-map-proxy-only'").unwrap();
+        let proxy_only = release_cache_key_for_test(&map_repo, "cn", Some("fixture-a"));
+        assert_ne!(authenticated, proxy_only);
+        assert_eq!(
+            proxy_only,
+            release_cache_key_for_test(&map_repo, "cn", None)
+        );
+        let changed_proxy = NetworkPolicy::with_snapshot(Arc::new(changed_policy), || {
+            release_cache_key_for_test(&map_repo, "cn", None)
+        });
+        assert_ne!(proxy_only, changed_proxy);
+        let proxy_snapshot = seed_test_snapshot(&cache, proxy_only, "v2.0.0").await;
+        let (shared, _) = cached_releases_with_expiry(
+            &cache,
+            &client,
+            &map_repo,
+            "cn",
+            None,
+            Some("same-pass"),
+            false,
+            Some(&std::collections::BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        assert!(Arc::ptr_eq(&proxy_snapshot, &shared));
+        assert_eq!(ordinary[0].tag_name, "v1.0.0");
+        assert_eq!(proxy_snapshot[0].tag_name, "v2.0.0");
+    })
+    .await;
 }
 
 async fn seed_test_snapshot(

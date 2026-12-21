@@ -128,17 +128,25 @@ fn bundled_tree_loads_only_the_declared_kx_map_offline() {
     assert_eq!(rule.value, "kx-v*.zip");
 }
 
-/// Explicit opt-in: reads the real public API through the product source loader.
+/// Explicit opt-in: loads the public WaitWind GitCode source.
 #[tokio::test]
-#[ignore = "requires public GitCode network access"]
-async fn real_gitcode_bundle_loads_release_declarations() {
-    let config = crate::config::default_config();
-    let client = crate::releases::build_client(std::time::Duration::from_secs(30)).unwrap();
+#[ignore = "requires network access to the public WaitWind GitCode repository"]
+async fn real_gitcode_waitwind_loads_release_declarations() {
+    use crate::models::Provider;
+
     let source = declaration("waitwind-maps-gitcode");
+    assert_eq!(source.provider, Some(Provider::Gitcode));
+    assert_eq!(source.username, "YunJianFengYin");
+    assert_eq!(source.repository, "OC2-Waitwind-Maps");
+    let label = super::state::SourceLabel::default().child(&source);
+    let mut config = crate::config::default_config();
+    config.region = crate::config::REGION_CHINESE_MAINLAND.into();
+    assert!(label.matches_region(&config.region));
+    let client = crate::releases::build_client(std::time::Duration::from_secs(30)).unwrap();
     let probe = super::release_tags::declaration_request(&source);
     let releases = crate::releases::fetch_releases(&client, &probe, &config.region, None)
         .await
-        .unwrap_or_else(|error| panic!("real public Release API failed: {error}"));
+        .unwrap_or_else(|error| panic!("public WaitWind Release API failed: {error}"));
     println!("public API returned {} releases", releases.len());
     let cache = crate::release_cache::RepoReleaseCache::default();
     let context = super::context::MapSourceContext {
@@ -153,22 +161,21 @@ async fn real_gitcode_bundle_loads_release_declarations() {
         force: false,
         previous: &[],
     };
-    let maps = super::tree::load_map_tree(
-        crate::config::REGION_CHINESE_MAINLAND,
-        crate::models::DataProvider::Builtin,
+    let maps = super::release_tags::load_release_tag_maps(
+        &source,
+        &label,
+        true,
+        &index_location(),
         &context,
     )
     .await
-    .unwrap();
-    let maps = maps
-        .into_iter()
-        .filter(|map| map.source_id.as_deref() == Some(source.id.as_str()))
-        .collect::<Vec<_>>();
+    .unwrap_or_else(|error| panic!("public WaitWind source failed: {error}"));
     assert!(!maps.is_empty(), "expected uploaded maps, got none");
     assert!(maps.iter().all(|map| {
-        map.provider == crate::models::Provider::Gitcode
-            && map.username == "YunJianFengYin"
-            && map.repository == "OC2-Waitwind-Maps"
+        map.source_id.as_deref() == Some(source.id.as_str())
+            && map.provider == Provider::Gitcode
+            && map.username == source.username
+            && map.repository == source.repository
     }));
     if let Some(path) = std::env::var_os("OC2_MAP_ACCEPTANCE_JSON") {
         let info = maps

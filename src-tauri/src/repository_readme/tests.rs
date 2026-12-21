@@ -236,36 +236,38 @@ async fn ordinary_failures_do_not_abort_the_raw_race_and_utf8_is_required() {
 
 #[test]
 fn readme_plan_expands_the_repository_raw_override_with_the_exact_branch() {
-    let selection = toml::from_str(
-        "international = { raw = { route = [{ kind = 'proxy', id = 'oc2gh-raw-edgeone' }] } }",
-    )
-    .unwrap();
-    let url = "https://github.com/acme/mod/raw/refs/heads/release/1.x/README.md";
-    let plan = plan_repository_download(
-        &Provider::Github,
-        RepositoryKind::Mod,
-        &selection,
-        "global",
-        url,
-        Some(RawProxyContext {
-            branch: "release/1.x",
-            file_path: "README.md",
-        }),
-        None,
-        None,
-    )
-    .unwrap();
-    let [candidate] = plan.candidates.as_slice() else {
-        panic!("expected only the selected EdgeOne route");
-    };
-    assert_eq!(candidate.route, DownloadRoute::Proxy);
-    assert_eq!(
-        candidate.url,
-        "https://oc2gh.5882778.xyz/acme/mod/raw/refs/heads/release/1.x/README.md"
-    );
-    assert_eq!(candidate.public_route_id(), Some("oc2gh-raw-edgeone"));
-    assert!(!plan.execution.race);
-    assert_eq!(plan.execution.max_parallelism, 1);
+    for id in ["oc2gh-raw-eo", "oc2gh-raw-edgeone"] {
+        let selection = toml::from_str(&format!(
+            "international = {{ raw = {{ route = [{{ kind = 'proxy', id = '{id}' }}] }} }}"
+        ))
+        .unwrap();
+        let url = "https://github.com/acme/mod/raw/refs/heads/main/README.md";
+        let plan = plan_repository_download(
+            &Provider::Github,
+            RepositoryKind::Mod,
+            &selection,
+            "global",
+            url,
+            Some(RawProxyContext {
+                branch: "release/1.x",
+                file_path: "README.md",
+            }),
+            None,
+            None,
+        )
+        .unwrap_or_else(|error| panic!("{id}: {error}"));
+        let [candidate] = plan.candidates.as_slice() else {
+            panic!("expected only the selected EdgeOne route for {id}");
+        };
+        assert_eq!(candidate.route, DownloadRoute::Proxy);
+        assert_eq!(
+            candidate.url,
+            "https://oc2gh.5882778.xyz/acme/mod/raw/refs/heads/release/1.x/README.md"
+        );
+        assert_eq!(candidate.public_route_id(), Some("oc2gh-raw-eo"));
+        assert!(!plan.execution.race);
+        assert_eq!(plan.execution.max_parallelism, 1);
+    }
 }
 
 #[tokio::test]

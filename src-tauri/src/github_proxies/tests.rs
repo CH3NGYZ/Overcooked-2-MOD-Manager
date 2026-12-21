@@ -42,8 +42,8 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
             .map(|proxy| (proxy.id.as_str(), proxy.name.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("oc2gcapi-edgeone", "oc2gcapi-edgeone"),
-            ("oc2gcapi-cloudflare", "oc2gcapi-cloudflare"),
+            ("oc2gcapi-eo", "oc2gcapi-eo"),
+            ("oc2gcapi-cf", "oc2gcapi-cf"),
         ]
     );
     let official =
@@ -59,7 +59,7 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
     config.github_proxies = bundled;
     assert_eq!(
         crate::providers::api_proxies(&config, &crate::models::Provider::Gitcode)[0].id,
-        "oc2gcapi-edgeone"
+        "oc2gcapi-eo"
     );
     let invalid =
         "[[gitcode_api_proxies]]\nid='bad'\nname='Bad'\ntemplate='http://proxy.example/{url}'";
@@ -284,25 +284,25 @@ fn bundled_url_path_proxies_render_one_slash_and_request_each_target_once() {
     let bundled = crate::network_policy::NetworkPolicy::bundled().unwrap();
     for (id, target, is_raw, expected) in [
         (
-            "oc2gh-release-cloudflare",
+            "oc2gh-release-cf",
             "https://github.com/acme/tool/releases/download/v1/tool.zip",
             false,
             "https://oc2gh.ch3ng.top/acme/tool/releases/download/v1/tool.zip",
         ),
         (
-            "oc2gh-raw-cloudflare",
+            "oc2gh-raw-cf",
             "https://github.com/acme/tool/raw/refs/heads/main/bin/tool.dll",
             true,
             "https://oc2gh.ch3ng.top/acme/tool/raw/refs/heads/main/bin/tool.dll",
         ),
         (
-            "oc2gh-release-edgeone",
+            "oc2gh-release-eo",
             "https://github.com/acme/tool/releases/download/v1/tool.zip",
             false,
             "https://oc2gh.5882778.xyz/acme/tool/releases/download/v1/tool.zip",
         ),
         (
-            "oc2gh-raw-edgeone",
+            "oc2gh-raw-eo",
             "https://raw.githubusercontent.com/acme/tool/refs/heads/main/bin/tool.dll?download=1",
             true,
             "https://oc2gh.5882778.xyz/acme/tool/raw/refs/heads/main/bin/tool.dll?download=1",

@@ -321,11 +321,11 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
     let plan = policy.plans.get_mut("github-public").unwrap();
     plan.api.route = vec![
         Step::Proxy {
-            id: "oc2ghapi-edgeone".into(),
+            id: "oc2ghapi-eo".into(),
         },
         Step::Official,
     ];
-    policy.proxies.get_mut("oc2ghapi-edgeone").unwrap().template =
+    policy.proxies.get_mut("oc2ghapi-eo").unwrap().template =
         "https://alternate.example/{url_path}".into();
     NetworkPolicy::with_snapshot(std::sync::Arc::new(policy), || {
         for token in [Some("test-token"), None] {
@@ -371,27 +371,30 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
     let mut repo = crate::releases::test_support::api_test_repository();
     repo.provider = Provider::Github;
     repo.kind = crate::models::RepositoryKind::Map;
-    repo.network_plan = toml::from_str(
-        "mainland = 'qingyuqingxue-map-proxy-only'\ninternational = 'qingyuqingxue-map-proxy-only'",
-    )
-    .unwrap();
     let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
-    let targets =
-        repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap();
-    assert_eq!(
-        targets
-            .iter()
-            .map(|(url, token)| (url.as_str(), *token))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
-                None,
-            ),
-            (
-                "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
-                None,
-            ),
-        ]
-    );
+    for selection in [
+        "international = 'qingyuqingxue-map-proxy-only'",
+        "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
+    ] {
+        repo.network_plan = toml::from_str(selection).unwrap();
+        let targets =
+            repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|(url, token)| (url.as_str(), *token))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
+                    None,
+                ),
+                (
+                    "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
+                    None,
+                ),
+            ],
+            "{selection}"
+        );
+    }
 }

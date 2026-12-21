@@ -228,8 +228,8 @@ fn document_kind_and_network_plan_defaults_survive_entry_and_child_projection() 
     let location = SourceLocation::parse("mods.toml").unwrap();
     let text = r#"
 type = "mod"
-network_plan.mainland = "github-public"
-network_plan.international = "github-public"
+network_plan.mainland = { id = "github-public", release = { download_threads = 6 } }
+network_plan.international = { id = "github-public", release = { download_threads = 2 } }
 [[mods]]
 name_i18n.zh-CN = "plan test"
 group_i18n.zh-CN = ""
@@ -251,21 +251,21 @@ url = "mods/child.toml"
     let doc = parse_document(text, &location, &Default::default()).unwrap();
     let policy = crate::network_policy::NetworkPolicy::shared().unwrap();
     let entry = &doc.repositories[0];
-    let plan = policy
-        .resolve(&entry.provider, entry.kind, "cn", &entry.network_plan)
-        .unwrap();
-    assert_eq!(plan.id, "github-public");
-    assert_eq!(plan.release.download_threads(), 4);
-    let child = policy
-        .resolve(
-            &entry.provider,
-            entry.kind,
-            "cn",
-            &doc.repository_sources[0].network_plan,
-        )
-        .unwrap();
-    assert_eq!(child.id, "github-public");
-    assert_eq!(child.release.download_threads(), 4);
+    let child = &doc.repository_sources[0];
+    assert_eq!(doc.kind, Some(crate::models::RepositoryKind::Mod));
+    assert_eq!(entry.kind, crate::models::RepositoryKind::Mod);
+    for (region, entry_threads, child_threads) in [("cn", 4, 6), ("global", 2, 2)] {
+        for (selection, expected_threads) in [
+            (&entry.network_plan, entry_threads),
+            (&child.network_plan, child_threads),
+        ] {
+            let plan = policy
+                .resolve(&entry.provider, entry.kind, region, selection)
+                .unwrap();
+            assert_eq!(plan.id, "github-public");
+            assert_eq!(plan.release.download_threads(), expected_threads);
+        }
+    }
     assert!(
         parse_document(
             &text.replace("type = \"mod\"", "type = \"map\""),
@@ -304,4 +304,44 @@ asset_rules = [{ type = "exact", value = "mod.dll" }]
         .unwrap();
     assert_eq!(plan.id, "github-public");
     assert_eq!(plan.release.download_threads(), 4);
+}
+
+#[test]
+fn bundled_diylevel_and_web_loader_keep_their_three_regional_repositories() {
+    use crate::models::Provider;
+
+    for (source, guid, github_region) in [
+        ("mods/mods-gua.toml", "dev.gua.overcooked.diylevel", None),
+        (
+            "mods/mods-guojia99.toml",
+            crate::mods::plugin_target::RUNTIME_WLOADER_GUID,
+            Some("global"),
+        ),
+    ] {
+        let location = SourceLocation::parse(source).unwrap();
+        let document = location.bundled_document().unwrap();
+        let members = document
+            .repositories
+            .iter()
+            .filter(|repo| repo.plugin_guid == guid)
+            .collect::<Vec<_>>();
+        let [gitcode, gitee, github] = members.as_slice() else {
+            panic!("expected exactly three repositories for {guid} in {source}");
+        };
+        assert_eq!(
+            [gitcode, gitee, github].map(|repo| (repo.provider.clone(), repo.region.as_deref())),
+            [
+                (Provider::Gitcode, Some("cn")),
+                (Provider::Gitee, Some("cn")),
+                (Provider::Github, github_region),
+            ],
+            "{source}"
+        );
+        let group = gitcode.repository_group.as_deref().unwrap();
+        assert!(members.iter().all(|repo| {
+            repo.enabled
+                && repo.repository_group.as_deref() == Some(group)
+                && repo.cross_region_for.as_deref() == Some("cn")
+        }));
+    }
 }

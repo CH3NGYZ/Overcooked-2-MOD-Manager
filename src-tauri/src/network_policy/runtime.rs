@@ -8,6 +8,35 @@ mod tests;
 tokio::task_local! { static ACTIVE: Arc<NetworkPolicy>; }
 
 impl NetworkPolicy {
+    pub(crate) fn canonical_proxy_id(&self, id: &str) -> Option<&str> {
+        if let Some(proxy) = self.proxies.get(id) {
+            return Some(proxy.id.as_str());
+        }
+        // Existing source and proxy selections may predate the CDN ID rename.
+        let (prefix, suffix) = id.rsplit_once('-')?;
+        if !matches!(
+            prefix,
+            "oc2ghapi"
+                | "oc2gtapi"
+                | "oc2gcapi"
+                | "oc2gh-release"
+                | "oc2gh-release-public"
+                | "oc2gh-raw"
+        ) {
+            return None;
+        }
+        let alternate = match suffix {
+            "edgeone" => "eo",
+            "eo" => "edgeone",
+            "cloudflare" => "cf",
+            "cf" => "cloudflare",
+            _ => return None,
+        };
+        self.proxies
+            .get(&format!("{prefix}-{alternate}"))
+            .map(|proxy| proxy.id.as_str())
+    }
+
     pub(crate) fn active() -> Result<Arc<Self>, String> {
         ACTIVE
             .try_with(Arc::clone)

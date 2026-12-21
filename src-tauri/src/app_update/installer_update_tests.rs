@@ -167,6 +167,38 @@ fn installer_channels_follow_the_fixed_region_order_per_call() {
 }
 
 #[test]
+fn current_bundled_proxy_ids_keep_the_official_installer_fallbacks() {
+    let policy = NetworkPolicy::bundled().unwrap();
+    let info = inspect_installer_manifest(
+        &direct(Provider::Github),
+        &fixture(Provider::Github),
+        target(),
+        &semver::Version::new(1, 0, 0),
+    )
+    .unwrap()
+    .unwrap();
+    let sources =
+        installer_package_sources(Some(&policy), InstallerRegion::International, &info).unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(InstallerChannel::name)
+            .collect::<Vec<_>>(),
+        ["GitHub", "EdgeOne", "Cloudflare"]
+    );
+    let url = info.installer_url.as_deref().unwrap();
+    assert_eq!(sources[0].endpoint, url);
+    assert_eq!(
+        sources[1].endpoint,
+        url.replacen("github.com", "oc2gh.5882778.xyz", 1)
+    );
+    assert_eq!(
+        sources[2].endpoint,
+        url.replacen("github.com", "oc2gh.ch3ng.top", 1)
+    );
+}
+
+#[test]
 fn missing_or_broken_plans_never_remove_official_package_routes() {
     let mut broken = release_policy();
     broken.plans.clear();

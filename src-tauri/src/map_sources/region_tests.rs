@@ -80,23 +80,29 @@ fn source_metadata_and_ancestor_restrictions_survive_storage_and_projection() {
 #[test]
 fn old_map_metadata_is_backfilled_once_but_explicit_empty_source_note_stays_empty() {
     let (_, labels) = bundled_map_snapshot();
-    let source = labels.get("waitwind-maps-gitcode").unwrap();
-    let mut old = sample_map();
-    old.source_id = Some(source.id.clone());
-    old.source_name = "Previously loaded".into();
-    assert!(fill_missing_source_names(std::slice::from_mut(&mut old)));
-    assert_eq!(old.source_regions, Some(source.regions.clone()));
-    assert_eq!(old.source_note_i18n, source.note_i18n);
-    assert!(!fill_missing_source_names(std::slice::from_mut(&mut old)));
-    old.source_regions = Some(Vec::new());
-    old.source_note_i18n.clear();
-    let mut restored: MapRepositoryConfig =
-        toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
-    assert!(!fill_missing_source_names(std::slice::from_mut(
-        &mut restored
-    )));
-    assert_eq!(restored.source_regions, Some(Vec::new()));
-    assert!(restored.source_note_i18n.is_empty());
+    assert!(!labels["community-maps"].note_i18n["en"].trim().is_empty());
+    for (id, regions) in [
+        ("waitwind-maps-gitcode", vec!["cn".to_owned()]),
+        ("community-maps", Vec::new()),
+    ] {
+        let source = &labels[id];
+        let mut old = sample_map();
+        old.source_id = Some(source.id.clone());
+        old.source_name = "Previously loaded".into();
+        assert!(fill_missing_source_names(std::slice::from_mut(&mut old)));
+        assert_eq!(old.source_regions, Some(regions));
+        assert_eq!(old.source_note_i18n, source.note_i18n);
+        assert!(!fill_missing_source_names(std::slice::from_mut(&mut old)));
+        old.source_regions = Some(Vec::new());
+        old.source_note_i18n.clear();
+        let mut restored: MapRepositoryConfig =
+            toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
+        assert!(!fill_missing_source_names(std::slice::from_mut(
+            &mut restored
+        )));
+        assert_eq!(restored.source_regions, Some(Vec::new()));
+        assert!(restored.source_note_i18n.is_empty());
+    }
 }
 
 #[tokio::test]

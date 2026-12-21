@@ -113,17 +113,30 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
             let cloudflare = format!("https://oc2gh.ch3ng.top{asset_path}");
             let edgeone = (DownloadRoute::Proxy, edgeone.as_str());
             let cloudflare = (DownloadRoute::Proxy, cloudflare.as_str());
-            for (plan, expected) in [
-                (mainland, [edgeone, cloudflare, direct]),
-                (global, [direct, edgeone, cloudflare]),
-            ] {
-                assert_eq!(
-                    plan.candidates
-                        .iter()
-                        .map(|c| (c.route, c.url.as_str()))
-                        .collect::<Vec<_>>(),
-                    expected,
-                );
+            let mainland_routes = mainland
+                .candidates
+                .iter()
+                .map(|c| (c.route, c.url.as_str()))
+                .collect::<Vec<_>>();
+            let mainland_first = if url_kind == RemoteUrlKind::Raw {
+                "https://cdn.gh-proxy.org/https://raw.githubusercontent.com/acme/mod/main/bin/Hello%20World.dll".to_string()
+            } else {
+                format!("https://edgeone.gh-proxy.org/{url}")
+            };
+            assert_eq!(
+                mainland_routes[0],
+                (DownloadRoute::Proxy, mainland_first.as_str())
+            );
+            assert!(mainland_routes.ends_with(&[edgeone, cloudflare, direct]));
+            assert_eq!(
+                global
+                    .candidates
+                    .iter()
+                    .map(|c| (c.route, c.url.as_str()))
+                    .collect::<Vec<_>>(),
+                [direct, edgeone, cloudflare]
+            );
+            for plan in [mainland, global] {
                 for candidate in &plan.candidates {
                     assert!(candidate.history_identity().is_none());
                     assert_eq!(
@@ -194,15 +207,17 @@ fn fixed_mode_uses_only_selected_proxy_in_the_typed_route() {
             selected_id,
         )
     };
-    let selected = plan(Some("oc2gh-release-public-edgeone")).unwrap();
-    assert_eq!(
-        selected.candidates,
-        [DownloadCandidate {
-            route: DownloadRoute::Proxy,
-            url: "https://oc2gh.5882778.xyz/example/mod/releases/download/v1/mod.zip".into(),
-            identity: Some(RouteIdentity::registry_id("oc2gh-release-public-edgeone")),
-        }]
-    );
+    for id in ["oc2gh-release-public-edgeone", "oc2gh-release-public-eo"] {
+        let selected = plan(Some(id)).unwrap();
+        assert_eq!(
+            selected.candidates,
+            [DownloadCandidate {
+                route: DownloadRoute::Proxy,
+                url: "https://oc2gh.5882778.xyz/example/mod/releases/download/v1/mod.zip".into(),
+                identity: Some(RouteIdentity::registry_id("oc2gh-release-public-eo")),
+            }]
+        );
+    }
     let legacy = plan(Some("ghfast")).unwrap();
     assert_eq!(legacy.candidates.len(), 1);
     assert_eq!(legacy.candidates[0].public_route_id(), Some("ghfast"));
@@ -271,7 +286,7 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
             ),
         ]
     );
-    assert_eq!(plan.download_threads, 4);
+    assert_eq!(plan.download_threads, 8);
     assert!(!plan.execution.race);
     assert_eq!(plan.execution.max_parallelism, 1);
     assert!(

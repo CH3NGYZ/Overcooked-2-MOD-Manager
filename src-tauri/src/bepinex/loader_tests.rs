@@ -14,35 +14,38 @@ fn assert_github_framework_plan(url: &str, region: &str) {
         format!("https://oc2gh.ch3ng.top{path}"),
     );
     let direct = (DownloadRoute::Direct, url.to_string());
-    let expected = if region == "cn" {
-        [edgeone, cloudflare, direct]
+    let routes = plan
+        .candidates
+        .iter()
+        .map(|candidate| (candidate.route, candidate.url.clone()))
+        .collect::<Vec<_>>();
+    let ids = plan
+        .candidates
+        .iter()
+        .filter_map(|candidate| candidate.public_route_id())
+        .collect::<Vec<_>>();
+    if region == "cn" {
+        assert_eq!(
+            routes[0],
+            (
+                DownloadRoute::Proxy,
+                format!("https://edgeone.gh-proxy.org/{url}")
+            )
+        );
+        assert!(routes.ends_with(&[edgeone, cloudflare, direct]));
+        assert_eq!(ids[0], "edgeone-gh-proxy-org");
+        assert!(ids.ends_with(&["oc2gh-release-public-eo", "oc2gh-release-public-cf"]));
     } else {
-        [direct, edgeone, cloudflare]
-    };
-    assert_eq!(
-        plan.candidates
-            .iter()
-            .map(|candidate| (candidate.route, candidate.url.clone()))
-            .collect::<Vec<_>>(),
-        expected
-    );
-    assert!(
-        plan.candidates
-            .iter()
-            .all(|candidate| candidate.history_identity().is_none())
-    );
-    let prefix = if region == "cn" {
-        "oc2gh-release-public"
-    } else {
-        "oc2gh-release"
-    };
-    assert_eq!(
-        plan.candidates
-            .iter()
-            .filter_map(|candidate| candidate.public_route_id())
-            .collect::<Vec<_>>(),
-        [format!("{prefix}-edgeone"), format!("{prefix}-cloudflare")],
-    );
+        assert_eq!(routes, [direct, edgeone, cloudflare]);
+        assert_eq!(ids, ["oc2gh-release-eo", "oc2gh-release-cf"]);
+    }
+    for candidate in &plan.candidates {
+        assert!(candidate.history_identity().is_none());
+        assert_eq!(
+            candidate.public_route_id().is_some(),
+            candidate.route == DownloadRoute::Proxy
+        );
+    }
     assert!(!plan.execution.race);
     assert_eq!(plan.execution.max_parallelism, 1);
     assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);

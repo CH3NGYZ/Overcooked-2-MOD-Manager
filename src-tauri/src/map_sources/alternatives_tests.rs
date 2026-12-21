@@ -267,6 +267,8 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
     use crate::repository_sources::{SourceLocation, SourcePackage};
     use serde_json::json;
 
+    const MIRROR_SOURCE_ID: &str = "waitwind-maps";
+
     fn release(name: &str) -> serde_json::Value {
         let asset = format!("{name}_v1.0.zip");
         json!({
@@ -334,10 +336,11 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
             && crate::config::normalize_repository_region(source.region.as_deref()) == "global"
     }) {
         let probe = super::release_tags::declaration_request(declaration);
-        let key = crate::releases::release_cache_key_for_test(&probe, "cn", None);
+        // Discovery filters the other region's catalog but uses the configured region's API route.
+        let key = crate::releases::release_cache_key_for_test(&probe, &before.region, None);
         cache
             .list_with_expiry(key, Some("directory"), false, || async {
-                let releases = if declaration.id == "community-maps" {
+                let releases = if declaration.id == MIRROR_SOURCE_ID {
                     assert_eq!(probe.provider, Provider::Github);
                     crate::releases::pagination::collect_release_pages(|page| {
                         supported_pages.push(page);
@@ -412,7 +415,7 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
         assert!(
             alternatives
                 .iter()
-                .all(|map| map.source_id.as_deref() == Some("community-maps")
+                .all(|map| map.source_id.as_deref() == Some(MIRROR_SOURCE_ID)
                     && map.releases_cache_expires_at == Some(expires_at)
                     && !map_is_available(map, &cfg.region))
         );

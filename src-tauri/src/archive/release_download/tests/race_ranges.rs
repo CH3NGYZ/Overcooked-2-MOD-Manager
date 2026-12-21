@@ -70,12 +70,13 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
     assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
     assert_eq!(plan.execution.max_parallelism, 1);
     assert!(!plan.execution.race);
-    // Keep covering opt-in races independently of the production defaults.
+    // The opt-in race fixture uses two active routes and one reserve.
+    assert!(plan.candidates.len() >= 3);
+    plan.candidates.truncate(3);
     plan.execution = DownloadExecution {
         max_parallelism: 2,
         race: true,
     };
-    assert_eq!(plan.candidates.len(), 3);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let host = listener.local_addr().unwrap();

@@ -24,9 +24,7 @@ fn avatars_validate_endpoint_intent_and_sequential_execution() {
             "race" => route.race = true,
             "parallel" => route.max_parallelism = 2,
             "threads" => route.download_threads = Some(2),
-            "raw" => route.route.push(Step::Proxy {
-                id: "oc2gh-raw-cloudflare".into(),
-            }),
+            "raw" => route.route.push(proxy_step("oc2gh-raw-cf")),
             "official" => route.route.push(Step::Official),
             "proxy-first" => {
                 route.route.remove(0);
@@ -77,6 +75,7 @@ access = "public"
 [request_plans.api]
 route = [{kind = "official"}, {kind = "proxy", id = "test-api"}]
 max_parallelism = 1
+cache_seconds = 60
 [request_plans.release]
 route = [{kind = "direct"}]
 max_parallelism = 1
@@ -92,42 +91,55 @@ max_parallelism = 1
     )
 }
 
+fn proxy_step(id: impl Into<String>) -> Step {
+    Step::Proxy { id: id.into() }
+}
+
+const MAINLAND_RELEASE_PROXIES: [&str; 11] = [
+    "edgeone-gh-proxy-org",
+    "cdn-gh-proxy-org",
+    "gh-monlor",
+    "ghfast",
+    "gh-chjina",
+    "gh-proxy-org",
+    "cdn-crashmc",
+    "github-ednovas",
+    "xget",
+    "oc2gh-release-public-eo",
+    "oc2gh-release-public-cf",
+];
+const MAINLAND_RAW_PROXIES: [&str; 8] = [
+    "cdn-gh-proxy-raw",
+    "hk-gh-proxy-raw",
+    "gh-catmak-raw",
+    "ghfast-raw",
+    "fastly-jsdelivr",
+    "g-blfrp-raw",
+    "oc2gh-raw-eo",
+    "oc2gh-raw-cf",
+];
+
 #[test]
 fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
     let snapshot = NetworkPolicy::bundled().unwrap();
     assert_eq!(snapshot.plans.len(), 5);
-    for id in [
-        "github-public",
-        "github-mainland",
-        "gitee-public",
-        "gitcode-public",
-        "qingyuqingxue-map-proxy-only",
-    ] {
-        assert_eq!(snapshot.plans[id].api.cache_seconds, Some(60), "{id}");
-    }
     let groups = snapshot.bundled_proxy_groups().unwrap();
-    let mainland = snapshot.plan("github-mainland", &Provider::Github).unwrap();
-    for (route, entries) in [
-        (&mainland.release, &groups.release_proxies),
-        (&mainland.raw, &groups.raw_proxies),
+    for (entries, expected) in [
+        (&groups.release_proxies, MAINLAND_RELEASE_PROXIES.as_slice()),
+        (&groups.raw_proxies, MAINLAND_RAW_PROXIES.as_slice()),
     ] {
-        assert!(!entries.is_empty());
-        assert!(
+        assert_eq!(
             entries
                 .iter()
-                .map(|proxy| &proxy.id)
-                .eq(route.route.iter().filter_map(|step| {
-                    match step {
-                        Step::Proxy { id } => Some(id),
-                        _ => None,
-                    }
-                }))
+                .map(|proxy| proxy.id.as_str())
+                .collect::<Vec<_>>(),
+            expected,
         );
     }
     assert_eq!(groups.avatar_proxies[0].id, "cors-isteed-avatar");
-    for platform in ["cloudflare", "edgeone"] {
-        let map_id = format!("oc2gh-release-{platform}");
-        let public_id = format!("oc2gh-release-public-{platform}");
+    for cdn in ["cf", "eo"] {
+        let map_id = format!("oc2gh-release-{cdn}");
+        let public_id = format!("oc2gh-release-public-{cdn}");
         let map = &snapshot.proxies[&map_id];
         let public = &snapshot.proxies[&public_id];
         assert_eq!(map.access, Access::Private);
@@ -135,12 +147,6 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         assert_eq!(map.template, public.template);
         assert_eq!(map.name, map_id);
         assert_eq!(public.name, public_id);
-        assert!(
-            !groups
-                .release_proxies
-                .iter()
-                .any(|proxy| proxy.id == map_id)
-        );
     }
     for (plan_id, provider, prefix) in [
         ("github-public-mod", Provider::Github, "oc2ghapi"),
@@ -153,139 +159,78 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
             plan.api.route,
             [
                 Step::Official,
-                Step::Proxy {
-                    id: format!("{prefix}-edgeone")
-                },
-                Step::Proxy {
-                    id: format!("{prefix}-cloudflare")
-                },
+                proxy_step(format!("{prefix}-eo")),
+                proxy_step(format!("{prefix}-cf")),
             ]
         );
-        if provider != Provider::Github {
-            assert_eq!(plan.release.max_parallelism, 1);
-            assert!(!plan.release.race);
-        }
+        assert_eq!(plan.api.cache_seconds, Some(60), "{plan_id}");
+        assert_eq!(plan.api.max_parallelism, 1);
+        assert!(!plan.api.race);
     }
     assert!(snapshot.plan("github-public", &Provider::Gitee).is_err());
-    for (id, release_prefix, direct_first) in [
-        ("github-public", "oc2gh-release", true),
-        ("github-mainland", "oc2gh-release-public", false),
-    ] {
-        let plan = snapshot.plan(id, &Provider::Github).unwrap();
-        for (route, prefix) in [(&plan.release, release_prefix), (&plan.raw, "oc2gh-raw")] {
-            let edgeone = Step::Proxy {
-                id: format!("{prefix}-edgeone"),
-            };
-            let cloudflare = Step::Proxy {
-                id: format!("{prefix}-cloudflare"),
-            };
-            assert_eq!(
-                route.route,
-                if direct_first {
-                    [Step::Direct, edgeone, cloudflare]
-                } else {
-                    [edgeone, cloudflare, Step::Direct]
-                }
-            );
-            assert!(!route.race);
-            assert_eq!(route.max_parallelism, 1);
-            assert_eq!(route.download_threads, Some(4));
-        }
-    }
-    let hidden = snapshot
-        .plan("qingyuqingxue-map-proxy-only", &Provider::Github)
-        .unwrap();
-    for (route, prefix) in [
-        (&hidden.api, "oc2ghapi"),
-        (&hidden.release, "oc2gh-release"),
-        (&hidden.raw, "oc2gh-raw"),
-    ] {
-        assert_eq!(
-            route.route,
-            [
-                Step::Proxy {
-                    id: format!("{prefix}-edgeone")
-                },
-                Step::Proxy {
-                    id: format!("{prefix}-cloudflare")
-                },
-            ]
-        );
-        assert_eq!(route.max_parallelism, 1);
-        assert!(!route.race);
-    }
     assert_eq!(
-        url::Url::parse(&snapshot.proxies["oc2ghapi-cloudflare"].template)
+        url::Url::parse(&snapshot.proxies["oc2ghapi-cf"].template)
             .unwrap()
             .origin()
             .ascii_serialization(),
         "https://oc2ghapi.ch3ng.top"
     );
+}
+
+#[test]
+fn bundled_community_maps_use_edgeone_then_cloudflare_in_both_regions() {
+    let snapshot = NetworkPolicy::bundled().unwrap();
     let maps = crate::repository_sources::SourceLocation::parse("maps.toml").unwrap();
     let index: toml::Value = toml::from_str(maps.bundled_text().unwrap()).unwrap();
-    let community = index["map_sources"]
-        .as_array()
-        .unwrap()
+    let sources = index["map_sources"].as_array().unwrap();
+    let community = sources
         .iter()
         .find(|source| source.get("id").and_then(toml::Value::as_str) == Some("community-maps"))
         .unwrap();
+    assert_eq!(community["provider"].as_str(), Some("github"));
+    assert_eq!(community["mode"].as_str(), Some("release-tags"));
     let selection: NetworkPlanSelection = community["network_plan"].clone().try_into().unwrap();
-    for (region, order) in [
-        ("cn", ["edgeone", "cloudflare"]),
-        ("global", ["cloudflare", "edgeone"]),
-    ] {
+    for region in ["cn", "global"] {
         let plan = snapshot
             .resolve(&Provider::Github, RepositoryKind::Map, region, &selection)
             .unwrap();
-        for (route, prefix) in [
-            (&plan.api, "oc2ghapi"),
-            (&plan.release, "oc2gh-release"),
-            (&plan.raw, "oc2gh-raw"),
+        assert_eq!(plan.id, "qingyuqingxue-map-proxy-only");
+        assert_eq!(plan.api.cache_seconds, Some(60));
+        for (route, prefix, threads) in [
+            (&plan.api, "oc2ghapi", 1),
+            (&plan.release, "oc2gh-release", 8),
+            (&plan.raw, "oc2gh-raw", 8),
         ] {
             assert_eq!(
                 route.route,
-                order.map(|cdn| Step::Proxy {
-                    id: format!("{prefix}-{cdn}")
-                })
+                [
+                    proxy_step(format!("{prefix}-eo")),
+                    proxy_step(format!("{prefix}-cf")),
+                ],
+                "{region}: {prefix}"
             );
             assert_eq!(route.max_parallelism, 1);
             assert!(!route.race);
+            assert_eq!(route.download_threads(), threads);
         }
     }
-    assert!(
-        index["map_sources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|source| {
-                source.get("url").and_then(toml::Value::as_str)
-                    != Some("maps/maps-qingyuqingxue.toml")
-            })
-    );
+    assert!(sources.iter().all(|source| {
+        source.get("url").and_then(toml::Value::as_str) != Some("maps/maps-qingyuqingxue.toml")
+    }));
 }
 
 #[test]
 fn api_cache_seconds_can_be_overridden_without_changing_the_base_plan() {
-    let policy = NetworkPolicy::bundled().unwrap();
-    let provider = Provider::Github;
-    let base = policy
-        .resolve(
-            &provider,
-            RepositoryKind::Map,
-            "cn",
-            &NetworkPlanSelection::default(),
-        )
-        .unwrap();
-    assert_eq!(base.api.cache_seconds, Some(60));
-
+    let (index, documents, plans) = fixture();
+    let policy = NetworkPolicy::parse(&index, &documents, &plans).unwrap();
     let selection: NetworkPlanSelection =
-        toml::from_str("mainland = { id = 'github-mainland', api = { cache_seconds = 45 } }")
-            .unwrap();
+        toml::from_str("mainland = { id = 'test', api = { cache_seconds = 45 } }").unwrap();
     let overridden = policy
-        .resolve(&provider, RepositoryKind::Map, "cn", &selection)
+        .resolve(&Provider::Github, RepositoryKind::Mod, "cn", &selection)
         .unwrap();
     assert_eq!(overridden.api.cache_seconds, Some(45));
     assert_eq!(overridden.release.cache_seconds, None);
+    assert_eq!(policy.plans["test"].api.cache_seconds, Some(60));
 }
 
 #[test]
@@ -451,10 +396,39 @@ fn defaults_are_selected_by_provider_kind_and_region() {
                     (Provider::Gitcode, _) => "gitcode-public",
                 };
                 assert_eq!(plan.id, expected);
-                for route in [&plan.release, &plan.raw] {
+                let (release, raw) = match expected {
+                    "github-mainland" => (
+                        MAINLAND_RELEASE_PROXIES
+                            .map(proxy_step)
+                            .into_iter()
+                            .chain([Step::Direct])
+                            .collect::<Vec<_>>(),
+                        MAINLAND_RAW_PROXIES
+                            .map(proxy_step)
+                            .into_iter()
+                            .chain([Step::Direct])
+                            .collect::<Vec<_>>(),
+                    ),
+                    "github-public" => (
+                        vec![
+                            Step::Direct,
+                            proxy_step("oc2gh-release-eo"),
+                            proxy_step("oc2gh-release-cf"),
+                        ],
+                        vec![
+                            Step::Direct,
+                            proxy_step("oc2gh-raw-eo"),
+                            proxy_step("oc2gh-raw-cf"),
+                        ],
+                    ),
+                    _ => (vec![Step::Direct], vec![Step::Direct]),
+                };
+                for (route, steps) in [(&plan.release, release), (&plan.raw, raw)] {
+                    assert_eq!(route.route, steps, "{expected}: {kind:?} / {region}");
                     assert!(!route.race);
                     assert_eq!(route.max_parallelism, 1);
-                    assert_eq!(route.download_threads(), 4);
+                    assert_eq!(route.download_threads, Some(8));
+                    assert_eq!(route.download_threads(), 8);
                 }
             }
         }
@@ -463,28 +437,47 @@ fn defaults_are_selected_by_provider_kind_and_region() {
 
 #[test]
 fn sparse_overrides_inherit_and_explicit_ids_reset_parent_overrides() {
+    let (index, mut documents, plans) = fixture();
+    documents.get_mut("proxies/api.toml").unwrap().push_str(
+        r#"
+[[proxies]]
+id = "test-raw"
+name = "Test raw"
+provider = "github"
+intent = "raw"
+access = "public"
+template = "https://raw-proxy.example/{url_path}"
+token_transport = "none"
+"#,
+    );
+    let policy = NetworkPolicy::parse(&index, &documents, &plans).unwrap();
     let parent: NetworkPlanSelection = toml::from_str(
         r#"
-mainland = { id = "github-public", raw = { download_threads = 8, race = false, max_parallelism = 1 } }
-international = "github-public"
+mainland = { id = "test", raw = { route = [{kind = "proxy", id = "test-raw"}], download_threads = 8 } }
+international = "test"
 "#,
     )
     .unwrap();
     let child: NetworkPlanSelection = toml::from_str(
-        r#"
-mainland = { release = { download_threads = 4, race = false, max_parallelism = 1 } }
-"#,
+        "mainland = { release = { download_threads = 4, race = false, max_parallelism = 1 } }",
     )
     .unwrap();
     let merged = child.inherit(&parent);
-    let policy = NetworkPolicy::bundled().unwrap();
     let plan = policy
         .resolve(&Provider::Github, RepositoryKind::Mod, "cn", &merged)
         .unwrap();
+    assert_eq!(plan.id, "test");
+    assert_eq!(plan.raw.route, [proxy_step("test-raw")]);
     assert_eq!(plan.raw.download_threads(), 8);
     assert_eq!(plan.release.download_threads(), 4);
-    assert!(merged.international.is_some());
-    let fresh: NetworkPlanSelection = toml::from_str("mainland = 'github-mainland'").unwrap();
+    let international = policy
+        .resolve(&Provider::Github, RepositoryKind::Mod, "global", &merged)
+        .unwrap();
+    assert_eq!(international.id, "test");
+    assert_eq!(international.raw.route, [Step::Direct]);
+    assert_eq!(international.raw.download_threads(), 1);
+
+    let fresh: NetworkPlanSelection = toml::from_str("mainland = 'test'").unwrap();
     let plan = policy
         .resolve(
             &Provider::Github,
@@ -493,19 +486,14 @@ mainland = { release = { download_threads = 4, race = false, max_parallelism = 1
             &fresh.inherit(&merged),
         )
         .unwrap();
-    assert_eq!(
-        plan.release.route,
-        policy.plans["github-mainland"].release.route
-    );
+    assert_eq!(plan.release.route, [Step::Direct]);
+    assert_eq!(plan.release.download_threads(), 1);
     assert!(!plan.release.race);
-    assert_eq!(plan.raw.download_threads(), 4);
-    // An inherited route is replaced as a whole, never appended.
-    let route: NetworkPlanSelection = toml::from_str(
-        r#"
-mainland = { raw = { route = [{kind = "direct"}] } }
-"#,
-    )
-    .unwrap();
+    assert_eq!(plan.raw.route, [Step::Direct]);
+    assert_eq!(plan.raw.download_threads(), 1);
+
+    let route: NetworkPlanSelection =
+        toml::from_str("mainland = { raw = { route = [{kind = 'direct'}] } }").unwrap();
     let plan = policy
         .resolve(
             &Provider::Github,
@@ -562,7 +550,7 @@ fn effective_overrides_reject_wrong_provider_kind_threads_and_proxy_intent() {
         "mainland = { release = { download_threads = 33 } }",
         "mainland = { api = { download_threads = 2 } }",
         "mainland = { release = { route = [] } }",
-        "mainland = { release = { route = [{kind = 'proxy', id = 'oc2ghapi-cloudflare'}] } }",
+        "mainland = { release = { route = [{kind = 'proxy', id = 'oc2ghapi-cf'}] } }",
         "mainland = { release = { race = false, max_parallelism = 2 } }",
     ] {
         let selection: NetworkPlanSelection = toml::from_str(text).unwrap();
@@ -690,7 +678,7 @@ fn merged_builtin_plans_keep_legacy_references_without_duplicate_plans() {
         .unwrap();
     assert_eq!(special.kinds, [RepositoryKind::Map]);
     let old_reference: NetworkPlanSelection = toml::from_str(
-        "international = { id = 'github-public-map', release = { download_threads = 8, race = false, max_parallelism = 1 } }",
+        "international = { id = 'github-public-map', release = { download_threads = 4, race = false, max_parallelism = 1 } }",
     )
     .unwrap();
     let resolved = policy
@@ -702,7 +690,35 @@ fn merged_builtin_plans_keep_legacy_references_without_duplicate_plans() {
         )
         .unwrap();
     assert_eq!(resolved.id, "github-public");
-    assert_eq!(resolved.release.download_threads(), 8);
+    assert_eq!(resolved.release.download_threads(), 4);
+}
+
+#[test]
+fn explicit_route_overrides_accept_published_proxy_ids_after_the_rename() {
+    let policy = NetworkPolicy::bundled().unwrap();
+    let selection: NetworkPlanSelection = toml::from_str(
+        "mainland = { release = { route = [{kind = 'proxy', id = 'oc2gh-release-public-edgeone'}, {kind = 'proxy', id = 'oc2gh-release-public-cloudflare'}] } }",
+    )
+    .unwrap();
+    let plan = policy
+        .resolve(&Provider::Github, RepositoryKind::Mod, "cn", &selection)
+        .unwrap();
+    assert_eq!(
+        plan.release.route,
+        [
+            proxy_step("oc2gh-release-public-eo"),
+            proxy_step("oc2gh-release-public-cf"),
+        ]
+    );
+    let duplicate: NetworkPlanSelection = toml::from_str(
+        "mainland = { release = { route = [{kind = 'proxy', id = 'oc2gh-release-public-edgeone'}, {kind = 'proxy', id = 'oc2gh-release-public-eo'}] } }",
+    )
+    .unwrap();
+    assert!(
+        policy
+            .resolve(&Provider::Github, RepositoryKind::Mod, "cn", &duplicate)
+            .is_err()
+    );
 }
 
 #[test]

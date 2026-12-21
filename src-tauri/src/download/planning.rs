@@ -231,6 +231,7 @@ fn plan_repository_file(
     use crate::network_policy::{Intent, NetworkPolicy};
     let policy = NetworkPolicy::active()?;
     let plan = policy.resolve(provider, kind, region, selection)?;
+    let selected_id = selected_id.map(|id| policy.canonical_proxy_id(id).unwrap_or(id));
     let intent = if is_raw { Intent::Raw } else { Intent::Release };
     let purpose = if is_raw {
         HistoryPurpose::Raw

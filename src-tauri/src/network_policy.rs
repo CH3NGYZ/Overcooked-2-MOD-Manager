@@ -208,10 +208,17 @@ impl Route {
             })
     }
 
-    fn apply(&mut self, patch: Option<&RouteOverride>) {
+    fn apply(&mut self, policy: &NetworkPolicy, patch: Option<&RouteOverride>) {
         if let Some(patch) = patch {
             if let Some(route) = &patch.route {
                 self.route = route.clone();
+                for step in &mut self.route {
+                    if let Step::Proxy { id } = step
+                        && let Some(canonical) = policy.canonical_proxy_id(id)
+                    {
+                        canonical.clone_into(id);
+                    }
+                }
             }
             if let Some(value) = patch.race {
                 self.race = value;
@@ -380,9 +387,9 @@ impl NetworkPolicy {
         if !plan.kinds.contains(&kind) {
             return Err("proxy.validationFailed".into());
         }
-        plan.api.apply(patch.api.as_ref());
-        plan.release.apply(patch.release.as_ref());
-        plan.raw.apply(patch.raw.as_ref());
+        plan.api.apply(self, patch.api.as_ref());
+        plan.release.apply(self, patch.release.as_ref());
+        plan.raw.apply(self, patch.raw.as_ref());
         validation::plan(self, &plan)?;
         Ok(plan)
     }

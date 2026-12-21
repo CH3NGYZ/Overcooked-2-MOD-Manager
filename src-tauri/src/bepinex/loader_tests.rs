@@ -1,39 +1,60 @@
 use super::*;
 use crate::archive::DownloadRoute;
-use crate::download::history::{HistoryPurpose, RouteIdentity};
 use download::plan_framework_asset;
+
+fn assert_github_framework_plan(url: &str, region: &str) {
+    let plan = plan_framework_asset(url, region).unwrap();
+    let path = url.strip_prefix("https://github.com").unwrap();
+    let edgeone = (
+        DownloadRoute::Proxy,
+        format!("https://oc2gh.5882778.xyz{path}"),
+    );
+    let cloudflare = (
+        DownloadRoute::Proxy,
+        format!("https://oc2gh.ch3ng.top{path}"),
+    );
+    let direct = (DownloadRoute::Direct, url.to_string());
+    let expected = if region == "cn" {
+        [edgeone, cloudflare, direct]
+    } else {
+        [direct, edgeone, cloudflare]
+    };
+    assert_eq!(
+        plan.candidates
+            .iter()
+            .map(|candidate| (candidate.route, candidate.url.clone()))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(
+        plan.candidates
+            .iter()
+            .all(|candidate| candidate.history_identity().is_none())
+    );
+    let prefix = if region == "cn" {
+        "oc2gh-release-public"
+    } else {
+        "oc2gh-release"
+    };
+    assert_eq!(
+        plan.candidates
+            .iter()
+            .filter_map(|candidate| candidate.public_route_id())
+            .collect::<Vec<_>>(),
+        [format!("{prefix}-edgeone"), format!("{prefix}-cloudflare")],
+    );
+    assert!(!plan.execution.race);
+    assert_eq!(plan.execution.max_parallelism, 1);
+    assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
+}
 
 #[test]
 fn fixed_framework_release_uses_the_asset_platform_and_region_plan() {
     for package in [Package::Windows, Package::MacOS] {
-        let github_url = package.url(&Provider::Github);
-        for provider in [Provider::Github, Provider::Gitcode] {
-            let mainland = plan_framework_asset(package.url(&provider), "cn").unwrap();
-            let international = plan_framework_asset(package.url(&provider), "global").unwrap();
-            assert_ne!(
-                international.candidates[1].identity,
-                mainland.candidates[1].identity
-            );
-            assert_eq!(international.candidates.len(), 3);
-            assert!(mainland.candidates.len() > 3);
-            let path = github_url.strip_prefix("https://github.com").unwrap();
-            for plan in [mainland, international] {
-                assert_eq!(plan.candidates[0].route, DownloadRoute::Proxy);
-                assert_eq!(
-                    plan.candidates[0].url,
-                    format!("https://oc2gh.5882778.xyz{path}")
-                );
-                assert_eq!(plan.candidates[1].route, DownloadRoute::Direct);
-                assert_eq!(plan.candidates[1].url, github_url);
-                let fallback = plan.candidates.last().unwrap();
-                assert_eq!(fallback.route, DownloadRoute::Proxy);
-                assert_eq!(fallback.url, format!("https://oc2gh.ch3ng.top{path}"));
-                assert!(plan.execution.race);
-                assert_eq!(plan.execution.max_parallelism, 2);
-                assert_eq!(plan.download_threads, 4);
-            }
-        }
         for region in ["cn", "global"] {
+            for provider in [Provider::Github, Provider::Gitcode] {
+                assert_github_framework_plan(package.url(&provider), region);
+            }
             let gitee = plan_framework_asset(package.url(&Provider::Gitee), region).unwrap();
             assert_eq!(gitee.candidates.len(), 1);
             assert_eq!(gitee.candidates[0].url, package.url(&Provider::Gitee));
@@ -59,28 +80,7 @@ fn legacy_macos_preloader_uses_the_selected_platform_and_region_route() {
         for provider in [Provider::Github, Provider::Gitcode] {
             let url = legacy_macos_preloader_url(&provider);
             assert_eq!(url, github_url);
-            let github = plan_framework_asset(url, region).unwrap();
-            let path = github_url.strip_prefix("https://github.com").unwrap();
-            assert_eq!(github.candidates[0].route, DownloadRoute::Proxy);
-            assert_eq!(
-                github.candidates[0].url,
-                format!("https://oc2gh.5882778.xyz{path}")
-            );
-            assert_eq!(github.candidates[1].url, github_url);
-            assert_eq!(github.candidates[1].route, DownloadRoute::Direct);
-            assert_eq!(
-                github.candidates[1].identity,
-                RouteIdentity::for_candidate(
-                    region,
-                    &Provider::Github,
-                    HistoryPurpose::Framework,
-                    github_url,
-                    None,
-                )
-            );
-            assert!(github.execution.race);
-            assert_eq!(github.execution.max_parallelism, 2);
-            assert_eq!(github.download_threads, 4);
+            assert_github_framework_plan(url, region);
         }
     }
 }

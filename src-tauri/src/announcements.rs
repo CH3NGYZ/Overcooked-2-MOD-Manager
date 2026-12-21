@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 use uuid::{Uuid, Variant, Version};
 
+// Keep the EdgeOne route private to the desktop reader; other clients use the shared origin.
+const EDGEONE_ORIGIN: &str = "https://oc2modmanager-notice.5882778.xyz";
 const MAX_SAFE_REVISION: u64 = (1 << 53) - 1;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const JSON_MEDIA_TYPE: &str = "application/json";
@@ -51,13 +53,23 @@ struct Announcement {
 #[derive(Debug, PartialEq, Eq)]
 enum ReadError {
     Language,
-    Client,
     Request,
+    Timeout,
     Status(u16),
     ContentType,
     TooLarge,
     Read,
     InvalidSnapshot,
+}
+
+impl ReadError {
+    fn transport(error: reqwest::Error, stage: Self) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else {
+            stage
+        }
+    }
 }
 
 fn valid_content(title: &str, body: &str) -> bool {
@@ -106,6 +118,7 @@ fn parse_snapshot(bytes: &[u8]) -> Result<AnnouncementSnapshot, ReadError> {
 fn client_builder() -> ClientBuilder {
     Client::builder()
         .timeout(REQUEST_TIMEOUT)
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .referer(false)
 }
@@ -116,9 +129,6 @@ async fn fetch_snapshot(
     language: &str,
     fresh: bool,
 ) -> Result<AnnouncementSnapshot, ReadError> {
-    if !LOCALES.contains_key(language) {
-        return Err(ReadError::Language);
-    }
     let mut request = client
         .get(endpoint)
         .query(&[("lang", language)])
@@ -129,7 +139,7 @@ async fn fetch_snapshot(
     let mut response = request
         .send_logged_metadata()
         .await
-        .map_err(|_| ReadError::Request)?;
+        .map_err(|error| ReadError::transport(error, ReadError::Request))?;
     if response.status() != StatusCode::OK {
         return Err(ReadError::Status(response.status().as_u16()));
     }
@@ -151,7 +161,11 @@ async fn fetch_snapshot(
         return Err(ReadError::TooLarge);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ReadError::Read)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ReadError::transport(error, ReadError::Read))?
+    {
         if chunk.len() > maximum - bytes.len() {
             return Err(ReadError::TooLarge);
         }
@@ -160,23 +174,42 @@ async fn fetch_snapshot(
     parse_snapshot(&bytes)
 }
 
-async fn read_snapshot(language: &str, fresh: bool) -> Result<AnnouncementSnapshot, ReadError> {
-    let client = client_builder()
-        .https_only(true)
-        .build()
-        .map_err(|_| ReadError::Client)?;
-    let endpoint = format!("{}{}", PROTOCOL.origin, PROTOCOL.path);
-    fetch_snapshot(&client, &endpoint, language, fresh).await
+async fn fetch_with_fallback(
+    client: &Client,
+    edgeone: &str,
+    cloudflare: &str,
+    language: &str,
+    fresh: bool,
+) -> Result<AnnouncementSnapshot, ReadError> {
+    if !LOCALES.contains_key(language) {
+        log::warn!("[announcements] 读取公告失败：类别=Language");
+        return Err(ReadError::Language);
+    }
+    match fetch_snapshot(client, edgeone, language, fresh).await {
+        Ok(snapshot) => {
+            log::debug!("[announcements] 线路=edgeone，结果=成功");
+            return Ok(snapshot);
+        }
+        Err(error) => log::warn!("[announcements] 线路=edgeone，结果=回退，类别={error:?}"),
+    }
+    fetch_snapshot(client, cloudflare, language, fresh)
+        .await
+        .inspect(|_| log::debug!("[announcements] 线路=cloudflare，结果=成功"))
+        .inspect_err(|error| {
+            log::warn!("[announcements] 线路=cloudflare，结果=失败，类别={error:?}")
+        })
 }
 
 pub(crate) async fn load(language: &str, fresh: bool) -> Option<AnnouncementSnapshot> {
-    match read_snapshot(language, fresh).await {
-        Ok(snapshot) => Some(snapshot),
-        Err(error) => {
-            log::warn!("读取公告失败：类别={error:?}");
-            None
-        }
-    }
+    let Ok(client) = client_builder().https_only(true).build() else {
+        log::warn!("[announcements] 读取公告失败：类别=Client");
+        return None;
+    };
+    let edgeone = format!("{EDGEONE_ORIGIN}{}", PROTOCOL.path);
+    let cloudflare = format!("{}{}", PROTOCOL.origin, PROTOCOL.path);
+    fetch_with_fallback(&client, &edgeone, &cloudflare, language, fresh)
+        .await
+        .ok()
 }
 
 #[cfg(test)]

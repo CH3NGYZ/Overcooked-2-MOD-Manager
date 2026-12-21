@@ -8,7 +8,8 @@ const owners = {
   control: ['cancel_download', 'start_download', 'begin_app_update', 'app_update_in_progress'],
   progress: ['emit_progress', 'publish_download_progress', 'channel_download_progress'],
   verify_download: ['verify_temp_download'],
-  transfer: ['download_to_temp_with_threads_and_first_byte_timeout', 'download_stream', 'download_ranges', 'read_response_bytes'],
+  transfer: ['download_to_temp_with_threads_and_first_byte_timeout', 'download_stream', 'validate_partial', 'validate_probe'],
+  'transfer/ranges': ['download_ranges'],
   integrity: ['sha256_file', 'verify_digest', 'validate_download_file', 'validate_download_bytes', 'validate_zip'],
   zip_layout: ['local_mod_zip_plan', 'repository_mod_zip_plan', 'inspect_mod_zip', 'online_zip_strip_root'],
   install: ['extract_zip_pending', 'copy_asset_pending', 'snapshot_path', 'restore_snapshot', 'zip_entry_destinations'],
@@ -22,7 +23,8 @@ test('archive exports domain implementations without duplicating transport or in
   assert.doesNotMatch(entry, /\b(?:fn|struct|enum|impl)\s/)
   const files = sourceFiles(root, ['.rs']).map(path => [path, readText(path)])
   for (const [module, names] of Object.entries(owners)) {
-    assert.match(entry, new RegExp(`mod ${module};`))
+    const [parent, child] = module.split('/')
+    assert.match(child ? readText(resolve(root, `${parent}.rs`)) : entry, new RegExp(`mod ${child ?? parent};`))
     for (const name of names) {
       const pattern = new RegExp(`\\bfn\\s+${name}(?:<[^>]+>)?\\s*\\(`, 'g')
       const found = files.flatMap(([path, text]) => [...text.matchAll(pattern)].map(() => path))

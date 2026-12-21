@@ -2,11 +2,11 @@
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { NProgress } from 'naive-ui'
 import { AlertCircleOutline, CloseOutline, DownloadOutline, RefreshOutline, ServerOutline, SpeedometerOutline } from '@vicons/ionicons5'
-import { t } from '../i18n'
+import { locale, t } from '../i18n'
 import { api } from '../services/tauri'
 import { translateBackendMessage } from '../locale/backend'
 import { activeDownloadProgress, downloadTaskState, dismissDownloadFailure, retryDownloadTask, cancelDownloadTask } from '../downloadTask'
-import { downloadAmount, downloadPercent, downloadRate, downloadRoute } from '../downloadPresentation'
+import { downloadAmount, downloadPercent, downloadRate, downloadRoute, downloadSegments } from '../downloadPresentation'
 import { appUpdateBlocksOperations } from '../appUpdateState'
 import AppModal from './AppModal.vue'
 import DownloadRace from './DownloadRace.vue'
@@ -35,6 +35,10 @@ const title = computed(() => {
 })
 const route = computed(() => progress.value ? downloadRoute(progress.value) : '')
 const rate = computed(() => progress.value ? downloadRate(progress.value) : '')
+const segments = computed(() => progress.value ? downloadSegments(progress.value) : [])
+const activeSegments = computed(() => segments.value.filter(part => part.active).length)
+const offsetFormat = computed(() => new Intl.NumberFormat(locale.value))
+const segmentDetails = useTemplateRef<HTMLElement>('segmentDetails')
 const volumes = computed(() => downloadTaskState.progress?.volumes)
 const volumeKey = computed(() => `${running.value?.id ?? failure.value?.id}:${fileName.value}`)
 const cancelLabel = computed(() => t('common.cancelDownload'))
@@ -51,6 +55,13 @@ function focusActions(keepExisting = false) {
   const target = card?.querySelector<HTMLElement>('[data-download-action]') ?? heading
   target.focus({ preventScroll: true })
 }
+
+// A route may fall back to single-flow while its segment details have focus.
+watch(() => segments.value.length > 0, async hasSegments => {
+  if (hasSegments || segmentDetails.value !== document.activeElement) return
+  await nextTick()
+  if (!segments.value.length) focusActions(true)
+})
 
 // Failure and retry replace the focused controls in place when the next task
 // starts before the overlay can leave. Progress events do not move focus.
@@ -111,8 +122,14 @@ async function cancel() {
       <div class="dl-progress-row" role="progressbar" :aria-label="t('tools.downloadProgress')"
         :aria-describedby="fileName ? 'download-modal-file' : undefined"
         :aria-valuenow="percentText" aria-valuemin="0" aria-valuemax="100">
+        <div v-if="segments.length" class="dl-bar dl-segment-track" aria-hidden="true">
+          <span v-for="part in segments" :key="part.start" class="dl-segment" :class="`is-${part.state}`"
+            :style="{ left: `${part.left}%`, width: `${part.width}%` }">
+            <span class="dl-segment-fill" :style="{ width: `${part.fill}%` }" />
+          </span>
+        </div>
         <!-- Naive always exposes a value, including when processing. The wrapper owns accessible progress. -->
-        <NProgress type="line" :percentage="percent ?? (progress.phase === 'locked_failed' ? 0 : 100)"
+        <NProgress v-else type="line" :percentage="percent ?? (progress.phase === 'locked_failed' ? 0 : 100)"
           :processing="percent === null && progress.phase !== 'locked_failed'" :show-indicator="false"
           :height="8" :border-radius="4" aria-hidden="true" class="dl-bar" />
       </div>
@@ -125,6 +142,21 @@ async function cancel() {
           <span v-if="route" class="dl-route" :title="route">{{ route }}</span>
         </div>
       </div>
+      <details v-if="segments.length" class="dl-segments">
+        <summary ref="segmentDetails" data-download-details tabindex="0">
+          {{ t('tools.downloadSegments.details') }} · {{ t('tools.downloadSegments.activeCount', { count: activeSegments }) }}
+        </summary>
+        <ul class="dl-segment-list">
+          <li v-for="part in segments" :key="part.start" class="dl-segment-row">
+            <span class="dl-segment-offset">{{ t('tools.downloadSegments.offset', {
+              start: offsetFormat.format(part.start), end: offsetFormat.format(part.end - 1),
+            }) }}</span>
+            <span>{{ t(`tools.downloadSegments.${part.state}`) }}</span>
+            <span>{{ downloadAmount({ downloaded: part.downloaded, total: part.length }) }}</span>
+            <span v-if="part.active">{{ downloadRate({ phase: 'downloading', speed_bytes: part.speed_bytes }) }}</span>
+          </li>
+        </ul>
+      </details>
     </div>
 
     <DownloadRace v-if="progress?.race" :key="`${running?.id}:${progress.race.id}`" :race="progress.race" :interactive="raceInteractive" />
@@ -175,6 +207,28 @@ async function cancel() {
 .dl-heading :deep(.dl-cancel:focus-visible), .dl-actions :deep(button:focus-visible) { outline: 2px solid var(--oc2-accent); outline-offset: -2px; }
 .dl-body { display: grid; gap: 8px; min-width: 0; }
 .dl-progress-row, .dl-bar { min-width: 0; }
+.dl-segment-track {
+  position: relative; height: 10px; overflow: hidden; border-radius: 4px;
+  background: var(--oc2-row-line);
+}
+.dl-segment, .dl-segment-fill { position: absolute; inset-block: 0; }
+.dl-segment { overflow: hidden; }
+.dl-segment.is-active {
+  background: repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--oc2-accent) 30%, transparent) 3px 5px);
+}
+.dl-segment-fill { left: 0; background: var(--oc2-accent); }
+.dl-segment:not(:first-child)::after {
+  content: ''; position: absolute; inset: 0 auto 0 0; width: 1px; background: var(--oc2-card);
+}
+.dl-segments { min-width: 0; font-size: 12px; color: var(--oc2-text-2); }
+.dl-segments summary { width: fit-content; max-width: 100%; padding-block: 6px; cursor: pointer; }
+.dl-segments summary:focus-visible { outline: 2px solid var(--oc2-accent); outline-offset: -1px; border-radius: 4px; }
+.dl-segment-list { margin: 0; padding: 0; list-style: none; }
+.dl-segment-row {
+  display: flex; flex-wrap: wrap; column-gap: 12px; padding-block: 6px;
+  border-top: 1px solid var(--oc2-row-line); overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.dl-segment-offset { flex-basis: 100%; color: var(--oc2-text-1); font-weight: 600; }
 .dl-percent {
   flex: none; min-inline-size: 5.6ch; text-align: end; font-size: 28px; line-height: 1.1;
   font-weight: 700; font-variant-numeric: tabular-nums; color: var(--oc2-text-1); white-space: nowrap;
@@ -182,6 +236,7 @@ async function cancel() {
 .dl-percent > span { margin-inline-start: 2px; font-size: .65em; }
 .dl-stats { display: grid; gap: 8px; font-size: 13px; color: var(--oc2-text-2); font-variant-numeric: tabular-nums; }
 .dl-amount-rate, .dl-state-route { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.dl-amount-rate { flex-wrap: wrap; row-gap: 4px; }
 .dl-amount, .dl-rate { display: inline-flex; align-items: center; gap: 6px; }
 .dl-amount svg, .dl-rate svg { flex: none; color: var(--oc2-text-3); }
 .dl-rate { flex: none; margin-inline-start: auto; white-space: nowrap; }

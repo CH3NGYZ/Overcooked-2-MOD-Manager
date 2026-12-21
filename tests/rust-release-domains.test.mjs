@@ -120,7 +120,7 @@ test('API and download clients use configured durations without a total asset ti
     assert.match(source, /release_download::download\(\s*&client,/, path)
     assert.doesNotMatch(source, /config\.network\.timeout_seconds/, path)
   }
-  assert.match(read('../archive/release_download.rs'), /download_to_temp_with_threads_and_first_byte_timeout\([^)]*Some\(network\.first_byte_timeout\(\)\),/)
+  assert.match(read('../archive/release_download.rs'), /download_with_budget\([^)]*Some\(network\.first_byte_timeout\(\)\),\s*budget,/)
   assert.match(read('../repository_readme.rs'), /releases::build_client\(config\.network\.api_timeout\(\)\)/)
   const manifest = read('../app_update/manifest.rs')
   assert.match(manifest, /MANIFEST_TIMEOUT: Duration = Duration::from_secs\(5\)/)

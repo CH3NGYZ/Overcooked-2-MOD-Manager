@@ -63,11 +63,23 @@ pub struct DownloadProgress {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<DownloadRoute>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
+    pub route_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub race: Option<DownloadRaceProgress>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<DownloadSegmentProgress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<VolumeProgress>,
+}
+
+/// Byte interval [start, end) in file order. Downloaded is its contiguous prefix.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadSegmentProgress {
+    pub start: u64,
+    pub end: u64,
+    pub downloaded: u64,
+    pub active: bool,
+    pub speed_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,7 +97,8 @@ pub struct DownloadRaceProgress {
 pub struct DownloadSourceProgress {
     pub id: usize,
     pub route: DownloadRoute,
-    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<String>,
     pub downloaded: u64,
     pub total: Option<u64>,
     pub speed_bytes: Option<u64>,
@@ -152,8 +165,9 @@ impl DownloadProgress {
             finished: false,
             phase: DownloadPhase::Connecting,
             route: None,
-            source: None,
+            route_id: None,
             race: None,
+            segments: Vec::new(),
             volumes: Vec::new(),
         }
     }
@@ -162,6 +176,7 @@ impl DownloadProgress {
 pub struct DownloadReporter {
     progress: Mutex<DownloadProgress>,
     transferred: AtomicU64,
+    stream_revision: AtomicU64,
     first_byte: OnceLock<Instant>,
     transfer_end: OnceLock<Instant>,
 }
@@ -171,6 +186,7 @@ impl DownloadReporter {
         Self {
             progress: Mutex::new(DownloadProgress::connecting(label)),
             transferred: AtomicU64::new(0),
+            stream_revision: AtomicU64::new(0),
             first_byte: OnceLock::new(),
             transfer_end: OnceLock::new(),
         }
@@ -198,6 +214,41 @@ impl DownloadReporter {
 
     pub fn transferred(&self) -> u64 {
         self.transferred.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn stream_revision(&self) -> u64 {
+        self.stream_revision.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn reset_stream(&self, label: &str) {
+        self.transferred.store(0, Ordering::Relaxed);
+        self.stream_revision.fetch_add(1, Ordering::Relaxed);
+        self.update(DownloadProgress::connecting(label));
+    }
+
+    pub(super) fn ranges(
+        &self,
+        label: &str,
+        downloaded: u64,
+        total: u64,
+        finished: bool,
+        segments: Vec<DownloadSegmentProgress>,
+    ) {
+        if finished {
+            self.transfer_end.get_or_init(Instant::now);
+        }
+        let mut progress = DownloadProgress::connecting(label);
+        progress.downloaded = downloaded;
+        progress.total = Some(total);
+        progress.finished = finished;
+        progress.phase = if finished {
+            DownloadPhase::Finished
+        } else {
+            DownloadPhase::Downloading
+        };
+        progress.speed_bytes = segments.iter().map(|segment| segment.speed_bytes).sum();
+        progress.segments = segments;
+        self.update(progress);
     }
 
     pub fn first_byte_at(&self) -> Option<Instant> {
@@ -258,8 +309,9 @@ pub fn emit_progress(
         },
         // The coordinator adds the selected source's connection context.
         route: None,
-        source: None,
+        route_id: None,
         race: None,
+        segments: Vec::new(),
         volumes: Vec::new(),
     });
 }

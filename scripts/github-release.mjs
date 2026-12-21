@@ -16,7 +16,7 @@ export class GitHubRelease {
         Authorization: `Bearer ${this.token}`,
         Accept: binary ? 'application/octet-stream' : 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'OC2ModManager-release',
+        'User-Agent': 'OC2ModHub-release',
         ...(body ? { 'Content-Type': contentType } : {}),
       },
       body: body ? (upload ? body : JSON.stringify(body)) : undefined,

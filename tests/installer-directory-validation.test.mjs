@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -26,17 +26,17 @@ test('directory validation keeps diagnostics and blocks unavailable deferred che
   assert.match(guard, /!insertmacro OC2_UPDATE_RESULT "directory_check_failed"/)
   assert.match(guard, /MessageBox MB_OK\|MB_ICONSTOP "\$2" \/SD IDOK\n\s*\$\{EndIf\}\n\s*!insertmacro OC2_UPDATE_RESULT "directory_check_failed"\n\s*SetErrorLevel 1\n\s*Pop \$2\n\s*Pop \$1\n\s*Pop \$0\n\s*Abort/)
   assert.match(guard, /oc2_guard_allowed:\n\s*SetErrorLevel 0\n\s*Pop \$2\n\s*Pop \$1\n\s*Pop \$0/)
-  // Directory selection, old removal, silent checks and target writes all stay protected.
-  assert.match(installer, /MUI_PAGE_CUSTOMFUNCTION_LEAVE OC2ValidateInstallDirectory/)
-  assert.match(installer, /reinst_uninstall:[\s\S]*?Call OC2ValidateInstallDirectory[\s\S]*?HideWindow/)
-  assert.match(installer, /Section EarlyChecks[\s\S]*?Call OC2ValidateInstallDirectory/)
-  assert.match(installer, /Section Install\n\s*Call OC2ValidateInstallDirectory[^]*?SetOutPath \$INSTDIR/)
+  // Old removal, silent checks and target writes all use the resolved target.
+  assert.doesNotMatch(installer, /MUI_PAGE_DIRECTORY/)
+  assert.match(installer, /reinst_uninstall:[\s\S]*?Call OC2CheckInstallTarget[\s\S]*?HideWindow/)
+  assert.match(installer, /Section EarlyChecks[\s\S]*?Call OC2CheckInstallTarget/)
+  assert.match(installer, /Section Install\n\s*Call OC2CheckInstallTarget[^]*?SetOutPath \$INSTDIR/)
 })
 
 test('installer errors separate helper failures from BepInEx restrictions in all twelve languages', () => {
   const strings = source('src-tauri/nsis/manager-languages.nsh')
   const languageIds = ['1028', '1031', '1033', '1034', '1036', '1040', '1041', '1042', '1045', '1046', '1049', '2052']
-  for (const key of ['OC2InvalidInstallDirectory', 'OC2InstallDirectoryValidationFailed', 'OC2MigrationFailed', 'OC2Migrating']) {
+  for (const key of ['OC2DefaultInstallDirectoryUnavailable', 'OC2InvalidInstallDirectory', 'OC2InstallDirectoryValidationFailed', 'OC2MigrationFailed', 'OC2Migrating']) {
     const messages = [...strings.matchAll(new RegExp(`^LangString ${key} (\\d+) "([^"\\n]+)"$`, 'gm'))]
     assert.deepEqual(messages.map(match => match[1]).sort(), languageIds, key)
     for (const [, language, message] of messages) {
@@ -67,6 +67,108 @@ test('installer errors separate helper failures from BepInEx restrictions in all
 const makensis = join(process.env.LOCALAPPDATA ?? '', 'tauri', 'NSIS', 'makensis.exe')
 const csc = join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
 const nativeProbeAvailable = process.platform === 'win32' && existsSync(makensis) && existsSync(csc)
+
+test('MSI uses the custom fixed destination template, not the upstream directory picker flow', () => {
+  const template = JSON.parse(source('src-tauri/tauri.conf.json')).bundle.windows.wix.template
+  assert.equal(template, 'wix/main.wxs')
+  const wix = source(`src-tauri/${template}`)
+  assert.match(wix, /InstallScope="perMachine"/)
+  assert.match(wix, /ComponentSearch[^>]+Guid="{{path_component_guid}}" Type="file"/)
+  assert.match(wix, /<AppSearch>0<\/AppSearch>/)
+  assert.match(wix, /Action="KeepRegisteredDirectory" Value="\[OC2PRIORINSTALLDIR\]"[\s\S]*?Action="SetDefaultDirectory" Value="\[\$\(var.PlatformProgramFilesFolder\)\]{{product_name}}/)
+  assert.match(wix, /Action="SetDefaultDirectory"[^]*?Before="CostFinalize" Sequence="execute">NOT OC2PRIORINSTALLDIR AND NOT Installed/)
+  assert.match(wix, /Dialog="WelcomeDlg" Control="Next"[^>]+Value="VerifyReadyDlg" Order="3"/)
+  assert.match(wix, /Dialog="VerifyReadyDlg" Control="Back"[^>]+Value="WelcomeDlg" Order="4"/)
+})
+
+test('NSIS resolves real PE identity and skips the legacy guard only for clean fixed destinations', {
+  skip: nativeProbeAvailable ? false : 'requires Windows build tools',
+}, t => {
+  const temporary = fileURLToPath(new URL('../.tmp/', import.meta.url))
+  mkdirSync(temporary, { recursive: true })
+  const dir = mkdtempSync(join(temporary, 'installer-target-probe-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const target = join(dir, 'default', 'OC2Probe')
+  const old = join(dir, 'old')
+  const other = join(dir, 'other')
+  mkdirSync(join(dir, 'default'))
+  mkdirSync(old)
+  mkdirSync(other)
+  for (const [folder, name] of [[old, 'OC2Probe'], [other, 'Unrelated']]) {
+    const cs = join(folder, 'fixture.cs')
+    writeFileSync(cs, `using System.Reflection;\n[assembly: AssemblyProduct("${name}")]\nclass Fixture { static void Main() { } }`)
+    const result = spawnSync(csc, ['/nologo', `/out:${join(folder, 'manager.exe')}`, cs], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+  }
+  const location = source('src-tauri/nsis/install-location.nsh')
+  assert.match(location, /StrCpy \$INSTDIR "\$LOCALAPPDATA\\\$\{PRODUCTNAME\}"/)
+  const fixture = location
+    .replace('"$LOCALAPPDATA\\${PRODUCTNAME}"', '"$EXEDIR\\default\\${PRODUCTNAME}"')
+    .replace('ReadRegStr $R0 SHCTX "${MANUPRODUCTKEY}" ""', 'ReadEnvStr $R0 OC2_PROBE_REGISTERED')
+  const nsi = join(dir, 'probe.nsi')
+  const probe = join(dir, 'probe.exe')
+  writeFileSync(nsi, `Unicode true
+RequestExecutionLevel user
+OutFile "${probe}"
+!include LogicLib.nsh
+!include FileFunc.nsh
+!define MAINBINARYNAME "manager"
+!define PRODUCTNAME "OC2Probe"
+!define PLACEHOLDER_INSTALL_DIR "placeholder\\OC2Probe"
+InstallDir "\${PLACEHOLDER_INSTALL_DIR}"
+Var OC2FreshInstall
+Var OC2DeferredUpdate
+Var UpdateMode
+Var Probe
+!macro SetContext
+!macroend
+!macro OC2_UPDATE_RESULT outcome
+  FileWrite $Probe "\${outcome}"
+  FileClose $Probe
+!macroend
+LangString OC2DefaultInstallDirectoryUnavailable 1033 "blocked"
+${fixture}
+!insertmacro OC2_INSTALL_LOCATION_FUNCTIONS
+Function OC2ValidateInstallDirectory
+  FileWrite $Probe "legacy:"
+FunctionEnd
+Function .onInit
+  FileOpen $Probe "$EXEDIR\\out.txt" w
+  ReadEnvStr $UpdateMode OC2_PROBE_UPDATE
+  ReadEnvStr $OC2DeferredUpdate OC2_PROBE_DEFERRED
+  Call OC2ResolveInstallDirectory
+FunctionEnd
+Section
+  Call OC2CheckInstallTarget
+  FileWrite $Probe "$INSTDIR"
+  FileClose $Probe
+SectionEnd
+`)
+  const compile = spawnSync(makensis, ['/V2', '/INPUTCHARSET', 'UTF8', nsi], { encoding: 'utf8' })
+  assert.equal(compile.status, 0, compile.stdout + compile.stderr)
+  function run(directory, { registered = '', update = '0', deferred = '0' } = {}) {
+    const result = spawnSync(probe, ['/S', ...(directory ? [`/D=${directory}`] : [])], {
+      windowsVerbatimArguments: true, timeout: 10000,
+      env: { ...process.env, OC2_PROBE_REGISTERED: registered, OC2_PROBE_UPDATE: update, OC2_PROBE_DEFERRED: deferred },
+    })
+    assert.ifError(result.error)
+    return [result.status, readFileSync(join(dir, 'out.txt'), 'utf8')]
+  }
+  assert.deepEqual(run(), [0, target])
+  assert.deepEqual(run(old), [0, target])
+  assert.deepEqual(run(other), [0, target])
+  assert.deepEqual(run(other, { registered: other }), [0, target])
+  assert.deepEqual(run(other, { registered: old }), [0, `legacy:${old}`])
+  assert.deepEqual(run(old, { update: '1', deferred: '1' }), [0, `legacy:${old}`])
+  assert.deepEqual(run(other, { update: '1', deferred: '1' }), [1, 'directory_check_failed'])
+  mkdirSync(target)
+  assert.deepEqual(run(), [0, target])
+  copyFileSync(join(other, 'manager.exe'), join(target, 'manager.exe'))
+  assert.deepEqual(run(), [1, 'directory_check_failed'])
+  rmSync(target, { recursive: true })
+  symlinkSync(old, target, 'junction')
+  assert.deepEqual(run(), [1, 'directory_check_failed'])
+})
 
 test('the actual NSIS guard handles validator outcomes without installing the product', {
   skip: nativeProbeAvailable ? false : 'requires the Windows NSIS and .NET Framework compiler tools',

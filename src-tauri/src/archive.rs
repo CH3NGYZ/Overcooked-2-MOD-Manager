@@ -45,7 +45,7 @@ pub(crate) use progress::{
     interactive_download_progress, observe_download_progress, publish_download_progress,
 };
 pub(crate) use transfer::{
-    download_to_temp_with_threads_and_first_byte_timeout, first_nonempty_chunk,
+    MAX_SEGMENTS, download_to_temp_with_threads_and_first_byte_timeout, first_nonempty_chunk,
     send_before_first_byte_deadline,
 };
 pub(crate) use verify_download::verify_temp_download;

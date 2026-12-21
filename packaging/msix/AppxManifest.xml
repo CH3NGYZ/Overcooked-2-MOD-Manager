@@ -7,7 +7,7 @@
          IgnorableNamespaces="uap uap10 desktop7 rescap">
   <Identity Name="Azhe.OC2MODManager" Publisher="CN=C77367B0-C972-43BA-B25B-08278F0B8B33" Version="1.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>模组管理器 for 胡闹厨房2</DisplayName>
+    <DisplayName>OC2ModHub</DisplayName>
     <PublisherDisplayName>Azhe是阿哲</PublisherDisplayName>
     <Description>一站式MOD管理，全免费，超便捷</Description>
     <Logo>Assets\StoreLogo.png</Logo>
@@ -24,12 +24,12 @@
   </Dependencies>
   <Applications>
     <Application Id="OCTwoMODMANAGER" Executable="VFS\Local AppData\OC2ModManager\OC2ModManager.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements BackgroundColor="transparent" DisplayName="模组管理器 for 胡闹厨房2" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" Description="OC2ModManager">
+      <uap:VisualElements BackgroundColor="transparent" DisplayName="OC2ModHub" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" Description="OC2ModHub">
         <uap:DefaultTile Square71x71Logo="Assets\Square71x71Logo.png" />
       </uap:VisualElements>
       <Extensions>
         <desktop7:Extension Category="windows.shortcut">
-          <desktop7:Shortcut File="[{Programs}]\OC2 MOD Manager\OC2ModManager.lnk" Icon="[{Package}]\VFS\Local AppData\OC2ModManager\OC2ModManager.exe" />
+          <desktop7:Shortcut File="[{Programs}]\OC2ModHub.lnk" Icon="[{Package}]\VFS\Local AppData\OC2ModManager\OC2ModManager.exe" />
         </desktop7:Extension>
       </Extensions>
     </Application>

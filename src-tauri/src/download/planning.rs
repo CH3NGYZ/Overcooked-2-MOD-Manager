@@ -238,7 +238,48 @@ fn plan_repository_file(
         HistoryPurpose::Release
     };
     let route = plan.route(intent)?;
-    let materialized = materialize_route(&policy, route, url, is_raw, raw, requested, selected_id)?;
+    let reference =
+        if crate::config::region_matches(Some(crate::config::REGION_INTERNATIONAL), region) {
+            &selection.international
+        } else {
+            &selection.mainland
+        };
+    let patch = reference.as_ref().and_then(|reference| {
+        let patch = reference.override_value();
+        if is_raw { patch.raw } else { patch.release }
+    });
+    // Keep old explicit choices without reinstating them as automatic fallbacks.
+    // A repository-specific route override still owns its allowed candidates.
+    let fixed_route = selected_id
+        .filter(|_| {
+            requested == Some(ProxyMode::Fixed)
+                && plan.id == "github-mainland"
+                && plan.access == crate::network_policy::Access::Public
+        })
+        .filter(|_| patch.as_ref().is_none_or(|patch| patch.route.is_none()))
+        .filter(|id| former_mainland_proxy(id, intent))
+        .filter(|id| {
+            policy.proxies.get(*id).is_some_and(|proxy| {
+                proxy.enabled
+                    && proxy.provider == *provider
+                    && proxy.intent == intent
+                    && proxy.access == crate::network_policy::Access::Public
+            })
+        })
+        .map(|id| {
+            let mut route = route.clone();
+            route.route = vec![crate::network_policy::Step::Proxy { id: id.into() }];
+            route
+        });
+    let materialized = materialize_route(
+        &policy,
+        fixed_route.as_ref().unwrap_or(route),
+        url,
+        is_raw,
+        raw,
+        requested,
+        selected_id,
+    )?;
     let learnable = route.race && materialized.len() > 1;
     let candidates = materialized
         .into_iter()
@@ -255,14 +296,62 @@ fn plan_repository_file(
             candidate
         })
         .collect();
+    let mut download_threads = route.download_threads();
+    // Resource files are also read by older clients that cannot cap CF per transport.
+    // Upgrade only the unmodified sequential GitHub defaults in this client.
+    if *provider == Provider::Github
+        && matches!(plan.id.as_str(), "github-mainland" | "github-public")
+        && download_threads == 4
+        && !route.race
+        && fixed_route.is_none()
+        && patch
+            .as_ref()
+            .is_none_or(|patch| patch.download_threads.is_none() && patch.route.is_none())
+    {
+        download_threads = crate::archive::MAX_SEGMENTS;
+    }
     Ok(RepositoryDownloadPlan {
         candidates,
-        download_threads: route.download_threads(),
+        download_threads,
         execution: super::DownloadExecution {
             max_parallelism: route.max_parallelism,
             race: route.race,
         },
     })
+}
+
+fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> bool {
+    use crate::network_policy::Intent;
+    match intent {
+        Intent::Release => matches!(
+            id,
+            "cdn-gh-proxy-org"
+                | "edgeone-gh-proxy-org"
+                | "gh-proxy-org"
+                | "ghfast"
+                | "gh-chjina"
+                | "xget"
+                | "gh-monlor"
+                | "github-ednovas"
+                | "cdn-crashmc"
+                | "ghfile-geekertao"
+                | "ghp-keleyaa"
+                | "git-yylx"
+                | "cors-isteed"
+                | "ghproxy-it"
+        ),
+        Intent::Raw => matches!(
+            id,
+            "cdn-gh-proxy-raw"
+                | "fastly-jsdelivr"
+                | "hk-gh-proxy-raw"
+                | "ghfast-raw"
+                | "gh-catmak-raw"
+                | "g-blfrp-raw"
+                | "wget-la-raw"
+        ),
+        _ => false,
+    }
 }
 
 /// Avatars belong to a platform owner, so they use the provider/region default
@@ -353,7 +442,7 @@ pub(crate) fn materialize_route<'a>(
                         DownloadCandidate {
                             route: DownloadRoute::Proxy,
                             url,
-                            identity: None,
+                            identity: Some(RouteIdentity::registry_id(&proxy.id)),
                         },
                         Some(proxy.id.as_str()),
                     )

@@ -27,7 +27,7 @@ use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_ERROR_ICON, TDCBF_CLOSE_BUTTON,
     TaskDialogIndirect,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::PCWSTR;
 
 const WEBSITE_BUTTON: i32 = 100;
 
@@ -245,6 +245,7 @@ pub(super) fn offer_manual_update(attempt: &Attempt, error: Option<&str>, elevat
 }
 
 fn manual_dialog(title: &str, body: &str, locale: &str) -> windows::core::Result<i32> {
+    let app_name = wide(OsStr::new(crate::APP_DISPLAY_NAME));
     let title = wide(OsStr::new(title));
     let body = wide(OsStr::new(body));
     let website = wide(OsStr::new(message("goToWebsite", locale)));
@@ -254,7 +255,7 @@ fn manual_dialog(title: &str, body: &str, locale: &str) -> windows::core::Result
     };
     let config = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        pszWindowTitle: w!("OC2 MOD Manager"),
+        pszWindowTitle: PCWSTR(app_name.as_ptr()),
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_ERROR_ICON,
         },
@@ -276,7 +277,7 @@ fn show_notice(body: &str, flags: u32) -> i32 {
         MessageBoxW(
             std::ptr::null_mut(),
             wide(OsStr::new(body)).as_ptr(),
-            wide(OsStr::new("OC2 MOD Manager")).as_ptr(),
+            wide(OsStr::new(crate::APP_DISPLAY_NAME)).as_ptr(),
             flags | MB_SETFOREGROUND,
         )
     }

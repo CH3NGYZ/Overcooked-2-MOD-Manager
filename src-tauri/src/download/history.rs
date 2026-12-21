@@ -40,11 +40,32 @@ impl HistoryPurpose {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct RouteIdentity {
+    proxy_id: Option<String>,
+    history: Option<HistoryKey>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct HistoryKey {
     scope: String,
     digest: String,
 }
 
 impl RouteIdentity {
+    pub(super) fn registry_id(id: &str) -> Self {
+        Self {
+            proxy_id: Some(id.into()),
+            history: None,
+        }
+    }
+
+    pub(super) fn public_id(&self) -> Option<&str> {
+        self.proxy_id.as_deref()
+    }
+
+    pub(super) fn is_learnable(&self) -> bool {
+        self.history.is_some()
+    }
+
     pub(crate) fn for_candidate(
         region: &str,
         provider: &Provider,
@@ -84,21 +105,26 @@ impl RouteIdentity {
             }
         }
         Some(Self {
-            scope,
-            digest: format!("{:x}", hasher.finalize()),
+            proxy_id: proxy.map(|proxy| proxy.id.clone()),
+            history: Some(HistoryKey {
+                scope,
+                digest: format!("{:x}", hasher.finalize()),
+            }),
         })
     }
 
     pub(crate) fn with_purpose(&self, purpose: HistoryPurpose) -> Self {
-        let (prefix, _) = self.scope.rsplit_once(':').unwrap();
-        Self {
-            scope: format!("{prefix}:{}", purpose.as_str()),
-            digest: self.digest.clone(),
+        let mut identity = self.clone();
+        if let Some(key) = &mut identity.history {
+            let (prefix, _) = key.scope.rsplit_once(':').unwrap();
+            key.scope = format!("{prefix}:{}", purpose.as_str());
         }
+        identity
     }
 
     fn key(&self) -> String {
-        format!("{}:{}", self.scope, self.digest)
+        let key = self.history.as_ref().expect("learnable download route");
+        format!("{}:{}", key.scope, key.digest)
     }
 }
 
@@ -211,13 +237,14 @@ impl RaceSession {
         candidates: &mut [(usize, DownloadCandidate)],
         expected: Option<u64>,
     ) -> Option<usize> {
-        let first = candidates.first()?.1.identity.as_ref()?;
+        let first = candidates.first()?.1.identity.as_ref()?.history.as_ref()?;
         if candidates.len() < 2
             || candidates.iter().any(|(_, candidate)| {
                 candidate
                     .identity
                     .as_ref()
-                    .is_none_or(|identity| identity.scope != first.scope)
+                    .and_then(|identity| identity.history.as_ref())
+                    .is_none_or(|key| key.scope != first.scope)
             })
         {
             return None;

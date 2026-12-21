@@ -42,6 +42,8 @@ ${StrLoc}
 
 !define MANUFACTURER "{{manufacturer}}"
 !define PRODUCTNAME "{{product_name}}"
+; Keep PRODUCTNAME for install paths, registry keys and executable identity.
+!define PRODUCTDISPLAYNAME "OC2ModHub"
 !define VERSION "{{version}}"
 !define VERSIONWITHBUILD "{{version_with_build}}"
 !define HOMEPAGE "{{homepage}}"
@@ -79,19 +81,18 @@ Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
 
-Name "${PRODUCTNAME}"
+Name "${PRODUCTDISPLAYNAME}"
 BrandingText "${COPYRIGHT}"
 OutFile "${OUTFILE}"
 
-; We don't actually use this value as default install path,
-; it's just for nsis to append the product name folder in the directory selector
-; https://nsis.sourceforge.io/Reference/InstallDir
+; Distinguish an incoming update destination from a normal setup invocation.
 !define PLACEHOLDER_INSTALL_DIR "placeholder\${PRODUCTNAME}"
 InstallDir "${PLACEHOLDER_INSTALL_DIR}"
+Var OC2FreshInstall
 
 VIProductVersion "${VERSIONWITHBUILD}"
 VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCTNAME}"
-VIAddVersionKey /LANG=1033 "FileDescription" "${PRODUCTNAME}"
+VIAddVersionKey /LANG=1033 "FileDescription" "${PRODUCTDISPLAYNAME}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
@@ -359,8 +360,8 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
-    ; Validate explicit /D destinations before removing an older installation.
-    Call OC2ValidateInstallDirectory
+    ; Check the resolved destination before removing an older installation.
+    Call OC2CheckInstallTarget
     HideWindow
     ClearErrors
 
@@ -400,11 +401,7 @@ Function PageLeaveReinstall
   reinst_done:
 FunctionEnd
 
-; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE OC2ValidateInstallDirectory
-!insertmacro MUI_PAGE_DIRECTORY
-
+; The destination is set by setup, not by an editable directory page.
 Var OC2MigrationPlan
 Var OC2MigrationTarget
 
@@ -570,6 +567,7 @@ FunctionEnd
 {{/each}}
 
 !insertmacro OC2_DEFERRED_UPDATE_FUNCTIONS
+!insertmacro OC2_INSTALL_LOCATION_FUNCTIONS
 
 Function .onInit
   Call OC2ExtractUpdate
@@ -595,26 +593,16 @@ Function .onInit
   !endif
 
   !insertmacro SetContext
-
-  ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
-    ; Resolve the current user's LocalAppData even with machine-wide registration.
-    ; Do not restore the old Program Files location over this new default.
-    ; An explicit /D path remains authoritative for in-place updates.
-    SetShellVarContext current
-    StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
-    !insertmacro SetContext
-  ${EndIf}
-
-
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
   !endif
+  Call OC2ResolveInstallDirectory
 FunctionEnd
 
 
 Section EarlyChecks
-  ; Silent /D updates must pass before WebView2, old-app shutdown, or target writes.
-  Call OC2ValidateInstallDirectory
+  ; All modes must pass before WebView2, old-app shutdown, or target writes.
+  Call OC2CheckInstallTarget
   ; Abort silent installer if downgrades is disabled
   !if "${ALLOWDOWNGRADES}" == "false"
   ${If} ${Silent}
@@ -726,7 +714,7 @@ Section WebView2
 SectionEnd
 
 Section Install
-  Call OC2ValidateInstallDirectory
+  Call OC2CheckInstallTarget
   ${If} $OC2DeferredUpdate = 1
     Call OC2CheckDeferredTarget
   ${EndIf}
@@ -807,7 +795,7 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
 
   ; Registry information for add/remove programs
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTDISPLAYNAME}"
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"

@@ -111,9 +111,9 @@ impl DataProvider {
     pub(crate) fn fallback(self) -> Option<Self> {
         match self {
             Self::Gitcode => Some(Self::Gitee),
-            Self::Github | Self::Gitee => Some(Self::Cloudflare),
-            Self::Cloudflare => Some(Self::EdgeOne),
-            Self::EdgeOne => Some(Self::Builtin),
+            Self::Github | Self::Gitee => Some(Self::EdgeOne),
+            Self::EdgeOne => Some(Self::Cloudflare),
+            Self::Cloudflare => Some(Self::Builtin),
             Self::Builtin => None,
         }
     }
@@ -236,8 +236,8 @@ mod tests {
                 vec![
                     DataProvider::Gitcode,
                     DataProvider::Gitee,
-                    DataProvider::Cloudflare,
                     DataProvider::EdgeOne,
+                    DataProvider::Cloudflare,
                     DataProvider::Builtin,
                 ],
             ),
@@ -245,8 +245,8 @@ mod tests {
                 "global",
                 vec![
                     DataProvider::Github,
-                    DataProvider::Cloudflare,
                     DataProvider::EdgeOne,
+                    DataProvider::Cloudflare,
                     DataProvider::Builtin,
                 ],
             ),

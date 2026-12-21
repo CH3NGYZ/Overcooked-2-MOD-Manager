@@ -239,7 +239,7 @@ fn handle_callback(
             let _ = write_callback_page(
                 &mut stream,
                 "200 OK",
-                "授权完成，可以关闭此页面，回到 OC2 MOD Manager。",
+                "授权完成，可以关闭此页面，回到 OC2ModHub。",
             );
             finish_callback(
                 outcome,
@@ -286,7 +286,7 @@ fn write_callback_page(stream: &mut TcpStream, status: &str, message: &str) -> s
 <body style=\"font-family:system-ui,-apple-system,'Segoe UI',sans-serif;padding:48px;\
 line-height:1.7;color:#1f2328\">\r\n\
 <h1 style=\"font-size:20px\">{message}</h1>\r\n\
-<p style=\"color:#57606a\">OC2 MOD Manager · 地图上传</p>\r\n</body></html>\r\n"
+<p style=\"color:#57606a\">OC2ModHub · 地图上传</p>\r\n</body></html>\r\n"
     );
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\

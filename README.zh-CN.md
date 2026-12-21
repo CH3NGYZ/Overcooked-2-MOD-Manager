@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="src/assets/app-icon.png" width="104" height="104" alt="OC2 MOD Manager 图标" />
+<img src="src/assets/app-icon.png" width="104" height="104" alt="OC2ModHub 图标" />
 
-# OC2 MOD Manager
+# OC2ModHub
 
 《**胡闹厨房 2**》桌面模组管理器。<br />
 安装 MOD、探索自制地图、搭配厨师，在同一个界面管理你的厨房。

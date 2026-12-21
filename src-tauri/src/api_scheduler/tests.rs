@@ -3,7 +3,7 @@ use super::*;
 fn local_scheduler(window: Duration) -> Arc<Scheduler> {
     Arc::new(Scheduler {
         queue: Mutex::new(Queue::default()),
-        changed: Notify::new(),
+        shared: Arc::new(SharedAdmission::default()),
         window,
     })
 }
@@ -12,14 +12,14 @@ fn local_scheduler(window: Duration) -> Arc<Scheduler> {
 async fn sliding_window_admits_three_then_queues_and_prioritizes_installed_across_domains() {
     let scheduler = local_scheduler(Duration::from_millis(80));
     for _ in 0..3 {
-        scheduler.acquire(String::new()).await;
+        scheduler.acquire(String::new(), RequestScope::Other).await;
     }
     let started = Arc::new(Mutex::new(Vec::new()));
     let ordinary = {
         let s = scheduler.clone();
         let result = started.clone();
         tokio::spawn(async move {
-            s.acquire("ordinary".into()).await;
+            s.acquire("ordinary".into(), RequestScope::Other).await;
             result.lock().unwrap().push("ordinary");
             "ordinary"
         })
@@ -34,7 +34,7 @@ async fn sliding_window_admits_three_then_queues_and_prioritizes_installed_acros
         let s = scheduler.clone();
         let result = started.clone();
         tasks.push(tokio::spawn(async move {
-            s.acquire(key.into()).await;
+            s.acquire(key.into(), RequestScope::Other).await;
             result.lock().unwrap().push(key);
         }));
     }
@@ -62,11 +62,11 @@ async fn cancelled_waiters_are_removed_and_providers_have_independent_queues() {
     ));
     let s = local_scheduler(Duration::from_millis(80));
     for _ in 0..3 {
-        s.acquire(String::new()).await;
+        s.acquire(String::new(), RequestScope::Other).await;
     }
     let task = {
         let s = s.clone();
-        tokio::spawn(async move { s.acquire(String::new()).await })
+        tokio::spawn(async move { s.acquire(String::new(), RequestScope::Other).await.0 })
     };
     tokio::task::yield_now().await;
     assert_eq!(s.queue.lock().unwrap().waiting.len(), 1);
@@ -80,7 +80,7 @@ async fn seven_requests_obey_every_sliding_window_not_calendar_buckets() {
     let s = local_scheduler(Duration::from_secs(1));
     let mut starts = Vec::new();
     for _ in 0..7 {
-        starts.push(s.acquire(String::new()).await);
+        starts.push(s.acquire(String::new(), RequestScope::Other).await.0);
     }
     for i in 3..starts.len() {
         assert!(starts[i].duration_since(starts[i - 3]) >= Duration::from_secs(1));
@@ -94,7 +94,7 @@ async fn delayed_observer_does_not_change_admission_times() {
     let mut admitted = Vec::new();
     let mut observed = Vec::new();
     for i in 0..4 {
-        admitted.push(s.acquire(String::new()).await);
+        admitted.push(s.acquire(String::new(), RequestScope::Other).await.0);
         if i == 0 {
             // Model descheduling between admission and the test's old sample.
             tokio::time::advance(Duration::from_millis(250)).await;
@@ -129,11 +129,10 @@ fn official_and_proxy_coordinates_share_installed_keys_including_unicode_paths()
 async fn queued_api_request_rechecks_cooldown_before_sending() {
     use crate::api_rate_gate::{ApiRateGate, GateKind, RateLimitSignal};
     use crate::releases::ReleaseError;
-    use std::task::Poll;
 
     let scheduler = local_scheduler(Duration::from_secs(1));
     for _ in 0..3 {
-        scheduler.acquire(String::new()).await;
+        scheduler.acquire(String::new(), RequestScope::Other).await;
     }
     let gate = ApiRateGate::default();
     let request = reqwest::Client::builder()
@@ -141,17 +140,12 @@ async fn queued_api_request_rechecks_cooldown_before_sending() {
         .build()
         .unwrap()
         .get("http://127.0.0.1:0/releases");
-    let queued = scheduler.dispatch(&Provider::Gitcode, request, || {
+    let queued = scheduler.dispatch(&Provider::Gitcode, request, true, || {
         gate.check(&Provider::Gitcode, GateKind::Anonymous)
             .map_err(|_| ReleaseError::Cooldown)
     });
     tokio::pin!(queued);
-    std::future::poll_fn(|context| {
-        use std::future::Future;
-        assert!(queued.as_mut().poll(context).is_pending());
-        Poll::Ready(())
-    })
-    .await;
+    assert_pending(queued.as_mut()).await;
     gate.record_limit(
         &Provider::Gitcode,
         GateKind::Anonymous,
@@ -160,4 +154,87 @@ async fn queued_api_request_rechecks_cooldown_before_sending() {
     );
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(matches!(queued.await, Err(ReleaseError::Cooldown)));
+}
+
+async fn assert_pending(mut future: std::pin::Pin<&mut impl std::future::Future>) {
+    std::future::poll_fn(|context| {
+        assert!(future.as_mut().poll(context).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn direct_cloudflare_read_slot_is_shared_across_providers_and_cancel_safe() {
+    let github = local_scheduler(Duration::from_secs(1));
+    let gitee = Scheduler {
+        queue: Mutex::default(),
+        shared: github.shared.clone(),
+        window: github.window,
+    };
+    let scope = |address| RequestScope::repository_read(&url::Url::parse(address).unwrap());
+    let gh_cf = scope("https://oc2ghapi.ch3ng.top/repos/a/b/releases");
+    let gt_cf = scope("https://oc2gtapi.ch3ng.top/api/v5/repos/a/b/releases");
+    let gc_cf = scope("https://oc2gcapi.ch3ng.top/api/v5/repos/a/b/releases");
+    let edgeone = scope("https://oc2gtapi.5882778.xyz/api/v5/repos/a/b/releases");
+    assert!(gh_cf == RequestScope::CloudflareRead);
+    assert!(gt_cf == RequestScope::CloudflareRead);
+    assert!(gc_cf == RequestScope::CloudflareRead);
+    assert!(edgeone == RequestScope::RepositoryRead);
+    assert!(
+        scope("https://mirror.example/oc2ghapi.ch3ng.top/repos/a/b")
+            == RequestScope::RepositoryRead
+    );
+
+    let (_, held) = github.acquire(String::new(), gh_cf).await;
+    let mut cancelled = Box::pin(gitee.acquire(String::new(), gt_cf));
+    assert_pending(cancelled.as_mut()).await;
+    assert!(gitee.queue.lock().unwrap().started.is_empty());
+
+    // A Cloudflare waiter must not occupy its provider slot or block other API callers.
+    let deadline = Duration::from_millis(100);
+    tokio::time::timeout(deadline, async {
+        drop(gitee.acquire(String::new(), edgeone).await);
+        drop(github.acquire(String::new(), RequestScope::Other).await);
+    })
+    .await
+    .unwrap();
+    drop(cancelled);
+    assert!(gitee.queue.lock().unwrap().waiting.is_empty());
+
+    let mut next = Box::pin(gitee.acquire(String::new(), gt_cf));
+    assert_pending(next.as_mut()).await;
+    drop(held);
+    drop(tokio::time::timeout(deadline, next).await.unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cooldown_after_waiting_for_a_read_slot_rejects_dispatch_and_releases_slot() {
+    use crate::releases::ReleaseError;
+    use std::cell::Cell;
+
+    let scheduler = local_scheduler(Duration::from_secs(1));
+    let (_, held) = scheduler
+        .acquire(String::new(), RequestScope::RepositoryRead)
+        .await;
+    let blocked = Cell::new(false);
+    let mut queued = Box::pin(scheduler.dispatch(
+        &Provider::Gitcode,
+        reqwest::Client::new().get("http://127.0.0.1:0/releases"),
+        true,
+        || {
+            if blocked.get() {
+                Err(ReleaseError::Cooldown)
+            } else {
+                Ok(())
+            }
+        },
+    ));
+    assert_pending(queued.as_mut()).await;
+    blocked.set(true);
+    drop(held);
+    assert!(matches!(queued.await, Err(ReleaseError::Cooldown)));
+    let queue = scheduler.queue.lock().unwrap();
+    assert!(!queue.read_in_flight);
+    assert!(queue.waiting.is_empty());
 }

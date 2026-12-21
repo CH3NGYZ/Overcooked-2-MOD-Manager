@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "OC2 MOD Manager",
+        "title": "OC2ModHub",
         "create": false,
         "width": 1280,
         "height": 720,
@@ -46,6 +46,9 @@
     "windows": {
       "webviewInstallMode": {
         "type": "skip"
+      },
+      "wix": {
+        "template": "wix/main.wxs"
       },
       "nsis": {
         "installMode": "currentUser",

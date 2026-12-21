@@ -1,6 +1,7 @@
 //! Release assets share discovery, route execution, integrity and temporary
 //! ownership across MOD and map staging. No installation writes happen here.
-use super::progress::VolumeProgress;
+use super::progress::{DownloadSegmentProgress, VolumeProgress};
+use super::transfer::{MAX_SEGMENTS, download_with_budget};
 use super::{DownloadPhase, DownloadProgress};
 use crate::download::history::DownloadHistory;
 use crate::download::planning::RepositoryDownloadPlan;
@@ -143,6 +144,32 @@ fn aggregate(label: &str, volumes: &[VolumeProgress], finished: bool) -> Downloa
         DownloadPhase::Downloading
     };
     result.finished = finished;
+    if result.total.is_some() && volumes.iter().any(|v| !v.progress.segments.is_empty()) {
+        let mut offset = 0;
+        for v in volumes {
+            // Express each volume on the concatenated download, not on the rewritten ZIP.
+            let size = v.progress.total.unwrap();
+            if v.progress.segments.is_empty() && size > 0 {
+                result.segments.push(DownloadSegmentProgress {
+                    start: offset,
+                    end: offset + size,
+                    downloaded: v.progress.downloaded.min(size),
+                    active: v.state == "downloading"
+                        && v.progress.phase == DownloadPhase::Downloading,
+                    speed_bytes: v.progress.speed_bytes,
+                });
+            } else {
+                result
+                    .segments
+                    .extend(v.progress.segments.iter().cloned().map(|mut segment| {
+                        segment.start += offset;
+                        segment.end += offset;
+                        segment
+                    }));
+            }
+            offset += size;
+        }
+    }
     result.volumes = volumes.to_vec();
     result
 }
@@ -225,10 +252,12 @@ where
     ));
     let split_assets = split.then(|| assets.clone());
     let race_session = history.map(DownloadHistory::session);
+    let budget = split.then(|| tokio::sync::Semaphore::new(MAX_SEGMENTS as usize));
     let files = stream::iter(assets.into_iter().zip(plans).enumerate().map(
         |(index, (asset, planned))| {
             let volumes = volumes.clone();
             let race_session = race_session.as_ref();
+            let budget = budget.as_ref();
             async move {
                 let expected_size = expected_size(&asset);
                 // Known small assets cannot use ranges, so avoid a HEAD before each GET.
@@ -250,17 +279,17 @@ where
                             let digest = asset.digest.clone();
                             let zip = !split && is_zip(&asset);
                             async move {
-                                let path =
-                                    super::download_to_temp_with_threads_and_first_byte_timeout(
-                                        client,
-                                        &candidate.url,
-                                        cache,
-                                        label,
-                                        &reporter,
-                                        threads,
-                                        Some(network.first_byte_timeout()),
-                                    )
-                                    .await?;
+                                let path = download_with_budget(
+                                    client,
+                                    &candidate.url,
+                                    cache,
+                                    label,
+                                    &reporter,
+                                    threads,
+                                    Some(network.first_byte_timeout()),
+                                    budget,
+                                )
+                                .await?;
                                 super::verify_temp_download(
                                     path,
                                     &reporter,
@@ -314,6 +343,7 @@ where
                                 all[index].retry = retry;
                                 all[index].progress.downloaded = 0;
                                 all[index].progress.speed_bytes = 0;
+                                all[index].progress.segments.clear();
                                 super::publish_download_progress(aggregate(label, &all, false));
                             }
                             if error == "download.cancelled" || retry == if split { 3 } else { 0 } {

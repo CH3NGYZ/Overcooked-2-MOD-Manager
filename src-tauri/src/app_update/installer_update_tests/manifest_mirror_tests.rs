@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn official_mirrors_can_share_a_manifest_and_plan_by_package_provider() {
+fn official_mirrors_can_share_a_manifest_without_bypassing_mainland_github_priority() {
     for manifest_provider in INSTALLER_PROVIDERS {
         for package_provider in INSTALLER_PROVIDERS {
             let mut document = fixture(package_provider.clone());
@@ -19,18 +19,32 @@ fn official_mirrors_can_share_a_manifest_and_plan_by_package_provider() {
             .unwrap()
             .unwrap();
             assert_eq!(info.provider, Some(package_provider.clone()));
-            let candidates = package_channels(&info, InstallerRegion::MainlandChina);
+            let policy = release_policy();
+            let mainland =
+                installer_package_sources(Some(&policy), InstallerRegion::MainlandChina, &info);
+            if package_provider == Provider::Github && manifest_provider != Provider::Github {
+                assert_eq!(mainland.unwrap_err(), "update.manifestPlatformMismatch");
+            } else {
+                let candidates = mainland.unwrap();
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
+                assert_eq!(
+                    Some(candidates[0].endpoint.as_str()),
+                    info.installer_url.as_deref()
+                );
+            }
+            let international = package_channels(&info, InstallerRegion::International);
             assert_eq!(
-                candidates.len(),
+                international.len(),
                 if package_provider == Provider::Github {
                     3
                 } else {
                     1
                 }
             );
-            assert_eq!(candidates[0].route, AssetDownloadRoute::Direct);
+            assert_eq!(international[0].route, AssetDownloadRoute::Direct);
             assert_eq!(
-                Some(candidates[0].endpoint.as_str()),
+                Some(international[0].endpoint.as_str()),
                 info.installer_url.as_deref()
             );
         }

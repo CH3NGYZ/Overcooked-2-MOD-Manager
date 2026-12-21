@@ -1,6 +1,5 @@
 use super::{
     ActiveSource, DownloadContext, DownloadProgress, DownloadSourcePhase, RaceControl, RaceState,
-    source_host,
 };
 use crate::archive::{DownloadPhase, DownloadRaceProgress, DownloadSourceProgress};
 use std::cmp::Reverse;
@@ -24,11 +23,12 @@ impl ActiveSource {
         DownloadSourceProgress {
             id: id + 1,
             route: self.candidate.route,
-            source: source_host(&self.candidate.url),
+            route_id: self.candidate.public_route_id().map(str::to_owned),
             downloaded: snapshot.downloaded,
             total: expected.or(snapshot.total.filter(|size| *size > 0)),
             speed_bytes: if phase == DownloadSourcePhase::Downloading {
-                self.speed.display_speed()
+                self.speed
+                    .display_transfer_speed(self.reporter.stream_revision())
             } else {
                 None
             },
@@ -122,7 +122,10 @@ impl RaceState {
             progress.downloaded = row.downloaded;
             progress.speed_bytes = row.speed_bytes.unwrap_or_default();
             progress.route = Some(row.route);
-            progress.source = row.source.clone();
+            progress.route_id = row.route_id.clone();
+            if let Some(source) = displayed.and_then(|id| self.sources.get(&id)) {
+                progress.segments = source.reporter.snapshot().segments;
+            }
             progress.phase = match row.phase {
                 DownloadSourcePhase::Connecting if self.switched => DownloadPhase::Switching,
                 DownloadSourcePhase::Downloading => DownloadPhase::Downloading,

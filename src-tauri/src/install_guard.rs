@@ -158,7 +158,7 @@ fn show_error(language: &str, error: &InstallDirectoryError) {
             .encode_wide()
             .chain(Some(0))
             .collect::<Vec<_>>();
-        let title = std::ffi::OsStr::new("OC2 MOD Manager")
+        let title = std::ffi::OsStr::new(crate::APP_DISPLAY_NAME)
             .encode_wide()
             .chain(Some(0))
             .collect::<Vec<_>>();

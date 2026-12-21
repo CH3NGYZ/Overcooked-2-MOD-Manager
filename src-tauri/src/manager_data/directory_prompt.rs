@@ -26,7 +26,7 @@ use windows::{
             WindowsAndMessaging::IDCANCEL,
         },
     },
-    core::{HRESULT, PCWSTR, w},
+    core::{HRESULT, PCWSTR},
 };
 
 static MESSAGES: LazyLock<serde_json::Value> = LazyLock::new(|| {
@@ -151,9 +151,10 @@ fn show(title: &str, body: &str, actions: &[(i32, &str)], default: i32, language
             pszButtonText: PCWSTR(label.as_ptr()),
         })
         .collect();
+    let app_name = wide(crate::APP_DISPLAY_NAME);
     let config = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        pszWindowTitle: w!("OC2 MOD Manager"),
+        pszWindowTitle: PCWSTR(app_name.as_ptr()),
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,
         },

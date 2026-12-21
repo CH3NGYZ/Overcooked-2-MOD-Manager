@@ -32,7 +32,8 @@ fn format_user_agent(os: &str, arch: &str, distribution: Option<AppDistribution>
     };
     let version = env!("CARGO_PKG_VERSION");
     format!(
-        "Overcooked 2 MOD Manager/{version} (client=desktop; os={os}; arch={arch}; tauri=2; channel={channel})"
+        "{}/{version} (client=desktop; os={os}; arch={arch}; tauri=2; channel={channel})",
+        crate::APP_DISPLAY_NAME
     )
 }
 
@@ -83,7 +84,7 @@ mod tests {
             assert_eq!(
                 format_user_agent(os, arch, distribution),
                 format!(
-                    "Overcooked 2 MOD Manager/{} (client=desktop; {expected})",
+                    "OC2ModHub/{} (client=desktop; {expected})",
                     env!("CARGO_PKG_VERSION")
                 )
             );

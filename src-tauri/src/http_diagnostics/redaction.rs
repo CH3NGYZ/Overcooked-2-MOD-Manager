@@ -342,6 +342,7 @@ pub(crate) fn redact_field(value: &str) -> String {
     )).expect("valid HTTP credential redaction pattern")
     });
     let redacted = SECRETS.replace_all(value, HIDDEN);
+    let redacted = crate::repository_sources::mask_owned_proxy_hosts(&redacted);
     redacted.chars().map(|ch| if ch.is_control() || matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { ch }).collect::<String>()
 }
 

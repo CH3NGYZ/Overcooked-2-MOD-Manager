@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -108,10 +108,26 @@ fn accepts_exact_byte_limits_and_rejects_invalid_localized_content() {
     }
 }
 
-fn fixture(query: &str, response_headers: String, body: Vec<u8>) -> (String, JoinHandle<()>) {
+fn loopback_endpoint() -> (String, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let endpoint = format!("http://{}{}", listener.local_addr().unwrap(), PROTOCOL.path);
+    (endpoint, listener)
+}
+
+fn assert_no_request(listener: &TcpListener) {
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "unused route received a connection"
+    );
+}
+
+fn serve_once(
+    query: &str,
+    respond: impl FnOnce(&mut TcpStream) + Send + 'static,
+) -> (String, JoinHandle<()>) {
+    let (endpoint, listener) = loopback_endpoint();
     let request_line = format!("GET {}?{query} HTTP/1.1\r\n", PROTOCOL.path);
     let worker = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -154,10 +170,24 @@ fn fixture(query: &str, response_headers: String, body: Vec<u8>) -> (String, Joi
         )));
         assert!(!headers.contains("\r\nauthorization:"));
         assert!(!headers.contains("\r\ncookie:"));
-        stream.write_all(response_headers.as_bytes()).unwrap();
-        let _ = stream.write_all(&body);
+        assert!(!headers.contains("\r\nreferer:"));
+        respond(&mut stream);
     });
     (endpoint, worker)
+}
+
+fn fixture(query: &str, response_headers: String, body: Vec<u8>) -> (String, JoinHandle<()>) {
+    serve_once(query, move |stream| {
+        stream.write_all(response_headers.as_bytes()).unwrap();
+        let _ = stream.write_all(&body);
+    })
+}
+
+fn write_snapshot(stream: &mut TcpStream, value: &Value) {
+    let body = serde_json::to_vec(value).unwrap();
+    let headers = with_length("200 OK", JSON_MEDIA_TYPE, body.len());
+    stream.write_all(headers.as_bytes()).unwrap();
+    stream.write_all(&body).unwrap();
 }
 
 async fn local_fetch(headers: String, body: Vec<u8>) -> Result<AnnouncementSnapshot, ReadError> {
@@ -177,12 +207,17 @@ fn with_length(status: &str, content_type: &str, length: usize) -> String {
 #[tokio::test]
 async fn requests_only_supported_languages_and_marks_explicit_refresh() {
     let client = client_builder().no_proxy().build().unwrap();
+    let (edgeone, unused_edgeone) = loopback_endpoint();
+    let (cloudflare, unused_cloudflare) = loopback_endpoint();
     assert_eq!(
-        fetch_snapshot(&client, "invalid URL", "en&fresh=1", false)
+        fetch_with_fallback(&client, &edgeone, &cloudflare, "en&fresh=1", false)
             .await
             .unwrap_err(),
         ReadError::Language
     );
+    assert_no_request(&unused_edgeone);
+    assert_no_request(&unused_cloudflare);
+
     let body = serde_json::to_vec(&snapshot()).unwrap();
     let (endpoint, worker) = fixture(
         "lang=zh-TW&fresh=1",
@@ -262,4 +297,122 @@ async fn bounds_declared_and_chunked_bodies_and_rejects_truncation() {
     )
     .await;
     assert_eq!(invalid.unwrap_err(), ReadError::InvalidSnapshot);
+}
+
+fn snapshot_fixture(query: &str, value: Value) -> (String, JoinHandle<()>) {
+    serve_once(query, move |stream| write_snapshot(stream, &value))
+}
+
+#[tokio::test]
+async fn valid_primary_snapshot_never_contacts_fallback_even_when_empty() {
+    let client = client_builder().no_proxy().build().unwrap();
+    for expected in [snapshot(), json!({"revision": 0, "announcements": []})] {
+        let (edgeone, worker) = snapshot_fixture("lang=ja", expected.clone());
+        let (cloudflare, unused) = loopback_endpoint();
+        let result = fetch_with_fallback(&client, &edgeone, &cloudflare, "ja", false).await;
+        worker.join().unwrap();
+        assert_eq!(serde_json::to_value(result.unwrap()).unwrap(), expected);
+        assert_no_request(&unused);
+    }
+}
+
+#[tokio::test]
+async fn primary_failures_fall_back_with_the_same_locale_and_fresh_parameter() {
+    const QUERY: &str = "lang=pt-BR&fresh=1";
+    let client = client_builder().no_proxy().build().unwrap();
+    let (redirect_target, unused_redirect) = loopback_endpoint();
+    let invalid = br#"{"revision":0,"announcements":null}"#.to_vec();
+    for (case, headers, body) in [
+        ("no response", String::new(), Vec::new()),
+        (
+            "non-200 status",
+            with_length("503 Service Unavailable", JSON_MEDIA_TYPE, 0),
+            Vec::new(),
+        ),
+        (
+            "redirect",
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {redirect_target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+            Vec::new(),
+        ),
+        (
+            "wrong content type",
+            with_length("200 OK", "text/html", 0),
+            Vec::new(),
+        ),
+        (
+            "oversized body",
+            with_length("200 OK", JSON_MEDIA_TYPE, PROTOCOL.max_response_bytes + 1),
+            Vec::new(),
+        ),
+        (
+            "truncated body",
+            with_length("200 OK", JSON_MEDIA_TYPE, 2),
+            b"{".to_vec(),
+        ),
+        (
+            "invalid JSON snapshot",
+            with_length("200 OK", JSON_MEDIA_TYPE, invalid.len()),
+            invalid,
+        ),
+    ] {
+        let (edgeone, primary_worker) = fixture(QUERY, headers, body);
+        let expected = snapshot();
+        let (cloudflare, fallback_worker) = snapshot_fixture(QUERY, expected.clone());
+        let result = fetch_with_fallback(&client, &edgeone, &cloudflare, "pt-BR", true).await;
+        primary_worker.join().unwrap();
+        fallback_worker.join().unwrap();
+        assert_eq!(serde_json::to_value(result.expect(case)).unwrap(), expected);
+    }
+    assert_no_request(&unused_redirect);
+}
+
+#[tokio::test]
+async fn stalled_primary_body_times_out_before_falling_back() {
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let (edgeone, primary_worker) = serve_once("lang=ja", move |stream| {
+        let headers = with_length("200 OK", JSON_MEDIA_TYPE, 2);
+        stream.write_all(headers.as_bytes()).unwrap();
+        stream.write_all(b"{").unwrap();
+        let _ = hold.recv_timeout(Duration::from_secs(5));
+    });
+    let timeout = Duration::from_secs(1);
+    let client = client_builder()
+        .no_proxy()
+        .timeout(timeout)
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    let (cloudflare, fallback_worker) = serve_once("lang=ja", move |stream| {
+        assert!(
+            started.elapsed() >= timeout / 2,
+            "fallback was contacted while the primary was still active"
+        );
+        write_snapshot(stream, &snapshot());
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        fetch_with_fallback(&client, &edgeone, &cloudflare, "ja", false),
+    )
+    .await;
+    drop(release);
+    primary_worker.join().unwrap();
+    fallback_worker.join().unwrap();
+    assert_eq!(result.unwrap().unwrap().revision, 3);
+}
+
+#[tokio::test]
+async fn both_invalid_routes_return_failure() {
+    let client = client_builder().no_proxy().build().unwrap();
+    let (edgeone, primary_worker) = snapshot_fixture("lang=ja", json!({}));
+    let (cloudflare, fallback_worker) = fixture(
+        "lang=ja",
+        with_length("503 Service Unavailable", JSON_MEDIA_TYPE, 0),
+        Vec::new(),
+    );
+    let result = fetch_with_fallback(&client, &edgeone, &cloudflare, "ja", false).await;
+    primary_worker.join().unwrap();
+    fallback_worker.join().unwrap();
+    assert_eq!(result.unwrap_err(), ReadError::Status(503));
 }

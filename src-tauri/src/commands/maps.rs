@@ -43,7 +43,7 @@ fn catalog_info(config: AppConfig) -> Vec<MapInfo> {
         .collect()
 }
 
-/// 用户主动查找当前地图的其他地区来源。仅提交同组候选，不切换全局地区或安装绑定。
+/// 用户主动查找其他地区来源；发行地图包可一并补齐同源同仓地图，不切换地区或安装绑定。
 #[tauri::command]
 pub async fn discover_map_sources(
     state: State<'_, AppState>,

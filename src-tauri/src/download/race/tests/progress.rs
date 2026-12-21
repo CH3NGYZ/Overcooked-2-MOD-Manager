@@ -70,7 +70,7 @@ async fn progress_follows_the_backup_while_the_preferred_route_still_waits_for_b
     assert_eq!(lead.downloaded, LEAD);
     assert_eq!(lead.total, Some(TOTAL));
     assert_eq!(lead.route, Some(DownloadRoute::Proxy));
-    assert_eq!(lead.source.as_deref(), Some("second.example"));
+    assert!(lead.route_id.is_none());
     assert_eq!(lead.phase, DownloadPhase::Downloading);
     assert_eq!(lead.speed_bytes, SAMPLE * 4);
     assert_eq!(race.sources[1].speed_bytes, Some(lead.speed_bytes));

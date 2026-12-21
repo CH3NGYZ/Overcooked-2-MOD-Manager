@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { NButton, NDrawer, NDrawerContent, NInput, NRadioButton, NRadioGroup, NSelect, NSwitch, NTag } from 'naive-ui'
 import { ArrowUndoOutline, DownloadOutline, FolderOpenOutline, InformationCircleOutline } from '@vicons/ionicons5'
 import { getVersion } from '@tauri-apps/api/app'
+import { APP_DISPLAY_NAME } from '../appBrand'
 import PathEditor from '../components/PathEditor.vue'
 import { appUpdateBlocksOperations, appUpdateState } from '../appUpdateState'
 import { checkForAppUpdate } from '../composables/useAppUpdates'
@@ -370,8 +371,8 @@ const dataProviderOptions = computed(() => [
   { value: 'gitcode', label: t('settings.dataProviderGitcode') },
   { value: 'gitee', label: t('settings.dataProviderGitee') },
   { value: 'github', label: t('settings.dataProviderGithub') },
-  { value: 'cloudflare', label: t('settings.dataProviderCloudflare') },
   { value: 'edgeone', label: t('settings.dataProviderEdgeOne') },
+  { value: 'cloudflare', label: t('settings.dataProviderCloudflare') },
   { value: 'builtin', label: t('settings.dataProviderBuiltin') },
 ])
 
@@ -645,7 +646,7 @@ async function clearTokens() {
   </SettingsGroup>
 
   <SettingsGroup :title="t('overview.about')">
-    <SettingsRow :icon="InformationCircleOutline" :title="t('nav.oc2ModManager')" data-testid="app-about"
+    <SettingsRow :icon="InformationCircleOutline" :title="APP_DISPLAY_NAME" data-testid="app-about"
       :description="t('overview.about') + ' · Tauri 2 / Vue 3 / Naive UI / Rust'">
       <template #right>
         <n-tag v-if="distributionLabel" size="small" :bordered="false" data-testid="app-distribution">{{ distributionLabel }}</n-tag>

@@ -205,8 +205,24 @@ pub(crate) fn preserve_other_region(config: &AppConfig, fresh: &mut Vec<Map>) {
     );
 }
 
-/// A directory may contain many unrelated maps. Only the selected group is
-/// committed. Source failures do not revoke previously cached or installed maps.
+fn same_release_bundle(left: &Map, right: &Map) -> bool {
+    left.release_derived
+        && right.release_derived
+        && left.source_id.is_some()
+        && left.source_id == right.source_id
+        && left.provider == right.provider
+        && left
+            .username
+            .trim()
+            .eq_ignore_ascii_case(right.username.trim())
+        && left
+            .repository
+            .trim()
+            .eq_ignore_ascii_case(right.repository.trim())
+}
+
+/// Publish only the selected identity and matching siblings from its release bundle.
+/// Source failures do not revoke previously cached or installed maps.
 pub(crate) fn merge_discovered(
     config: &mut AppConfig,
     id: &str,
@@ -216,6 +232,13 @@ pub(crate) fn merge_discovered(
     let anchor = discovery_anchor(config, id)?;
     let region = &config.region;
     let previous = &config.map_repositories;
+    let selected =
+        crate::level_sets::map_repository_by_id(previous, id).ok_or("mapSource.mapMissing")?;
+    let home = if map_is_available(selected, region) {
+        selected
+    } else {
+        anchor
+    };
     let before = Catalog::new(previous, region);
     let group = before.key(anchor).ok_or("mapSource.mapMissing")?;
     let mut remaining = Vec::new();
@@ -239,14 +262,37 @@ pub(crate) fn merge_discovered(
             && map_is_available(map, other_region(region))
     }));
     // Include the whole newly read directory when checking for ambiguous IDs,
-    // before filtering to the chosen group. Never publish the rest of the tree.
+    // before filtering to the chosen groups. Never publish the rest of the tree.
     let catalog = Catalog::new(&remaining, region);
     let target = catalog.key(anchor);
-    let accepted: HashSet<_> = remaining[first_new..]
+    let candidates = &remaining[first_new..];
+    let mut mirrors: Vec<_> = candidates
         .iter()
         .filter(|map| target.is_some() && catalog.key(map) == target)
-        .map(|map| map.id.clone())
         .collect();
+    let mut accepted: HashSet<_> = mirrors.iter().map(|map| map.id.clone()).collect();
+    if selected.release_derived && home.release_derived {
+        let siblings: HashSet<_> = previous
+            .iter()
+            .filter(|map| map_is_available(map, region) && same_release_bundle(home, map))
+            .filter_map(|map| catalog.key(map))
+            .collect();
+        // Prefer bundles confirmed by this card; without one, match each visible sibling independently.
+        mirrors.retain(|map| map.release_derived);
+        accepted.extend(
+            candidates
+                .iter()
+                .filter(|map| {
+                    map.release_derived
+                        && (mirrors.is_empty()
+                            || mirrors
+                                .iter()
+                                .any(|mirror| same_release_bundle(mirror, map)))
+                        && catalog.key(map).is_some_and(|key| siblings.contains(&key))
+                })
+                .map(|map| map.id.clone()),
+        );
+    }
     remaining.retain(|map| reserved.contains(map.id.as_str()) || accepted.contains(&map.id));
     Ok(super::state::replace_maps_keeping_runtime_state(
         config, remaining,

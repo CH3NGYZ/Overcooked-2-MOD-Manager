@@ -1,4 +1,4 @@
-import { mapSourceKeys } from './mapSourceIdentity.ts'
+import { mapSourceCardKey, mapSourceKeys } from './mapSourceIdentity.ts'
 import { boundMapSourceId, exactMapSourceMatches } from './mapVersion.ts'
 import { matchesRepositoryIdentity } from './modStatus.ts'
 import { allowsCrossRegionChoice, modRepositoryIsAvailable, repositoryGroupKey } from './repositoryAvailability.ts'
@@ -73,5 +73,7 @@ export function onlineMapGroups(maps: readonly MapInfo[], sets: readonly LevelSe
   const keyOf = mapSourceKeys(enabled)
   const installed = (map: MapInfo) => sets.some(set => !set.error && boundMapSourceId(set) === map.id
     && exactMapSourceMatches(set, map))
-  return groupsFor(enabled, keyOf, map => !map.region_alternative, installed, mapVersionTime)
+  const groups = groupsFor(enabled, keyOf, map => !map.region_alternative, installed, mapVersionTime)
+  for (const group of groups) group.key = mapSourceCardKey(group.anchor, group.key)
+  return groups
 }

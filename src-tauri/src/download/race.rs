@@ -3,9 +3,7 @@ use super::history::RaceSession;
 use super::race_speed::{
     SourceSpeed, fastest_backup, leading_source, probe_should_stop, switching_candidate,
 };
-use super::{
-    CompletedDownload, DownloadCandidate, DownloadContext, DownloadOutput, RacePolicy, source_host,
-};
+use super::{CompletedDownload, DownloadCandidate, DownloadContext, DownloadOutput, RacePolicy};
 use crate::archive::{
     self, DownloadProgress, DownloadReporter, DownloadSourcePhase, DownloadSourceProgress,
 };
@@ -133,7 +131,7 @@ impl RaceState {
         if self.probe == Some(id) && locked.is_none() {
             self.probe = None;
             if session
-                .zip(candidate.identity.as_ref())
+                .zip(candidate.history_identity())
                 .is_some_and(|(session, route)| session.started(route, true))
             {
                 self.probe_running = Some(id);
@@ -145,7 +143,7 @@ impl RaceState {
                 }
                 return self.next(session);
             }
-        } else if let Some((session, route)) = session.zip(candidate.identity.as_ref()) {
+        } else if let Some((session, route)) = session.zip(candidate.history_identity()) {
             session.started(route, false);
         }
         self.retired.remove(&id);
@@ -185,11 +183,18 @@ impl RaceState {
 
     fn tick(&mut self, policy: RacePolicy, session: Option<&RaceSession>) {
         let now = Instant::now();
-        let window = session.map_or(policy.window, |_| Duration::from_secs(2));
+        let window = if session.is_some() || !policy.race {
+            Duration::from_secs(2)
+        } else {
+            policy.window
+        };
         for source in self.sources.values_mut() {
-            source
-                .speed
-                .sample(now, source.reporter.transferred(), window);
+            source.speed.sample_transfer(
+                source.reporter.stream_revision(),
+                now,
+                source.reporter.transferred(),
+                window,
+            );
         }
         if self.locked.is_some() {
             return;
@@ -307,7 +312,7 @@ where
         && policy.parallelism > 1
         && candidates
             .iter()
-            .all(|(_, candidate)| candidate.identity.is_some()))
+            .all(|(_, candidate)| candidate.history_identity().is_some()))
     .then(|| context.as_ref().and_then(|context| context.race_session))
     .flatten();
     let expected = context
@@ -317,7 +322,7 @@ where
     let probe = session.and_then(|session| session.order(&mut candidates, expected));
     let preferred = candidates.first().and_then(|(id, candidate)| {
         session
-            .zip(candidate.identity.as_ref())
+            .zip(candidate.history_identity())
             .filter(|(session, key)| session.history_preferred(key))
             .map(|_| *id)
     });
@@ -349,7 +354,7 @@ where
             };
             let reporter = Arc::new(DownloadReporter::new(label));
             let (abort, registration) = AbortHandle::new_pair();
-            log::info!(target: "app_lib::download", "启动下载候选：任务={}，渠道={:?}，地址={:?}，候选={}/{}", label, candidate.route, source_host(&candidate.url), id + 1, state.total);
+            log::info!(target: "app_lib::download", "启动下载候选：任务={}，渠道={:?}，线路 ID={:?}，候选={}/{}", label, candidate.route, candidate.public_route_id(), id + 1, state.total);
             let operation = download(candidate.clone(), reporter.clone());
             state.sources.insert(
                 id,
@@ -402,7 +407,7 @@ where
                         if is_cancelled() { return Err("download.cancelled".into()); }
                         drop(active);
                         state.sources.clear();
-                        if let Some((session, route)) = session.zip(source.candidate.identity.as_ref()) {
+                        if let Some((session, route)) = session.zip(source.candidate.history_identity()) {
                             let first = source.reporter.first_byte_at();
                             let end = source.reporter.transfer_end().unwrap_or_else(Instant::now);
                             session.succeeded(route, source.reporter.snapshot().downloaded, first.map(|first| first.saturating_duration_since(source.started)), end.saturating_duration_since(first.unwrap_or(source.started)));
@@ -410,7 +415,7 @@ where
                         let mut row = source.progress(id, state.expected, state.preferred);
                         row.phase = DownloadSourcePhase::Finished;
                         row.speed_bytes = None;
-                        log::info!(target: "app_lib::download", "下载竞速完成：任务={}，胜出地址={:?}，已收字节={}，elapsed_ms={}", label, row.source, row.downloaded, source.started.elapsed().as_millis());
+                        log::info!(target: "app_lib::download", "下载竞速完成：任务={}，渠道={:?}，线路 ID={:?}，已收字节={}，elapsed_ms={}", label, row.route, row.route_id, row.downloaded, source.started.elapsed().as_millis());
                         state.retired.insert(id, row);
                         if let Some(context) = &context { report_progress(state.progress(context, control.as_ref(), Some(id))); }
                         return Ok(completed.0.take().unwrap());
@@ -420,13 +425,13 @@ where
                     Ok(Err(error)) => {
                         let mut row = source.progress(id, state.expected, state.preferred);
                         let tag = crate::locale_tag::diagnostic_tag(&error);
-                        log::warn!(target: "app_lib::download", "下载候选失败，补充其他候选：任务={}，候选={}/{}，渠道={:?}，地址={:?}，已收字节={}，预期字节={:?}，elapsed_ms={}，原因={}",
-                            label, id + 1, state.total, row.route, row.source, source.reporter.transferred(), row.total, source.started.elapsed().as_millis(), tag);
+                        log::warn!(target: "app_lib::download", "下载候选失败，补充其他候选：任务={}，候选={}/{}，渠道={:?}，线路 ID={:?}，已收字节={}，预期字节={:?}，elapsed_ms={}，原因={}",
+                            label, id + 1, state.total, row.route, row.route_id, source.reporter.transferred(), row.total, source.started.elapsed().as_millis(), tag);
                         row.phase = DownloadSourcePhase::Failed;
                         row.speed_bytes = None;
                         row.error = (tag != "unclassified").then(|| tag.to_owned());
                         state.retired.insert(id, row);
-                        state.last_error = Some(error);
+                        state.last_error = Some(crate::repository_sources::mask_owned_proxy_hosts(&error).into_owned());
                         state.retryable.insert(id, source.candidate);
                         if state.locked != Some(id) && state.primary == Some(id) {
                             state.primary = if session.is_some() {

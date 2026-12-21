@@ -136,7 +136,7 @@ async fn release_api_uses_the_client_configured_timeout() {
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}/releases", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut socket = loop {
             match listener.accept() {
                 Ok((socket, _)) => break socket,
@@ -190,7 +190,9 @@ async fn release_api_short_custom_client_timeout_is_not_overridden() {
     let url = format!("http://{}/releases", listener.local_addr().unwrap());
     let (request_received_tx, request_received_rx) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
-        let accept_deadline = Instant::now() + Duration::from_secs(3);
+        // Admission is shared across parallel tests, some of which hold the
+        // Gitee slot for several seconds. This is only the fixture watchdog.
+        let accept_deadline = Instant::now() + Duration::from_secs(30);
         let mut socket = loop {
             match listener.accept() {
                 Ok((socket, _)) => break socket,

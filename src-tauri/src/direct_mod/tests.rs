@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 
 #[tokio::test]
-async fn direct_download_uses_ranges_and_preserves_bytes() {
+async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
     use std::io::{BufRead, BufReader, Write};
     use std::sync::{Arc, Mutex};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -15,8 +15,8 @@ async fn direct_download_uses_ranges_and_preserves_bytes() {
     let server_truncated = truncated.clone();
     listener.set_nonblocking(true).unwrap();
     const SIZE: usize = 9 * 1024 * 1024;
-    // Serve the real HEAD, range probe, and three file segments, including
-    // a truncated response that exercises the downloader's retry policy.
+    // Serve the real probe and file ranges, including one truncated body.
+    // The downloader must drop the partial attempt and fetch one fresh stream.
     let server = std::thread::spawn(move || {
         let mut workers = Vec::new();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -42,7 +42,7 @@ async fn direct_download_uses_ranges_and_preserves_bytes() {
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();
-                let head = request.starts_with("HEAD ");
+                assert!(request.starts_with("GET "), "unexpected request: {request}");
                 let mut range = None;
                 loop {
                     let mut line = String::new();
@@ -75,17 +75,17 @@ async fn direct_download_uses_ranges_and_preserves_bytes() {
                     "HTTP/1.1 {status}\r\nContent-Length: {count}\r\n{content_range}Connection: close\r\n\r\n"
                 )
                 .unwrap();
-                if !head {
-                    recorded.lock().unwrap().push((start, end));
-                    let bytes: Vec<u8> =
-                        (start..=end).map(|index| (index % 251) as u8).collect();
-                    if start == 4 * 1024 * 1024
-                        && !truncated.swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        socket.write_all(&bytes[..bytes.len() / 2]).unwrap();
-                    } else {
-                        socket.write_all(&bytes).unwrap();
-                    }
+                recorded.lock().unwrap().push(range);
+                let bytes: Vec<u8> = (start..=end).map(|index| (index % 251) as u8).collect();
+                if start == 4 * 1024 * 1024
+                    && !truncated.swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    socket.write_all(&bytes[..bytes.len() / 2]).unwrap();
+                } else if range.is_none() {
+                    socket.write_all(&bytes).unwrap();
+                } else {
+                    // Peers may be abandoned once the truncated range fails.
+                    let _ = socket.write_all(&bytes);
                 }
             }));
         }
@@ -118,26 +118,16 @@ async fn direct_download_uses_ranges_and_preserves_bytes() {
             .enumerate()
             .all(|(index, byte)| *byte == (index % 251) as u8)
     );
-    let mut actual = ranges.lock().unwrap().clone();
-    // A valid range can be retried up to three times after a truncated body.
-    // Verify the unique partition and the retry without assuming one request
-    // per segment under parallel test load.
-    let retried = (4 * 1024 * 1024, 8 * 1024 * 1024 - 1);
-    assert!(actual.iter().filter(|range| **range == retried).count() >= 2);
-    for range in &actual {
-        assert!(actual.iter().filter(|other| *other == range).count() <= 3);
-    }
-    actual.sort_unstable();
-    actual.dedup();
+    let actual = ranges.lock().unwrap();
+    assert_eq!(actual.first(), Some(&Some((0, 0))));
+    assert_eq!(actual.iter().filter(|range| range.is_none()).count(), 1);
+    let truncated = Some((4 * 1024 * 1024, 8 * 1024 * 1024 - 1));
     assert_eq!(
-        actual,
-        vec![
-            (0, 0),
-            (0, 4 * 1024 * 1024 - 1),
-            (4 * 1024 * 1024, 8 * 1024 * 1024 - 1),
-            (8 * 1024 * 1024, SIZE - 1)
-        ]
+        actual.iter().filter(|range| **range == truncated).count(),
+        1
     );
+    assert_eq!(reporter.transferred(), SIZE as u64);
+    assert!(reporter.snapshot().segments.is_empty());
     fs::remove_dir_all(cache).unwrap();
 }
 

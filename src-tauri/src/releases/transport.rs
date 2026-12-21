@@ -2,7 +2,7 @@ use super::error::ReleaseError;
 use super::error::release_error_kind;
 use super::projection::parse_release_json;
 use crate::api_rate_gate::{ApiRateGate, GateKind, RateLimitSignal, body_reports_rate_limit};
-use crate::api_scheduler::ApiRequestExt;
+use crate::api_scheduler::{ApiInFlight, ApiRequestExt};
 use crate::models::Provider;
 use crate::models::ReleaseInfo;
 use crate::network_policy::{NetworkPolicy, Step};
@@ -198,10 +198,20 @@ pub(super) async fn fetch_api_with_retries<T>(
             REPOSITORY_API_ATTEMPTS,
             target.token.is_some()
         );
-        match fetch_api_json(client, &target)
-            .await
-            .and_then(|(value, expires_at)| parse(&value).map(|result| (result, expires_at)))
-        {
+        // Keep the slot until response consumption and cooldown updates finish.
+        let (_in_flight, result) = match send_repository_api(client, &target).await {
+            Ok((in_flight, response)) => {
+                let result =
+                    fetch_api_json(response, &target)
+                        .await
+                        .and_then(|(value, expires_at)| {
+                            parse(&value).map(|result| (result, expires_at))
+                        });
+                (Some(in_flight), result)
+            }
+            Err(error) => (None, Err(error)),
+        };
+        match result {
             Ok(result) => {
                 if let Some((gate, kind)) = target.gate {
                     gate.record_success(provider, kind);
@@ -259,10 +269,10 @@ pub(super) async fn fetch_api_with_retries<T>(
     Err(error)
 }
 
-async fn fetch_api_json(
+async fn send_repository_api(
     client: &Client,
     target: &RepositoryApiTarget<'_>,
-) -> Result<(Value, i64), ReleaseError> {
+) -> Result<(ApiInFlight<'static>, reqwest::Response), ReleaseError> {
     let RepositoryApiTarget {
         url,
         provider,
@@ -280,9 +290,16 @@ async fn fetch_api_json(
             "no-cache, no-store, max-age=0",
         )
         .header(reqwest::header::PRAGMA, "no-cache");
-    let response = request
+    request
         .send_api_checked(provider.clone(), || target.check())
-        .await?;
+        .await
+}
+
+async fn fetch_api_json(
+    response: reqwest::Response,
+    target: &RepositoryApiTarget<'_>,
+) -> Result<(Value, i64), ReleaseError> {
+    let provider = target.provider;
     log::trace!(
         "收到 Release API 响应: provider={:?} status={}",
         provider,
@@ -422,5 +439,7 @@ mod test_support;
 #[cfg(test)]
 pub use test_support::fetch_release_api;
 
+#[cfg(test)]
+mod concurrency_tests;
 #[cfg(test)]
 mod tests;

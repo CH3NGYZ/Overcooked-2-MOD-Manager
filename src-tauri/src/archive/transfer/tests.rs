@@ -2,6 +2,8 @@ use super::*;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+mod range_loopback;
+
 fn delayed_server(
     headers_after: Duration,
     body_after: Duration,

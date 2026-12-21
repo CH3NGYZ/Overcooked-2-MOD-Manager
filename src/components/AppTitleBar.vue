@@ -16,6 +16,7 @@ import { api } from '../services/tauri'
 import { isTauri, safeTauri, safeTauriSync } from '../runtime'
 import { appUpdateBlocksOperations } from '../appUpdateState'
 import { isMacWindow } from '../platform'
+import { APP_DISPLAY_NAME } from '../appBrand'
 import appIcon from '../assets/app-icon.png'
 import LevelCompressionStatus from './LevelCompressionStatus.vue'
 import RecycleBinStatus from './RecycleBinStatus.vue'
@@ -221,7 +222,7 @@ defineExpose({ onUnmountedCleanup })
       </div>
       <div class="brand-text" data-tauri-drag-region>
         <div class="brand-title-row">
-          <strong>{{ t('nav.oc2ModManager') }}</strong>
+          <strong>{{ APP_DISPLAY_NAME }}</strong>
           <span v-if="props.version" class="brand-version">v{{ props.version }}</span>
         </div>
         <small>{{ t('nav.quicklyManageModsForOvercooked2') }}</small>

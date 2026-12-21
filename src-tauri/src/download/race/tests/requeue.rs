@@ -15,8 +15,13 @@ async fn requeue_keeps_full_slots_and_runs_after_waiting_sources() {
             candidates.into(),
             || false,
             |candidate, reporter| {
-                let host = source_host(&candidate.url).unwrap();
-                let route = host.strip_suffix(".example").unwrap().to_owned();
+                let route = candidate
+                    .url
+                    .strip_prefix("https://")
+                    .and_then(|url| url.split_once(".example"))
+                    .unwrap()
+                    .0
+                    .to_owned();
                 starts.borrow_mut().push(route.clone());
                 let first_attempt = route == "failed" && attempts.replace(attempts.get() + 1) == 0;
                 async move {

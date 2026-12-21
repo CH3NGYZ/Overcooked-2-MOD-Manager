@@ -43,7 +43,7 @@ export async function prepareRelease(github, version, tag, commitish, notes) {
       body: {
         tag_name: tag,
         target_commitish: commitish || repository.default_branch,
-        name: `Overcooked 2 MOD Manager ${tag}`,
+        name: `OC2ModHub ${tag}`,
         body: notes,
         draft: true,
         prerelease: false,

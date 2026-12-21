@@ -2,7 +2,6 @@ use super::channels::*;
 use super::download::{download_installer, download_verified_installer};
 use super::manifest::*;
 use crate::archive::{self, DownloadRoute as AssetDownloadRoute};
-use crate::download::DownloadExecution;
 use crate::models::*;
 use crate::network_policy::{NetworkPolicy, Step};
 use std::collections::{HashMap, HashSet};
@@ -150,8 +149,6 @@ fn installer_channels_follow_the_fixed_region_order_per_call() {
                 .len()
         );
         for channel in &sources {
-            assert!(!channel.execution.race);
-            assert_eq!(channel.execution.max_parallelism, 1);
             if channel.route == AssetDownloadRoute::Direct {
                 assert_eq!(channel.endpoint, installer_manifest_url(&channel.provider));
             } else {
@@ -184,7 +181,7 @@ fn missing_or_broken_plans_never_remove_official_package_routes() {
             .unwrap()
             .unwrap();
             let packages =
-                installer_package_sources(policy, InstallerRegion::MainlandChina, &info).unwrap();
+                installer_package_sources(policy, InstallerRegion::International, &info).unwrap();
             assert_eq!(packages.len(), 1);
             assert_eq!(
                 Some(packages[0].endpoint.as_str()),
@@ -323,7 +320,6 @@ fn cdn_manifest_binds_the_verified_package_path_to_that_cdn_only() {
             assert_eq!(candidates[0].id, route.id);
             assert_eq!(candidates[0].endpoint, expected);
             assert_eq!(candidates[0].route, AssetDownloadRoute::Proxy);
-            assert!(!candidates[0].execution.race);
         }
         for input in [
             url.replace("github.com", other.release_proxy_host().unwrap()),

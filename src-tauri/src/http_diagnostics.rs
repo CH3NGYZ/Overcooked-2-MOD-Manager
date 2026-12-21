@@ -64,7 +64,7 @@ async fn execute_with(
     let address = if preview_body {
         crate::repository_sources::safe_log_address(request.url().as_str())
     } else {
-        request.url().origin().ascii_serialization()
+        crate::repository_sources::safe_log_origin(request.url())
     };
     // Request bodies can be one-shot upload streams; never poll or clone them.
     let preview = preview_body.then(|| {
@@ -79,7 +79,7 @@ async fn execute_with(
             }
             log::debug!(
                 "HTTP 响应元数据：方法={method}，来源={address:?}，最终来源={:?}，状态={}，长度={:?}，未记录正文",
-                response.url().origin().ascii_serialization(),
+                crate::repository_sources::safe_log_origin(response.url()),
                 response.status().as_u16(),
                 response.content_length(),
             );

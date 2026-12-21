@@ -21,8 +21,6 @@ export const nav: DomainMessages = {
   settings: { 'zh-CN': '设置', 'zh-TW': '設定', en: 'Settings', ko: '설정', ja: '設定', de: "Einstellungen", fr: "Paramètres", it: "Impostazioni", 'es-ES': "Ajustes", ru: "Настройки", pl: "Ustawienia", 'pt-BR': "Configurações" },
   // 快捷管理 《胡闹厨房2》的MOD
   quicklyManageModsForOvercooked2: { 'zh-CN': '快捷管理 《胡闹厨房2》的MOD', 'zh-TW': '快捷管理《胡鬧廚房2》的MOD', en: 'Quickly manage MODs for Overcooked! 2', ko: '《오버쿡드! 2》 MOD를 빠르게 관리', ja: '『オーバークック2』のMODをすばやく管理', de: "MODs für Overcooked! 2 schnell verwalten", fr: "Gérer rapidement les MOD pour Overcooked! 2", it: "Gestione rapida dei MOD per Overcooked! 2", 'es-ES': "Administrar rápidamente MODs para Overcooked! 2", ru: "Быстрый менеджмент для Overcooked! 2", pl: "Szybkie zarządzanie MOD dla Overcooked! 2", 'pt-BR': "Gerenciar rapidamente MODs para Overcooked! 2" },
-  // OC2 模组管理器
-  oc2ModManager: { 'zh-CN': 'OC2 模组管理器', 'zh-TW': 'OC2 模組管理器', en: 'OC2 Mod Manager', ko: 'OC2 모드 관리자', ja: 'OC2 MODマネージャー', de: "OC2 Mod-Manager", fr: "Gestionnaire de mods OC2", it: "Gestore mod OC2", 'es-ES': "Gestor de mods de OC2", ru: "Менеджер модов OC2", pl: "Menedżer modów OC2", 'pt-BR': "Gerenciador de mods OC2" },
   // 界面语言
   language: { 'zh-CN': '界面语言', 'zh-TW': '介面語言', en: 'Language', ko: '인터페이스 언어', ja: '表示言語', de: "Sprache", fr: "Langue", it: "Lingua", 'es-ES': "Idioma", ru: "Язык", pl: "Język", 'pt-BR': "Idioma" },
   // 界面缩放

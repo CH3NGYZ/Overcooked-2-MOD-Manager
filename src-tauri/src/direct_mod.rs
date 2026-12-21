@@ -230,7 +230,6 @@ pub(crate) async fn download_remote_to_temp(
     let filename = if probe_direct {
         let mut connecting = archive::DownloadProgress::connecting(label);
         connecting.route = Some(DownloadRoute::Direct);
-        connecting.source = parsed.host_str().map(str::to_owned);
         archive::publish_download_progress(connecting);
         probe_remote_filename(&client, &parsed, config.network.first_byte_timeout()).await?
     } else {

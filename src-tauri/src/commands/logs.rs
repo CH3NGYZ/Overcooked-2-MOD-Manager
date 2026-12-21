@@ -1,5 +1,6 @@
 use crate::file_check::log_path;
 use crate::models::{LogFileEntry, RustLog};
+use crate::repository_sources::mask_owned_proxy_hosts;
 use chrono::Utc;
 use history::{History, MAX_RUST_BYTES};
 use std::fs::{self, OpenOptions};
@@ -81,6 +82,7 @@ pub(crate) fn start(directory: &Path, data_root: &Path) -> io::Result<Target> {
     // recycles the active path, whereas a selected history entry must keep its identity.
     let writer = fern::Output::call(|record| {
         let line = format!("{}\n", record.args());
+        let line = mask_owned_proxy_hosts(&line);
         if let Err(error) = with_history(|history| history.append(LogKind::Rust, line.as_bytes())) {
             eprintln!("Could not write Rust log: {error}");
         }
@@ -167,7 +169,7 @@ pub async fn write_frontend_log(level: String, message: String) -> Result<(), St
         level.to_ascii_lowercase()
     );
     log_operation("frontend".into(), move |history, kind| {
-        history.append(kind, line.as_bytes())
+        history.append(kind, mask_owned_proxy_hosts(&line).as_bytes())
     })
     .await
 }
@@ -217,6 +219,7 @@ pub(crate) fn install_panic_logger() {
             "[{}][panic] {panic}\n",
             Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
         );
+        let line = mask_owned_proxy_hosts(&line);
         // A panic could be unwinding the thread currently holding HISTORY.
         if let Some(mut history) = HISTORY.get().and_then(|history| history.try_lock().ok())
             && history.append(LogKind::Crash, line.as_bytes()).is_ok()

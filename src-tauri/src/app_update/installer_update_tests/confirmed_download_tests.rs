@@ -1,3 +1,4 @@
+use super::InstallerRegion::MainlandChina;
 use super::*;
 use crate::app_update::download::download_from_confirmed_manifests;
 use crate::app_update::{TEST_SIGNATURE, UpdateTarget};
@@ -48,18 +49,21 @@ fn routes(server: &Server) -> Vec<InstallerChannel> {
     routes
 }
 
-// Only transport addresses are replaced. Official URLs, manifest validation,
-// the package race and authenticated-version verification run as in production.
+// Replace transport addresses only; keep official URLs, manifest validation,
+// package selection and authenticated-version verification as in production.
 async fn download(
     server: &Server,
     channels: &[InstallerChannel],
+    region: InstallerRegion,
     confirmed: &AppUpdateInfo,
     cancelled: impl Copy + Fn() -> bool,
 ) -> Result<(AppUpdateInfo, Vec<u8>), String> {
     let client = &client();
+    let policy = &release_policy();
     download_from_confirmed_manifests(
         client,
         channels,
+        region,
         mac_target(),
         &semver::Version::new(1, 0, 0),
         confirmed,
@@ -67,8 +71,7 @@ async fn download(
         |_| {},
         |_| {},
         |info| async move {
-            let mut packages =
-                installer_package_sources(None, InstallerRegion::MainlandChina, &info).unwrap();
+            let mut packages = installer_package_sources(Some(policy), region, &info)?;
             for channel in &mut packages {
                 channel.endpoint = format!("{}/{}-package", server.base, channel.id);
             }
@@ -77,7 +80,7 @@ async fn download(
                 &info,
                 &packages,
                 None,
-                InstallerRegion::MainlandChina,
+                region,
                 verify_fixture,
                 &NetworkConfig::default(),
                 cancelled,
@@ -118,6 +121,7 @@ async fn live_official_update_without_api_or_proxy_uses_the_production_signature
     let (bound, bytes) = download_from_confirmed_manifests(
         client,
         &routes,
+        region,
         target(),
         current,
         &confirmed,
@@ -190,7 +194,7 @@ async fn preferred_manifest_or_package_failure_switches_only_to_a_reconfirmed_si
         let (info, bytes) = archive::observe_download_progress(
             false,
             move |event| captured.lock().unwrap().push(event),
-            download(&server, &channels, &confirmed, || false),
+            download(&server, &channels, MainlandChina, &confirmed, || false),
         )
         .await
         .unwrap();
@@ -263,7 +267,7 @@ async fn cdn_package_stays_on_the_manifest_route_until_another_cdn_is_reconfirme
             channel.endpoint = format!("{}/{}", server.base, channel.id);
         }
         let confirmed = offer(&channels[1], "1.2.0");
-        let (bound, bytes) = download(&server, &channels, &confirmed, || false)
+        let (bound, bytes) = download(&server, &channels, region, &confirmed, || false)
             .await
             .unwrap();
         assert_eq!(bytes, SIGNED_BYTES);
@@ -286,6 +290,58 @@ async fn cdn_package_stays_on_the_manifest_route_until_another_cdn_is_reconfirme
 }
 
 #[tokio::test]
+async fn mainland_github_package_waits_for_both_cdns_even_with_a_shared_or_github_offer() {
+    for initial in [0, 4] {
+        for winner in 2..=4 {
+            let mut channels = installer_manifest_sources(MainlandChina);
+            let document = signed(Provider::Github, "1.2.0");
+            let mut replies = HashMap::new();
+            let mut expected = Vec::new();
+            for (i, channel) in channels.iter().enumerate() {
+                let path = format!("/{}", channel.id);
+                replies.insert(path.clone(), manifest(document.clone()));
+                if i <= winner {
+                    expected.push(path.clone());
+                }
+                if i >= 2 {
+                    let package = format!("{path}-package");
+                    let bytes = if i == winner || i == 4 {
+                        SIGNED_BYTES
+                    } else {
+                        b"tampered"
+                    };
+                    replies.insert(package.clone(), response(200, bytes.to_vec()));
+                    if i <= winner {
+                        expected.push(package);
+                    }
+                }
+            }
+            let server = Server::new(replies);
+            for channel in &mut channels {
+                channel.endpoint = format!("{}/{}", server.base, channel.id);
+            }
+            let confirmed = inspect_installer_manifest(
+                &channels[initial],
+                &document,
+                mac_target(),
+                &semver::Version::new(1, 0, 0),
+            )
+            .unwrap()
+            .unwrap();
+            let (bound, bytes) = download(&server, &channels, MainlandChina, &confirmed, || false)
+                .await
+                .unwrap();
+            assert_eq!(bytes, SIGNED_BYTES);
+            assert_eq!(
+                bound.source_channel.as_deref(),
+                Some(channels[winner].id.as_str())
+            );
+            assert_eq!(server.paths(), expected);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_retired_proxy_is_never_contacted_and_cannot_block_an_official_reread() {
     let server = Server::new(HashMap::from([
         (
@@ -301,7 +357,7 @@ async fn a_retired_proxy_is_never_contacted_and_cannot_block_an_official_reread(
     let mut confirmed = offer(&channels[0], "1.2.0");
     confirmed.manifest_url = format!("{}/retired-proxy", server.base);
     confirmed.source_channel = Some("github-proxy:retired".into());
-    let (result, bytes) = download(&server, channels, &confirmed, || false)
+    let (result, bytes) = download(&server, channels, MainlandChina, &confirmed, || false)
         .await
         .unwrap();
     assert_eq!(bytes, SIGNED_BYTES);
@@ -316,21 +372,21 @@ async fn wrong_format_missing_signature_and_changed_current_version_stop_before_
     let mut confirmed = offer(&channels[0], "1.2.0");
     confirmed.installer_type = "msi".into();
     assert!(
-        download(&server, &channels, &confirmed, || false)
+        download(&server, &channels, MainlandChina, &confirmed, || false)
             .await
             .is_err()
     );
     confirmed.installer_type = "app".into();
     confirmed.current_version = "1.1.0".into();
     assert!(
-        download(&server, &channels, &confirmed, || false)
+        download(&server, &channels, MainlandChina, &confirmed, || false)
             .await
             .is_err()
     );
     confirmed.current_version = "1.0.0".into();
     confirmed.installer_signature.clear();
     assert!(
-        download(&server, &channels, &confirmed, || false)
+        download(&server, &channels, MainlandChina, &confirmed, || false)
             .await
             .is_err()
     );
@@ -368,7 +424,7 @@ async fn old_new_substituted_and_unsigned_manifests_never_authorize_a_package_re
         let channels = routes(&server);
         let confirmed = offer(&channels[0], "1.2.0");
         assert!(
-            download(&server, &channels, &confirmed, || false)
+            download(&server, &channels, MainlandChina, &confirmed, || false)
                 .await
                 .is_err()
         );
@@ -409,7 +465,14 @@ async fn a_real_signature_for_other_version_fails_every_package_and_duplicate_ur
         ),
     ]));
     let channels = routes(&server);
-    let result = download(&server, &channels, &offer(&channels[0], "1.2.1"), || false).await;
+    let result = download(
+        &server,
+        &channels,
+        MainlandChina,
+        &offer(&channels[0], "1.2.1"),
+        || false,
+    )
+    .await;
     assert_eq!(result.unwrap_err(), "update.signatureInvalid");
     let paths = server.paths();
     for path in ["/gitee-direct-package", "/github-direct-package"] {
@@ -434,9 +497,15 @@ async fn one_surviving_channel_rechecks_the_manifest_before_automatic_download_r
         "/github-direct-package",
     );
     let channels = &routes(&server)[2..];
-    let (_, bytes) = download(&server, channels, &offer(&channels[0], "1.2.0"), || false)
-        .await
-        .unwrap();
+    let (_, bytes) = download(
+        &server,
+        channels,
+        MainlandChina,
+        &offer(&channels[0], "1.2.0"),
+        || false,
+    )
+    .await
+    .unwrap();
     assert_eq!(bytes, SIGNED_BYTES);
     assert_eq!(
         server.paths(),
@@ -466,9 +535,13 @@ async fn cancelled_before_during_manifest_or_during_package_never_starts_a_new_r
         let channels = routes(&server);
         let result = tokio::time::timeout(
             Duration::from_secs(2),
-            download(&server, &channels, &offer(&channels[0], "1.2.0"), || {
-                server.requests.lock().unwrap().len() >= count
-            }),
+            download(
+                &server,
+                &channels,
+                MainlandChina,
+                &offer(&channels[0], "1.2.0"),
+                || server.requests.lock().unwrap().len() >= count,
+            ),
         )
         .await
         .unwrap();

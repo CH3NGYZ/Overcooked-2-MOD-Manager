@@ -100,13 +100,13 @@ test('Settings selection handler skips unchanged values and protects tutorial st
 })
 
 test('all six source choices have five-language labels in regional fallback order', () => {
-  for (const suffix of ['Github', 'Gitee', 'Gitcode', 'Cloudflare', 'EdgeOne', 'Builtin']) {
+  for (const suffix of ['Gitcode', 'Gitee', 'Github', 'EdgeOne', 'Cloudflare', 'Builtin']) {
     for (const locale of ['zh-CN', 'zh-TW', 'en', 'ko', 'ja']) assert.ok(settings[`dataProvider${suffix}`][locale])
     assert.ok(view.includes(`t('settings.dataProvider${suffix}')`))
   }
   assert.deepEqual(
     [...view.matchAll(/\{ value: '(gitcode|gitee|github|cloudflare|edgeone|builtin)', label: t\('settings\.dataProvider\w+'\) \}/g)].map(match => match[1]),
-    ['gitcode', 'gitee', 'github', 'cloudflare', 'edgeone', 'builtin'],
+    ['gitcode', 'gitee', 'github', 'edgeone', 'cloudflare', 'builtin'],
   )
   assert.equal(settings.dataProviderGitcode['zh-CN'], 'GitCode（中国大陆 - 推荐）')
   assert.equal(settings.dataProviderGitee['zh-CN'], 'Gitee (中国大陆 - 备用)')
@@ -134,11 +134,13 @@ test('both installation headers show the backend active provider through one sha
   }
 })
 
-test('five-language source hints describe the current regional archive fallback routes', () => {
-  for (const [locale, builtin] of Object.entries({ 'zh-CN': '内置', 'zh-TW': '內建', en: 'Bundled', ko: '내장', ja: '内蔵' })) {
-    const hint = settings.dataProviderHint[locale]
-    assert.ok(hint.includes(`GitCode → Gitee → Cloudflare → EdgeOne → ${builtin}`), locale)
-    assert.ok(hint.includes(`GitHub → Cloudflare → EdgeOne → ${builtin}`), locale)
+test('source hints describe the current regional archive fallback routes in all twelve languages', () => {
+  const bundled = { 'zh-CN': '内置', 'zh-TW': '內建', en: 'Bundled', ko: '내장', ja: '内蔵' }
+  assert.equal(Object.keys(settings.dataProviderHint).length, 12)
+  for (const [locale, hint] of Object.entries(settings.dataProviderHint)) {
+    const builtin = bundled[locale] ?? 'Bundled'
+    assert.ok(hint.includes(`GitCode → Gitee → EdgeOne → Cloudflare → ${builtin}`), locale)
+    assert.ok(hint.includes(`GitHub → EdgeOne → Cloudflare → ${builtin}`), locale)
     assert.ok(hint.includes('ZIP'), locale)
   }
 })

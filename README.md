@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="src/assets/app-icon.png" width="104" height="104" alt="OC2 MOD Manager icon" />
+<img src="src/assets/app-icon.png" width="104" height="104" alt="OC2ModHub icon" />
 
-# OC2 MOD Manager
+# OC2ModHub
 
 A desktop companion for **Overcooked! 2**.<br />
 Install MODs, explore custom maps, customize your chefs, and keep your setup organized.

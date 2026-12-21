@@ -21,6 +21,72 @@ fn asset(name: &str) -> ReleaseAsset {
 }
 
 #[test]
+fn split_progress_projects_file_offsets_without_adding_other_routes() {
+    let mut first = DownloadProgress::connecting("fixture");
+    first.total = Some(100);
+    first.downloaded = 20;
+    first.speed_bytes = 10;
+    first.phase = DownloadPhase::Downloading;
+    first.segments = vec![
+        DownloadSegmentProgress {
+            start: 0,
+            end: 40,
+            downloaded: 20,
+            active: true,
+            speed_bytes: 10,
+        },
+        DownloadSegmentProgress {
+            start: 40,
+            end: 100,
+            downloaded: 0,
+            active: false,
+            speed_bytes: 0,
+        },
+    ];
+    let mut second = DownloadProgress::connecting("fixture");
+    second.total = Some(40);
+    second.downloaded = 40;
+    second.phase = DownloadPhase::Finished;
+    let volumes = [
+        VolumeProgress {
+            name: format!("file.{}", "z01"),
+            state: "downloading".into(),
+            retry: 0,
+            progress: Box::new(first),
+        },
+        VolumeProgress {
+            name: "file.zip".into(),
+            state: "completed".into(),
+            retry: 0,
+            progress: Box::new(second),
+        },
+    ];
+    let aggregate = aggregate("fixture", &volumes, false);
+    assert_eq!(
+        (aggregate.downloaded, aggregate.total, aggregate.speed_bytes),
+        (60, Some(140), 10)
+    );
+    assert_eq!(
+        aggregate
+            .segments
+            .iter()
+            .map(|segment| (
+                segment.start,
+                segment.end,
+                segment.downloaded,
+                segment.active
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (0, 40, 20, true),
+            (40, 100, 0, false),
+            (100, 140, 40, false),
+        ]
+    );
+    assert!(aggregate.race.is_none());
+}
+
+#[test]
 fn volume_discovery_is_exact_ordered_and_rejects_incomplete_sets() {
     let main = asset("x_v1.zip");
     let parts = vec![

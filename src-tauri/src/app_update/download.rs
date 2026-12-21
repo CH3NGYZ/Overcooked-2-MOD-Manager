@@ -8,8 +8,8 @@ use super::manifest::{fetch_installer_manifest, manifest_client};
 use crate::app_state::AppState;
 use crate::archive;
 use crate::download::history::RaceSession;
-use crate::download::{DownloadContext, try_download_candidates_with_progress};
-use crate::models::{AppUpdateChannelStatus, AppUpdateInfo, NetworkConfig};
+use crate::download::{DownloadContext, DownloadExecution, try_download_candidates_with_progress};
+use crate::models::{AppUpdateChannelStatus, AppUpdateInfo, NetworkConfig, Provider};
 use crate::releases;
 use futures_util::StreamExt;
 use semver::Version;
@@ -97,7 +97,9 @@ pub(super) async fn download_verified_installer(
     is_cancelled: impl Copy + Fn() -> bool,
     race_session: Option<&RaceSession>,
 ) -> Result<Vec<u8>, String> {
-    let execution = channels.first().ok_or("download.noCandidate")?.execution;
+    if channels.is_empty() {
+        return Err("download.noCandidate".into());
+    }
     let label = "update.downloadingInstaller";
     try_download_candidates_with_progress(
         channels.iter().map(installer_candidate).collect(),
@@ -156,7 +158,10 @@ pub(super) async fn download_verified_installer(
         },
         network,
         Some(DownloadContext {
-            execution: Some(execution),
+            execution: Some(DownloadExecution {
+                max_parallelism: 1,
+                race: false,
+            }),
             label,
             file_name: Some(&info.installer_name),
             expected_size: info.download_size,
@@ -197,6 +202,7 @@ fn bind_mirror(confirmed: &AppUpdateInfo, mirror: AppUpdateInfo) -> Result<AppUp
 pub(super) async fn download_from_confirmed_manifests<T, Fut>(
     client: &reqwest::Client,
     channels: &[InstallerChannel],
+    region: InstallerRegion,
     target: UpdateTarget,
     current_version: &Version,
     confirmed: &AppUpdateInfo,
@@ -219,8 +225,19 @@ where
     }
     let mut ordered = channels.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|channel| {
-        !(channel.endpoint == confirmed.manifest_url
-            && Some(channel.id.as_str()) == confirmed.source_channel.as_deref())
+        // Keep mainland GitHub direct last even if it supplied the initial offer.
+        if region == InstallerRegion::MainlandChina
+            && channel.provider == Provider::Github
+            && channel.route == archive::DownloadRoute::Direct
+        {
+            2
+        } else if channel.endpoint == confirmed.manifest_url
+            && Some(channel.id.as_str()) == confirmed.source_channel.as_deref()
+        {
+            0
+        } else {
+            1
+        }
     });
     let mut package_error = None;
     let mut manifest_error = None;
@@ -290,7 +307,7 @@ where
                     if error == "update.manifestOrSignatureUnavailable"
                         || error == "update.manifestPlatformMismatch"
                     {
-                        // The macOS installer descriptor failed before a package was fetched.
+                        // The route or macOS descriptor failed before fetching the package.
                         attempted.remove(&url);
                         manifest_error = Some(error);
                     } else if package_error.as_deref() != Some("update.signatureInvalid") {
@@ -383,6 +400,7 @@ pub(crate) async fn download_confirmed_update(
     let result = download_from_confirmed_manifests(
         &client,
         &channels,
+        region,
         target,
         &app.package_info().version,
         &info,
@@ -390,9 +408,9 @@ pub(crate) async fn download_confirmed_update(
         on_attempt,
         |status| emit_installer_channel_status(app, region, status),
         |bound| async move {
+            let packages = installer_package_sources(policy, region, &bound)?;
             #[cfg(target_os = "macos")]
             let update = macos_update(app, target, &bound, is_cancelled).await?;
-            let packages = installer_package_sources(policy, region, &bound)?;
             let bytes = download_verified_installer(
                 download_client,
                 &bound,

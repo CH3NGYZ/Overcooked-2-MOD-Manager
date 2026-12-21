@@ -26,6 +26,21 @@ fn measured(progress: DownloadProgress, rate: u64, now: Instant) -> ActiveSource
 }
 
 #[test]
+fn fallback_speed_uses_only_the_new_stream() {
+    let start = Instant::now();
+    let mut speed = SourceSpeed::default();
+    let second = Duration::from_secs(1);
+    speed.sample_transfer(0, start, 1, second);
+    speed.sample_transfer(0, start + second, 4_097, second);
+    assert_eq!(speed.display_transfer_speed(0), Some(4_096));
+    assert_eq!(speed.display_transfer_speed(1), None);
+    speed.sample_transfer(1, start + 2 * second, 10, second);
+    assert_eq!(speed.display_transfer_speed(1), None);
+    speed.sample_transfer(1, start + 3 * second, 1034, second);
+    assert_eq!(speed.display_transfer_speed(1), Some(1024));
+}
+
+#[test]
 fn keeps_peers_at_half_speed_and_leaves_joint_stalls_to_transport_timeouts() {
     let now = Instant::now();
     let source = |rate| measured(DownloadProgress::connecting("test"), rate, now);

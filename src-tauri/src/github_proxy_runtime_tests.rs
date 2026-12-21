@@ -425,10 +425,10 @@ fn serve_policy(
         .iter_mut()
         .find(|plan| plan["id"].as_str() == Some("github-public"))
         .unwrap();
-    international["release"]
-        .as_table_mut()
-        .unwrap()
-        .insert("download_threads".into(), toml::Value::Integer(2));
+    let release = international["release"].as_table_mut().unwrap();
+    release.insert("download_threads".into(), toml::Value::Integer(2));
+    release.insert("race".into(), toml::Value::Boolean(true));
+    release.insert("max_parallelism".into(), toml::Value::Integer(2));
     let plans = toml::to_string(&plans).unwrap();
     documents.insert(
         "/network-plans.toml".to_owned(),

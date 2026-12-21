@@ -249,7 +249,7 @@ export class BuildCacheAPI {
     const response = await this.fetcher(`https://api.github.com/repos/${repository}${path}`, {
       method,
       headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'OC2ModManager-build-cache' },
+        'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'OC2ModHub-build-cache' },
       signal: AbortSignal.timeout(30_000),
     })
     if (method === 'DELETE' && response.status === 404) return undefined

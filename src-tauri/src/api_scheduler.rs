@@ -1,6 +1,6 @@
 //! One sliding-window admission queue per provider, shared by all API callers.
-//! Official, proxy, pagination and retries consume the same budget. Waiting is
-//! outside request timeouts. Cancellation removes its ticket immediately.
+//! Repository reads also need a provider slot and, for direct Cloudflare API
+//! requests, the shared Cloudflare slot. Waiting is outside request timeouts.
 use crate::models::Provider;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -8,16 +8,49 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestScope {
+    Other,
+    RepositoryRead,
+    CloudflareRead,
+}
+
+impl RequestScope {
+    fn repository_read(url: &url::Url) -> Self {
+        // Use the initial host, not a route label or a redirected response URL.
+        let label = url
+            .host_str()
+            .and_then(|host| host.trim_end_matches('.').strip_suffix(".ch3ng.top"));
+        if matches!(label, Some("oc2ghapi" | "oc2gtapi" | "oc2gcapi")) {
+            Self::CloudflareRead
+        } else {
+            Self::RepositoryRead
+        }
+    }
+}
+
 #[derive(Default)]
 struct Queue {
     next: u64,
-    waiting: Vec<(u64, String)>,
+    waiting: Vec<(u64, String, RequestScope)>,
     started: VecDeque<Instant>,
+    read_in_flight: bool,
+}
+
+#[derive(Default)]
+struct SharedAdmission {
+    cloudflare_in_flight: Mutex<bool>,
+    changed: Notify,
+}
+
+fn shared_admission() -> &'static Arc<SharedAdmission> {
+    static ADMISSION: OnceLock<Arc<SharedAdmission>> = OnceLock::new();
+    ADMISSION.get_or_init(Default::default)
 }
 
 struct Scheduler {
     queue: Mutex<Queue>,
-    changed: Notify,
+    shared: Arc<SharedAdmission>,
     window: Duration,
 }
 
@@ -31,9 +64,7 @@ pub(crate) fn set_installed(domain: &'static str, keys: impl IntoIterator<Item =
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(domain, keys.into_iter().collect());
-    for provider in [Provider::Github, Provider::Gitee, Provider::Gitcode] {
-        scheduler(&provider).changed.notify_waiters();
-    }
+    shared_admission().changed.notify_waiters();
 }
 
 pub(crate) fn repository_key(provider: &Provider, owner: &str, repo: &str) -> String {
@@ -79,7 +110,7 @@ fn scheduler(provider: &Provider) -> &'static Arc<Scheduler> {
         std::array::from_fn(|_| {
             Arc::new(Scheduler {
                 queue: Mutex::new(Queue::default()),
-                changed: Notify::new(),
+                shared: shared_admission().clone(),
                 window: Duration::from_secs(1),
             })
         })
@@ -101,18 +132,47 @@ impl Drop for Ticket<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .waiting
-            .retain(|(id, _)| *id != self.id);
-        self.scheduler.changed.notify_waiters();
+            .retain(|(id, _, _)| *id != self.id);
+        self.scheduler.shared.changed.notify_waiters();
+    }
+}
+
+pub(crate) struct ApiInFlight<'a> {
+    scheduler: &'a Scheduler,
+    scope: RequestScope,
+}
+
+impl Drop for ApiInFlight<'_> {
+    fn drop(&mut self) {
+        if self.scope == RequestScope::Other {
+            return;
+        }
+        let mut queue = self
+            .scheduler
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        queue.read_in_flight = false;
+        if self.scope == RequestScope::CloudflareRead {
+            *self
+                .scheduler
+                .shared
+                .cloudflare_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = false;
+        }
+        drop(queue);
+        self.scheduler.shared.changed.notify_waiters();
     }
 }
 
 impl Scheduler {
-    async fn acquire(&self, key: String) -> Instant {
+    async fn acquire(&self, key: String, scope: RequestScope) -> (Instant, ApiInFlight<'_>) {
         let ticket = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             q.next += 1;
             let id = q.next;
-            q.waiting.push((id, key));
+            q.waiting.push((id, key, scope));
             Ticket {
                 scheduler: self,
                 id,
@@ -120,7 +180,7 @@ impl Scheduler {
         };
         loop {
             // Register before inspecting the queue, avoiding lost wakeups.
-            let notified = self.changed.notified();
+            let notified = self.shared.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             let wake = {
@@ -134,15 +194,39 @@ impl Scheduler {
                 {
                     q.started.pop_front();
                 }
+                // Admit and count a start only when all required slots are free.
+                // A blocked read cannot reserve capacity or block eligible callers.
+                let mut cloudflare = self
+                    .shared
+                    .cloudflare_in_flight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 let first = q
                     .waiting
                     .iter()
-                    .min_by_key(|(id, key)| (!keys.values().any(|set| set.contains(key)), *id))
-                    .map(|(id, _)| *id);
+                    .filter(|(_, _, scope)| match scope {
+                        RequestScope::Other => true,
+                        RequestScope::RepositoryRead => !q.read_in_flight,
+                        RequestScope::CloudflareRead => !q.read_in_flight && !*cloudflare,
+                    })
+                    .min_by_key(|(id, key, _)| (!keys.values().any(|set| set.contains(key)), *id))
+                    .map(|(id, _, _)| *id);
                 if first == Some(ticket.id) && q.started.len() < 3 {
-                    q.waiting.retain(|(id, _)| *id != ticket.id);
+                    q.waiting.retain(|(id, _, _)| *id != ticket.id);
                     q.started.push_back(now);
-                    return now;
+                    if scope != RequestScope::Other {
+                        q.read_in_flight = true;
+                    }
+                    if scope == RequestScope::CloudflareRead {
+                        *cloudflare = true;
+                    }
+                    return (
+                        now,
+                        ApiInFlight {
+                            scheduler: self,
+                            scope,
+                        },
+                    );
                 }
                 q.started
                     .front()
@@ -157,37 +241,52 @@ impl Scheduler {
         &self,
         provider: &Provider,
         builder: reqwest::RequestBuilder,
+        repository_read: bool,
         check: impl Fn() -> Result<(), E>,
-    ) -> Result<reqwest::Response, E> {
+    ) -> Result<(ApiInFlight<'_>, reqwest::Response), E> {
         check()?;
         let (client, request) = builder.build_split();
         let request = request?;
-        self.acquire(request_key(provider, request.url())).await;
+        let scope = if repository_read {
+            RequestScope::repository_read(request.url())
+        } else {
+            RequestScope::Other
+        };
+        let (_, in_flight) = self
+            .acquire(request_key(provider, request.url()), scope)
+            .await;
         check()?;
-        Ok(crate::http_diagnostics::execute(client, request).await?)
+        let response = crate::http_diagnostics::execute(client, request).await?;
+        Ok((in_flight, response))
     }
 }
 
 pub(crate) trait ApiRequestExt {
     async fn send_api(self, provider: Provider) -> Result<reqwest::Response, reqwest::Error>;
+    /// Repository reads keep the returned guard until the response is consumed or dropped.
     async fn send_api_checked<E: From<reqwest::Error>>(
         self,
         provider: Provider,
         check: impl Fn() -> Result<(), E>,
-    ) -> Result<reqwest::Response, E>;
+    ) -> Result<(ApiInFlight<'static>, reqwest::Response), E>;
 }
 
 impl ApiRequestExt for reqwest::RequestBuilder {
     async fn send_api(self, provider: Provider) -> Result<reqwest::Response, reqwest::Error> {
-        self.send_api_checked(provider, || Ok(())).await
+        scheduler(&provider)
+            .dispatch(&provider, self, false, || Ok(()))
+            .await
+            .map(|(_, response)| response)
     }
 
     async fn send_api_checked<E: From<reqwest::Error>>(
         self,
         provider: Provider,
         check: impl Fn() -> Result<(), E>,
-    ) -> Result<reqwest::Response, E> {
-        scheduler(&provider).dispatch(&provider, self, check).await
+    ) -> Result<(ApiInFlight<'static>, reqwest::Response), E> {
+        scheduler(&provider)
+            .dispatch(&provider, self, true, check)
+            .await
     }
 }
 

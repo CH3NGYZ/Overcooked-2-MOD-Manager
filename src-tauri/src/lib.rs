@@ -5,6 +5,9 @@
 #[link(name = "resource", kind = "static")]
 unsafe extern "C" {}
 
+// Visible branding is independent of the installed executable and bundle identity.
+const APP_DISPLAY_NAME: &str = "OC2ModHub";
+
 mod announcements;
 mod api_rate_gate;
 mod api_scheduler;
@@ -275,7 +278,7 @@ pub fn run() {
                 user_paths::LegacyMigration::None => {}
             }
             log::info!(
-                "OC2 MOD Manager started; version={}",
+                "{APP_DISPLAY_NAME} started; version={}",
                 env!("CARGO_PKG_VERSION")
             );
             if let Ok(executable) = std::env::current_exe() {

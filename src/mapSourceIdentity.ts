@@ -6,6 +6,15 @@ function identityParts(map: MapInfo) {
     value?.trim().replace(/[A-Z]/g, ch => ch.toLowerCase()) ?? '')
 }
 
+function legacyKey(parts: string[]) {
+  return parts.every(Boolean) ? `triple:${JSON.stringify(parts)}` : undefined
+}
+
+/** Adding an ID-bearing mirror must not discard the browse choice of a legacy anchor. */
+export function mapSourceCardKey(anchor: MapInfo, key: string) {
+  return key.startsWith('id:') && !mapIdentityKey(anchor.mapid) ? legacyKey(identityParts(anchor)) ?? key : key
+}
+
 /** Only a unique, complete triple may attach a legacy entry to a declared ID. */
 export function mapSourceKeys(enabled: readonly MapInfo[]) {
   const identities = new Map<string, string[]>()
@@ -14,7 +23,7 @@ export function mapSourceKeys(enabled: readonly MapInfo[]) {
   const records = new Map<MapInfo, { id?: string; triple?: string }>()
   for (const map of enabled) {
     const parts = identityParts(map)
-    const triple = parts.every(Boolean) ? JSON.stringify(parts) : undefined
+    const triple = legacyKey(parts)
     const id = mapIdentityKey(map.mapid)
     records.set(map, { id, triple })
     if (!id) continue
@@ -36,7 +45,7 @@ export function mapSourceKeys(enabled: readonly MapInfo[]) {
     if (id) return conflicts.has(id) ? undefined : `id:${id}`
     if (!triple) return
     const ids = idsForTriple.get(triple)
-    if (!ids) return `triple:${triple}`
+    if (!ids) return triple
     const [target] = ids
     if (ids.size === 1 && !conflicts.has(target)) return `id:${target}`
   }

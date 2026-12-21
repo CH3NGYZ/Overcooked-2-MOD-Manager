@@ -745,7 +745,8 @@ export interface ModRepositoryInstallOutcome extends OperationResult {
 export interface DownloadRaceSource {
   id: number
   route: 'direct' | 'proxy'
-  source?: string | null
+  /** Stable route registry ID; absent when only the generic route is known. */
+  route_id?: string | null
   downloaded: number
   total: number | null
   speed_bytes: number | null
@@ -763,6 +764,14 @@ export interface DownloadRaceProgress {
   elapsed_ms: number
   sources: readonly DownloadRaceSource[]
 }
+export interface DownloadSegmentProgress {
+  /** Half-open byte interval; downloaded is the length of its received prefix. */
+  start: number
+  end: number
+  downloaded: number
+  active: boolean
+  speed_bytes: number
+}
 export interface DownloadProgress {
   label: string
   /** Actual transfer file name; label remains the display name for the download task. */
@@ -773,8 +782,10 @@ export interface DownloadProgress {
   finished: boolean
   phase?: 'connecting' | 'switching' | 'downloading' | 'verifying' | 'locked_failed' | 'merging' | 'finished'
   route?: 'direct' | 'proxy'
-  source?: string | null
+  /** Stable route registry ID; absent when only the generic route is known. */
+  route_id?: string | null
   race?: DownloadRaceProgress
+  segments?: readonly DownloadSegmentProgress[]
   volumes?: {
     name: string
     state: 'pending' | 'downloading' | 'completed' | 'failed'

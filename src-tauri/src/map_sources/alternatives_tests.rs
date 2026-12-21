@@ -260,6 +260,220 @@ version = '>=1.0'
     assert!(crate::mods::effective_map_relations(selected, Some("8.0")).is_empty());
 }
 
+#[tokio::test]
+async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cached_list() {
+    use crate::models::{DataProvider, Provider};
+    use crate::release_cache::freshness::now_millis;
+    use crate::repository_sources::{SourceLocation, SourcePackage};
+    use serde_json::json;
+
+    fn release(name: &str) -> serde_json::Value {
+        let asset = format!("{name}_v1.0.zip");
+        json!({
+            "tag_name": name,
+            "body": format!("<!-- oc2-map\nlevel_set_name = '{name}'\nlevel_set_name_zh = '中文 {name}'\nauthor = 'Author'\nmapid = 'fixture.{name}'\ngroup_i18n = {{ zh-CN = 'Mirror {name}' }}\n-->"),
+            "assets": [{"name":asset, "size":1,
+                "browser_download_url":format!("https://github.com/example/maps/releases/download/{name}/{asset}")}]
+        })
+    }
+
+    let names = [
+        "winter",
+        "spring",
+        "other-group",
+        "other-source",
+        "other-repo",
+        "ordinary",
+        "only-here",
+    ];
+    let local_releases =
+        crate::releases::parse_release_json(&json!(names.map(release)), &Provider::Github).unwrap();
+    let mut homes = Vec::new();
+    for (name, release) in names.into_iter().zip(local_releases) {
+        let mut home = map(name, "cn", Some(&format!("fixture.{name}")));
+        home.source_id = Some(
+            if name == "other-source" {
+                "other"
+            } else {
+                "home-bundle"
+            }
+            .into(),
+        );
+        home.repository = if name == "other-repo" {
+            "different"
+        } else {
+            "home"
+        }
+        .into();
+        home.group = if name == "other-group" {
+            "Another display group"
+        } else {
+            "Selected display group"
+        }
+        .into();
+        home.level_set_name = name.into();
+        home.level_set_name_zh = format!("中文 {name}");
+        home.release_derived = name != "ordinary";
+        home.tag = Some(format!("cn-{name}"));
+        home.cached_releases = vec![release];
+        homes.push(home);
+    }
+    let mut cfg = config(homes);
+    cfg.data_provider = DataProvider::Builtin;
+    let before = cfg.clone();
+    let cache = crate::release_cache::RepoReleaseCache::default();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let origin = SourceLocation::parse("maps.toml").unwrap();
+    let document =
+        super::parse_document(origin.bundled_text().unwrap(), &origin, &Default::default())
+            .unwrap();
+    let expires_at = now_millis() + 60_000;
+    let mut supported_pages = Vec::new();
+    for declaration in document.map_sources.iter().filter(|source| {
+        source.mode == super::document::MapSourceMode::ReleaseTags
+            && crate::config::normalize_repository_region(source.region.as_deref()) == "global"
+    }) {
+        let probe = super::release_tags::declaration_request(declaration);
+        let key = crate::releases::release_cache_key_for_test(&probe, "cn", None);
+        cache
+            .list_with_expiry(key, Some("directory"), false, || async {
+                let releases = if declaration.id == "community-maps" {
+                    assert_eq!(probe.provider, Provider::Github);
+                    crate::releases::pagination::collect_release_pages(|page| {
+                        supported_pages.push(page);
+                        let raw = if page == 1 {
+                            let mut raw = vec![serde_json::Value::Null; 99];
+                            raw.push(release("winter"));
+                            raw
+                        } else {
+                            [
+                                "spring",
+                                "other-group",
+                                "other-source",
+                                "other-repo",
+                                "ordinary",
+                                "unrelated",
+                            ]
+                            .map(release)
+                            .to_vec()
+                        };
+                        let count = raw.len();
+                        let parsed =
+                            crate::releases::parse_release_json(&json!(raw), &probe.provider)
+                                .map_err(|error| error.to_string());
+                        std::future::ready(parsed.map(|parsed| (parsed, count)))
+                    })
+                    .await?
+                } else {
+                    Vec::new()
+                };
+                Ok((releases, expires_at))
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(supported_pages, [1, 2]);
+
+    let ctx = super::MapSourceContext {
+        observer: None,
+        cache: &cache,
+        client: &client,
+        config: &before,
+        github_token: None,
+        gitee_token: None,
+        gitcode_token: None,
+        pass_id: Some("manual-card-click"),
+        force: false,
+        previous: &before.map_repositories,
+    };
+    for clicked in ["only-here", "winter"] {
+        cfg = before.clone();
+        let discovery =
+            SourcePackage::in_snapshot(SourcePackage::bundled(), super::discovery::load(&ctx))
+                .await
+                .unwrap();
+        assert!(
+            discovery.apply(&before, &mut cfg, clicked).unwrap(),
+            "{clicked}"
+        );
+        let mut alternatives = available_maps(&cfg, "cn")
+            .into_iter()
+            .filter(|map| !map_is_available(map, "cn"))
+            .collect::<Vec<_>>();
+        alternatives.sort_by(|a, b| a.level_set_name.cmp(&b.level_set_name));
+        assert_eq!(
+            alternatives
+                .iter()
+                .map(|map| map.level_set_name.as_str())
+                .collect::<Vec<_>>(),
+            ["other-group", "spring", "winter"]
+        );
+        assert_eq!(alternatives[0].group, "Mirror other-group");
+        assert!(
+            alternatives
+                .iter()
+                .all(|map| map.source_id.as_deref() == Some("community-maps")
+                    && map.releases_cache_expires_at == Some(expires_at)
+                    && !map_is_available(map, &cfg.region))
+        );
+        assert_eq!(cfg.region, before.region);
+        assert_eq!(
+            cfg.map_repositories.len(),
+            before.map_repositories.len() + 3
+        );
+        assert_eq!(
+            serde_json::to_value(&cfg.map_repositories[..names.len()]).unwrap(),
+            serde_json::to_value(&before.map_repositories).unwrap()
+        );
+    }
+
+    // Discovering the bundle fills missing choices; it is not a sibling refresh.
+    let spring = cfg
+        .map_repositories
+        .iter_mut()
+        .find(|map| map.level_set_name == "spring" && !map_is_available(map, "cn"))
+        .unwrap();
+    spring.name = "Previously discovered spring".into();
+    spring.releases_cache_expires_at = Some(expires_at - 1);
+    let reserved_id = spring.id.clone();
+    let reserved = serde_json::to_value(spring).unwrap();
+    let repeat = cfg.clone();
+    let repeat_ctx = super::MapSourceContext {
+        config: &repeat,
+        pass_id: Some("manual-repeat-click"),
+        previous: &repeat.map_repositories,
+        ..ctx
+    };
+    SourcePackage::in_snapshot(
+        SourcePackage::bundled(),
+        super::discovery::load(&repeat_ctx),
+    )
+    .await
+    .unwrap()
+    .apply(&repeat, &mut cfg, "winter")
+    .unwrap();
+    let spring =
+        crate::level_sets::map_repository_by_id(&cfg.map_repositories, &reserved_id).unwrap();
+    assert_eq!(serde_json::to_value(spring).unwrap(), reserved);
+    assert_eq!(cfg.map_repositories.len(), repeat.map_repositories.len());
+
+    let mut single = before.clone();
+    let ctx = super::MapSourceContext {
+        pass_id: Some("manual-fixed-tag-click"),
+        ..ctx
+    };
+    let discovery =
+        SourcePackage::in_snapshot(SourcePackage::bundled(), super::discovery::load(&ctx))
+            .await
+            .unwrap();
+    assert!(discovery.apply(&before, &mut single, "ordinary").unwrap());
+    let [alternative] = &single.map_repositories[names.len()..] else {
+        panic!("ordinary fixed-tag discovery must add only its own mirror");
+    };
+    assert_eq!(alternative.level_set_name, "ordinary");
+    assert_eq!(alternative.releases_cache_expires_at, Some(expires_at));
+}
+
 #[test]
 fn stale_requests_recheck_selection_anchor_and_other_candidate_state_before_writing() {
     let home = map("home", "cn", Some("a"));

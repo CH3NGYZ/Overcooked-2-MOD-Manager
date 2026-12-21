@@ -180,16 +180,16 @@ async fn invalid_archives_only_visit_the_authorized_regional_fallback_chain() {
     }
     for (name, failure) in failures {
         for (initial, expected) in [
-            (DataProvider::Github, DataProvider::Cloudflare),
             (DataProvider::Github, DataProvider::EdgeOne),
+            (DataProvider::Github, DataProvider::Cloudflare),
             (DataProvider::Github, DataProvider::Builtin),
-            (DataProvider::Cloudflare, DataProvider::EdgeOne),
-            (DataProvider::Cloudflare, DataProvider::Builtin),
+            (DataProvider::EdgeOne, DataProvider::Cloudflare),
             (DataProvider::EdgeOne, DataProvider::Builtin),
+            (DataProvider::Cloudflare, DataProvider::Builtin),
         ] {
             let mut replies = vec![(initial, failure.clone())];
-            for provider in [DataProvider::Cloudflare, DataProvider::EdgeOne] {
-                if provider == initial || initial == DataProvider::EdgeOne {
+            for provider in [DataProvider::EdgeOne, DataProvider::Cloudflare] {
+                if provider == initial || initial == DataProvider::Cloudflare {
                     continue;
                 }
                 let reply = if provider == expected {
@@ -302,7 +302,7 @@ async fn parallel_waiters_follow_automatic_fallback_without_cancelling_the_new_p
     let network = crate::models::NetworkConfig::default();
     let (base, server) = serve(vec![
         (DataProvider::Github, Reply::offline()),
-        (DataProvider::Cloudflare, Reply::zip(archive(&documents()))),
+        (DataProvider::EdgeOne, Reply::zip(archive(&documents()))),
     ]);
     let runtime = ProxyRuntime::new(DataProvider::Github);
     let address = |provider| routes(&base, provider);
@@ -311,13 +311,13 @@ async fn parallel_waiters_follow_automatic_fallback_without_cancelling_the_new_p
         runtime.official_root_from(true, address, &network),
     );
     let (first, second) = (first.unwrap(), second.unwrap());
-    assert_eq!(first.selection, (DataProvider::Cloudflare, 2));
+    assert_eq!(first.selection, (DataProvider::EdgeOne, 2));
     assert_eq!(first.selection, second.selection);
     assert!(Arc::ptr_eq(&first.package, &second.package));
     assert_eq!(runtime.current.read().unwrap().manual_revision, 0);
     assert_eq!(
         server.join().unwrap(),
-        [route(DataProvider::Github), route(DataProvider::Cloudflare)]
+        [route(DataProvider::Github), route(DataProvider::EdgeOne)]
     );
 }
 
@@ -646,31 +646,20 @@ async fn missing_native_browser_client_skips_gitee_http_and_follows_the_domestic
         ),
     ] {
         for expected in [
-            DataProvider::Cloudflare,
             DataProvider::EdgeOne,
+            DataProvider::Cloudflare,
             DataProvider::Builtin,
         ] {
             let mut replies = Vec::new();
             if let Some(reply) = gitcode_reply.clone() {
                 replies.push((DataProvider::Gitcode, reply));
             }
-            replies.push((
-                DataProvider::Cloudflare,
-                if expected == DataProvider::Cloudflare {
-                    Reply::zip(archive(&documents()))
-                } else {
-                    Reply::offline()
-                },
-            ));
-            if expected != DataProvider::Cloudflare {
-                replies.push((
-                    DataProvider::EdgeOne,
-                    if expected == DataProvider::EdgeOne {
-                        Reply::zip(archive(&documents()))
-                    } else {
-                        Reply::offline()
-                    },
-                ));
+            for provider in [DataProvider::EdgeOne, DataProvider::Cloudflare] {
+                if provider == expected {
+                    replies.push((provider, Reply::zip(archive(&documents()))));
+                    break;
+                }
+                replies.push((provider, Reply::offline()));
             }
             let expected_paths = replies
                 .iter()
@@ -696,13 +685,13 @@ async fn missing_native_browser_client_skips_gitee_http_and_follows_the_domestic
                 vec![
                     DataProvider::Gitcode,
                     DataProvider::Gitee,
-                    DataProvider::Cloudflare,
+                    DataProvider::EdgeOne,
                 ]
             } else {
-                vec![DataProvider::Gitee, DataProvider::Cloudflare]
+                vec![DataProvider::Gitee, DataProvider::EdgeOne]
             };
-            if expected != DataProvider::Cloudflare {
-                expected_chain.push(DataProvider::EdgeOne);
+            if expected != DataProvider::EdgeOne {
+                expected_chain.push(DataProvider::Cloudflare);
             }
             if expected == DataProvider::Builtin {
                 expected_chain.push(DataProvider::Builtin);

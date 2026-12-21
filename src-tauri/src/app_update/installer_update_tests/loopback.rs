@@ -134,18 +134,10 @@ impl Server {
         }
     }
 
-    pub(super) fn route(&self, path: &str, proxy_host: Option<&str>) -> InstallerChannel {
+    pub(super) fn route(&self, path: &str) -> InstallerChannel {
         let mut route = direct(Provider::Github);
-        route.execution = DownloadExecution {
-            max_parallelism: 3,
-            race: true,
-        };
         route.endpoint = format!("{}{path}", self.base);
         route.id = path.into();
-        if let Some(host) = proxy_host {
-            route.id = format!("github-proxy:{host}");
-            route.route = AssetDownloadRoute::Proxy;
-        }
         route
     }
 

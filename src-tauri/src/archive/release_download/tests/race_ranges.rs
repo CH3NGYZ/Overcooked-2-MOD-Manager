@@ -67,12 +67,15 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
         region,
     )
     .unwrap();
-    assert_eq!(plan.download_threads, 4);
-    assert_eq!(plan.execution.max_parallelism, 2);
-    assert!(plan.execution.race);
-    assert_eq!(plan.candidates[0].route, DownloadRoute::Proxy);
-    assert_eq!(plan.candidates[1].route, DownloadRoute::Direct);
-    plan.candidates.truncate(3);
+    assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
+    assert_eq!(plan.execution.max_parallelism, 1);
+    assert!(!plan.execution.race);
+    // Keep covering opt-in races independently of the production defaults.
+    plan.execution = DownloadExecution {
+        max_parallelism: 2,
+        race: true,
+    };
+    assert_eq!(plan.candidates.len(), 3);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let host = listener.local_addr().unwrap();
@@ -97,13 +100,12 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
             let (mut socket, (route, head, range)) = accept(&listener, deadline);
             assert!(route < 2, "reserve route started before a slot was free");
             match (head, range) {
-                (true, None) => write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n").unwrap(),
                 (false, Some((0, 0))) => write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/{SIZE}\r\nConnection: close\r\n\r\na").unwrap(),
                 (false, Some((start, end))) => {
                     assert!(start < SIZE && start % PART == 0 && end == start + PART - 1);
                     held[route].push((start, socket));
                 }
-                _ => panic!("expected HEAD or a range request"),
+                _ => panic!("expected a range request"),
             }
         }
         for route in &mut held {
@@ -127,23 +129,16 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
             }
         }
         if fail_first {
-            // The first route has the right size but a bad digest. The replacement ignores Range.
-            for (expected, length) in [
-                ((2, true, None), SIZE),
-                ((2, false, Some((0, 0))), 0),
-                ((2, false, None), SIZE),
-            ] {
-                let (mut socket, request) = accept(&listener, deadline);
-                assert_eq!(request, expected);
-                write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
-                if request == (2, false, None) {
-                    socket.write_all(&data).unwrap();
-                }
-            }
+            // The first route has the right size but a bad digest. The reserve
+            // ignores Range and its full response is consumed without another GET.
+            let (mut socket, request) = accept(&listener, deadline);
+            assert_eq!(request, (2, false, Some((0, 0))));
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            socket.write_all(&data).unwrap();
         }
         // Retain the unanswered sockets in the thread result until the download returns.
         loser
@@ -164,7 +159,7 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
             |_| {
                 Ok(RepositoryDownloadPlan {
                     candidates: plan.candidates.clone(),
-                    download_threads: plan.download_threads,
+                    download_threads: 4,
                     execution: plan.execution,
                 })
             },
@@ -179,6 +174,140 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     drop(output);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn regional_github_defaults_only_start_the_next_route_after_failure() {
+    const URL: &str = "https://github.com/example/mod/releases/download/v1/test.dll";
+    for (region, winner) in [("cn", 0), ("cn", 2), ("global", 0), ("global", 1)] {
+        let mut plan = plan_pasted_file(
+            &Url::parse(URL).unwrap(),
+            classify_remote_url(URL),
+            RepositoryKind::Mod,
+            region,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let host = listener.local_addr().unwrap();
+        for (index, candidate) in plan.candidates.iter_mut().enumerate() {
+            candidate.url = format!("http://{host}/{index}");
+        }
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            for index in 0..=winner {
+                let (mut socket, request) = accept(&listener, deadline);
+                assert_eq!(request, (index, false, None));
+                // The next route must not send a request while this one is pending.
+                std::thread::sleep(Duration::from_millis(40));
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                if index == winner {
+                    socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .unwrap();
+                } else {
+                    socket.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            }
+            listener
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut file = asset("test.dll");
+        file.size = 2;
+        file.download_url = URL.into();
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            download(
+                &client,
+                vec![file],
+                dir.path(),
+                None,
+                "sequential route fixture",
+                None,
+                &NetworkConfig::default(),
+                |_| {
+                    Ok(RepositoryDownloadPlan {
+                        candidates: plan.candidates.clone(),
+                        download_threads: plan.download_threads,
+                        execution: plan.execution,
+                    })
+                },
+            ),
+        )
+        .await;
+        let listener = server.join().unwrap();
+        assert_eq!(
+            std::fs::read(output.unwrap().unwrap().path()).unwrap(),
+            b"ok"
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[tokio::test]
+async fn three_volumes_share_eight_live_requests_and_release_temps_on_drop() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let host = listener.local_addr().unwrap();
+    let (checked, did_check) = tokio::sync::oneshot::channel();
+    let server = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        let mut files = std::collections::HashSet::new();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while held.len() < crate::archive::MAX_SEGMENTS as usize {
+            let (mut socket, (file, head, range)) = accept(&listener, deadline);
+            assert!(!head);
+            if range == Some((0, 0)) {
+                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/{SIZE}\r\nConnection: close\r\n\r\nx").unwrap();
+            } else {
+                assert!(range.is_some());
+                files.insert(file);
+                held.push(socket);
+            }
+        }
+        assert!(files.len() > 1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        checked.send(()).unwrap();
+        held
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let network = NetworkConfig::default();
+    let files = ["z01", "z02", "zip"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, extension)| {
+            let mut file = asset(&format!("test.{extension}"));
+            file.size = SIZE as u64;
+            file.download_url = format!("http://{host}/{i}");
+            file
+        })
+        .collect();
+    tokio::select! {
+        result = download(&client, files, dir.path(), None, "volume budget fixture", None, &network, |url| {
+            Ok(RepositoryDownloadPlan {
+                candidates: vec![DownloadCandidate {route: DownloadRoute::Direct, url: url.into(), identity: None}],
+                download_threads: 4,
+                execution: DownloadExecution {max_parallelism: 1, race: false},
+            })
+        }) => panic!("download should still be outstanding: {result:?}"),
+        result = did_check => result.unwrap(),
+    }
+    let _held = server.join().unwrap();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
+import { computed } from 'vue'
 
 // The real switch coordinator, refresh state and both domain engines run here.
 // Only IPC / messages / localization are fixtures; no user files are touched.
@@ -28,7 +29,7 @@ registerHooks({
       format: 'module', shortCircuit: true, source: 'export const useNotify = () => ({error: message => globalThis.__providerErrors.push(message), info: message => globalThis.__providerInfo.push(message)})',
     }
     if (url.endsWith('/src/i18n.ts')) return {
-      format: 'module', shortCircuit: true, source: 'export const pickI18n = (_messages, fallback) => fallback',
+      format: 'module', shortCircuit: true, source: 'export const pickI18n = (_messages, fallback) => fallback; export const t = key => key',
     }
     return next(url, context)
   },
@@ -37,6 +38,8 @@ registerHooks({
 const { useDataProviderSwitch } = await import('../src/composables/useDataProviderSwitch.ts')
 const { useDashboard } = await import('../src/composables/useDashboardStore.ts')
 const { useMapSources } = await import('../src/composables/useMapSources.ts')
+const { useOnlineSourceCards } = await import('../src/composables/useOnlineSourceCards.ts')
+const { onlineMapGroups } = await import('../src/onlineSourceGroups.ts')
 const { useModRepositoryRefresh } = await import('../src/composables/useModRepositoryRefresh.ts')
 const { demoActive } = await import('../src/tutorial/demo.ts')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -136,6 +139,43 @@ test('map discovery is explicit, respects the region switch and keeps cross-regi
   assert.deepEqual(maps.maps.value.map(item => item.id), [original.id, mirror.id])
   assert.equal(maps.anyRefreshing.value, false)
   assert.match(f.errors.at(-1), /offline/)
+})
+
+test('one map discovery supplies sibling dropdowns without choosing or installing a new source', async () => {
+  const f = setup(), maps = useMapSources(), dashboard = useDashboard()
+  const releaseMap = name => ({ ...map(name), name, mapid: `fixture.${name}`, level_set_name: name,
+    level_set_name_zh: `中文 ${name}`, author: 'Author', group: 'Bundle group', release_derived: true })
+  const winter = { ...releaseMap('winter'), mapid: undefined }
+  const spring = releaseMap('spring'), unrelated = releaseMap('other')
+  const known = { ...winter, id: 'winter-known', source_id: 'known', region_alternative: true }
+  const alt = home => ({ ...home, id: `${home.id}-alt`, mapid: `fixture.${home.id}`,
+    provider: 'gitcode', source_id: 'alternate', region_alternative: true })
+  const installed = [{ name: 'spring', name_zh: '中文 spring', author: 'Author', installed_repository_id: spring.id }]
+  const before = [winter, known, spring, unrelated]
+  f.api.maps = async () => before
+  await dashboard.loadBase(); await maps.loadMaps()
+  const { selectSource, sourceChoice, visible } = useOnlineSourceCards(
+    computed(() => onlineMapGroups(maps.onlineMaps.value, installed)), () => true, item => item.name, item => item.latest_tag,
+  )
+  const card = name => visible.value.find(item => item.level_set_name === name)
+  const options = name => sourceChoice(card(name))?.options.map(item => item.value)
+  selectSource(known.id)
+  assert.equal(options('spring'), undefined)
+  let requests = 0
+  f.api.discoverMapSources = async id => {
+    assert.equal(id, known.id)
+    requests++
+    return [...before, alt(winter), alt(spring)]
+  }
+  await maps.discoverSources(card('winter'))
+  assert.equal(requests, 1)
+  assert.deepEqual(options('winter'), [winter.id, known.id, 'winter-alt'])
+  assert.deepEqual(options('spring'), [spring.id, 'spring-alt'])
+  assert.equal(options('other'), undefined)
+  assert.equal(card('winter').id, known.id)
+  assert.equal(card('spring').id, installed[0].installed_repository_id)
+  assert.equal(f.config.region, 'international')
+  assert.deepEqual(f.calls, [])
 })
 
 test('a provider switch downloads one package before both real source engines rebuild their roots and children without force', async () => {

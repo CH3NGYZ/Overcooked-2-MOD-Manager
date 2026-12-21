@@ -135,7 +135,7 @@ fn avatar_plans_use_only_matching_proxies_in_both_regions() {
                 assert!(
                     candidates
                         .iter()
-                        .any(|candidate| candidate.url == "https://oc2gh.ch3ng.top/ch3ngyz.png")
+                        .all(|candidate| !candidate.url.starts_with("https://oc2gh."))
                 );
             } else {
                 assert_eq!(candidates.len(), 1, "{provider:?}");

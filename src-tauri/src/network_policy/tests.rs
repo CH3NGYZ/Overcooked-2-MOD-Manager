@@ -167,32 +167,29 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         }
     }
     assert!(snapshot.plan("github-public", &Provider::Gitee).is_err());
-    for (id, release_prefix, has_third_party) in [
-        ("github-public", "oc2gh-release", false),
-        ("github-mainland", "oc2gh-release-public", true),
+    for (id, release_prefix, direct_first) in [
+        ("github-public", "oc2gh-release", true),
+        ("github-mainland", "oc2gh-release-public", false),
     ] {
         let plan = snapshot.plan(id, &Provider::Github).unwrap();
         for (route, prefix) in [(&plan.release, release_prefix), (&plan.raw, "oc2gh-raw")] {
-            assert!(route.route.starts_with(&[
-                Step::Proxy {
-                    id: format!("{prefix}-edgeone")
-                },
-                Step::Direct,
-            ]));
+            let edgeone = Step::Proxy {
+                id: format!("{prefix}-edgeone"),
+            };
+            let cloudflare = Step::Proxy {
+                id: format!("{prefix}-cloudflare"),
+            };
             assert_eq!(
-                route.route.last(),
-                Some(&Step::Proxy {
-                    id: format!("{prefix}-cloudflare"),
-                })
+                route.route,
+                if direct_first {
+                    [Step::Direct, edgeone, cloudflare]
+                } else {
+                    [edgeone, cloudflare, Step::Direct]
+                }
             );
-            assert_eq!(route.route.len() > 3, has_third_party);
-            assert!(route.race);
-            assert_eq!(route.max_parallelism, 2);
-            assert_eq!(route.download_threads(), 4);
-            assert!(
-                route.download_threads.is_none(),
-                "legacy readers need the field omitted"
-            );
+            assert!(!route.race);
+            assert_eq!(route.max_parallelism, 1);
+            assert_eq!(route.download_threads, Some(4));
         }
     }
     let hidden = snapshot
@@ -226,6 +223,35 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
     );
     let maps = crate::repository_sources::SourceLocation::parse("maps.toml").unwrap();
     let index: toml::Value = toml::from_str(maps.bundled_text().unwrap()).unwrap();
+    let community = index["map_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|source| source.get("id").and_then(toml::Value::as_str) == Some("community-maps"))
+        .unwrap();
+    let selection: NetworkPlanSelection = community["network_plan"].clone().try_into().unwrap();
+    for (region, order) in [
+        ("cn", ["edgeone", "cloudflare"]),
+        ("global", ["cloudflare", "edgeone"]),
+    ] {
+        let plan = snapshot
+            .resolve(&Provider::Github, RepositoryKind::Map, region, &selection)
+            .unwrap();
+        for (route, prefix) in [
+            (&plan.api, "oc2ghapi"),
+            (&plan.release, "oc2gh-release"),
+            (&plan.raw, "oc2gh-raw"),
+        ] {
+            assert_eq!(
+                route.route,
+                order.map(|cdn| Step::Proxy {
+                    id: format!("{prefix}-{cdn}")
+                })
+            );
+            assert_eq!(route.max_parallelism, 1);
+            assert!(!route.race);
+        }
+    }
     assert!(
         index["map_sources"]
             .as_array()
@@ -426,9 +452,8 @@ fn defaults_are_selected_by_provider_kind_and_region() {
                 };
                 assert_eq!(plan.id, expected);
                 for route in [&plan.release, &plan.raw] {
-                    let github = provider == Provider::Github;
-                    assert_eq!(route.race, github);
-                    assert_eq!(route.max_parallelism, if github { 2 } else { 1 });
+                    assert!(!route.race);
+                    assert_eq!(route.max_parallelism, 1);
                     assert_eq!(route.download_threads(), 4);
                 }
             }
@@ -468,7 +493,11 @@ mainland = { release = { download_threads = 4, race = false, max_parallelism = 1
             &fresh.inherit(&merged),
         )
         .unwrap();
-    assert!(plan.release.race);
+    assert_eq!(
+        plan.release.route,
+        policy.plans["github-mainland"].release.route
+    );
+    assert!(!plan.release.race);
     assert_eq!(plan.raw.download_threads(), 4);
     // An inherited route is replaced as a whole, never appended.
     let route: NetworkPlanSelection = toml::from_str(
@@ -491,7 +520,13 @@ mainland = { raw = { route = [{kind = "direct"}] } }
 
 #[test]
 fn race_thread_defaults_respect_explicit_limits_and_sequential_overrides() {
-    let policy = NetworkPolicy::bundled().unwrap();
+    let mut policy = NetworkPolicy::bundled().unwrap();
+    policy
+        .plans
+        .get_mut("github-mainland")
+        .unwrap()
+        .release
+        .download_threads = None;
     for (overrides, expected) in [
         ("race = true, max_parallelism = 2", 4),
         ("race = true, max_parallelism = 2, download_threads = 1", 1),
@@ -520,15 +555,15 @@ fn effective_overrides_reject_wrong_provider_kind_threads_and_proxy_intent() {
         "mainland = 'does-not-exist'",
         "mainland = 'gitcode-public'",
         "mainland = 'qingyuqingxue-map-proxy-only'",
-        "mainland = { release = { download_threads = 5 } }", // 2 x 5 exceeds the budget
-        "mainland = { release = { max_parallelism = 3, download_threads = 3 } }",
+        "mainland = { release = { race = true, max_parallelism = 2, download_threads = 5 } }", // 2 x 5 exceeds the budget
+        "mainland = { release = { race = true, max_parallelism = 3, download_threads = 3 } }",
         "mainland = { release = { download_threads = 4294967295 } }",
         "mainland = { release = { download_threads = 0 } }",
         "mainland = { release = { download_threads = 33 } }",
         "mainland = { api = { download_threads = 2 } }",
         "mainland = { release = { route = [] } }",
         "mainland = { release = { route = [{kind = 'proxy', id = 'oc2ghapi-cloudflare'}] } }",
-        "mainland = { release = { race = false } }", // parallelism must also be reset
+        "mainland = { release = { race = false, max_parallelism = 2 } }",
     ] {
         let selection: NetworkPlanSelection = toml::from_str(text).unwrap();
         assert!(

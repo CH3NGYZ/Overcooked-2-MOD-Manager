@@ -88,7 +88,7 @@ impl Prepared {
                     .replace("{reason}", &format!("{path}\n{error}"));
                 app.dialog()
                     .message(message)
-                    .title(app.package_info().name.clone())
+                    .title(crate::APP_DISPLAY_NAME)
                     .kind(MessageDialogKind::Warning)
                     .blocking_show();
             }

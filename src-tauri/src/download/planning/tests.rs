@@ -108,28 +108,32 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
             let url_kind = classify_remote_url(url);
             let mainland = plan_pasted_file(&parsed, url_kind, kind, "cn").unwrap();
             let global = plan_pasted_file(&parsed, url_kind, kind, "global").unwrap();
-            assert_ne!(
-                global.candidates[0].identity,
-                mainland.candidates[0].identity
-            );
-            assert_eq!(global.candidates.len(), 3);
-            assert!(
-                mainland.candidates[2]
-                    .url
-                    .starts_with("https://cdn.gh-proxy.org/")
-            );
-            for plan in [mainland, global] {
-                let first = &plan.candidates[0];
-                assert_eq!(first.route, DownloadRoute::Proxy);
-                assert_eq!(first.url, format!("https://oc2gh.5882778.xyz{asset_path}"));
-                assert_eq!(plan.candidates[1].route, DownloadRoute::Direct);
-                assert_eq!(plan.candidates[1].url, url);
-                let last = plan.candidates.last().unwrap();
-                assert_eq!(last.route, DownloadRoute::Proxy);
-                assert_eq!(last.url, format!("https://oc2gh.ch3ng.top{asset_path}"));
-                assert_eq!(plan.download_threads, 4);
-                assert!(plan.execution.race);
-                assert_eq!(plan.execution.max_parallelism, 2);
+            let direct = (DownloadRoute::Direct, url);
+            let edgeone = format!("https://oc2gh.5882778.xyz{asset_path}");
+            let cloudflare = format!("https://oc2gh.ch3ng.top{asset_path}");
+            let edgeone = (DownloadRoute::Proxy, edgeone.as_str());
+            let cloudflare = (DownloadRoute::Proxy, cloudflare.as_str());
+            for (plan, expected) in [
+                (mainland, [edgeone, cloudflare, direct]),
+                (global, [direct, edgeone, cloudflare]),
+            ] {
+                assert_eq!(
+                    plan.candidates
+                        .iter()
+                        .map(|c| (c.route, c.url.as_str()))
+                        .collect::<Vec<_>>(),
+                    expected,
+                );
+                for candidate in &plan.candidates {
+                    assert!(candidate.history_identity().is_none());
+                    assert_eq!(
+                        candidate.public_route_id().is_some(),
+                        candidate.route == DownloadRoute::Proxy
+                    );
+                }
+                assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
+                assert!(!plan.execution.race);
+                assert_eq!(plan.execution.max_parallelism, 1);
             }
         }
     }
@@ -196,15 +200,42 @@ fn fixed_mode_uses_only_selected_proxy_in_the_typed_route() {
         [DownloadCandidate {
             route: DownloadRoute::Proxy,
             url: "https://oc2gh.5882778.xyz/example/mod/releases/download/v1/mod.zip".into(),
-            identity: None,
+            identity: Some(RouteIdentity::registry_id("oc2gh-release-public-edgeone")),
         }]
     );
-    for selected_id in [None, Some(" "), Some("oc2gh-raw-edgeone")] {
+    let legacy = plan(Some("ghfast")).unwrap();
+    assert_eq!(legacy.candidates.len(), 1);
+    assert_eq!(legacy.candidates[0].public_route_id(), Some("ghfast"));
+    assert!(legacy.candidates[0].history_identity().is_none());
+    for selected_id in [
+        None,
+        Some(" "),
+        Some("oc2gh-raw-edgeone"),
+        Some("ghfast-raw"),
+    ] {
         assert_eq!(
             plan(selected_id).err().as_deref(),
             Some("proxy.noGlobalProxy")
         );
     }
+}
+
+#[test]
+fn old_fixed_proxy_cannot_escape_a_repository_route_override() {
+    use crate::models::{NetworkPlanSelection, RepositoryKind};
+    let selection: NetworkPlanSelection =
+        toml::from_str("mainland = { release = { route = [{ kind = 'direct' }] } }").unwrap();
+    let result = plan_repository_download(
+        &Provider::Github,
+        RepositoryKind::Mod,
+        &selection,
+        "cn",
+        DIRECT,
+        None,
+        Some(ProxyMode::Fixed),
+        Some("ghfast"),
+    );
+    assert_eq!(result.err().as_deref(), Some("proxy.noGlobalProxy"));
 }
 
 #[test]
@@ -381,7 +412,7 @@ fn repository_document_queries_stay_on_explicit_direct_routes() {
         "https://github.com/acme/mod/releases/download/v1/mod.zip?token=opaque",
         None,
         Some(ProxyMode::Fixed),
-        Some("git-yylx"),
+        Some("oc2gh-release-public-edgeone"),
     );
     assert_eq!(fixed.err().as_deref(), Some("proxy.noGlobalProxy"));
 }

@@ -1,6 +1,7 @@
 import type { DomainMessages } from '../types.ts'
 import { toolsUiDiagnostics } from './diagnostics.ts'
 import { toolsUiDownloadRace } from './downloadRace.ts'
+import { toolsUiDownloadSegments } from './downloadSegments.ts'
 import { toolsUiDataReset } from './dataReset.ts'
 import { toolsUiDiyMaintenance } from './diyMaintenance.ts'
 import { toolsUiFeedback } from './feedback.ts'
@@ -13,6 +14,7 @@ import { toolsUiSettings } from './settings.ts'
 export const toolsUi: DomainMessages = {
   ...toolsUiDiagnostics,
   ...toolsUiDownloadRace,
+  ...toolsUiDownloadSegments,
   ...toolsUiDataReset,
   ...toolsUiDiyMaintenance,
   ...toolsUiFeedback,

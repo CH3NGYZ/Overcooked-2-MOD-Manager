@@ -235,7 +235,10 @@ pub(crate) fn complete_handoff() -> bool {
     match wait_for_relaunch(args, crate::is_elevated()) {
         Ok(()) => true,
         Err(error) => {
-            eprintln!("OC2 MOD Manager could not restart as administrator: {error}");
+            eprintln!(
+                "{} could not restart as administrator: {error}",
+                crate::APP_DISPLAY_NAME
+            );
             false
         }
     }

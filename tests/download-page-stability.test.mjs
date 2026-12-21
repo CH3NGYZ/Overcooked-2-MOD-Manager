@@ -33,7 +33,7 @@ registerHooks({
       export const api={cancelDownload:async () => {state.calls.push('cancelDownload')}}`)
     if (url.endsWith('/src/composables/useDashboardStore.ts')) return module(`
       export const useDashboard=() => ({refresh:async () => globalThis.__downloadPageBoundary.calls.push('refresh')})`)
-    if (url.endsWith('/src/i18n.ts')) return module('export const t=key=>key')
+    if (url.endsWith('/src/i18n.ts')) return module(`import { ref } from 'vue'; export const locale=ref('en'); export const t=key=>key`)
     if (url.endsWith('/src/locale/backend.ts')) return module('export const translateBackendMessage=String;export const backendMessageOf=String')
     if (/\/src\/components\/(DownloadVolumes|DownloadRace|AppModal|HeaderIconAction)\.vue$/.test(url)) return module('export default {}')
     if (url.endsWith('/src/components/SourceTitle.vue')) return module(`export default {props:['label'],template:'<span>{{label}}</span>'}`)

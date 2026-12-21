@@ -26,12 +26,15 @@ pub struct DownloadCandidate {
     pub(crate) identity: Option<history::RouteIdentity>,
 }
 
-fn source_host(url: &str) -> Option<String> {
-    let url = url::Url::parse(url).ok()?;
-    url.host().map(|host| match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    })
+impl DownloadCandidate {
+    /// From the resolved registry step, never inferred from a transport URL.
+    pub(crate) fn public_route_id(&self) -> Option<&str> {
+        self.identity.as_ref()?.public_id()
+    }
+
+    pub(crate) fn history_identity(&self) -> Option<&history::RouteIdentity> {
+        self.identity.as_ref().filter(|route| route.is_learnable())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

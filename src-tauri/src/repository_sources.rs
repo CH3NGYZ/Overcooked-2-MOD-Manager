@@ -16,7 +16,9 @@ mod transport;
 mod verified;
 
 pub(crate) use cache::clear_source_cache;
-pub(crate) use diagnostics::{error_category, safe_log_address};
+pub(crate) use diagnostics::{
+    error_category, mask_owned_proxy_hosts, safe_log_address, safe_log_origin,
+};
 pub(crate) use document::RepositorySourceDocument;
 #[cfg(test)]
 pub(crate) use document::parse_document;

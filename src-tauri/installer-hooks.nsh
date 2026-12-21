@@ -2,6 +2,7 @@
 !include FileFunc.nsh
 !include "${__FILEDIR__}\nsis\deferred-update.nsh"
 !include "${__FILEDIR__}\nsis\manager-languages.nsh"
+!include "${__FILEDIR__}\nsis\install-location.nsh"
 
 !macro NSIS_HOOK_PREINSTALL
   ; The installer runs as the current user. Close the ordinary manager process

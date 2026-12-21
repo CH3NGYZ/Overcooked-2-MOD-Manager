@@ -123,7 +123,7 @@ fn ask(owner: winapi::shared::windef::HWND, body: &str) -> Result<bool, String> 
         MessageBoxW(
             owner,
             wide(body.as_ref()).as_ptr(),
-            wide(OsStr::new("OC2 MOD Manager")).as_ptr(),
+            wide(OsStr::new(crate::APP_DISPLAY_NAME)).as_ptr(),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
         )
     };

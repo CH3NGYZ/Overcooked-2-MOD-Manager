@@ -1,29 +1,35 @@
-use super::planning::plan_repository_download;
+use super::history::RouteIdentity;
 use super::{
     DownloadCandidate as AssetDownloadCandidate,
     try_download_candidates as try_asset_download_candidates,
 };
 use crate::archive::{self, DownloadRoute as AssetDownloadRoute};
-use crate::models::{NetworkConfig, NetworkPlanSelection, Provider, RepositoryKind};
+use crate::models::NetworkConfig;
 use std::path::PathBuf;
 
 const DIRECT: &str = "https://github.com/example/mod/releases/download/v1/mod.zip";
 
 fn release_race(limit: usize) -> Vec<AssetDownloadCandidate> {
-    let mut candidates = plan_repository_download(
-        &Provider::Github,
-        RepositoryKind::Mod,
-        &NetworkPlanSelection::default(),
-        "cn",
-        DIRECT,
-        None,
-        None,
-        None,
-    )
-    .unwrap()
-    .candidates;
-    candidates.truncate(limit);
-    candidates
+    [
+        AssetDownloadCandidate {
+            route: AssetDownloadRoute::Proxy,
+            url: "https://oc2gh.5882778.xyz/example/mod/releases/download/v1/mod.zip".into(),
+            identity: Some(RouteIdentity::registry_id("oc2gh-release-public-edgeone")),
+        },
+        AssetDownloadCandidate {
+            route: AssetDownloadRoute::Direct,
+            url: DIRECT.into(),
+            identity: None,
+        },
+        AssetDownloadCandidate {
+            route: AssetDownloadRoute::Proxy,
+            url: "https://mirror.example/mod.zip".into(),
+            identity: Some(RouteIdentity::registry_id("trusted-custom-mirror")),
+        },
+    ]
+    .into_iter()
+    .take(limit)
+    .collect()
 }
 
 #[tokio::test]
@@ -63,15 +69,23 @@ async fn connection_progress_identifies_route_without_leaking_asset_or_secrets()
     let event = serde_json::to_value(&progress).unwrap();
     assert_eq!(event["phase"], "connecting");
     assert_eq!(event["route"], "proxy");
-    assert_eq!(event["source"], "proxy.example:8443");
+    assert!(event.get("source").is_none());
+    assert!(event.get("route_id").is_none());
     let race = progress.race.as_ref().unwrap();
     assert_eq!(race.primary_id, Some(1));
     assert_eq!(race.sources.len(), 2);
-    assert_eq!(race.sources[1].source.as_deref(), Some("github.com"));
+    assert!(race.sources.iter().all(|row| row.route_id.is_none()));
     assert_eq!(progress.downloaded, 0);
     assert_eq!(progress.total, None);
     assert!(!progress.finished);
-    for secret in ["private-user", "private-pass", "private-token", "asset.zip"] {
+    for secret in [
+        "example",
+        "github",
+        "private-user",
+        "private-pass",
+        "private-token",
+        "asset.zip",
+    ] {
         assert!(!event.to_string().contains(secret));
     }
 }
@@ -81,7 +95,7 @@ async fn download_candidate_failure_logs_partial_bytes_and_hides_query_and_url()
     let candidate = AssetDownloadCandidate {
         route: AssetDownloadRoute::Proxy,
         url: "https://private-download-fixture.example/private-file?token=fixture-secret".into(),
-        identity: None,
+        identity: Some(RouteIdentity::registry_id("trusted-custom-mirror")),
     };
     let capture = crate::http_diagnostics::capture_test_logs(
         "app_lib::download",
@@ -108,13 +122,14 @@ async fn download_candidate_failure_logs_partial_bytes_and_hides_query_and_url()
     let messages = capture.messages();
     assert_eq!(messages.len(), 1, "{messages:?}");
     for field in [
-        "private-download-fixture.example",
+        "trusted-custom-mirror",
         "已收字节=13",
         "预期字节=Some(20)",
         "原因=download.httpStatus",
     ] {
         assert!(messages[0].contains(field), "{messages:?}");
     }
+    assert!(!messages[0].contains("private-download-fixture.example"));
     assert!(!messages[0].contains("private-file"));
     assert!(!messages[0].contains("fixture-secret"));
 }
@@ -159,15 +174,66 @@ async fn every_fallback_candidate_can_announce_context_before_waiting() {
     );
     assert_eq!(rows[0].route, archive::DownloadRoute::Proxy);
     assert_eq!(
+        events[0].route_id.as_deref(),
+        Some("oc2gh-release-public-edgeone")
+    );
+    assert_eq!(
         rows.iter()
-            .map(|event| event.source.as_deref())
+            .map(|row| (row.id, row.route_id.as_deref()))
             .collect::<Vec<_>>(),
         [
-            Some("oc2gh.5882778.xyz"),
-            Some("github.com"),
-            Some("cdn.gh-proxy.org")
+            (1, Some("oc2gh-release-public-edgeone")),
+            (2, None),
+            (3, Some("trusted-custom-mirror"))
         ]
     );
+}
+
+#[tokio::test]
+async fn serial_switch_reports_the_next_registry_id_without_changing_candidate_numbers() {
+    let mut candidates = release_race(3);
+    candidates.remove(1);
+    let mut events = Vec::new();
+    let result = super::try_download_candidates_with_progress(
+        candidates,
+        || false,
+        |candidate, _| async move {
+            if candidate.public_route_id() == Some("trusted-custom-mirror") {
+                Ok(vec![1])
+            } else {
+                Err("download.firstByteTimeout".into())
+            }
+        },
+        &NetworkConfig::default(),
+        Some(super::DownloadContext {
+            execution: Some(super::DownloadExecution {
+                max_parallelism: 1,
+                race: false,
+            }),
+            label: "fixture-switch",
+            file_name: None,
+            expected_size: None,
+            race_session: None,
+        }),
+        |event| events.push(event),
+    )
+    .await;
+    assert_eq!(result.unwrap(), vec![1]);
+    let swapped = events
+        .iter()
+        .find(|event| event.phase == archive::DownloadPhase::Switching)
+        .unwrap();
+    assert_eq!(swapped.route_id.as_deref(), Some("trusted-custom-mirror"));
+    let race = swapped.race.as_ref().unwrap();
+    assert_eq!(race.primary_id, Some(2));
+    assert!(!race.can_lock);
+    let failed = &race.sources[0];
+    assert_eq!(failed.id, 1);
+    assert_eq!(
+        failed.route_id.as_deref(),
+        Some("oc2gh-release-public-edgeone")
+    );
+    assert_eq!(failed.error.as_deref(), Some("download.firstByteTimeout"));
 }
 
 #[tokio::test]

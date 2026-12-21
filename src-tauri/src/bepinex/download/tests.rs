@@ -79,9 +79,13 @@ async fn public_macos_downloads_finish_the_shared_progress_only_after_the_last_f
         let mut filenames = events
             .iter()
             .filter_map(|event| {
-                let source = event.source.as_deref()?;
-                assert_eq!(source, host, "{scenario}: {:?}", event.file_name);
-                assert_eq!(event.route, Some(DownloadRoute::Direct), "{scenario}");
+                let route = event.route?;
+                assert_eq!(route, DownloadRoute::Direct, "{scenario}");
+                assert!(
+                    event.route_id.is_none(),
+                    "{scenario}: {:?}",
+                    event.file_name
+                );
                 event.file_name.as_deref()
             })
             .collect::<Vec<_>>();

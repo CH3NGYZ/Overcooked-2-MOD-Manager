@@ -32,7 +32,7 @@ async fn oversized_and_empty_manifests_fail_without_json_fallback() {
     ] {
         let result = fetch_installer_manifest(
             &client(),
-            &server.route(path, None),
+            &server.route(path),
             target(),
             &semver::Version::new(1, 0, 0),
             || false,
@@ -190,38 +190,71 @@ fn info(provider: Provider) -> AppUpdateInfo {
 }
 
 #[tokio::test]
-async fn github_package_race_rejects_bad_signatures_limits_parallelism_and_drops_losers() {
-    let server = Server::new(HashMap::from([
-        ("/bad".into(), response(200, b"tampered package".to_vec())),
-        ("/slow1".into(), delayed(200, SIGNED_BYTES.to_vec(), 500)),
-        ("/slow2".into(), delayed(200, SIGNED_BYTES.to_vec(), 500)),
-        ("/valid".into(), delayed(200, SIGNED_BYTES.to_vec(), 50)),
-    ]));
-    let candidates = [
-        server.route("/bad", Some("manifest-winner")),
-        server.route("/slow1", None),
-        server.route("/slow2", Some("backup")),
-        server.route("/valid", Some("valid")),
-        server.route("/never", Some("never")),
-    ];
-    let bytes = download_verified_installer(
-        &client(),
-        &info(Provider::Github),
-        &candidates,
-        None,
-        InstallerRegion::MainlandChina,
-        verify_fixture,
-        &NetworkConfig::default(),
-        || false,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(bytes, SIGNED_BYTES);
-    let paths = server.paths();
-    assert_eq!(paths.len(), 4);
-    assert!(paths.iter().any(|p| p == "/valid"));
-    assert!(!paths.iter().any(|p| p == "/never"));
+async fn github_packages_try_one_at_a_time_and_stop_after_verification_even_with_a_race_plan() {
+    let region = InstallerRegion::International;
+    let info = info(Provider::Github);
+    for failures in 0..3 {
+        let paths = ["/direct", "/edgeone", "/cloudflare"];
+        let server = Server::new(
+            paths
+                .into_iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    let bytes = if i < failures {
+                        b"tampered package".as_slice()
+                    } else {
+                        SIGNED_BYTES
+                    };
+                    (
+                        path.into(),
+                        delayed(200, bytes.to_vec(), if i == 0 { 150 } else { 0 }),
+                    )
+                })
+                .collect(),
+        );
+        // The fixture enables racing and allows two parallel candidates.
+        let mut candidates = package_channels(&info, region);
+        assert_eq!(candidates.len(), paths.len());
+        for (candidate, path) in candidates.iter_mut().zip(paths) {
+            candidate.endpoint = format!("{}{path}", server.base);
+        }
+        let bytes = archive::observe_download_progress(
+            true,
+            |progress| {
+                if let Some(attempts) = progress.race {
+                    use archive::DownloadSourcePhase::{Connecting, Downloading, Verifying};
+                    assert!(!attempts.can_lock);
+                    assert!(attempts.sources.iter().all(|source| !source.can_requeue));
+                    assert!(
+                        attempts
+                            .sources
+                            .iter()
+                            .filter(|source| matches!(
+                                source.phase,
+                                Connecting | Downloading | Verifying
+                            ))
+                            .count()
+                            <= 1
+                    );
+                }
+            },
+            download_verified_installer(
+                &client(),
+                &info,
+                &candidates,
+                None,
+                region,
+                verify_fixture,
+                &NetworkConfig::default(),
+                || false,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes, SIGNED_BYTES);
+        assert_eq!(server.paths().as_slice(), &paths[..=failures]);
+    }
 }
 
 #[tokio::test]

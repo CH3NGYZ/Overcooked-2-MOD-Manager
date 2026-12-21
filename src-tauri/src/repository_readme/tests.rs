@@ -255,15 +255,17 @@ fn readme_plan_expands_the_repository_raw_override_with_the_exact_branch() {
         None,
     )
     .unwrap();
+    let [candidate] = plan.candidates.as_slice() else {
+        panic!("expected only the selected EdgeOne route");
+    };
+    assert_eq!(candidate.route, DownloadRoute::Proxy);
     assert_eq!(
-        plan.candidates,
-        [candidate(
-            "https://oc2gh.5882778.xyz/acme/mod/raw/refs/heads/release/1.x/README.md".into(),
-            DownloadRoute::Proxy,
-        )]
+        candidate.url,
+        "https://oc2gh.5882778.xyz/acme/mod/raw/refs/heads/release/1.x/README.md"
     );
-    assert!(plan.execution.race);
-    assert_eq!(plan.execution.max_parallelism, 2);
+    assert_eq!(candidate.public_route_id(), Some("oc2gh-raw-edgeone"));
+    assert!(!plan.execution.race);
+    assert_eq!(plan.execution.max_parallelism, 1);
 }
 
 #[tokio::test]

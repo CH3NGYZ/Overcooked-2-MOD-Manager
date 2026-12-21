@@ -229,7 +229,7 @@ pub(super) fn show_error(message: &str) {
             winapi::um::winuser::MessageBoxW(
                 std::ptr::null_mut(),
                 wide(message).as_ptr(),
-                wide("OC2 MOD Manager").as_ptr(),
+                wide(crate::APP_DISPLAY_NAME).as_ptr(),
                 winapi::um::winuser::MB_OK | winapi::um::winuser::MB_ICONERROR,
             );
         }
@@ -238,7 +238,8 @@ pub(super) fn show_error(message: &str) {
     {
         // argv passes diagnostics as data rather than interpolating AppleScript.
         let _ = Command::new("/usr/bin/osascript").args([
-            "-e", "on run argv\ndisplay alert \"OC2 MOD Manager\" message (item 1 of argv) as critical\nend run",
+            "-e", "on run argv\ndisplay alert (item 1 of argv) message (item 2 of argv) as critical\nend run",
+            crate::APP_DISPLAY_NAME,
             message,
         ]).status();
     }

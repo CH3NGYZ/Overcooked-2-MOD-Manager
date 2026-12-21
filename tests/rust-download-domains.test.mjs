@@ -50,7 +50,8 @@ test('Download race invariants and shared callers remain on the existing seam', 
   const race = read('download/race.rs')
   assert.match(download, /parallelism: 3/)
   assert.match(download, /soft_start: Duration::from_secs\(10\)\.min\(network\.first_byte_timeout\(\) \/ 2\)/)
-  assert.match(race, /session\.map_or\(policy\.window, \|_\| Duration::from_secs\(2\)\)/)
+  assert.match(race, /if session\.is_some\(\) \|\| !policy\.race \{\s*Duration::from_secs\(2\)\s*\} else \{\s*policy\.window/)
+  assert.match(race, /sample_transfer\(\s*source\.reporter\.stream_revision\(\)/)
   assert.match(race, /session\.verified_speed\(route\)/)
   assert.match(download, /if !execution\.race \{\s*self\.reference_speed = 0;/)
   assert.match(race, /self\.sources\.len\(\) \+ self\.retiring\.len\(\) < self\.limit/)
@@ -62,12 +63,14 @@ test('Download race invariants and shared callers remain on the existing seam', 
     'mods/repository_download.rs', 'level_sets/staging.rs',
     'bepinex/download.rs', 'repository_sources/verified.rs', 'avatars.rs', 'repository_readme.rs',
   ]) assert.match(read(file), /(?:crate::download|use crate::download)/, file)
-  // Only package bytes use the race; manifest checks visit the regional routes in order.
+  // Installer bytes share the download runner; manifest checks visit regional routes in order.
   const manifest = read('app_update/manifest.rs')
   assert.match(manifest, /let channels = installer_manifest_sources\(region\)/)
   assert.match(manifest, /check_installer_manifest_routes\(\s*&client,\s*&channels,/)
   assert.doesNotMatch(manifest, /FuturesUnordered|try_download_candidates/)
-  assert.match(read('app_update/download.rs'), /try_download_candidates_with_progress\(/)
+  const installer = read('app_update/download.rs')
+  assert.match(installer, /try_download_candidates_with_progress\(/)
+  assert.match(installer, /execution: Some\(DownloadExecution \{\s*max_parallelism: 1,\s*race: false,\s*\}\)/)
   assert.match(read('download/planning.rs'), /use super::DownloadCandidate/)
   assert.match(download, /#\[path = "download_retention_tests\.rs"\]/)
   assert.match(download, /mod retention_tests;/)

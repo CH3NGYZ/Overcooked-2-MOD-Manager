@@ -1,6 +1,5 @@
 use crate::archive::DownloadRoute as AssetDownloadRoute;
 use crate::download::DownloadCandidate as AssetDownloadCandidate;
-use crate::download::DownloadExecution;
 use crate::download::history::{HistoryPurpose, RouteIdentity};
 use crate::download::planning::materialize_route;
 use crate::models::{
@@ -34,7 +33,6 @@ pub(crate) struct InstallerChannel {
     pub(crate) provider: Provider,
     pub(crate) endpoint: String,
     pub(crate) route: AssetDownloadRoute,
-    pub(crate) execution: DownloadExecution,
     pub(crate) identity: Option<RouteIdentity>,
 }
 
@@ -100,10 +98,6 @@ impl InstallerChannel {
             provider: provider.clone(),
             endpoint: url,
             route: AssetDownloadRoute::Direct,
-            execution: DownloadExecution {
-                max_parallelism: 1,
-                race: false,
-            },
             identity: None,
         }
     }
@@ -165,8 +159,15 @@ pub(super) fn installer_package_sources(
         // A fresh manifest from another channel must authorize a different host.
         sources[0].id = channel.into();
         sources[0].route = AssetDownloadRoute::Proxy;
-    } else if let (Provider::Github, Some(policy)) = (provider, policy) {
-        if let Err(error) = append_release_fallbacks(policy, region, url, &mut sources) {
+    } else if provider == &Provider::Github {
+        if region == InstallerRegion::MainlandChina {
+            // Only the last manifest route can authorize a mainland GitHub direct download.
+            if info.source_channel.as_deref() != Some(sources[0].id.as_str()) {
+                return Err("update.manifestPlatformMismatch".into());
+            }
+        } else if let Some(policy) = policy
+            && let Err(error) = append_release_fallbacks(policy, region, url, &mut sources)
+        {
             log::warn!(
                 "[update] GitHub Release 备用计划不可用，保留官方直连：{}",
                 crate::locale_tag::diagnostic_tag(&error)
@@ -205,7 +206,6 @@ fn append_release_fallbacks(
             provider: Provider::Github,
             route: AssetDownloadRoute::Proxy,
             endpoint: candidate.url,
-            execution: sources[0].execution,
             identity: RouteIdentity::for_candidate(
                 region.as_str(),
                 &Provider::Github,
@@ -223,12 +223,6 @@ fn append_release_fallbacks(
             url,
             None,
         );
-        for source in sources {
-            source.execution = DownloadExecution {
-                max_parallelism: release.max_parallelism,
-                race: release.race,
-            };
-        }
     }
     Ok(())
 }

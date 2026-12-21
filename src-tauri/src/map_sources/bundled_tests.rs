@@ -84,7 +84,11 @@ fn builtin_map_index_declares_only_sources() {
             .all(|source| source.mode == MapSourceMode::ReleaseTags)
     );
     assert_eq!(
-        declaration("maps-oc2-map-bundle").provider,
+        declaration("waitwind-maps").provider,
+        Some(crate::models::Provider::Github)
+    );
+    assert_eq!(
+        declaration("waitwind-maps-gitcode").provider,
         Some(crate::models::Provider::Gitcode)
     );
 }
@@ -94,13 +98,13 @@ fn builtin_map_index_declares_only_sources() {
 /// 单测不联网，所以这里只锁「声明写得对」；真正解析 note 块的逻辑在
 /// `map_note` 的单测里（纯函数、离线可跑）。
 #[test]
-fn builtin_community_source_declares_release_tags_mode() {
-    let source = declaration("maps-oc2-map-bundle");
-    assert_eq!(source.id, "maps-oc2-map-bundle");
+fn builtin_waitwind_source_declares_release_tags_mode() {
+    let source = declaration("waitwind-maps-gitcode");
+    assert_eq!(source.id, "waitwind-maps-gitcode");
     assert_eq!(source.mode, MapSourceMode::ReleaseTags);
     assert_eq!(source.provider, Some(crate::models::Provider::Gitcode));
-    assert_eq!(source.username, "CH3NGY2");
-    assert_eq!(source.repository, "OC2-Map-Bundle");
+    assert_eq!(source.username, "YunJianFengYin");
+    assert_eq!(source.repository, "OC2-Waitwind-Maps");
     assert!(source.map.is_none(), "release-tags 不需要内联条目");
 }
 
@@ -130,7 +134,7 @@ fn bundled_tree_loads_only_the_declared_kx_map_offline() {
 async fn real_gitcode_bundle_loads_release_declarations() {
     let config = crate::config::default_config();
     let client = crate::releases::build_client(std::time::Duration::from_secs(30)).unwrap();
-    let source = declaration("maps-oc2-map-bundle");
+    let source = declaration("waitwind-maps-gitcode");
     let probe = super::release_tags::declaration_request(&source);
     let releases = crate::releases::fetch_releases(&client, &probe, &config.region, None)
         .await
@@ -160,17 +164,12 @@ async fn real_gitcode_bundle_loads_release_declarations() {
         .into_iter()
         .filter(|map| map.source_id.as_deref() == Some(source.id.as_str()))
         .collect::<Vec<_>>();
-    assert!(
-        maps.len() >= 50,
-        "expected uploaded maps, got {}",
-        maps.len()
-    );
-    assert!(
-        maps.iter()
-            .all(|map| map.provider == crate::models::Provider::Gitcode
-                && map.username == "CH3NGY2"
-                && map.repository == "OC2-Map-Bundle")
-    );
+    assert!(!maps.is_empty(), "expected uploaded maps, got none");
+    assert!(maps.iter().all(|map| {
+        map.provider == crate::models::Provider::Gitcode
+            && map.username == "YunJianFengYin"
+            && map.repository == "OC2-Waitwind-Maps"
+    }));
     if let Some(path) = std::env::var_os("OC2_MAP_ACCEPTANCE_JSON") {
         let info = maps
             .iter()
@@ -179,7 +178,7 @@ async fn real_gitcode_bundle_loads_release_declarations() {
         std::fs::write(path, serde_json::to_vec_pretty(&info).unwrap()).unwrap();
     }
     println!(
-        "public GitCode bundle: {} maps parsed by the real source loader",
+        "public GitCode WaitWind source: {} maps parsed by the real source loader",
         maps.len()
     );
 }

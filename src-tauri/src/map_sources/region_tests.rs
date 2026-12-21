@@ -80,7 +80,7 @@ fn source_metadata_and_ancestor_restrictions_survive_storage_and_projection() {
 #[test]
 fn old_map_metadata_is_backfilled_once_but_explicit_empty_source_note_stays_empty() {
     let (_, labels) = bundled_map_snapshot();
-    let source = labels.get("maps-oc2-map-bundle").unwrap();
+    let source = labels.get("waitwind-maps-gitcode").unwrap();
     let mut old = sample_map();
     old.source_id = Some(source.id.clone());
     old.source_name = "Previously loaded".into();

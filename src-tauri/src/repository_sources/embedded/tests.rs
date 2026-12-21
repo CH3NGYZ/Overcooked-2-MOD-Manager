@@ -104,7 +104,6 @@ const NOT_REPOSITORY_DOCUMENTS: &[&str] = &[
     "proxies/proxies-raw.toml",
     "proxies/proxies-release.toml",
     "maps.toml",
-    "maps/maps-oc2-map-bundle.toml",
     "maps/maps-qingyuqingxue.toml",
     "maps/maps-zhang-kx23.toml",
     "examples/maps-document.toml",

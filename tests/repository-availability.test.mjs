@@ -314,6 +314,7 @@ test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库�
   const expectedWindowsOnly = new Set([
     'kfyangc/Overcooked2-AutoAudioDevice',
     'CH3NGY2/Overcooked-2-RandomSize',
+    'emomc/Overcooked-2-MOD-DLC-Grid',
   ])
   for (const file of files) {
     const text = readFileSync(new URL(file, dir), 'utf8').replace(/\r\n/g, '\n')

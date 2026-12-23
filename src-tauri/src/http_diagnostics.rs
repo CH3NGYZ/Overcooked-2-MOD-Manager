@@ -35,27 +35,28 @@ pub(crate) trait HttpRequestExt {
 impl HttpRequestExt for reqwest::RequestBuilder {
     async fn send_logged(self) -> Result<reqwest::Response, reqwest::Error> {
         let (client, request) = self.build_split();
-        execute(client, request?).await
+        execute(client, request?, BodyPreview::Enabled).await
     }
 
     async fn send_logged_metadata(self) -> Result<reqwest::Response, reqwest::Error> {
         let (client, request) = self.build_split();
-        execute_with(client, request?, false).await
+        execute(client, request?, BodyPreview::Disabled).await
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BodyPreview {
+    Disabled,
+    Enabled,
+    SkipStatus(fn(StatusCode) -> bool),
 }
 
 pub(crate) async fn execute(
     client: reqwest::Client,
-    request: reqwest::Request,
-) -> Result<reqwest::Response, reqwest::Error> {
-    execute_with(client, request, true).await
-}
-
-async fn execute_with(
-    client: reqwest::Client,
     mut request: reqwest::Request,
-    preview_body: bool,
+    preview: BodyPreview,
 ) -> Result<reqwest::Response, reqwest::Error> {
+    let preview_body = !matches!(preview, BodyPreview::Disabled);
     request.headers_mut().insert(
         USER_AGENT,
         HeaderValue::from_static(crate::http_user_agent::app_user_agent()),
@@ -67,15 +68,17 @@ async fn execute_with(
         crate::repository_sources::safe_log_origin(request.url())
     };
     // Request bodies can be one-shot upload streams; never poll or clone them.
-    let preview = preview_body.then(|| {
+    let redacted_request = preview_body.then(|| {
         let redactor = Redactor::new(&request);
         let request_body = redactor.request_body(&request);
         (redactor, request_body)
     });
     match client.execute(request).await {
         Ok(response) => {
-            if let Some((redactor, request_body)) = preview {
-                return Ok(inspect(response, method, address, request_body, redactor).await);
+            if let Some((redactor, request_body)) = redacted_request {
+                return Ok(
+                    inspect(response, method, address, request_body, redactor, preview).await,
+                );
             }
             log::debug!(
                 "HTTP 响应元数据：方法={method}，来源={address:?}，最终来源={:?}，状态={}，长度={:?}，未记录正文",
@@ -104,6 +107,7 @@ async fn inspect(
     address: String,
     request_body: String,
     mut redactor: Redactor,
+    preview: BodyPreview,
 ) -> reqwest::Response {
     if response.status() == StatusCode::OK {
         return response;
@@ -131,6 +135,10 @@ async fn inspect(
         redactor,
         sample: Vec::new(),
     };
+    if matches!(preview, BodyPreview::SkipStatus(skip) if skip(status)) {
+        context.emit("此状态不预读正文", false);
+        return response;
+    }
     // Range responses are file streams. Inspecting them eagerly would change
     // first-byte timing and downloads. Their metadata is enough for diagnostics.
     if method == reqwest::Method::HEAD

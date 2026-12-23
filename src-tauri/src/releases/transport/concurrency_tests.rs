@@ -46,7 +46,7 @@ async fn repository_read_holds_the_slot_through_body_wait_and_releases_it_on_can
         let _ = close_socket.recv_timeout(fixture_timeout);
     });
     let first = tokio::spawn(async move {
-        let target = RepositoryApiTarget::new(&url, &url, &Provider::Gitcode, None, None);
+        let target = RepositoryApiTarget::new(&url, &Provider::Gitcode, None);
         fetch_release_api_with_retries(&api_test_client(), target).await
     });
     tokio::time::timeout(fixture_timeout, headers_received)
@@ -56,7 +56,7 @@ async fn repository_read_holds_the_slot_through_body_wait_and_releases_it_on_can
 
     let next = ApiTestServer::new(vec![("200 OK", "[]")]);
     let client = api_test_client();
-    let target = RepositoryApiTarget::new(&next.url, &next.url, &Provider::Gitcode, None, None);
+    let target = RepositoryApiTarget::new(&next.url, &Provider::Gitcode, None);
     let mut queued = Box::pin(fetch_release_api_with_retries(&client, target));
     // Longer than the start-rate window: that gate alone cannot keep this read queued.
     assert!(

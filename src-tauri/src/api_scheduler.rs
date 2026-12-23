@@ -1,7 +1,9 @@
 //! One sliding-window admission queue per provider, shared by all API callers.
 //! Repository reads also need a provider slot and, for direct Cloudflare API
 //! requests, the shared Cloudflare slot. Waiting is outside request timeouts.
+use crate::http_diagnostics::BodyPreview;
 use crate::models::Provider;
+use reqwest::StatusCode;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -9,6 +11,13 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 const MAX_STARTS_PER_WINDOW: usize = 10;
+
+pub(crate) fn unavailable_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestScope {
@@ -244,14 +253,12 @@ impl Scheduler {
         }
     }
 
-    async fn dispatch<E: From<reqwest::Error>>(
+    async fn dispatch(
         &self,
         provider: &Provider,
         builder: reqwest::RequestBuilder,
         repository_read: bool,
-        check: impl Fn() -> Result<(), E>,
-    ) -> Result<(ApiInFlight<'_>, reqwest::Response), E> {
-        check()?;
+    ) -> Result<(ApiInFlight<'_>, reqwest::Response), reqwest::Error> {
         let (client, request) = builder.build_split();
         let request = request?;
         let scope = if repository_read {
@@ -262,8 +269,13 @@ impl Scheduler {
         let (_, in_flight) = self
             .acquire(request_key(provider, request.url()), scope)
             .await;
-        check()?;
-        let response = crate::http_diagnostics::execute(client, request).await?;
+        // Reads can switch routes or fail without waiting for an error body.
+        let preview = if request.method() == reqwest::Method::GET {
+            BodyPreview::SkipStatus(unavailable_status)
+        } else {
+            BodyPreview::Enabled
+        };
+        let response = crate::http_diagnostics::execute(client, request, preview).await?;
         Ok((in_flight, response))
     }
 }
@@ -271,29 +283,25 @@ impl Scheduler {
 pub(crate) trait ApiRequestExt {
     async fn send_api(self, provider: Provider) -> Result<reqwest::Response, reqwest::Error>;
     /// Repository reads keep the returned guard until the response is consumed or dropped.
-    async fn send_api_checked<E: From<reqwest::Error>>(
+    async fn send_api_read(
         self,
         provider: Provider,
-        check: impl Fn() -> Result<(), E>,
-    ) -> Result<(ApiInFlight<'static>, reqwest::Response), E>;
+    ) -> Result<(ApiInFlight<'static>, reqwest::Response), reqwest::Error>;
 }
 
 impl ApiRequestExt for reqwest::RequestBuilder {
     async fn send_api(self, provider: Provider) -> Result<reqwest::Response, reqwest::Error> {
         scheduler(&provider)
-            .dispatch(&provider, self, false, || Ok(()))
+            .dispatch(&provider, self, false)
             .await
             .map(|(_, response)| response)
     }
 
-    async fn send_api_checked<E: From<reqwest::Error>>(
+    async fn send_api_read(
         self,
         provider: Provider,
-        check: impl Fn() -> Result<(), E>,
-    ) -> Result<(ApiInFlight<'static>, reqwest::Response), E> {
-        scheduler(&provider)
-            .dispatch(&provider, self, true, check)
-            .await
+    ) -> Result<(ApiInFlight<'static>, reqwest::Response), reqwest::Error> {
+        scheduler(&provider).dispatch(&provider, self, true).await
     }
 }
 

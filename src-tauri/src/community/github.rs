@@ -8,7 +8,6 @@ use crate::models::CommunityDiscovery;
 use crate::models::GitHubProxy;
 use futures_util::StreamExt;
 use reqwest::Client;
-use reqwest::StatusCode;
 use serde_json::Value;
 use std::collections::HashSet;
 use url::Url;
@@ -46,7 +45,7 @@ pub(super) async fn fetch_page(
     route: &str,
     limits: &mut SearchRateLimits,
 ) -> Result<(Value, bool), String> {
-    limits.before_request(route).await?;
+    limits.before_request(route).await;
     let mut request = client
         .get(url)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -63,22 +62,12 @@ pub(super) async fn fetch_page(
         .await
         .map_err(|error| error.without_url().to_string())?;
     let status = response.status();
-    limits.observe(route, status, response.headers());
     log::info!("GitHub 社区搜索响应：渠道={}，状态={}", route, status);
     if !status.is_success() {
-        return Err(
-            if matches!(
-                status,
-                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
-            ) {
-                "community.searchRateLimited".into()
-            } else {
-                crate::locale_tag::with_params(
-                    "community.searchHttpStatus",
-                    &[("status", &status.to_string())],
-                )
-            },
-        );
+        return Err(crate::locale_tag::with_params(
+            "community.searchHttpStatus",
+            &[("status", &status.to_string())],
+        ));
     }
     let has_next = response
         .headers()

@@ -3,7 +3,6 @@ use super::error::ReleaseError;
 use super::pagination::RELEASE_PAGE_SIZE;
 use super::projection::parse_release_json;
 use super::transport::{RepositoryApiTarget, fetch_api_with_retries};
-use crate::api_rate_gate::ApiRateGate;
 use crate::archive::normalize_sha256;
 use crate::models::{Provider, ReleaseInfo};
 use crate::providers::{release_asset_reference, repository_coordinates, repository_file_name};
@@ -44,7 +43,6 @@ impl GitcodeWebApi {
         &self,
         repo: &RepositoryRequest,
         cache_seconds: u32,
-        gate: &ApiRateGate,
     ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
         let (owner, repo) = repository_coordinates(&repo.username, &repo.repository)?;
         let mut endpoint = self.projects.clone();
@@ -63,8 +61,8 @@ impl GitcodeWebApi {
             url.query_pairs_mut()
                 .append_pair("page", &number.to_string())
                 .append_pair("per_page", &RELEASE_PAGE_SIZE.to_string());
-            let target = RepositoryApiTarget::gitcode_web(url.as_str(), gate)
-                .with_cache_seconds(cache_seconds);
+            let target =
+                RepositoryApiTarget::gitcode_web(url.as_str()).with_cache_seconds(cache_seconds);
             let (page, page_expires_at) = fetch_api_with_retries(&self.client, target, |value| {
                 serde_json::from_value::<Page>(value).map_err(|_| invalid())
             })

@@ -18,7 +18,7 @@ const read = path => readText(resolve(root, path))
 const owners = {
   catalog: ['SOURCE_ID', 'GITEE_SOURCE_ID', 'REQUIRED_TOPICS', 'is_repository', 'is_source', 'source_id', 'is_source_archive', 'source', 'SearchHit', 'classify_search_item', 'repository_from_coordinates', 'SearchResults'],
   ownership: ['RepositoryIdentity', 'identity', 'official_repository_keys', 'bundled_official_repository_keys', 'visible_discoveries'],
-  state: ['CommunitySearch', 'SearchState', 'SearchRateLimits', 'SEARCH_INTERVAL', 'rate_limit_delay'],
+  state: ['CommunitySearch', 'SearchState', 'SearchRateLimits', 'SEARCH_INTERVAL'],
   github: ['SEARCH_ENDPOINT', 'PAGE_SIZE', 'SEARCH_QUERY', 'RESULT_LIMIT', 'MAX_RESPONSE_BYTES', 'page_url', 'fetch_page', 'SearchTarget', 'search_targets', 'fetch_page_from_targets', 'search_all'],
   merge: ['merge_results'],
   commands: ['refresh_community_repositories', 'cancel_community_search'],
@@ -68,10 +68,10 @@ test('Community discovery keeps per-platform state, trusted pagination, token is
   assert.match(state, /Duration::from_millis\(6100\)/)
   assert.match(state, /Provider::Gitee \| Provider::Gitcode => Duration::from_secs\(1\)/)
   const github = read('community/github.rs')
-  ordered(github, ['limits.before_request(route).await?', '.send_api(crate::models::Provider::Github)', 'limits.observe(route, status, response.headers())', 'bytes.len() + chunk.len() > MAX_RESPONSE_BYTES'])
+  ordered(github, ['limits.before_request(route).await;', '.send_api(crate::models::Provider::Github)', 'if !status.is_success()', 'bytes.len() + chunk.len() > MAX_RESPONSE_BYTES'])
   assert.doesNotMatch(github, /\.timeout\s*\(/)
   const gitcode = read('community/gitcode.rs')
-  ordered(gitcode, ['limits.before_request("official").await?', '.send_api(crate::models::Provider::Gitcode)', 'limits.observe("official", response.status(), response.headers())', 'bytes.len() + chunk.len() > 2 * 1024 * 1024'])
+  ordered(gitcode, ['limits.before_request("official").await;', '.send_api(crate::models::Provider::Gitcode)', 'if !response.status().is_success()', 'bytes.len() + chunk.len() > 2 * 1024 * 1024'])
   assert.doesNotMatch(gitcode, /\.timeout\s*\(/)
   assert.match(github, /MAX_RESPONSE_BYTES: usize = 2 \* 1024 \* 1024/)
   assert.match(github, /SEARCH_QUERY: &str = "topic:overcooked-2 topic:bepinex"/)

@@ -172,6 +172,7 @@ async fn inspect_preserves_extensions_inserted_before_response_rebuilding() {
         url.clone(),
         request_body,
         redactor,
+        BodyPreview::Enabled,
     )
     .await;
     assert_eq!(
@@ -239,6 +240,40 @@ async fn chunked_response_keeps_unknown_length_and_data_before_trailers() {
 }
 
 #[tokio::test]
+async fn rate_limit_metadata_returns_without_polling_the_body() {
+    for status in [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS] {
+        let (url, worker) = serve_once(move |socket, _request| {
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let _ = socket.read(&mut [0; 1]);
+        });
+        let http_client = client();
+        let request = http_client.get(&url).build().unwrap();
+        let redactor = Redactor::new(&request);
+        let response = http_client.execute(request).await.unwrap();
+        let mut pending = Box::pin(inspect(
+            response,
+            reqwest::Method::GET,
+            url.clone(),
+            String::new(),
+            redactor,
+            BodyPreview::SkipStatus(crate::api_scheduler::unavailable_status),
+        ));
+        let std::task::Poll::Ready(response) = futures_util::poll!(pending.as_mut()) else {
+            panic!("must not wait for a {status} body before switching routes");
+        };
+        assert_eq!(response.status(), status);
+        assert!(body_preview(&response).is_none());
+        drop(response);
+        worker.join().unwrap();
+        assert_eq!(messages(&url).len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn dropping_pending_preview_cancels_connection_and_emits_one_diagnostic() {
     let (closed_sender, closed_receiver) = tokio::sync::oneshot::channel();
     let (url, worker) = serve_once(move |socket, _request| {
@@ -259,6 +294,7 @@ async fn dropping_pending_preview_cancels_connection_and_emits_one_diagnostic() 
         url.clone(),
         request_body,
         redactor,
+        BodyPreview::Enabled,
     ));
     assert!(futures_util::poll!(pending.as_mut()).is_pending());
     assert!(messages(&url).is_empty());

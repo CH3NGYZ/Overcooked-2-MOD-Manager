@@ -150,37 +150,6 @@ fn official_and_proxy_coordinates_share_installed_keys_including_unicode_paths()
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn queued_api_request_rechecks_cooldown_before_sending() {
-    use crate::api_rate_gate::{ApiRateGate, GateKind, RateLimitSignal};
-    use crate::releases::ReleaseError;
-
-    let scheduler = local_scheduler(Duration::from_secs(1));
-    for _ in 0..MAX_STARTS_PER_WINDOW {
-        scheduler.acquire(String::new(), RequestScope::Other).await;
-    }
-    let gate = ApiRateGate::default();
-    let request = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get("http://127.0.0.1:0/releases");
-    let queued = scheduler.dispatch(&Provider::Gitcode, request, true, || {
-        gate.check(&Provider::Gitcode, GateKind::Anonymous)
-            .map_err(|_| ReleaseError::Cooldown)
-    });
-    tokio::pin!(queued);
-    assert_pending(queued.as_mut()).await;
-    gate.record_limit(
-        &Provider::Gitcode,
-        GateKind::Anonymous,
-        reqwest::StatusCode::TOO_MANY_REQUESTS,
-        &RateLimitSignal::default(),
-    );
-    tokio::time::advance(Duration::from_secs(1)).await;
-    assert!(matches!(queued.await, Err(ReleaseError::Cooldown)));
-}
-
 async fn assert_pending(mut future: std::pin::Pin<&mut impl std::future::Future>) {
     std::future::poll_fn(|context| {
         assert!(future.as_mut().poll(context).is_pending());
@@ -231,35 +200,4 @@ async fn direct_cloudflare_read_slot_is_shared_across_providers_and_cancel_safe(
     assert_pending(next.as_mut()).await;
     drop(held);
     drop(tokio::time::timeout(deadline, next).await.unwrap());
-}
-
-#[tokio::test(start_paused = true)]
-async fn cooldown_after_waiting_for_a_read_slot_rejects_dispatch_and_releases_slot() {
-    use crate::releases::ReleaseError;
-    use std::cell::Cell;
-
-    let scheduler = local_scheduler(Duration::from_secs(1));
-    let (_, held) = scheduler
-        .acquire(String::new(), RequestScope::RepositoryRead)
-        .await;
-    let blocked = Cell::new(false);
-    let mut queued = Box::pin(scheduler.dispatch(
-        &Provider::Gitcode,
-        reqwest::Client::new().get("http://127.0.0.1:0/releases"),
-        true,
-        || {
-            if blocked.get() {
-                Err(ReleaseError::Cooldown)
-            } else {
-                Ok(())
-            }
-        },
-    ));
-    assert_pending(queued.as_mut()).await;
-    blocked.set(true);
-    drop(held);
-    assert!(matches!(queued.await, Err(ReleaseError::Cooldown)));
-    let queue = scheduler.queue.lock().unwrap();
-    assert!(!queue.read_in_flight);
-    assert!(queue.waiting.is_empty());
 }

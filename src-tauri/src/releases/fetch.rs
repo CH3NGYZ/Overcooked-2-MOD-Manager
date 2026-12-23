@@ -4,7 +4,6 @@ use super::gitcode_webapi::GitcodeWebApi;
 use super::transport::api_target_kind;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
 use super::transport::{fetch_api_with_retries, fetch_release_api_with_retries};
-use crate::api_rate_gate::{ApiRateGate, global_gate};
 use crate::models::Provider;
 use crate::models::ReleaseInfo;
 #[cfg(test)]
@@ -32,7 +31,7 @@ pub(crate) async fn cached_releases_with_expiry(
     let ResolvedReleaseRoute { route, first, key } =
         resolve_release_route(repo, region, token).map_err(|error| error.to_string())?;
     // A document integrity check stays on v5 and must not share a web snapshot.
-    let prefer_web = route.prefers_web(token, previous_tag_times.is_some());
+    let prefer_web = route.prefers_web(previous_tag_times.is_some());
     let key = web_api_cache_key(key, prefer_web);
     let (releases, release_expires_at) = cache
         .list_with_expiry(key, pass_id, force, || async {
@@ -214,7 +213,7 @@ pub(crate) fn release_cache_key_for_test(
     token: Option<&str>,
 ) -> String {
     let resolved = resolve_release_route(repo, region, token).unwrap();
-    web_api_cache_key(resolved.key, resolved.route.prefers_web(token, true))
+    web_api_cache_key(resolved.key, resolved.route.prefers_web(true))
 }
 
 async fn fetch_tags_on_route(
@@ -253,7 +252,6 @@ async fn fetch_tags_on_route(
                 repo,
                 &official,
                 request_targets,
-                global_gate(),
                 cache_seconds,
             )
             .await
@@ -304,7 +302,6 @@ async fn fetch_tags_from_targets_with_expiry(
     repo: &RepositoryRequest,
     official: &str,
     request_targets: ApiTargets<'_>,
-    gate: &ApiRateGate,
     cache_seconds: u32,
 ) -> Result<(Vec<(String, Option<String>)>, usize, i64), ReleaseError> {
     let mut last_error = None;
@@ -314,9 +311,8 @@ async fn fetch_tags_from_targets_with_expiry(
             continue;
         }
         let target_kind = api_target_kind(official, &url, request_token);
-        let target =
-            RepositoryApiTarget::new(official, &url, &repo.provider, request_token, Some(gate))
-                .with_cache_seconds(cache_seconds);
+        let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
+            .with_cache_seconds(cache_seconds);
         match fetch_api_with_retries(client, target, |value| parse_tag_json(&value)).await {
             Ok(((tags, received), expires_at)) => {
                 log::debug!(
@@ -340,7 +336,7 @@ async fn fetch_tags_from_targets_with_expiry(
                 if url == official && error.should_advance_network_path() {
                     skip_official = true;
                 }
-                record_target_error(&mut last_error, &repo.provider, error);
+                last_error = Some(error);
             }
         }
     }
@@ -355,11 +351,8 @@ async fn fetch_release_snapshot(
     token: Option<&str>,
     web: Option<&GitcodeWebApi>,
 ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
-    if let Some(web) = web.filter(|_| route.prefers_web(token, true)) {
-        match web
-            .releases(repo, route.cache_seconds(), global_gate())
-            .await
-        {
+    if let Some(web) = web {
+        match web.releases(repo, route.cache_seconds()).await {
             Ok((releases, expires_at)) => {
                 log::info!(
                     "Release API 获取成功: repository_id={} provider=Gitcode target_kind=webapi release_count={}",
@@ -369,7 +362,7 @@ async fn fetch_release_snapshot(
                 return Ok((releases, expires_at));
             }
             Err(error) => log::warn!(
-                "GitCode 网页 Release 读取失败，回退 v5: repository_id={} error_kind={}",
+                "GitCode 网页 Release 读取失败，切换到下一条线路: repository_id={} error_kind={}",
                 repo.id,
                 release_error_kind(&error)
             ),
@@ -409,7 +402,6 @@ async fn fetch_releases_on_route(
                 repo,
                 &official,
                 request_targets,
-                global_gate(),
                 cache_seconds,
             )
             .await
@@ -422,33 +414,18 @@ fn release_page_url(repo: &RepositoryRequest, page: u32) -> Result<String, Relea
     repository_release_api_url_page(&repo.provider, &repo.username, &repo.repository, Some(page))
 }
 
-fn record_target_error(
-    last_error: &mut Option<ReleaseError>,
-    provider: &Provider,
-    error: ReleaseError,
-) {
-    if *provider == Provider::Gitcode && error.is_too_many_requests() {
-        *last_error = Some(ReleaseError::Cooldown);
-    } else if *provider != Provider::Gitcode || !matches!(last_error, Some(ReleaseError::Cooldown))
-    {
-        *last_error = Some(error);
-    }
-}
-
 #[cfg(test)]
 async fn fetch_releases_from_targets(
     client: &Client,
     repo: &RepositoryRequest,
     official: &str,
     request_targets: ApiTargets<'_>,
-    gate: &ApiRateGate,
 ) -> Result<(Vec<ReleaseInfo>, usize), ReleaseError> {
     fetch_releases_from_targets_with_expiry(
         client,
         repo,
         official,
         request_targets,
-        gate,
         NetworkPolicy::active()
             .map_err(ReleaseError::Http)?
             .resolve(&repo.provider, repo.kind, "global", &repo.network_plan)
@@ -466,7 +443,6 @@ async fn fetch_releases_from_targets_with_expiry(
     repo: &RepositoryRequest,
     official: &str,
     request_targets: ApiTargets<'_>,
-    gate: &ApiRateGate,
     cache_seconds: u32,
 ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let mut last_error = None;
@@ -484,9 +460,8 @@ async fn fetch_releases_from_targets_with_expiry(
             index + 1,
             request_token.is_some()
         );
-        let target =
-            RepositoryApiTarget::new(official, &url, &repo.provider, request_token, Some(gate))
-                .with_cache_seconds(cache_seconds);
+        let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
+            .with_cache_seconds(cache_seconds);
         match fetch_release_api_with_retries(client, target).await {
             Ok((mut releases, received, expires_at)) => {
                 for release in &mut releases {
@@ -524,7 +499,7 @@ async fn fetch_releases_from_targets_with_expiry(
                     );
                     skip_official = true;
                 }
-                record_target_error(&mut last_error, &repo.provider, error);
+                last_error = Some(error);
             }
         }
     }
@@ -558,15 +533,7 @@ pub async fn fetch_repository_default_branch(
     let route = RepositoryApiRoute::resolve(repo, region)?;
     let targets = route.targets(&official, token)?;
     let cache_seconds = route.cache_seconds();
-    fetch_default_branch_from_targets(
-        client,
-        repo,
-        &official,
-        targets,
-        global_gate(),
-        cache_seconds,
-    )
-    .await
+    fetch_default_branch_from_targets(client, repo, &official, targets, cache_seconds).await
 }
 
 async fn fetch_default_branch_from_targets(
@@ -574,10 +541,8 @@ async fn fetch_default_branch_from_targets(
     repo: &RepositoryRequest,
     official: &str,
     targets: ApiTargets<'_>,
-    gate: &ApiRateGate,
     cache_seconds: u32,
 ) -> Result<String, ReleaseError> {
-    let gate = (repo.provider == Provider::Gitcode).then_some(gate);
     let mut last_error = None;
     let mut skip_official = false;
     for (url, request_token) in targets {
@@ -589,7 +554,7 @@ async fn fetch_default_branch_from_targets(
             repo.id,
             api_target_kind(official, &url, request_token)
         );
-        let target = RepositoryApiTarget::new(official, &url, &repo.provider, request_token, gate)
+        let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
             .with_cache_seconds(cache_seconds);
         let fetched = fetch_api_with_retries(client, target, |value| {
             let branch = value
@@ -613,7 +578,7 @@ async fn fetch_default_branch_from_targets(
                 if url == official && error.should_advance_network_path() {
                     skip_official = true;
                 }
-                record_target_error(&mut last_error, &repo.provider, error);
+                last_error = Some(error);
             }
         }
     }

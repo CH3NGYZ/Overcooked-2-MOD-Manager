@@ -12,40 +12,27 @@ pub(in crate::community) fn limits() -> SearchRateLimits {
 }
 
 #[tokio::test]
-async fn rate_limited_routes_are_not_retried_before_their_cooldown() {
-    let (url, task) = server(vec![(429, "Retry-After: 120\r\n".into(), "{}".into())]);
+async fn unavailable_api_responses_do_not_block_future_search_requests() {
+    let (url, task) = server(vec![
+        (403, "Retry-After: 120\r\n".into(), "{}".into()),
+        (429, "Retry-After: 120\r\n".into(), "{}".into()),
+        (200, String::new(), "{}".into()),
+    ]);
     let client = Client::new();
     let mut limits = limits();
+    for expected in ["403", "429"] {
+        let error = fetch_page(&client, &url, None, "official", &mut limits)
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("community.searchHttpStatus"));
+        assert!(error.contains(expected));
+    }
     assert!(
         fetch_page(&client, &url, None, "official", &mut limits)
             .await
-            .is_err()
+            .is_ok()
     );
-    assert!(
-        fetch_page(&client, &url, None, "official", &mut limits)
-            .await
-            .is_err()
-    );
-    assert_eq!(task.join().unwrap().len(), 1);
-    let headers = HeaderMap::from_iter([
-        (
-            reqwest::header::HeaderName::from_static("x-ratelimit-remaining"),
-            "0".parse().unwrap(),
-        ),
-        (
-            reqwest::header::HeaderName::from_static("x-ratelimit-reset"),
-            (chrono::Utc::now().timestamp() + 180)
-                .to_string()
-                .parse()
-                .unwrap(),
-        ),
-        (reqwest::header::RETRY_AFTER, "120".parse().unwrap()),
-    ]);
-    assert!(rate_limit_delay(StatusCode::OK, &headers).unwrap() >= Duration::from_secs(180));
-    assert_eq!(
-        rate_limit_delay(StatusCode::FORBIDDEN, &HeaderMap::new()),
-        Some(Duration::from_secs(60))
-    );
+    assert_eq!(task.join().unwrap().len(), 3);
 }
 
 #[tokio::test]

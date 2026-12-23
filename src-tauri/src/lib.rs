@@ -9,7 +9,6 @@ unsafe extern "C" {}
 const APP_DISPLAY_NAME: &str = "OC2ModHub";
 
 mod announcements;
-mod api_rate_gate;
 mod api_scheduler;
 mod app_state;
 mod app_update;

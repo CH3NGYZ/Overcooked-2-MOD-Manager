@@ -257,7 +257,7 @@ where
             page,
             crate::repository_sources::safe_log_address(&url)
         );
-        limits.before_request("official").await?;
+        limits.before_request("official").await;
         let url = Url::parse(&url).map_err(|_| "community.giteeWebUrlInvalid")?;
         let html = fetch(url, page).await?;
         let parsed = parse_page(&html, page)?;

@@ -1,7 +1,6 @@
 use super::error::ReleaseError;
 use super::error::release_error_kind;
 use super::projection::parse_release_json;
-use crate::api_rate_gate::{ApiRateGate, GateKind, RateLimitSignal, body_reports_rate_limit};
 use crate::api_scheduler::{ApiInFlight, ApiRequestExt};
 use crate::models::Provider;
 use crate::models::ReleaseInfo;
@@ -13,22 +12,18 @@ use serde_json::Value;
 const REPOSITORY_API_ATTEMPTS: usize = 3;
 pub(super) const DEFAULT_API_CACHE_SECONDS: u32 = 300;
 
-fn gate_kind<'a>(official_url: &str, target_url: &'a str, token: Option<&str>) -> GateKind<'a> {
-    if target_url != official_url {
-        GateKind::Proxy(target_url)
-    } else if token.is_some() {
-        GateKind::Token
-    } else {
-        GateKind::Anonymous
-    }
-}
-
 pub(super) fn api_target_kind(
     official_url: &str,
     target_url: &str,
     request_token: Option<&str>,
 ) -> &'static str {
-    gate_kind(official_url, target_url, request_token).label()
+    if target_url != official_url {
+        "proxy"
+    } else if request_token.is_some() {
+        "official_token"
+    } else {
+        "official_direct"
+    }
 }
 
 #[cfg(test)]
@@ -69,8 +64,8 @@ impl RepositoryApiRoute {
         self.cache_seconds
     }
 
-    pub(super) fn prefers_web(&self, token: Option<&str>, include_times: bool) -> bool {
-        include_times && token.is_none() && self.steps.first() == Some(&Step::WebApi)
+    pub(super) fn prefers_web(&self, release_listing: bool) -> bool {
+        release_listing && self.steps.first() == Some(&Step::WebApi)
     }
 
     pub(super) fn targets<'a>(
@@ -119,71 +114,30 @@ pub(super) struct RepositoryApiTarget<'a> {
     provider: &'a Provider,
     token: Option<&'a str>,
     cache_seconds: u32,
-    gate: Option<(&'a ApiRateGate, GateKind<'a>)>,
+    web: bool,
 }
 
 impl<'a> RepositoryApiTarget<'a> {
-    pub(super) fn new(
-        official: &str,
-        url: &'a str,
-        provider: &'a Provider,
-        token: Option<&'a str>,
-        gate: Option<&'a ApiRateGate>,
-    ) -> Self {
+    pub(super) fn new(url: &'a str, provider: &'a Provider, token: Option<&'a str>) -> Self {
         Self {
             url,
             provider,
             token,
             cache_seconds: DEFAULT_API_CACHE_SECONDS,
-            gate: gate.map(|gate| (gate, gate_kind(official, url, token))),
+            web: false,
         }
     }
 
-    pub(super) fn gitcode_web(url: &'a str, gate: &'a ApiRateGate) -> Self {
+    pub(super) fn gitcode_web(url: &'a str) -> Self {
         Self {
-            url,
-            provider: &Provider::Gitcode,
-            token: None,
-            cache_seconds: DEFAULT_API_CACHE_SECONDS,
-            gate: Some((gate, GateKind::GitcodeWeb)),
+            web: true,
+            ..Self::new(url, &Provider::Gitcode, None)
         }
     }
 
     pub(super) fn with_cache_seconds(mut self, cache_seconds: u32) -> Self {
         self.cache_seconds = cache_seconds;
         self
-    }
-
-    fn is_web(&self) -> bool {
-        matches!(self.gate, Some((_, GateKind::GitcodeWeb)))
-    }
-
-    fn check(&self) -> Result<(), ReleaseError> {
-        if let Some((gate, kind)) = self.gate
-            && let Err(wait) = gate.check(self.provider, kind)
-        {
-            log::warn!(
-                "Release API 被限流闸门跳过: provider={:?} channel={} 剩余等待={}秒",
-                self.provider,
-                kind.label(),
-                wait.as_secs()
-            );
-            return Err(ReleaseError::Cooldown);
-        }
-        Ok(())
-    }
-
-    fn record_limit(&self, status: StatusCode, signal: &RateLimitSignal) {
-        if let Some((gate, kind)) = self.gate
-            && let Some(block) = gate.record_limit(self.provider, kind, status, signal)
-        {
-            log::warn!(
-                "Release API 触发限流锁: provider={:?} channel={} 锁定={}秒",
-                self.provider,
-                kind.label(),
-                block.as_secs()
-            );
-        }
     }
 }
 
@@ -209,7 +163,7 @@ pub(super) async fn fetch_api_with_retries<T>(
     parse: impl Fn(Value) -> Result<T, ReleaseError>,
 ) -> Result<(T, i64), ReleaseError> {
     let provider = target.provider;
-    let attempts = if target.is_web() {
+    let attempts = if target.web {
         1
     } else {
         REPOSITORY_API_ATTEMPTS
@@ -223,7 +177,7 @@ pub(super) async fn fetch_api_with_retries<T>(
             attempts,
             target.token.is_some()
         );
-        // Keep the slot until response consumption and cooldown updates finish.
+        // Keep the slot until the response is consumed or dropped.
         let (_in_flight, result) = match send_repository_api(client, &target).await {
             Ok((in_flight, response)) => {
                 let result =
@@ -238,9 +192,6 @@ pub(super) async fn fetch_api_with_retries<T>(
         };
         match result {
             Ok(result) => {
-                if let Some((gate, kind)) = target.gate {
-                    gate.record_success(provider, kind);
-                }
                 log::debug!(
                     "API 请求成功: provider={:?} attempt={}",
                     provider,
@@ -248,11 +199,7 @@ pub(super) async fn fetch_api_with_retries<T>(
                 );
                 return Ok(result);
             }
-            Err(ReleaseError::Cooldown) => return Err(ReleaseError::Cooldown),
             Err(error) if error.should_advance_network_path() => {
-                if let ReleaseError::RateLimited { status, signal } = &error {
-                    target.record_limit(*status, signal);
-                }
                 log::warn!(
                     "Release API 停止当前目标重试: provider={:?} attempt={} error_kind={}",
                     provider,
@@ -282,9 +229,6 @@ pub(super) async fn fetch_api_with_retries<T>(
         }
     }
     let error = last_error.expect("repository API attempts must not be empty");
-    if let ReleaseError::RateLimited { status, signal } = &error {
-        target.record_limit(*status, signal);
-    }
     log::warn!(
         "Release API 重试耗尽: provider={:?} attempts={} error_kind={}",
         provider,
@@ -315,9 +259,7 @@ async fn send_repository_api(
             "no-cache, no-store, max-age=0",
         )
         .header(reqwest::header::PRAGMA, "no-cache");
-    request
-        .send_api_checked(provider.clone(), || target.check())
-        .await
+    Ok(request.send_api_read(provider.clone()).await?)
 }
 
 async fn fetch_api_json(
@@ -331,27 +273,13 @@ async fn fetch_api_json(
         response.status()
     );
     let status = response.status();
-    if !status.is_success() || (target.is_web() && status != StatusCode::OK) {
-        // 403/429 可能是限流：把响应头与正文交给闸门判定，并上报给调用方
-        if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
-            let mut signal = RateLimitSignal::from_headers(provider, status, response.headers());
-            if !target.is_web()
-                && (*provider != Provider::Gitcode || status != StatusCode::TOO_MANY_REQUESTS)
-            {
-                signal.body_limit_message =
-                    body_reports_rate_limit(&response.text().await.unwrap_or_default());
-            }
-            return Err(ReleaseError::RateLimited {
-                status,
-                signal: Box::new(signal),
-            });
-        }
+    if !status.is_success() || (target.web && status != StatusCode::OK) {
         return Err(ReleaseError::Status(status));
     }
     let fetched_at = crate::release_cache::freshness::now_millis();
     let expires_at =
         response_cache_expires_at(response.headers(), target.cache_seconds, fetched_at);
-    let value = if target.is_web() {
+    let value = if target.web {
         read_web_json(response).await?
     } else {
         response.json::<Value>().await.map_err(|e| {

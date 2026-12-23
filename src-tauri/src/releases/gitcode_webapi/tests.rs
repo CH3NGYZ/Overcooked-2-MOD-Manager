@@ -124,29 +124,29 @@ fn unknown_web_status_or_unbound_asset_fails_closed() {
 }
 
 #[tokio::test]
-async fn web_429_cools_only_web_without_retry() {
+async fn web_returns_403_and_429_without_retry_or_cooldown() {
     let server = ApiTestServer::with_headers(
-        vec![("429 Too Many Requests", "")],
+        vec![
+            ("403 Forbidden", ""),
+            ("429 Too Many Requests", ""),
+            (
+                "200 OK",
+                r#"{"page_num":1,"page_size":100,"total":0,"page_count":0,"content":[]}"#,
+            ),
+        ],
         Duration::ZERO,
         "Retry-After: 60\r\n",
     );
     let web = GitcodeWebApi::for_test(&server.url, api_test_client());
     let mut repo = api_test_repository();
     repo.provider = Provider::Gitcode;
-    let gate = ApiRateGate::default();
-    let first = web.releases(&repo, 60, &gate).await.unwrap_err();
-    assert!(first.is_too_many_requests());
-    assert!(matches!(
-        web.releases(&repo, 60, &gate).await,
-        Err(ReleaseError::Cooldown)
-    ));
-    assert_eq!(server.requests().len(), 1);
-    for kind in [
-        crate::api_rate_gate::GateKind::Anonymous,
-        crate::api_rate_gate::GateKind::Token,
-    ] {
-        assert!(gate.check(&Provider::Gitcode, kind).is_ok());
+    for (index, expected) in [403, 429].into_iter().enumerate() {
+        let error = web.releases(&repo, 60).await.unwrap_err();
+        assert!(matches!(error, ReleaseError::Status(code) if code.as_u16() == expected));
+        assert_eq!(server.requests().len(), index + 1);
     }
+    assert!(web.releases(&repo, 60).await.unwrap().0.is_empty());
+    assert_eq!(server.requests().len(), 3);
 }
 
 #[tokio::test]

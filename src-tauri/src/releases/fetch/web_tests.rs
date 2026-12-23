@@ -48,7 +48,7 @@ async fn read_fixture(
         &route,
         (url.clone(), vec![(url, token)]),
         token,
-        Some(&web_api),
+        route.prefers_web(true).then_some(&web_api),
     )
     .await
     .unwrap();
@@ -100,6 +100,8 @@ async fn gitcode_web_consumes_every_advertised_page_without_v5() {
 #[tokio::test]
 async fn gitcode_web_second_page_errors_restart_at_v5_page_one() {
     for (status, body) in [
+        ("403 Forbidden", "Permission denied"),
+        ("429 Too Many Requests", "Retry later"),
         ("503 Service Unavailable", ""),
         ("200 OK", "<html>verify</html>"),
         (
@@ -131,21 +133,94 @@ async fn gitcode_web_second_page_errors_restart_at_v5_page_one() {
 }
 
 #[tokio::test]
-async fn gitcode_token_keeps_the_web_endpoint_completely_unused() {
-    let web = ApiTestServer::new(vec![]);
-    let v5 = ApiTestServer::new(vec![("200 OK", r#"[{"tag_name":"v4.0.0"}]"#)]);
-    let releases = read_fixture(&web, &v5, Some("dummy-token-not-a-secret")).await;
-    assert_eq!(releases[0].tag_name, "v4.0.0");
-    assert!(web.requests().is_empty());
+async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodies() {
+    use std::time::Duration;
+
+    let body_delay = Duration::from_secs(3);
+    let web = ApiTestServer::with_body_delay(vec![("429 Too Many Requests", "later")], body_delay);
+    let official = ApiTestServer::with_body_delay(vec![("403 Forbidden", "denied")], body_delay);
+    let proxy = ApiTestServer::new(vec![("200 OK", r#"[{"tag_name":"v3.0.0"}]"#)]);
+    let repo = gitcode_repository();
+    let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
+    let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
+    let client = api_test_client();
+    let (releases, _) = tokio::time::timeout(
+        Duration::from_millis(2500),
+        fetch_release_snapshot(
+            &client,
+            &repo,
+            &route,
+            (
+                official.url.clone(),
+                vec![(official.url.clone(), None), (proxy.url.clone(), None)],
+            ),
+            None,
+            Some(&web_api),
+        ),
+    )
+    .await
+    .expect("GitCode 403/429 must fall back before error bodies arrive")
+    .unwrap();
+    assert_eq!(releases[0].tag_name, "v3.0.0");
+    assert_eq!(web.requests().len(), 1);
+    assert_eq!(official.requests().len(), 1);
+    assert_eq!(proxy.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn gitcode_reports_the_last_http_status_when_all_paths_fail() {
+    let web = ApiTestServer::new(vec![("429 Too Many Requests", "")]);
+    let v5 = ApiTestServer::new(vec![("403 Forbidden", "")]);
+    let repo = gitcode_repository();
+    let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
+    let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
+    let result = fetch_release_snapshot(
+        &api_test_client(),
+        &repo,
+        &route,
+        (v5.url.clone(), vec![(v5.url.clone(), None)]),
+        None,
+        Some(&web_api),
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ReleaseError::Status(reqwest::StatusCode::FORBIDDEN))
+    ));
+    assert_eq!(web.requests().len(), 1);
     assert_eq!(v5.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn gitcode_default_public_listing_prefers_anonymous_web_even_with_a_token() {
+    let web = ApiTestServer::new(vec![("200 OK", WEB_ONE)]);
+    let v5 = ApiTestServer::new(vec![]);
+    let releases = read_fixture(&web, &v5, Some("dummy-token-not-a-secret")).await;
+    assert_eq!(releases[0].tag_name, "v1.0.0");
+    let requests = web.requests();
+    assert_eq!(requests.len(), 1);
+    let request = requests[0].to_ascii_lowercase();
+    assert!(!request.contains("dummy-token-not-a-secret"));
+    assert!(!request.contains("access_token="));
+    assert!(!request.contains("authorization:"));
+    assert!(v5.requests().is_empty());
 }
 
 #[test]
 fn gitcode_default_branch_and_integrity_only_requests_stay_with_v5() {
     let repo = gitcode_repository();
     let route = resolve_release_route(&repo, "global", None).unwrap();
-    assert!(route.route.prefers_web(None, true));
-    assert!(!route.route.prefers_web(None, false));
+    assert!(route.route.prefers_web(true));
+    assert!(!route.route.prefers_web(false));
+    let mut explicit_v5 = repo.clone();
+    explicit_v5.network_plan =
+        toml::from_str("international = { api = { route = [{ kind = 'official' }] } }").unwrap();
+    assert!(
+        !resolve_release_route(&explicit_v5, "global", None)
+            .unwrap()
+            .route
+            .prefers_web(true)
+    );
     assert_ne!(route.key, release_cache_key_for_test(&repo, "global", None));
     let v5 = "https://api.atomgit.com/api/v5/repos/owner/repo";
     let targets = route

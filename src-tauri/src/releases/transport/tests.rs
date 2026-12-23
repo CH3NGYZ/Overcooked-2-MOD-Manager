@@ -96,8 +96,8 @@ async fn successful_api_response_uses_oc2_age_and_cache_control_headers() {
         std::time::Duration::ZERO,
         "X-OC2-Age: 30\r\nX-OC2-Cache-Control: public, max-age=400\r\n",
     );
-    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None)
-        .with_cache_seconds(120);
+    let target =
+        RepositoryApiTarget::new(&server.url, &Provider::Github, None).with_cache_seconds(120);
     let (_, expires_at) = fetch_api_with_retries(&api_test_client(), target, |_| Ok(()))
         .await
         .unwrap();
@@ -115,8 +115,8 @@ async fn successful_api_response_uses_http_age_and_cache_control_headers() {
         std::time::Duration::ZERO,
         "Age: 30\r\nCache-Control: public, max-age=400\r\n",
     );
-    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None)
-        .with_cache_seconds(120);
+    let target =
+        RepositoryApiTarget::new(&server.url, &Provider::Github, None).with_cache_seconds(120);
     let (_, expires_at) = fetch_api_with_retries(&api_test_client(), target, |_| Ok(()))
         .await
         .unwrap();
@@ -263,8 +263,7 @@ async fn failed_api_requests_do_not_expose_query_credentials() {
 async fn release_api_non_rate_limit_failures_try_three_times() {
     for status in ["404 Not Found", "500 Internal Server Error"] {
         let server = ApiTestServer::new(vec![(status, ""); 3]);
-        let target =
-            RepositoryApiTarget::new(&server.url, &server.url, &Provider::Gitee, None, None);
+        let target = RepositoryApiTarget::new(&server.url, &Provider::Gitee, None);
         let result = fetch_release_api_with_retries(&api_test_client(), target).await;
         assert!(result.is_err());
         assert_eq!(server.requests().len(), 3, "{status}");
@@ -274,11 +273,11 @@ async fn release_api_non_rate_limit_failures_try_three_times() {
 #[tokio::test]
 async fn release_api_429_stops_retries_on_the_current_target() {
     let server = ApiTestServer::new(vec![("429 Too Many Requests", ""); 3]);
-    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None);
+    let target = RepositoryApiTarget::new(&server.url, &Provider::Github, None);
     let error = fetch_release_api_with_retries(&api_test_client(), target)
         .await
         .unwrap_err();
-    assert_eq!(release_error_kind(&error), "rate_limited_429");
+    assert_eq!(release_error_kind(&error), "http_429");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -286,8 +285,7 @@ async fn release_api_429_stops_retries_on_the_current_target() {
 async fn release_api_403_and_429_stop_retries_on_the_current_target() {
     for status in ["403 Forbidden", "429 Too Many Requests"] {
         let server = ApiTestServer::new(vec![(status, ""); 3]);
-        let target =
-            RepositoryApiTarget::new(&server.url, &server.url, &Provider::Github, None, None);
+        let target = RepositoryApiTarget::new(&server.url, &Provider::Github, None);
         let error = fetch_release_api_with_retries(&api_test_client(), target)
             .await
             .unwrap_err();
@@ -302,11 +300,11 @@ async fn gitcode_release_api_429_ends_the_target_on_its_first_response() {
         "429 Too Many Requests",
         r#"{"error_code":429,"error_message":"The number of times the user invokes this API is too large."}"#,
     )]);
-    let target = RepositoryApiTarget::new(&server.url, &server.url, &Provider::Gitcode, None, None);
+    let target = RepositoryApiTarget::new(&server.url, &Provider::Gitcode, None);
     let error = fetch_release_api_with_retries(&api_test_client(), target)
         .await
         .unwrap_err();
-    assert_eq!(release_error_kind(&error), "rate_limited_429");
+    assert_eq!(release_error_kind(&error), "http_429");
     assert_eq!(server.requests().len(), 1);
 }
 

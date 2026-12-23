@@ -25,7 +25,7 @@ pub(super) async fn discover(
     };
     let mut seen = HashSet::new();
     for page in 1..=100 {
-        limits.before_request("official").await?;
+        limits.before_request("official").await;
         let mut url = url::Url::parse(GITCODE_SEARCH_ENDPOINT).expect("fixed official URL");
         url.query_pairs_mut()
             .append_pair("q", "overcooked")
@@ -37,7 +37,6 @@ pub(super) async fn discover(
                 .send_api(crate::models::Provider::Gitcode)
                 .await
                 .map_err(|error| error.without_url().to_string())?;
-        limits.observe("official", response.status(), response.headers());
         if !response.status().is_success() {
             return Err(crate::locale_tag::with_params(
                 "community.searchHttpStatus",

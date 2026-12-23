@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { dependencyRowsFor, installedModDependencyRows, mergedModDependencyRows } from '../src/dependencyRows.ts'
+import { dependencyRowsFor, installedModDependencyRows, levelSetDependencyRows, mapDependencyRows, mergedModDependencyRows } from '../src/dependencyRows.ts'
+import { mapDependencyMissing, frameworkStates } from '../src/levelSetStatus.ts'
 import { sameRelation } from '../src/modChanges/evaluationProjection.ts'
 import { dependencyTagFor, relationJumpTarget, relationStatusesForSubject, unmetRelations } from '../src/modRelations.ts'
 import { clearEvaluation, evaluationSnapshot } from './helpers/mod-change-evaluations.mjs'
@@ -22,6 +23,10 @@ test('未评估时按声明方合并候选，每项保留自己的要求，不�
   const rows = mergedModDependencyRows([owner, other], options)
   assert.equal(rows.length, 2)
   assert.deepEqual(rows.map(row => row.name), ['Alpha >=2 / Beta <4 tools.stableLine', 'Alpha >=2 / dev.c <4 tools.stableLine'])
+  assert.deepEqual(rows[0].group, { id: 'runtime', optional: false, members: [
+    { key: 'dev.a', label: 'Alpha >=2', installByDefault: true },
+    { key: 'dev.b', label: 'Beta <4 tools.stableLine', installByDefault: false },
+  ] })
   for (const row of rows) {
     assert.equal(row.requirement, 'tools.relationAnyOf')
     assert.equal(row.line, undefined)
@@ -49,7 +54,9 @@ test('后端选用非默认项时整组通过，未选项不报缺失，独立�
     ['requires', 'tools.relationPassed'], ['conflicts', 'tools.relationNeedsAction'],
   ])
   assert.equal(rows[0].jump, undefined)
+  assert.deepEqual(rows[0].group.members.filter(member => member.installByDefault).map(member => member.key), ['dev.a'])
   assert.equal(rows[1].reason, 'modsOnline.conflict')
+  assert.equal(rows[1].group, undefined)
 })
 
 test('组缺失只修复声明方，在线使用选定版本，不跳转默认候选', () => {
@@ -72,12 +79,49 @@ test('组缺失只修复声明方，在线使用选定版本，不跳转默认�
   assert.equal(relationJumpTarget({ relation: first, state: 'installable', repository: options.repositories[0] }), undefined)
 })
 
-test('可选组未装时不产生提示，默认项不触发前端安装', () => {
+test('可选组只在详情显示，普通可选项不占行，默认项不触发前端安装', () => {
   const optional = rules.map(rule => ({ ...rule, optional: true }))
-  assert.deepEqual(dependencyRowsFor(optional, options), [])
-  evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [{ relation: optional[0], state: 'optional' }] }])
-  assert.deepEqual(dependencyRowsFor(optional, { ...options, subject }), [])
+  const declarations = [...optional, { guid: 'dev.extra', optional: true }]
+  const before = dependencyRowsFor(declarations, { ...options, subject })
+  assert.equal(before.length, 1)
+  assert.equal(before[0].group.optional, true)
+  assert.equal(before[0].group.members[0].installByDefault, true)
+  evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [
+    { relation: optional[0], state: 'optional' }, { relation: declarations[2], state: 'optional' },
+  ] }])
+  const after = dependencyRowsFor(declarations, { ...options, subject })
+  assert.equal(after.length, 1)
+  assert.deepEqual(after[0].group, before[0].group)
+  assert.equal(after[0].status, undefined)
+  assert.equal(after[0].jump, undefined)
   assert.equal(dependencyTagFor(relationStatusesForSubject(subject, options.mods), true), undefined)
+})
+
+test('地图详情按选中版本显示组和默认项，已安装地图可用声明快照', () => {
+  const alternate = { ...first, install_by_default: false, optional: true }
+  const preferred = { ...second, kind: 'requires', install_by_default: true, optional: true }
+  const map = { id: 'fixture-map', latest_tag: 'v2.0', relations: rules,
+    release_relations: [{ version: '>=2', relations: [alternate, preferred] }] }
+  const local = { dir_name: 'fixture-local', name: 'Fixture Map', author: 'Fixture', version: '2.0', relations: [alternate, preferred] }
+  const mapOptions = { ...options, version: 'v2.0' }
+  evaluationSnapshot([
+    { id: 'map:local', kind: 'map', dir: local.dir_name, rows: [{ relation: alternate, state: 'optional' }] },
+    { id: 'map:online', kind: 'map', map: map.id, tag: 'v2.0', rows: [{ relation: preferred, state: 'optional' }] },
+    { id: 'map:older', kind: 'map', map: map.id, tag: 'v1.0', rows: [{ relation: first, state: 'missing' }] },
+    { id: 'map:empty', kind: 'map', map: map.id, tag: 'v0.9', rows: [] },
+  ])
+  for (const rows of [mapDependencyRows(map, mapOptions), levelSetDependencyRows(local, { ...options, maps: [] })]) {
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].group.id, 'runtime')
+    assert.equal(rows[0].group.optional, true)
+    assert.deepEqual(rows[0].group.members.map(member => [member.key, member.installByDefault]), [['dev.a', false], ['dev.b', true]])
+    assert.equal(rows[0].status, undefined)
+    assert.equal(rows[0].jump, undefined)
+  }
+  assert.equal(mapDependencyRows(map, { ...mapOptions, version: 'v1.0' })[0].group.members[0].installByDefault, true)
+  assert.deepEqual(mapDependencyRows(map, { ...mapOptions, version: 'v0.9' }), [])
+  assert.deepEqual(frameworkStates(map, options.mods), [])
+  assert.equal(mapDependencyMissing(map, options.mods, true), false)
 })
 
 test('停用的包只显示一份声明，附属 DLL 不重复展示代表项', () => {

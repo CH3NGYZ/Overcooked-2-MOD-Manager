@@ -122,9 +122,9 @@ function updateFile(index: number, field: keyof MapFileConflict, value: string) 
                   :placeholder="t('mapPublish.dependencyGroup')" @update:value="setGroup(index, $event)" />
                 <template v-if="row.group?.trim()">
                   <n-checkbox size="small" :checked="!!row.install_by_default" :disabled="disabled"
-                    @update:checked="setGroupFlag(index, 'install_by_default', $event)">{{ t('mapPublish.installByDefault') }}</n-checkbox>
+                    @update:checked="setGroupFlag(index, 'install_by_default', $event)">{{ t('tools.installByDefault') }}</n-checkbox>
                   <n-checkbox size="small" :checked="!!row.optional" :disabled="disabled"
-                    @update:checked="setGroupFlag(index, 'optional', $event)">{{ t('mapPublish.optionalDependencyGroup') }}</n-checkbox>
+                    @update:checked="setGroupFlag(index, 'optional', $event)">{{ t('tools.optionalDependencyGroup') }}</n-checkbox>
                 </template>
               </div>
               <div v-else-if="allowsLocation(kind.id, relationTarget(row))" :data-validation-field="`${prefix}-${kind.id}-${index}-location`">

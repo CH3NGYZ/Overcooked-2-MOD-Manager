@@ -66,8 +66,12 @@ export interface DependencyRow {
   key: string
   /** 依赖目标名：仓库名、本地 MOD 包名，或解析不出名字时的 GUID。 */
   name: string
-  /** 同一个包的评估被多个 DLL 引用时，优先保留带完整候选说明的行。 */
-  alternativeCount?: number
+  /** 组共用一条评估；默认安装与版本要求各自属于候选项。 */
+  group?: {
+    id: string
+    optional: boolean
+    members: { key: string; label: string; installByDefault: boolean }[]
+  }
   /** 关系种类；省略时按 `requires` 处理。 */
   kind?: RelationKind
   /**
@@ -243,7 +247,7 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
   const row: DependencyRow = {
     key: status.file ? JSON.stringify(status.file) : JSON.stringify([
       target, relationTargetKey(relation, target), kind, line, version, relationLocationKey(kind, target, relation.location), relation.hash,
-      relation.group, status.groupOwnerId ?? status.alternatives,
+      relation.group, !!relation.install_by_default, status.groupOwnerId ?? status.alternatives,
     ]),
     name: status.file?.filename ?? dependencyTargetName(relation, options, status.targetMap),
     kind,
@@ -251,19 +255,18 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
     requirement: [version, paths].filter(Boolean).join(' · '),
   }
   if (relation.group) {
-    // 各候选的版本和发布线只约束自身，不把代表项的要求套给整组。
-    if (status.alternatives && status.alternatives.length > 1) {
-      row.alternativeCount = status.alternatives.length
-      row.name = status.alternatives.map(rule => {
-        const channel = dependencyLine(rule)
-        return [dependencyTargetName(rule, options), dependencyRequirement(rule),
-          channel && translate(channel === 'prerelease' ? 'tools.testLine' : 'tools.stableLine'),
-          ...relationLocations(rule.location)].filter(Boolean).join(' ')
-      }).join(' / ')
-      row.line = undefined
-      row.requirement = ''
-    }
-    row.requirement = [translate('tools.relationAnyOf'), row.requirement].filter(Boolean).join(' · ')
+    // 各候选的版本、发布线和默认安装只约束自身，不套给整组。
+    const members = (status.alternatives ?? [relation]).map(rule => {
+      const channel = dependencyLine(rule)
+      const label = [dependencyTargetName(rule, options), dependencyRequirement(rule),
+        channel && translate(channel === 'prerelease' ? 'tools.testLine' : 'tools.stableLine'),
+        ...relationLocations(rule.location)].filter(Boolean).join(' ')
+      return { key: relationTargetKey(rule), label, installByDefault: !!rule.install_by_default }
+    })
+    row.group = { id: relation.group, optional: !!relation.optional, members }
+    row.name = members.map(member => member.label).join(' / ')
+    row.line = undefined
+    row.requirement = translate('tools.relationAnyOf')
   }
   if (view) {
     row.status = translate(view.text)
@@ -305,17 +308,15 @@ export function dependencyTagTitle(row: DependencyRow): string {
   return [item, row.reason ?? row.status, row.jump?.title].filter(Boolean).join(' · ')
 }
 
-/**
- * 一组关系声明 → 表格行。
- *
- * 可选依赖（`requires` + `optional`）不参与展示：它们缺失是正常状态，
- * 列出来只是噪音。与后端可选关系展示的过滤口径一致。
- */
+const detailStatusOptions = { includeOptionalGroups: true }
+
+/** 表格同时展示可选组声明；普通可选依赖仍隐藏。 */
 export function dependencyRowsFor(
   relations: readonly RepositoryRelation[],
   options: DependencyRowOptions = {},
 ): DependencyRow[] {
-  return rowsFromStatuses(relationStatusesForSubject(options.subject, options.mods ?? [], () => relations), options)
+  return rowsFromStatuses(relationStatusesForSubject(options.subject, options.mods ?? [], () => relations,
+    undefined, detailStatusOptions), options)
 }
 
 function rowsFromStatuses(statuses: readonly RelationStatus[], options: DependencyRowOptions) {
@@ -326,7 +327,7 @@ function distinctDependencyRows(rows: readonly DependencyRow[]): DependencyRow[]
   const distinct = new Map<string, DependencyRow>()
   for (const row of rows) {
     const previous = distinct.get(row.key)
-    if ((previous?.alternativeCount ?? 0) <= (row.alternativeCount ?? 0)) distinct.set(row.key, row)
+    if ((previous?.group?.members.length ?? 0) <= (row.group?.members.length ?? 0)) distinct.set(row.key, row)
   }
   return [...distinct.values()]
 }
@@ -396,7 +397,7 @@ export function mapDependencyRows(
   options: Omit<DependencyRowOptions, 'ownerRepository' | 'subject'> & { version?: string | null } = {},
 ): DependencyRow[] {
   const { mods = [], repositories, version, jumpToRepository = true } = options
-  const statuses = mapRelationStatuses(map, mods, repositories, version)
+  const statuses = mapRelationStatuses(map, mods, repositories, version, detailStatusOptions)
   return rowsFromStatuses(statuses, { ...options, jumpToRepository })
 }
 
@@ -414,6 +415,6 @@ export function levelSetDependencyRows(
   },
 ): DependencyRow[] {
   const { maps, mods = [], repositories, jumpToRepository = true } = options
-  const statuses = levelSetRelationStatuses(set, maps, mods, repositories)
+  const statuses = levelSetRelationStatuses(set, maps, mods, repositories, detailStatusOptions)
   return rowsFromStatuses(statuses, { ...options, jumpToRepository })
 }

@@ -4,7 +4,7 @@ import { aggregateLevelSetVersion, boundMapSourceId, compatibleMapIds, exactMapS
 export { aggregateLevelSetVersion, exactMapSourcesForLevelSet, isSameLevelSet, mapsForLevelSet, mapUpdateState, type MapVersionRef, type MapVersionOrder } from './mapVersion.ts'
 import {
   conflictRepairStatus, dependencyTagFor, pickReleaseRelationOverride, relationsForMapRelease, relationStatusesForSubject, unmetRelations,
-  type RelationStatus,
+  type RelationStatus, type RelationStatusOptions,
 } from './modRelations.ts'
 import { RESOLVE_CONFLICT_ACTION } from './statusActions.ts'
 import type { InstalledMod, LevelSetInfo, LocalDuplicatePaths, MapCatalogIdentity, MapInfo, ModRepository, RepositoryRelation } from './types'
@@ -236,9 +236,10 @@ export function levelSetRelationStatuses(
   maps: readonly MapInfo[],
   mods: readonly InstalledMod[],
   _repositories: readonly ModRepository[] = [],
+  options?: RelationStatusOptions,
 ): RelationStatus[] {
   return relationStatusesForSubject(set.dir_name ? { map_dir_name: set.dir_name } : undefined,
-    mods, () => levelSetRelations(set, maps), () => set.file_conflicts ?? [])
+    mods, () => levelSetRelations(set, maps), () => set.file_conflicts ?? [], options)
 }
 
 /**
@@ -250,13 +251,14 @@ export function mapRelationStatuses(
   mods: readonly InstalledMod[],
   _repositories: readonly ModRepository[] = [],
   version?: string | null,
+  options?: RelationStatusOptions,
 ): RelationStatus[] {
   if (!map) return []
   const tag = version === undefined ? map.latest_tag || map.latest_release?.tag_name : version
   return relationStatusesForSubject(tag ? { map_id: map.id, tag } : undefined, mods, () => mapRelations(map, version), () => {
     const override = pickReleaseRelationOverride(map.release_relations, version === undefined ? mapReleaseVersion(map) : version)
     return (override ? override.file_conflicts : map.file_conflicts) ?? []
-  })
+  }, options)
 }
 
 /**

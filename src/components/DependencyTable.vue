@@ -69,6 +69,7 @@ function clickStatus(row: DependencyRow, event?: Event) {
 /** 关系列文案：依赖 / 排斥 / 兼容；缺少关系信息时用 `-` 占位。 */
 function kindLabel(row: DependencyRow): string {
   if (!row.kind) return '-'
+  if (row.group?.optional) return t('tools.optionalDependencyGroup')
   if (row.kind === 'conflicts') return t('tools.relationConflicts')
   if (row.kind === 'compatible') return t('tools.relationCompatible')
   return t('tools.relationRequires')
@@ -95,8 +96,17 @@ function lineLabel(line: DependencyRow['line']): string {
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="row.key">
-            <td class="dep-name" :class="{ mono: monoName }" :title="row.name">
-              <span class="dep-name-text">{{ row.name || '-' }}</span>
+            <td class="dep-name" :class="{ mono: monoName && !row.group }" :title="row.group ? undefined : row.name">
+              <template v-if="row.group">
+                <div class="dep-group-label">{{ t('tools.relationGroup', { group: row.group.id }) }}</div>
+                <ul class="dep-members" role="list">
+                  <li v-for="member in row.group.members" :key="member.key">
+                    {{ member.label }}
+                    <span v-if="member.installByDefault" class="dep-line">{{ t('tools.installByDefault') }}</span>
+                  </li>
+                </ul>
+              </template>
+              <span v-else class="dep-name-text">{{ row.name || '-' }}</span>
             </td>
             <td class="dep-kind">
               {{ kindLabel(row) }}
@@ -145,6 +155,26 @@ function lineLabel(line: DependencyRow['line']): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dep-group-label,
+.dep-members {
+  overflow-wrap: anywhere;
+}
+
+.dep-group-label {
+  color: var(--oc2-text-2);
+  font-size: 11px;
+}
+
+.dep-members {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dep-members li + li {
+  margin-block-start: 2px;
 }
 
 .dep-kind,

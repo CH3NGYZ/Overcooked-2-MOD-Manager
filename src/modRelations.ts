@@ -192,14 +192,21 @@ export function resolveRelation(
     : unassessedRelation(relation)
 }
 
+export interface RelationStatusOptions {
+  /** Details can show optional groups as declarations, never as issues. */
+  includeOptionalGroups?: boolean
+}
+
 /** A known empty assessment still overrides source declarations. */
 export function relationStatusesForSubject(
   subject: EvaluationSubject | undefined,
   mods: readonly InstalledMod[],
   declarations?: () => readonly RepositoryRelation[],
   fileDeclarations?: () => readonly MapFileConflict[],
+  { includeOptionalGroups = false }: RelationStatusOptions = {},
 ): RelationStatus[] {
   const assessment = subject && relationsForSubject(subject, mods)
+  const visible = (rule: RepositoryRelation) => !rule.optional || (includeOptionalGroups && !!rule.group)
   // File conflicts share the conflict action and table, with a separate display identity.
   const fileRow = (file: MapFileConflict, state: RelationState, matchedPaths?: string[]): RelationStatus => ({
     relation: { filename: file.filename, kind: 'conflicts' }, file, state, matchedPaths, installedVersion: null,
@@ -207,13 +214,14 @@ export function relationStatusesForSubject(
   })
   // 原始声明只补充候选说明，不参与判定。已评估时只展示后端返回的组。
   const statuses = assessment
-    ? assessment.rows.filter(({ relation }) => !relation.optional)
-      .map(entry => assessment.assessed ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation))
+    ? assessment.rows.filter(({ relation }) => visible(relation))
+      .map(entry => assessment.assessed && !entry.relation.optional
+        ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation))
     : []
   if (!assessment || statuses.some(status => status.relation.group)) {
     const groups = new Map<string, RepositoryRelation[]>()
     for (const rule of declarations?.() ?? []) {
-      if (rule.optional) continue
+      if (!visible(rule)) continue
       if (rule.group) {
         const members = groups.get(rule.group)
         if (members) { members.push(rule); continue }

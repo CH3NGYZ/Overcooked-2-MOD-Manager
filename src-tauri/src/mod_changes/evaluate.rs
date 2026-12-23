@@ -299,7 +299,10 @@ pub(super) fn alternatives<'a>(
 }
 
 /// Keep the first declaration's position; the projected rule is the actual provider.
-fn representatives(node: &ChangeNode, readiness: bool) -> impl Iterator<Item = &OwnedRelation> {
+pub(super) fn representatives(
+    node: &ChangeNode,
+    readiness: bool,
+) -> impl Iterator<Item = &OwnedRelation> {
     let mut seen = std::collections::BTreeSet::new();
     scoped_relations(node, readiness).filter(move |owned| {
         owned.relation.group.is_empty()

@@ -70,7 +70,15 @@ export interface DependencyRow {
   group?: {
     id: string
     optional: boolean
-    members: { key: string; label: string; installByDefault: boolean }[]
+    hiddenCount: number
+    members: {
+      key: string
+      name: string
+      requirement: string
+      line: DependencyRow['line']
+      installByDefault: boolean
+      visibleByDefault: boolean
+    }[]
   }
   /** 关系种类；省略时按 `requires` 处理。 */
   kind?: RelationKind
@@ -255,16 +263,24 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
     requirement: [version, paths].filter(Boolean).join(' · '),
   }
   if (relation.group) {
-    // 各候选的版本、发布线和默认安装只约束自身，不套给整组。
-    const members = (status.alternatives ?? [relation]).map(rule => {
-      const channel = dependencyLine(rule)
-      const label = [dependencyTargetName(rule, options), dependencyRequirement(rule),
-        channel && translate(channel === 'prerelease' ? 'tools.testLine' : 'tools.stableLine'),
-        ...relationLocations(rule.location)].filter(Boolean).join(' ')
-      return { key: relationTargetKey(rule), label, installByDefault: !!rule.install_by_default }
-    })
-    row.group = { id: relation.group, optional: !!relation.optional, members }
-    row.name = members.map(member => member.label).join(' / ')
+    const rules = status.alternatives ?? [relation]
+    // 只按本地清单判断是否装过；停用、版本不符也显示，满足性仍由后端评估。
+    const mods = options.mods ?? []
+    const installed = rules.filter(rule => rule.guid && installedForGuid(mods, rule.guid).length > 0)
+    const defaultRule = rules.find(rule => rule.install_by_default)
+    const visible = installed.length ? installed : defaultRule ? [defaultRule] : rules
+    const members = rules.map(rule => ({
+      key: relationTargetKey(rule),
+      name: dependencyTargetName(rule, options),
+      requirement: [dependencyRequirement(rule), ...relationLocations(rule.location)].filter(Boolean).join(' · '),
+      line: dependencyLine(rule),
+      installByDefault: !!rule.install_by_default,
+      visibleByDefault: visible.includes(rule),
+    }))
+    row.group = { id: relation.group, optional: !!relation.optional, hiddenCount: members.length - visible.length, members }
+    row.name = members.map(member => [member.name, member.requirement,
+      member.line && translate(member.line === 'prerelease' ? 'tools.testLine' : 'tools.stableLine'),
+    ].filter(Boolean).join(' ')).join(' / ')
     row.line = undefined
     row.requirement = translate('tools.relationAnyOf')
   }

@@ -374,6 +374,105 @@ mod dependency_groups {
         inventory.nodes.push(installed);
     }
 
+    fn installed_chop_speed_pair(optional: bool) -> Inventory {
+        let mut inventory = map_group(optional);
+        append_manual_chop_speed(&mut inventory, "2.0", true);
+        let listed = &mut inventory.nodes[1];
+        listed.current = Some(listed.candidates[0].clone());
+        listed.enabled = true;
+        inventory
+    }
+
+    #[test]
+    fn map_group_conflicts_keep_the_compatible_default_in_either_declaration_direction() {
+        for optional in [false, true] {
+            for (owner, target) in [(1, MANUAL_CHOP_SPEED), (2, LISTED_CHOP_SPEED)] {
+                let mut inventory = installed_chop_speed_pair(optional);
+                inventory.nodes[owner]
+                    .current
+                    .as_mut()
+                    .unwrap()
+                    .relations
+                    .push(relation(RelationKind::Conflicts, target, ">=2"));
+                let root = &inventory.nodes[0];
+                let request = intent(&root.id, Some(root.candidates[0].id.clone()), true);
+                let (result, solved) = solve_with_inventory(&inventory, &request);
+                assert_eq!(result.status, SolveStatus::Ready, "{result:?}");
+                let solved = solved.unwrap();
+                assert_eq!(solved.nodes[1], inventory.nodes[1]);
+                assert!(!solved.nodes[2].enabled);
+                assert!(solved.nodes[2].current.is_some());
+                action_for(&result, "loose:manual-chop-speed", ActionKind::Disable);
+                assert!(result.default_installs.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn an_or_group_does_not_invent_conflicts_or_ignore_conflict_version_ranges() {
+        for version in [None, Some(">=3")] {
+            let mut inventory = installed_chop_speed_pair(false);
+            if let Some(version) = version {
+                inventory.nodes[2]
+                    .current
+                    .as_mut()
+                    .unwrap()
+                    .relations
+                    .push(relation(
+                        RelationKind::Conflicts,
+                        LISTED_CHOP_SPEED,
+                        version,
+                    ));
+            }
+            assert_eq!(&install(&inventory, 0).nodes[1..], &inventory.nodes[1..]);
+        }
+    }
+
+    #[test]
+    fn an_explicit_group_member_wins_over_default_preference() {
+        let mut inventory = installed_chop_speed_pair(false);
+        inventory.nodes[2]
+            .current
+            .as_mut()
+            .unwrap()
+            .relations
+            .push(relation(RelationKind::Conflicts, LISTED_CHOP_SPEED, ""));
+        let mut request = intent(
+            "map",
+            Some(inventory.nodes[0].candidates[0].id.clone()),
+            true,
+        );
+        request.roots.push(
+            intent("loose:manual-chop-speed", None, true)
+                .roots
+                .remove(0),
+        );
+        let (result, solved) = solve_with_inventory(&inventory, &request);
+        assert_eq!(result.status, SolveStatus::Ready, "{result:?}");
+        let solved = solved.unwrap();
+        assert!(!solved.nodes[1].enabled);
+        assert!(solved.nodes[2].enabled);
+    }
+
+    #[test]
+    fn installing_an_unrelated_item_does_not_touch_an_existing_group_conflict() {
+        let mut inventory = installed_chop_speed_pair(true);
+        inventory.nodes[0].current = Some(inventory.nodes[0].candidates[0].clone());
+        inventory.nodes[0].enabled = true;
+        inventory.nodes[2]
+            .current
+            .as_mut()
+            .unwrap()
+            .relations
+            .push(relation(RelationKind::Conflicts, LISTED_CHOP_SPEED, ""));
+        inventory.nodes.push(node(
+            "unrelated",
+            None,
+            vec![candidate("unrelated", "1.0", vec![])],
+        ));
+        assert_eq!(&install(&inventory, 3).nodes[..3], &inventory.nodes[..3]);
+    }
+
     #[test]
     fn required_map_group_preserves_a_compatible_manual_dll_or_installs_the_listed_default() {
         let mut inventory = map_group(false);

@@ -157,13 +157,22 @@ impl Search<'_, '_> {
             }
         }
         let mut issues = Vec::new();
+        let mut groups = None;
         for (index, evaluation) in evaluations.iter().enumerate() {
             let node = &state.inventory.nodes[index];
             for (owned, issue) in scoped_evaluations(node, evaluation, self.readiness(index, node))
             {
+                let group_priority = if issue.state == EvaluationState::Conflict {
+                    let active =
+                        groups.get_or_insert_with(|| self.active_groups(&state, &protected));
+                    group_conflicts::priority(&state.inventory, active, index, owned)
+                } else {
+                    None
+                };
                 if owned.relation.filename.is_none()
                     && issue.state.is_issue()
-                    && self.relevant(&state, index, owned, &protected, &changed_guids)
+                    && (group_priority.is_some()
+                        || self.relevant(&state, index, owned, &protected, &changed_guids))
                     && !self.preserves_detached_map_issue(&state, index, owned, issue, &protected)
                     && !(protected.contains(&index)
                         && matches!(
@@ -172,7 +181,7 @@ impl Search<'_, '_> {
                         )
                         && self.unconfirmed_provider(&state, &issue.relation).is_some())
                 {
-                    issues.push((index, owned, issue));
+                    issues.push((index, owned, issue, group_priority));
                 }
             }
         }
@@ -180,7 +189,7 @@ impl Search<'_, '_> {
             return self.complete(state);
         }
         let distances = self.order(&state);
-        issues.sort_by_key(|(index, _, issue)| {
+        issues.sort_by_key(|(index, _, issue, _)| {
             (
                 self.node_order(&state, &distances, *index),
                 issue.relation.guid.to_lowercase(),
@@ -192,7 +201,7 @@ impl Search<'_, '_> {
             } else {
                 issues
                     .iter()
-                    .find(|(owner, owned, issue)| {
+                    .find(|(owner, owned, issue, _)| {
                         self.repair_allowed(&state, *owner, owned, issue, &protected)
                     })
                     .unwrap_or(first)
@@ -202,7 +211,7 @@ impl Search<'_, '_> {
             if first.2.reason == DUPLICATE_ENABLED_PROVIDERS {
                 issues
                     .iter()
-                    .find(|(owner, owned, issue)| {
+                    .find(|(owner, owned, issue, _)| {
                         issue.state == EvaluationState::Conflict
                             && issue.relation.kind == RelationKind::Conflicts
                             && same_guid(&issue.relation.guid, &first.2.relation.guid)
@@ -214,7 +223,7 @@ impl Search<'_, '_> {
                 first
             }
         });
-        if let Some((owner, owned, issue)) = next_issue {
+        if let Some((owner, owned, issue, group_priority)) = next_issue {
             self.trace.issue(&state.inventory.nodes[*owner], issue);
             let mut missing_history = !state.inventory.nodes[*owner].candidates_complete;
             let mut target_unknown = false;
@@ -267,7 +276,7 @@ impl Search<'_, '_> {
             }
             let (branches, fallback) =
                 if self.repair_allowed(&state, *owner, owned, issue, &protected) {
-                    self.repair(&state, *owner, owned, issue, &protected)
+                    self.repair(&state, *owner, owned, issue, &protected, *group_priority)
                 } else {
                     self.trace.branch(
                         &state.inventory.nodes[*owner],

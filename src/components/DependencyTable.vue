@@ -37,7 +37,7 @@ export type { DependencyJump, DependencyRow } from '../dependencyRows'
  * 以为它们是两回事。行带 `jump` 时标签变成可点标签并抛 `jump` 事件 ——
  * 组件不认识路由，「跳到哪个页面哪张卡片」由调用方决定。
  */
-import { computed, useTemplateRef } from 'vue'
+import { computed, reactive, useTemplateRef } from 'vue'
 import { NTag } from 'naive-ui'
 import { useDependencyNavigation } from '../composables/useDependencyNavigation'
 import { useHorizontalOverflow } from '../composables/useHorizontalOverflow'
@@ -55,6 +55,11 @@ const props = withDefaults(defineProps<{
 
 const visible = computed(() => props.rows.length > 0)
 const overflowing = useHorizontalOverflow(useTemplateRef('scroll'), useTemplateRef('table'))
+const expandedGroups = reactive(new Set<string>())
+
+function toggleGroup(key: string) {
+  if (!expandedGroups.delete(key)) expandedGroups.add(key)
+}
 /** 状态标签被点击：只有带 `jump` 的行会发，调用方据此跳转。 */
 const emit = defineEmits<{ jump: [row: DependencyRow] }>()
 const navigation = useDependencyNavigation(row => emit('jump', row))
@@ -94,25 +99,23 @@ function lineLabel(line: DependencyRow['line']): string {
             <th scope="col" class="oc2-table-fit">{{ t('tools.status') }}</th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="row in rows" :key="row.key">
-            <td class="dep-name" :class="{ mono: monoName && !row.group }" :title="row.group ? undefined : row.name">
-              <template v-if="row.group">
-                <div class="dep-group-label">{{ t('tools.relationGroup', { group: row.group.id }) }}</div>
-                <ul class="dep-members" role="list">
-                  <li v-for="member in row.group.members" :key="member.key">
-                    {{ member.label }}
-                    <span v-if="member.installByDefault" class="dep-line">{{ t('tools.installByDefault') }}</span>
-                  </li>
-                </ul>
-              </template>
-              <span v-else class="dep-name-text">{{ row.name || '-' }}</span>
+        <tbody v-for="row in rows" :key="row.key" :class="{ 'dep-group': row.group }">
+          <tr>
+            <th v-if="row.group" scope="rowgroup" class="dep-group-label">
+              {{ t('tools.relationGroup', { group: row.group.id }) }}
+              <button v-if="row.group.hiddenCount" type="button" class="dep-alternatives"
+                :aria-expanded="expandedGroups.has(row.key)" @click.stop="toggleGroup(row.key)">
+                {{ expandedGroups.has(row.key) ? t('tools.hideGroupAlternatives') : t('tools.showGroupAlternatives', { count: row.group.hiddenCount }) }}
+              </button>
+            </th>
+            <td v-else class="dep-name" :class="{ mono: monoName }" :title="row.name">
+              <span class="dep-name-text">{{ row.name || '-' }}</span>
             </td>
             <td class="dep-kind">
               {{ kindLabel(row) }}
               <span v-if="row.line" class="dep-line">{{ lineLabel(row.line) }}</span>
             </td>
-            <td class="dep-req oc2-table-version mono" :title="row.requirement">{{ row.requirement || '-' }}</td>
+            <td class="dep-req" :class="{ 'oc2-table-version mono': !row.group }" :title="row.requirement">{{ row.requirement || '-' }}</td>
             <td class="dep-state">
               <div v-if="row.status" class="dep-verdict">
                 <n-tag size="tiny" :bordered="false" class="state-tag"
@@ -128,6 +131,22 @@ function lineLabel(line: DependencyRow['line']): string {
               <span v-else>—</span>
             </td>
           </tr>
+          <template v-if="row.group">
+            <template v-for="member in row.group.members" :key="member.key">
+              <tr v-if="member.visibleByDefault || expandedGroups.has(row.key)" class="dep-member">
+                <th scope="row" class="dep-name">
+                  {{ member.name }}
+                  <span v-if="member.installByDefault" class="dep-line">{{ t('tools.installByDefault') }}</span>
+                </th>
+                <td></td>
+                <td class="dep-req">
+                  <span class="mono">{{ member.requirement || '-' }}</span>
+                  <span v-if="member.line" class="dep-line">{{ lineLabel(member.line) }}</span>
+                </td>
+                <td></td>
+              </tr>
+            </template>
+          </template>
         </tbody>
       </table>
     </div>
@@ -158,8 +177,22 @@ function lineLabel(line: DependencyRow['line']): string {
 }
 
 .dep-group-label,
-.dep-members {
+.dep-member > th,
+.dep-member .mono {
   overflow-wrap: anywhere;
+}
+
+.dep-member .mono {
+  display: inline-block;
+  inline-size: max-content;
+  max-inline-size: 24ch;
+  vertical-align: middle;
+}
+
+.dep-group-label,
+.dep-member > th {
+  text-align: start;
+  font-weight: 400;
 }
 
 .dep-group-label {
@@ -167,19 +200,52 @@ function lineLabel(line: DependencyRow['line']): string {
   font-size: 11px;
 }
 
-.dep-members {
-  margin: 2px 0 0;
-  padding: 0;
-  list-style: none;
+.dep-member > :is(th, td) {
+  border-block-start: 0;
+  padding-block: 2px;
 }
 
-.dep-members li + li {
-  margin-block-start: 2px;
+.dep-member:last-child > :is(th, td) {
+  padding-block-end: 6px;
+}
+
+.dep-member > th {
+  padding-inline-start: 18px;
+}
+
+.dep-alternatives {
+  display: block;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--oc2-text-2);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.dep-alternatives:focus-visible {
+  outline: 2px solid var(--oc2-accent);
 }
 
 .dep-kind,
 .dep-verdict {
   white-space: nowrap;
+}
+
+.dep-group .dep-kind,
+.dep-group .dep-reason {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dep-group .dep-verdict {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  max-inline-size: 14ch;
 }
 
 .dep-kind,

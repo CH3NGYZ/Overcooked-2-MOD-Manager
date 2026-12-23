@@ -4,6 +4,8 @@ use crate::archive::release_download::tests::{Server, reuse_tests::served, split
 use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 
+#[path = "repository_preparation/group_conflicts.rs"]
+mod group_conflicts;
 #[path = "repository_preparation/missing_dll.rs"]
 mod missing_dll;
 

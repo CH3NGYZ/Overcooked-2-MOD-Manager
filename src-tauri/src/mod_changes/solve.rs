@@ -31,6 +31,7 @@ struct SearchState {
 #[derive(Clone, Copy)]
 enum DisableSource {
     Immediate,
+    GroupConflict,
     DependencyFallback,
 }
 
@@ -38,7 +39,7 @@ impl DisableSource {
     fn guids(self, state: &mut SearchState) -> &mut BTreeSet<String> {
         match self {
             Self::Immediate => &mut state.disabled_guids,
-            Self::DependencyFallback => &mut state.fallback_disabled_guids,
+            Self::GroupConflict | Self::DependencyFallback => &mut state.fallback_disabled_guids,
         }
     }
 }
@@ -82,6 +83,7 @@ struct Search<'a, 'session> {
 
 mod defaults;
 mod diagnostics;
+mod group_conflicts;
 mod map_bundle_switches;
 mod package_switches;
 mod policy;
@@ -701,7 +703,9 @@ impl Search<'_, '_> {
         let mut next = state.clone();
         let disable_guids = match source {
             DisableSource::Immediate => &mut next.disabled_guids,
-            DisableSource::DependencyFallback => &mut next.fallback_disabled_guids,
+            DisableSource::GroupConflict | DisableSource::DependencyFallback => {
+                &mut next.fallback_disabled_guids
+            }
         };
         let target = &mut next.inventory.nodes[index];
         let candidate = target.current.as_mut()?;
@@ -732,24 +736,38 @@ impl Search<'_, '_> {
             // An asset may contain an unrelated conflicting member. Preserve all
             // currently satisfied required edges, rather than protecting every DLL
             // merely because one member provides a required GUID.
-            if !next.inventory.nodes[index].enabled {
+            let group_conflict = matches!(source, DisableSource::GroupConflict);
+            let disable_node = !next.inventory.nodes[index].enabled;
+            // The group-selected provider is not a fixed root. It may give way
+            // to a compatible sibling, but never at the expense of a required edge.
+            if disable_node && (!group_conflict || node.kind != NodeKind::Mod) {
                 self.trace.branch(node, "keep_required_node_enabled", None);
                 return None;
             }
             for owner_index in protected {
+                if *owner_index == index && disable_node {
+                    continue;
+                }
                 let owner = &state.inventory.nodes[*owner_index];
                 for owned in scoped_relations(owner, self.readiness(*owner_index, owner)) {
                     if owned.relation.kind != RelationKind::Requires || owned.relation.optional {
                         continue;
                     }
-                    let satisfied = |inventory: &Inventory| {
+                    let satisfied = |state: &SearchState| {
                         alternatives(owner, owned).any(|member| {
-                            relation_targets(inventory, &member.relation, true)
-                                .iter()
-                                .any(|(_, plugin)| matches(&member.relation, plugin) == Some(true))
+                            let relation = &member.relation;
+                            if group_conflict {
+                                required_provider(&state.inventory, relation)
+                                    .or_else(|| self.unconfirmed_provider(state, relation))
+                                    .is_some()
+                            } else {
+                                relation_targets(&state.inventory, relation, true)
+                                    .iter()
+                                    .any(|(_, plugin)| matches(relation, plugin) == Some(true))
+                            }
                         })
                     };
-                    if satisfied(&state.inventory) && !satisfied(&next.inventory) {
+                    if satisfied(state) && !satisfied(&next) {
                         self.trace.branch(
                             node,
                             "keep_required_member_enabled",
@@ -800,8 +818,14 @@ impl Search<'_, '_> {
         owned: &OwnedRelation,
         issue: &RelationEvaluation,
         protected: &BTreeSet<usize>,
+        group_priority: Option<Ordering>,
     ) -> (Vec<SearchState>, Option<SearchState>) {
         let relation = &issue.relation;
+        let disable_source = if group_priority.is_some() {
+            DisableSource::GroupConflict
+        } else {
+            DisableSource::Immediate
+        };
         let mut branches = Vec::new();
         let is_conflict_edge = matches!(
             relation.kind,
@@ -822,7 +846,7 @@ impl Search<'_, '_> {
                         Some((relation, plugin)),
                         &reasons::provider_change(&state.inventory, index, issue),
                         protected,
-                        DisableSource::Immediate,
+                        disable_source,
                     ) {
                         branches.push(next);
                     }
@@ -847,14 +871,8 @@ impl Search<'_, '_> {
                     && state
                         .disabled_guids
                         .contains(&relation.guid.trim().to_lowercase()))
-            && let Some(next) = self.disable(
-                state,
-                owner,
-                None,
-                &owner_reason,
-                protected,
-                DisableSource::Immediate,
-            )
+            && let Some(next) =
+                self.disable(state, owner, None, &owner_reason, protected, disable_source)
         {
             owner_branches.push(next);
         }
@@ -874,7 +892,14 @@ impl Search<'_, '_> {
             owner_branches.extend(self.replacements(state, owner, &owner_reason))
         }
         if relation.group.is_empty() {
-            branches.extend(owner_branches);
+            if group_priority == Some(Ordering::Less) {
+                // An incompatibility can be declared by the non-default plugin.
+                // The declaration direction must not choose which provider stays on.
+                owner_branches.append(&mut branches);
+                branches = owner_branches;
+            } else {
+                branches.extend(owner_branches);
+            }
             self.provider_branches(state, issue, &incompatible_nodes, &mut branches);
         } else {
             // Exhaust the alternatives before considering changes to the dependent.

@@ -12,21 +12,29 @@ use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::Duration;
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use tokio::time::Instant;
 
-const MIN_HALF: u64 = 512 * 1024;
+const MIB: u64 = 1024 * 1024;
+const MIN_BLOCK_SIZE: u64 = 4 * MIB;
+const MIN_SPLIT_HALF: u64 = MIB;
 const STALLED: Duration = Duration::from_millis(750);
+const ZERO_PROGRESS_RETRY: Duration = Duration::from_secs(5);
+const MAX_ZERO_PROGRESS_RETRIES: u8 = 3;
 const RATE_WARMUP: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(225);
 
 struct Part {
     cursor: u64,
     end: u64,
+    attempt_start: u64,
     started: Instant,
     last_write: Option<Instant>,
     donated: bool,
+    single_owner: bool,
+    zero_progress_retries: u8,
     sample: (Instant, u64),
+    _stop: Option<oneshot::Sender<()>>,
 }
 
 impl Part {
@@ -34,25 +42,55 @@ impl Part {
         Self {
             cursor: start,
             end,
+            attempt_start: start,
             started: now,
             last_write: None,
             donated: false,
+            single_owner: false,
+            zero_progress_retries: 0,
             sample: (now, start),
+            _stop: None,
         }
     }
 
-    fn midpoint(&self, start: u64, now: Instant, fastest_finished: u64) -> Option<u64> {
+    fn retry(&mut self, now: Instant) -> bool {
+        if self.cursor == self.end || self.zero_progress_retries >= MAX_ZERO_PROGRESS_RETRIES {
+            return false;
+        }
+        self.zero_progress_retries += 1;
+        self.attempt_start = self.cursor;
+        self.started = now;
+        self.last_write = None;
+        true
+    }
+
+    fn handoff_start(&self, now: Instant, fastest_finished: u64) -> Option<u64> {
+        let last_write = self.last_write?;
         let remaining = self.end - self.cursor;
-        if self.donated || remaining < 2 * MIN_HALF {
+        if self.donated || remaining == 0 {
             return None;
         }
-        let last_write = self.last_write?;
+        if !self.single_owner && remaining >= 2 * MIN_SPLIT_HALF {
+            return Some(self.cursor + remaining / 2);
+        }
+
+        // A short suffix always has one owner. Give its replacement a full
+        // five seconds before conceding the remaining bytes again.
+        let (stall_limit, warmup) = if self.single_owner {
+            (ZERO_PROGRESS_RETRY, ZERO_PROGRESS_RETRY)
+        } else {
+            (STALLED, RATE_WARMUP)
+        };
         let elapsed = now.duration_since(self.started);
-        let stalled = now.duration_since(last_write) >= STALLED;
-        let slow = elapsed >= RATE_WARMUP
-            && bytes_per_second(self.cursor - start, elapsed) < fastest_finished / 2;
-        (stalled || slow).then_some(self.cursor + remaining / 2)
+        let stalled = now.duration_since(last_write) >= stall_limit;
+        let slow = elapsed >= warmup
+            && bytes_per_second(self.cursor - self.attempt_start, elapsed) < fastest_finished / 2;
+        (stalled || slow).then_some(self.cursor)
     }
+}
+
+fn initial_block_size(total: u64, threads: u32) -> u64 {
+    (total / 2 / u64::from(threads)).max(MIN_BLOCK_SIZE)
 }
 
 fn bytes_per_second(bytes: u64, duration: Duration) -> u64 {
@@ -91,41 +129,52 @@ impl Schedule {
         if self.active.len() >= limit {
             return None;
         }
-        if self.next_block < self.total {
-            return Some(Assignment {
-                start: self.next_block,
-                end: self
-                    .next_block
-                    .saturating_add(self.block_size)
-                    .min(self.total),
-                donor: None,
-            });
-        }
+
+        // Active ranges are ordered by their file offsets, ahead of the untouched tail.
         self.active
             .iter()
-            .filter_map(|(&start, part)| {
+            .find_map(|(&part_start, part)| {
+                let start = part.handoff_start(now, self.fastest_finished)?;
                 Some(Assignment {
-                    start: part.midpoint(start, now, self.fastest_finished)?,
+                    start,
                     end: part.end,
-                    donor: Some(start),
+                    donor: Some(part_start),
                 })
             })
-            .max_by_key(|work| work.end - work.start)
+            .or_else(|| {
+                (self.next_block < self.total).then(|| Assignment {
+                    start: self.next_block,
+                    end: self
+                        .next_block
+                        .saturating_add(self.block_size)
+                        .min(self.total),
+                    donor: None,
+                })
+            })
     }
 
-    fn start(&mut self, work: &Assignment, now: Instant) {
-        if let Some(donor) = work.donor {
+    fn start(&mut self, work: &Assignment, now: Instant) -> &mut Part {
+        let single_owner = if let Some(donor) = work.donor {
             let part = self.active.get_mut(&donor).unwrap();
             part.end = work.start;
-            // Don't repeatedly carve up one stalled request while it is still paused.
+            // Don't carve up this response again while it is still paused.
             part.donated = true;
+            let takeover = part.cursor == part.end;
+            if takeover {
+                // Removing the donor closes its stop channel and releases the old response.
+                self.finish(donor, now);
+            }
+            takeover
         } else {
             self.next_block = work.end;
-        }
-        let previous = self
-            .active
-            .insert(work.start, Part::new(work.start, work.end, now));
-        debug_assert!(previous.is_none());
+            false
+        };
+        debug_assert!(!self.active.contains_key(&work.start));
+        self.active.entry(work.start).or_insert_with(|| {
+            let mut part = Part::new(work.start, work.end, now);
+            part.single_owner = single_owner;
+            part
+        })
     }
 
     fn finish(&mut self, start: u64, now: Instant) {
@@ -133,7 +182,7 @@ impl Schedule {
         debug_assert_eq!(part.cursor, part.end);
         if !part.donated {
             self.fastest_finished = self.fastest_finished.max(bytes_per_second(
-                part.end - start,
+                part.end - part.attempt_start,
                 now.duration_since(part.started),
             ));
         }
@@ -195,21 +244,22 @@ impl Schedule {
 }
 
 struct RangeRequest<'a> {
+    part_start: u64,
     start: u64,
     end: u64,
-    deadline: Option<Instant>,
+    deadline: Instant,
     response: Option<Response>,
     _permit: Option<SemaphorePermit<'a>>,
 }
 
-impl<'a> RangeRequest<'a> {
+impl RangeRequest<'_> {
     async fn next_chunk(
-        mut self,
+        &mut self,
         client: &Client,
         url: &str,
         total: u64,
         etag: Option<&header::HeaderValue>,
-    ) -> Result<(Self, Option<Bytes>), String> {
+    ) -> Result<Option<Bytes>, String> {
         if self.response.is_none() {
             let mut request = client
                 .get(url)
@@ -221,26 +271,41 @@ impl<'a> RangeRequest<'a> {
             if let Some(etag) = etag {
                 request = request.header(header::IF_RANGE, etag.clone());
             }
-            let response = send_before_first_byte_deadline(request, self.deadline).await?;
+            let response = send_before_first_byte_deadline(request, Some(self.deadline)).await?;
             validate_partial(&response, self.start, self.end, total, etag)?;
             self.response = Some(response);
         }
         let response = self.response.as_mut().unwrap();
         loop {
-            let chunk = if let Some(deadline) = self.deadline {
-                tokio::time::timeout_at(deadline, response.chunk())
-                    .await
-                    .map_err(|_| FIRST_BYTE_TIMEOUT_ERROR.to_string())?
-            } else {
-                response.chunk().await
-            }
-            .map_err(|error| error.without_url().to_string())?;
+            let chunk = tokio::time::timeout_at(self.deadline, response.chunk())
+                .await
+                .map_err(|_| FIRST_BYTE_TIMEOUT_ERROR.to_string())?
+                .map_err(|error| error.without_url().to_string())?;
             if !chunk.as_ref().is_some_and(|chunk| chunk.is_empty()) {
-                self.deadline = None;
-                return Ok((self, chunk));
+                return Ok(chunk);
             }
         }
     }
+}
+
+async fn next_range_chunk<'a>(
+    mut request: RangeRequest<'a>,
+    mut stop: oneshot::Receiver<()>,
+    client: &Client,
+    url: &str,
+    total: u64,
+    etag: Option<&header::HeaderValue>,
+) -> Option<(
+    RangeRequest<'a>,
+    oneshot::Receiver<()>,
+    Result<Option<Bytes>, String>,
+)> {
+    let result = tokio::select! {
+        biased;
+        _ = &mut stop => return None,
+        result = request.next_chunk(client, url, total, etag) => result,
+    };
+    Some((request, stop, result))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -261,11 +326,13 @@ pub(super) async fn download_ranges(
     }
     let mut output = File::create(target).map_err(|error| error.to_string())?;
     output.set_len(total).map_err(|error| error.to_string())?;
-    let block_size = (total / 4 / u64::from(threads)).max(1);
-    let mut schedule = Schedule::new(total, block_size);
+    let mut schedule = Schedule::new(total, initial_block_size(total, threads));
     let mut active = FuturesUnordered::new();
     let mut permit_wait = None;
     let limit = threads as usize;
+    let first_wait = first_byte_timeout
+        .unwrap_or(ZERO_PROGRESS_RETRY)
+        .min(ZERO_PROGRESS_RETRY);
     let mut downloaded = 0;
     let now = Instant::now();
     let mut ticker = tokio::time::interval_at(now + TICK, TICK);
@@ -276,10 +343,15 @@ pub(super) async fn download_ranges(
         if is_download_cancelled() {
             return Err("download.cancelled".into());
         }
-        let work = schedule.next(limit, Instant::now());
-        let is_tail = work.as_ref().is_some_and(|work| work.donor.is_some());
-        let tail_permit = if is_tail {
-            // Slow-tail work never queues ahead of untouched blocks in other volumes.
+        // A stopped donor can still be holding a request slot until it is polled.
+        let work = if active.len() < limit {
+            schedule.next(limit, Instant::now())
+        } else {
+            None
+        };
+        let is_handoff = work.as_ref().is_some_and(|work| work.donor.is_some());
+        let handoff_permit = if is_handoff {
+            // Handoff work uses only an immediately available cross-volume slot.
             match budget {
                 Some(pool) => pool.try_acquire().ok().map(Some),
                 None => Some(None),
@@ -287,8 +359,8 @@ pub(super) async fn download_ranges(
         } else {
             None
         };
-        let has_work = work.is_some() && (!is_tail || tail_permit.is_some());
-        if has_work && !is_tail {
+        let has_work = work.is_some() && (!is_handoff || handoff_permit.is_some());
+        if has_work && !is_handoff {
             permit_wait.get_or_insert_with(|| Box::pin(acquire_slot(budget)));
         } else {
             permit_wait = None;
@@ -302,7 +374,7 @@ pub(super) async fn download_ranges(
                 reporter.ranges(label, downloaded, total, false, schedule.segments(Instant::now()));
             }
             permit = async {
-                match tail_permit {
+                match handoff_permit {
                     Some(permit) => permit,
                     None => permit_wait.as_mut().unwrap().await,
                 }
@@ -310,22 +382,41 @@ pub(super) async fn download_ranges(
                 permit_wait = None;
                 let work = work.unwrap();
                 let now = Instant::now();
-                schedule.start(&work, now);
+                let (stop, stopped) = oneshot::channel();
+                let part = schedule.start(&work, now);
+                part._stop = Some(stop);
                 let request = RangeRequest {
+                    part_start: work.start,
                     start: work.start,
                     end: work.end,
-                    deadline: first_byte_timeout.map(|timeout| now + timeout),
+                    deadline: now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait },
                     response: None,
                     _permit: permit,
                 };
-                active.push(request.next_chunk(client, url, total, etag));
+                active.push(next_range_chunk(request, stopped, client, url, total, etag));
             }
             result = active.next(), if !active.is_empty() => {
                 if is_download_cancelled() {
                     return Err("download.cancelled".into());
                 }
-                let (request, chunk) = result.unwrap()?;
-                let part = schedule.active.get_mut(&request.start).unwrap();
+                let Some((mut request, stopped, result)) = result.unwrap() else {
+                    continue;
+                };
+                let now = Instant::now();
+                let part = schedule.active.get_mut(&request.part_start).unwrap();
+                let chunk = match result {
+                    Ok(chunk) => chunk,
+                    Err(error) if error == FIRST_BYTE_TIMEOUT_ERROR && part.retry(now) => {
+                        // Keep the slot and the progress; only the unfinished suffix needs a new GET.
+                        request.response = None;
+                        request.start = part.cursor;
+                        request.end = part.end;
+                        request.deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
+                        active.push(next_range_chunk(request, stopped, client, url, total, etag));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 if let Some(chunk) = chunk {
                     if chunk.len() as u64 > request.end - part.cursor {
                         return Err(crate::locale_tag::with_params(
@@ -337,12 +428,15 @@ pub(super) async fn download_ranges(
                     output.seek(SeekFrom::Start(part.cursor)).map_err(|error| error.to_string())?;
                     output.write_all(&chunk[..count]).map_err(|error| error.to_string())?;
                     part.cursor += count as u64;
-                    part.last_write = Some(Instant::now());
+                    let written_at = Instant::now();
+                    part.last_write = Some(written_at);
+                    part.zero_progress_retries = 0;
                     downloaded += count as u64;
                     reporter.received(count as u64);
                     if part.cursor < part.end || part.end == request.end {
                         // Unsliced requests must reach EOF even when the expected bytes are written.
-                        active.push(request.next_chunk(client, url, total, etag));
+                        request.deadline = written_at + ZERO_PROGRESS_RETRY;
+                        active.push(next_range_chunk(request, stopped, client, url, total, etag));
                         continue;
                     }
                 } else if part.cursor != part.end {
@@ -351,7 +445,7 @@ pub(super) async fn download_ranges(
                         &[("bytes", &(part.cursor - request.start).to_string())],
                     ));
                 }
-                schedule.finish(request.start, Instant::now());
+                schedule.finish(request.part_start, Instant::now());
                 // A donor need not read the rest of its original response.
                 drop(request);
             }
@@ -387,71 +481,4 @@ pub(super) async fn download_ranges(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BLOCK: u64 = 4 * 1024 * 1024;
-
-    #[test]
-    fn claims_queued_blocks_before_splitting_the_unwritten_tail() {
-        let now = Instant::now();
-        let mut schedule = Schedule::new(2 * BLOCK, BLOCK);
-        let first = schedule.next(3, now).unwrap();
-        schedule.start(&first, now);
-        let part = schedule.active.get_mut(&0).unwrap();
-        part.cursor = MIN_HALF;
-        part.last_write = Some(now);
-        let later = now + STALLED;
-        let queued = schedule.next(3, later).unwrap();
-        assert_eq!(
-            queued,
-            Assignment {
-                start: BLOCK,
-                end: 2 * BLOCK,
-                donor: None
-            }
-        );
-        schedule.start(&queued, later);
-        let helper = schedule.next(3, later).unwrap();
-        assert_eq!(
-            helper,
-            Assignment {
-                start: MIN_HALF + (BLOCK - MIN_HALF) / 2,
-                end: BLOCK,
-                donor: Some(0)
-            }
-        );
-        schedule.start(&helper, later);
-        assert_eq!(schedule.active[&0].end, helper.start);
-        assert!(schedule.next(4, later).is_none());
-        for work in [
-            queued,
-            helper,
-            Assignment {
-                start: 0,
-                end: schedule.active[&0].end,
-                donor: None,
-            },
-        ] {
-            schedule.active.get_mut(&work.start).unwrap().cursor = work.end;
-            schedule.finish(work.start, later);
-        }
-        let segments = schedule.segments(later);
-        assert_eq!(segments.len(), 1);
-        assert_eq!(
-            (segments[0].start, segments[0].end, segments[0].downloaded),
-            (0, 2 * BLOCK, 2 * BLOCK)
-        );
-        assert!(!segments[0].active);
-    }
-
-    #[test]
-    fn does_not_split_before_data_or_when_a_half_would_be_too_small() {
-        let now = Instant::now();
-        let mut part = Part::new(0, BLOCK, now);
-        assert_eq!(part.midpoint(0, now + STALLED, BLOCK), None);
-        part.last_write = Some(now);
-        part.cursor = BLOCK - 2 * MIN_HALF + 1;
-        assert_eq!(part.midpoint(0, now + STALLED, BLOCK), None);
-    }
-}
+mod tests;

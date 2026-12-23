@@ -478,12 +478,18 @@ fn expired_session_removes_only_private_stage_and_busy_creation_is_rejected() {
     let f = fixture(vec![repository("one", "fixture-one", &["1.0.0"], vec![])]);
     install(&f, "one", "fixture-one", "1.0.0", true);
     let plan = planning::create(&f.state, request("one", None, false)).unwrap();
+    assert!(SessionLease::try_idle(&f.state).unwrap().is_none());
     let stage = {
         let mut sessions = f.state.mod_changes.lock().unwrap();
         let s = sessions.plans.get_mut(&plan.plan_id).unwrap();
         s.created = std::time::Instant::now() - std::time::Duration::from_secs(3601);
         s.staging.clone()
     };
+    let idle_lease = SessionLease::try_idle(&f.state).unwrap().unwrap();
+    assert!(stage.exists());
+    assert!(SessionLease::creating(&f.state).is_err());
+    assert!(SessionLease::try_idle(&f.state).unwrap().is_none());
+    drop(idle_lease);
     assert!(SessionLease::take(&f.state, &plan.plan_id).is_err());
     assert!(!stage.exists());
     let lease = SessionLease::creating(&f.state).unwrap();

@@ -98,32 +98,43 @@ pub(super) fn deserialize_relation_rows<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
+    use serde::de::Error as _;
+
+    let validate_row = |relation: &RepositoryRelation| {
+        crate::config::validate_map_relation(relation, "oc2-map").map_err(|error| error.to_string())
+    };
     let rows = Vec::<toml::Value>::deserialize(deserializer)?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let parsed = crate::models::deserialize_relations(toml::Value::Array(vec![row]))
-                .ok()
-                .and_then(|mut relations| relations.pop())
-                .filter(|relation| {
-                    crate::config::validate_map_relation(relation, "oc2-map").is_ok()
-                });
-            let Some(mut relation) = parsed else {
+    let mut relations = Vec::with_capacity(rows.len());
+    for row in rows {
+        // Dropping one invalid alternative can turn an OR group into a different requirement.
+        let grouped = row.as_table().is_some_and(|table| {
+            table.contains_key("group") || table.contains_key("install_by_default")
+        });
+        let parsed = crate::models::deserialize_relations(toml::Value::Array(vec![row]))
+            .map_err(|error| error.to_string())
+            .and_then(|mut rules| rules.pop().ok_or_else(|| "未知关系类型".to_owned()))
+            .and_then(|relation| validate_row(&relation).map(|()| relation));
+        let mut relation = match parsed {
+            Ok(relation) => relation,
+            Err(error) if grouped => return Err(D::Error::custom(error)),
+            Err(_) => {
                 log::warn!("Release note 的 relations 含有无效条目，已跳过");
-                return None;
-            };
-            relation.guid = relation.guid.trim().to_owned();
-            relation.filename = relation.filename.map(|name| name.trim().to_owned());
-            relation.location = relation
-                .location
-                .as_deref()
-                .and_then(crate::models::normalize_conflict_locations);
-            relation.version = crate::version_range::VersionRange::parse(&relation.version)
-                .expect("validated version range")
-                .canonical();
-            Some(relation)
-        })
-        .collect())
+                continue;
+            }
+        };
+        relation.guid = relation.guid.trim().to_owned();
+        relation.filename = relation.filename.map(|name| name.trim().to_owned());
+        relation.location = relation
+            .location
+            .as_deref()
+            .and_then(crate::models::normalize_conflict_locations);
+        relation.version = crate::version_range::VersionRange::parse(&relation.version)
+            .expect("validated version range")
+            .canonical();
+        relations.push(relation);
+    }
+    crate::config::validate_relation_groups(&relations, "oc2-map").map_err(D::Error::custom)?;
+    Ok(relations)
 }
 
 impl MapNoteMetadata {

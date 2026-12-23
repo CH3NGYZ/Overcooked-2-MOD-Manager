@@ -59,6 +59,7 @@ mod file_relation_hash;
 mod map_identity;
 mod map_level_names;
 mod map_note;
+mod relation_groups;
 mod relation_tables;
 // 社区地图发布：GitHub App 网页授权、安装范围查询与 Release / 附件写入
 mod map_publish;

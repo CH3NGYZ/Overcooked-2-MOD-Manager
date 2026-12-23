@@ -71,6 +71,12 @@ impl RelationRow {
     pub(super) fn apply_cli_overrides(&mut self, overrides: &Relations) -> bool {
         let named = overrides.get(self.kind);
         if self.target == "guid" {
+            if let Some(group) = self.details.group.as_deref() {
+                return overrides.rows.iter().any(|row| {
+                    row.details.group.as_deref() == Some(group)
+                        && row.name.eq_ignore_ascii_case(&self.name)
+                });
+            }
             return named.iter().any(|(name, value)| {
                 !matches!(value, RelationValue::FileConflict { .. })
                     && name.eq_ignore_ascii_case(&self.name)
@@ -125,46 +131,36 @@ impl Relations {
         kind: RelationKind,
         target: &str,
         name: &str,
-        version: Option<String>,
-        locations: Vec<String>,
+        mut details: RelationDetails,
         hash: Option<String>,
     ) -> Result<(), String> {
-        if target == "filename" {
-            let details = RelationDetails {
-                location: (!locations.is_empty()).then_some(locations),
-                ..Default::default()
-            };
-            self.rows
-                .push(RelationRow::new(kind, "filename", name, details)?.with_hash(hash)?);
-            return Ok(());
+        if !details.version.is_empty() {
+            details.version = canonical_spec(&details.version)?;
         }
-        if hash.is_some() {
-            return Err("--hash 仅用于 --filename".into());
-        }
-        let name = match target {
-            "guid" => normalize_guid(name)?,
-            "mapid" => {
-                crate::map_identity::normalize(name).ok_or(crate::map_identity::INVALID_MAP_ID)?
+        let target = match target {
+            "guid" if details.group.is_none() => {
+                return self.insert(kind, name, RelationValue::Detailed(details));
             }
+            "guid" => "guid",
+            "mapid" => "mapid",
+            "filename" => "filename",
             _ => return Err("关系目标必须是 --guid、--mapid 或 --filename".into()),
         };
-        let version = version.unwrap_or_default();
-        let version = if version.is_empty() {
-            version
-        } else {
-            canonical_spec(&version)?
-        };
-        let details = RelationDetails {
-            version,
-            location: (!locations.is_empty()).then_some(locations),
-            ..Default::default()
-        };
-        if target == "mapid" {
-            self.rows
-                .push(RelationRow::new(kind, "mapid", &name, details)?);
-            return Ok(());
-        }
-        self.insert(kind, &name, RelationValue::Detailed(details))
+        self.rows
+            .push(RelationRow::new(kind, target, name, details)?.with_hash(hash)?);
+        Ok(())
+    }
+
+    pub(super) fn validate_groups(&self, scope: &str) -> Result<(), String> {
+        crate::relation_groups::validate(self.rows.iter().filter_map(|row| {
+            Some(crate::relation_groups::GroupMember {
+                group: row.details.group.as_deref()?,
+                guid: &row.name,
+                optional: row.details.optional,
+                install_by_default: row.details.install_by_default.unwrap_or_default(),
+            })
+        }))
+        .map_err(|error| format!("{scope}: {error}"))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -363,12 +359,25 @@ fn parse_row(source: &str, row: Value) -> Result<RelationRow, String> {
         .remove("hash")
         .map(|value| json_text(&value, source, &name, "hash"))
         .transpose()?;
+    let group = fields
+        .remove("group")
+        .map(|value| match value {
+            Value::String(group) => Ok(group),
+            _ => Err(format!("{source} 里 {name} 的 group 必须是字符串")),
+        })
+        .transpose()?;
+    let install_by_default = fields
+        .remove("install_by_default")
+        .map(|value| super::json_bool(&value, source, &name, "install_by_default"))
+        .transpose()?;
     let value = relation_from_json(source, &name, &Value::Object(fields))?;
-    let RelationValue::Detailed(details) = value else {
+    let RelationValue::Detailed(mut details) = value else {
         return Err(format!(
             "{source} 带 filepath 的文件冲突须写在与 rules 同层的 file_conflicts 数组表中"
         ));
     };
+    details.group = group;
+    details.install_by_default = install_by_default;
     RelationRow::new(kind, target, &name, details)
         .and_then(|row| row.with_hash(hash))
         .map_err(|error| format!("{source}: {error}"))
@@ -380,6 +389,20 @@ pub(super) fn validate_details(
     name: &str,
     details: &mut RelationDetails,
 ) -> Result<(), String> {
+    if let Some(group) = details.group.as_mut() {
+        if kind != RelationKind::Requires || target != "guid" {
+            return Err("group 仅用于 requires + guid 关系".into());
+        }
+        if !crate::relation_groups::valid_group_name(group) {
+            return Err("group 不能为空或含有控制字符".into());
+        }
+        if name.len() > 256 || name.chars().any(char::is_control) {
+            return Err("依赖组的 guid 最多 256 字节，不能含有控制字符".into());
+        }
+        *group = group.trim().to_owned();
+    } else if details.install_by_default.is_some() {
+        return Err("install_by_default 必须与 group 一起声明".into());
+    }
     if details.optional && !kind.allows_optional() {
         return Err(format!(
             "{} 里的 {name} 标了 optional：只有 requires 可以可选",
@@ -429,6 +452,7 @@ pub(super) fn parse_version_groups(
             }
         }
         entry.require_rules()?;
+        entry.validate_groups()?;
         parsed.push(entry);
     }
     Ok(parsed)

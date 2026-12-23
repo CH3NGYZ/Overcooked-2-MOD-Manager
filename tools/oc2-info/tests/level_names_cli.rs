@@ -84,6 +84,159 @@ fn invalid_cli_options_fail_before_reading_info() {
     }
 }
 
+#[test]
+fn dependency_group_cli_and_ci_validate_complete_default_and_versioned_sets() {
+    let env =
+        r#"[{"kind":"requires","guid":"solo.manual","group":"solo","install_by_default":true}]"#;
+    let default = ["--requires", "--guid", "solo.catalog", "--group", "solo"];
+    let version = [
+        "--relations-for",
+        ">=2",
+        "--requires",
+        "--guid",
+        "solo.manual",
+        "--group",
+        "solo",
+    ];
+    let cases = [
+        (
+            vec![
+                "--requires",
+                "--guid",
+                "solo.catalog",
+                "--install-by-default",
+            ],
+            "[]",
+            "必须与 group",
+        ),
+        (
+            vec!["--requires", "--mapid", "other.map", "--group", "solo"],
+            "[]",
+            "requires + guid",
+        ),
+        (
+            vec!["--conflicts", "--guid", "solo.catalog", "--group", "solo"],
+            "[]",
+            "requires + guid",
+        ),
+        (
+            [&default[..], &["--install-by-default"]].concat(),
+            env,
+            "最多只能有一个",
+        ),
+        (
+            [&default[..], &["--optional"]].concat(),
+            env,
+            "optional 必须一致",
+        ),
+        (
+            [
+                &version[..],
+                &["--requires", "--guid", "SOLO.MANUAL", "--group", "solo"],
+            ]
+            .concat(),
+            "[]",
+            "不能重复声明",
+        ),
+        (
+            vec![],
+            r#"[{"kind":"requires","guid":"solo.manual","install_by_default":false}]"#,
+            "必须与 group",
+        ),
+        (
+            vec![],
+            r#"[{"kind":"requires","guid":"solo.manual","group":" \t"}]"#,
+            "group 不能为空",
+        ),
+    ];
+    for (args, env, message) in cases {
+        let output = cli()
+            .args(["--info", "not-read"])
+            .args(&args)
+            .env("OC2_MAP_RELATIONS", env)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?} {env}");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(message), "{args:?} {env}: {stderr}");
+    }
+}
+
+#[cfg(feature = "bundle-recompression")]
+#[test]
+fn print_keeps_valid_dependency_groups_and_rejects_invalid_sets_in_both_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("release.md");
+    for (prefix, scope) in [
+        ("", "default"),
+        ("[[relations.by_version]]\nversion = '>=2'\n", "by_version"),
+    ] {
+        let valid = format!(
+            r#"<!-- oc2-map
+level_set_name = "X"
+{prefix}[[relations.{scope}.rules]]
+kind = "requires"
+guid = "solo.manual"
+group = "solo"
+[[relations.{scope}.rules]]
+kind = "requires"
+guid = "solo.catalog"
+group = "solo"
+install_by_default = true
+-->
+"#
+        );
+        std::fs::write(&note, &valid).unwrap();
+        let printed = stdout(cli().arg("--print").arg(&note));
+        assert_eq!(declaration_table(&printed), declaration_table(&valid));
+
+        let invalid = valid.replace("guid = \"solo.manual\"", "guid = \"SOLO.CATALOG\"");
+        std::fs::write(&note, invalid).unwrap();
+        let output = cli().arg("--print").arg(&note).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(&format!("relations.{scope}")), "{stderr}");
+        assert!(stderr.contains("不能重复声明"), "{stderr}");
+    }
+}
+
+#[cfg(feature = "bundle-recompression")]
+#[test]
+#[ignore = "requires OC2_INFO_CHANMAO pointing to a real info file"]
+fn real_info_dependency_groups_from_ci_and_versioned_cli_round_trip() {
+    let path = std::env::var_os("OC2_INFO_CHANMAO").expect("OC2_INFO_CHANMAO must be set");
+    let declaration = stdout(cli().arg("--info").arg(&path)
+        .env("OC2_MAP_RELATIONS", r#"[
+            {"kind":"requires","guid":"solo.manual","group":"solo_chop_speed","install_by_default":false},
+            {"kind":"requires","guid":"SOLO.CATALOG","group":"solo_chop_speed","version":"<2"}
+        ]"#)
+        .args([
+            "--requires", "--guid", "solo.catalog", "--group", "solo_chop_speed", "--install-by-default",
+            "--relations-for", ">=2", "--requires", "--guid", "solo.manual", "--group", "solo_chop_speed", "--optional",
+            "--requires", "--guid", "solo.catalog", "--group", "solo_chop_speed", "--optional", "--install-by-default",
+        ]));
+    let table = declaration_table(&declaration);
+    assert_eq!(
+        serde_json::to_value(&table["relations"]).unwrap(),
+        json!({
+            "default": {"rules": [
+                {"kind":"requires","guid":"solo.manual","group":"solo_chop_speed","install_by_default":false},
+                {"kind":"requires","guid":"solo.catalog","group":"solo_chop_speed","install_by_default":true}
+            ]},
+            "by_version": [{"version": ">=2", "rules": [
+                {"kind":"requires","guid":"solo.manual","group":"solo_chop_speed","optional":true},
+                {"kind":"requires","guid":"solo.catalog","group":"solo_chop_speed","optional":true,"install_by_default":true}
+            ]}]
+        })
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("release.md");
+    std::fs::write(&note, &declaration).unwrap();
+    assert_eq!(stdout(cli().arg("--print").arg(&note)), declaration);
+}
+
 #[cfg(feature = "bundle-recompression")]
 #[test]
 #[ignore = "requires OC2_INFO_CHANMAO pointing to the real 3.1.1 info_chanmao"]

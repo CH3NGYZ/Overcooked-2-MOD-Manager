@@ -208,10 +208,8 @@ fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), Strin
             }
         }
     }
-    for relation in &metadata.relations {
-        crate::config::validate_map_relation(relation, &metadata.level_set_name)
-            .map_err(|_| invalid())?;
-    }
+    crate::config::validate_map_relations(&metadata.relations, &metadata.level_set_name)
+        .map_err(|_| invalid())?;
     for entry in &metadata.release_relations {
         let range =
             crate::version_range::VersionRange::parse(&entry.version).map_err(|_| invalid())?;
@@ -219,10 +217,8 @@ fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), Strin
             return Err(invalid());
         }
         crate::config::check_version_spec(&entry.version).map_err(|_| invalid())?;
-        for relation in &entry.relations {
-            crate::config::validate_map_relation(relation, &metadata.level_set_name)
-                .map_err(|_| invalid())?;
-        }
+        crate::config::validate_map_relations(&entry.relations, &metadata.level_set_name)
+            .map_err(|_| invalid())?;
         for rule in &entry.file_conflicts {
             crate::mod_changes::map_file_conflicts::validate_rule(rule).map_err(|_| invalid())?;
         }

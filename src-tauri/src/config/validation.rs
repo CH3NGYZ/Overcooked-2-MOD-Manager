@@ -134,37 +134,35 @@ fn validate_mod_relations(
     relations: &[RepositoryRelation],
     repo: &ModRepositoryExport,
 ) -> Result<(), ConfigError> {
-    let mut groups = std::collections::HashMap::new();
     for relation in relations {
         validate_relation(relation, &repo.name, &repo.plugin_guid)?;
-        if relation.group.is_empty() {
-            continue;
-        }
-        let group = relation.group.as_str();
-        let (optional, has_default, guids) = groups
-            .entry(group)
-            .or_insert_with(|| (relation.optional, false, HashSet::new()));
-        let invalid = |reason: &str| {
-            ConfigError::Invalid(crate::locale_tag::with_params(
-                "source.tomlInvalid",
-                &[(
-                    "reason",
-                    &format!("{}: group `{group}`: {reason}", repo.name),
-                )],
-            ))
-        };
-        if *optional != relation.optional {
-            return Err(invalid("同组的 optional 必须一致"));
-        }
-        if !guids.insert(relation.guid.trim().to_ascii_lowercase()) {
-            return Err(invalid("同组不能重复声明相同的 guid（忽略大小写）"));
-        }
-        if *has_default && relation.install_by_default {
-            return Err(invalid("同组最多只能有一个 install_by_default = true"));
-        }
-        *has_default |= relation.install_by_default;
     }
-    Ok(())
+    validate_relation_groups(relations, &repo.name)
+}
+
+pub(crate) fn validate_relation_groups(
+    relations: &[RepositoryRelation],
+    owner: &str,
+) -> Result<(), ConfigError> {
+    use crate::relation_groups::{GroupMember, validate};
+
+    validate(
+        relations
+            .iter()
+            .filter(|r| !r.group.is_empty())
+            .map(|r| GroupMember {
+                group: &r.group,
+                guid: &r.guid,
+                optional: r.optional,
+                install_by_default: r.install_by_default,
+            }),
+    )
+    .map_err(|error| {
+        ConfigError::Invalid(crate::locale_tag::with_params(
+            "source.tomlInvalid",
+            &[("reason", &format!("{owner}: {error}"))],
+        ))
+    })
 }
 
 fn valid_plugin_guid(guid: &str) -> bool {
@@ -246,6 +244,16 @@ pub(crate) fn validate_map_relation(
     validate_relation_for(relation, map_name, None)
 }
 
+pub(crate) fn validate_map_relations(
+    relations: &[RepositoryRelation],
+    map_name: &str,
+) -> Result<(), ConfigError> {
+    for relation in relations {
+        validate_map_relation(relation, map_name)?;
+    }
+    validate_relation_groups(relations, map_name)
+}
+
 pub(super) fn validate_relation(
     relation: &RepositoryRelation,
     repository_name: &str,
@@ -273,18 +281,16 @@ fn validate_relation_for(
         )));
     }
     if !relation.group.is_empty() || relation.install_by_default {
-        if owner_guid.is_none()
-            || relation.kind != RelationKind::Requires
+        if relation.kind != RelationKind::Requires
             || !valid_plugin_guid(&relation.guid)
-            || relation.group.trim().is_empty()
-            || relation.group.chars().any(char::is_control)
+            || !crate::relation_groups::valid_group_name(&relation.group)
         {
             return Err(ConfigError::Invalid(crate::locale_tag::with_params(
                 "source.tomlInvalid",
                 &[(
                     "reason",
                     &format!(
-                        "{repository_name}: group 和 install_by_default 仅支持 MOD 的 requires + guid 规则，且 group 必须非空"
+                        "{repository_name}: group 和 install_by_default 仅支持 requires + guid 规则，且 group 必须非空"
                     ),
                 )],
             )));

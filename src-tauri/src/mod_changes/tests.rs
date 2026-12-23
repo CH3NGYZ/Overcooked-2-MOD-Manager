@@ -335,6 +335,91 @@ mod dependency_groups {
         assert!(solved.nodes[3].enabled && solved.nodes[2].current.is_none());
     }
 
+    const LISTED_CHOP_SPEED: &str = "com.example.listed-chop-speed";
+    const MANUAL_CHOP_SPEED: &str = "com.example.manual-chop-speed";
+
+    fn map_group(optional: bool) -> Inventory {
+        let rules = [(MANUAL_CHOP_SPEED, false), (LISTED_CHOP_SPEED, true)]
+            .into_iter()
+            .map(|(guid, install_by_default)| {
+                let mut edge = relation(RelationKind::Requires, guid, ">=2");
+                edge.relation.group = "solo_chop_speed".into();
+                edge.relation.optional = optional;
+                edge.relation.install_by_default = install_by_default;
+                edge
+            })
+            .collect();
+        let mut map = candidate("map", "1.0", rules);
+        map.map_identity = map.provides.pop();
+        let mut map = node("map", None, vec![map]);
+        map.kind = NodeKind::Map;
+        Inventory {
+            nodes: vec![
+                map,
+                node(
+                    LISTED_CHOP_SPEED,
+                    None,
+                    vec![candidate(LISTED_CHOP_SPEED, "2.0", vec![])],
+                ),
+            ],
+        }
+    }
+
+    fn append_manual_chop_speed(inventory: &mut Inventory, version: &str, enabled: bool) {
+        let mut plugin = candidate(MANUAL_CHOP_SPEED, version, vec![]);
+        plugin.source_id = None;
+        plugin.tag = None;
+        let mut installed = node("loose:manual-chop-speed", Some(plugin), vec![]);
+        installed.enabled = enabled;
+        inventory.nodes.push(installed);
+    }
+
+    #[test]
+    fn required_map_group_preserves_a_compatible_manual_dll_or_installs_the_listed_default() {
+        let mut inventory = map_group(false);
+        assert!(install(&inventory, 0).nodes[1].enabled);
+
+        append_manual_chop_speed(&mut inventory, "2.0", true);
+        let solved = install(&inventory, 0);
+        assert_eq!(solved.nodes[2], inventory.nodes[2]);
+        assert!(solved.nodes[1].current.is_none());
+        let evaluation = evaluate(&solved);
+        let [matched] = evaluation[0].runtime.as_slice() else {
+            panic!("map dependency group must produce one evaluation");
+        };
+        assert_eq!(matched.state, EvaluationState::Satisfied);
+        assert_eq!(matched.relation.guid, MANUAL_CHOP_SPEED);
+
+        inventory.nodes.pop();
+        append_manual_chop_speed(&mut inventory, "1.0", true);
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[1].enabled);
+        assert_eq!(solved.nodes[2], inventory.nodes[2]);
+    }
+
+    #[test]
+    fn optional_map_group_is_first_install_only_and_preserves_a_disabled_manual_dll() {
+        let inventory = map_group(true);
+        let request = intent(
+            "map",
+            Some(inventory.nodes[0].candidates[0].id.clone()),
+            true,
+        );
+        let (result, solved) = solve_with_inventory(&inventory, &request);
+        assert_eq!(result.status, SolveStatus::Ready);
+        assert_eq!(result.default_installs, [LISTED_CHOP_SPEED]);
+        let mut installed = solved.unwrap();
+        installed.nodes[1].current = None;
+        installed.nodes[1].enabled = false;
+        assert!(install(&installed, 0).nodes[1].current.is_none());
+
+        let mut inventory = inventory;
+        append_manual_chop_speed(&mut inventory, "2.0", false);
+        let solved = install(&inventory, 0);
+        assert!(solved.nodes[1].current.is_none());
+        assert_eq!(solved.nodes[2], inventory.nodes[2]);
+    }
+
     #[test]
     fn required_groups_accept_one_compatible_member_and_backtrack_on_conflict() {
         let mut inventory = graph(false);

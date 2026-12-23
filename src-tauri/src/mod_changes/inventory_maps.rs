@@ -219,6 +219,7 @@ pub(crate) fn require_framework(relations: &mut Vec<RepositoryRelation>) {
     if !relations.iter().any(|relation| {
         relation.kind == RelationKind::Requires
             && !relation.optional
+            && relation.group.is_empty()
             && relation
                 .guid
                 .eq_ignore_ascii_case(crate::mods::plugin_target::DIYLEVEL_GUID)

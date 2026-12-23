@@ -50,19 +50,11 @@ fn grouped_requirement_errors_are_rejected_in_each_source_scope() {
 }
 
 #[test]
-fn map_sources_reject_group_fields_in_default_and_versioned_rules() {
+fn map_sources_validate_dependency_groups_in_each_rule_scope() {
     let location = crate::repository_sources::SourceLocation::parse("index.toml").unwrap();
     let parse =
         |text: &str| crate::map_sources::parse_document(text, &location, &Default::default());
-    for (scope, prefix) in [
-        ("default", ""),
-        (
-            "by_version",
-            "[[maps.relations.by_version]]\nversion = '>=2'\n",
-        ),
-    ] {
-        let source = format!(
-            r#"[[maps]]
+    let source = r#"[[maps]]
 name_i18n.zh-CN = "地图"
 provider = "github"
 username = "example"
@@ -72,21 +64,34 @@ level_set_name = "map"
 [[maps.asset_rules]]
 type = "exact"
 value = "map.zip"
-{prefix}[[maps.relations.{scope}.rules]]
-kind = "requires"
-guid = "fixture_loader_a"
-"#
-        );
-        parse(&source).unwrap();
-        for fields in [
-            "group='loader'",
-            "install_by_default=false",
-            "install_by_default=true",
+"#;
+    let primary =
+        "kind='requires'\nguid='fixture.loader.a'\ngroup='loader'\ninstall_by_default=true\n";
+    let default = format!("[[maps.relations.default.rules]]\n{primary}");
+    let versioned = format!(
+        "[[maps.relations.by_version]]\nversion = '>=2'\n[[maps.relations.by_version.rules]]\n{primary}"
+    );
+    // Reusing the same group and GUID is legal in another rule scope.
+    let document = parse(&format!("{source}{default}{versioned}")).unwrap();
+    assert!(document.maps[0].relations[0].install_by_default);
+    assert_eq!(
+        document.maps[0].release_relations[0].relations[0].group,
+        "loader"
+    );
+
+    for (scope, rules) in [("default", default), ("by_version", versioned)] {
+        for invalid in [
+            "kind='requires'\nguid=' FIXTURE.LOADER.A '\ngroup='loader'",
+            "kind='requires'\nguid='fixture.loader.b'\ngroup='loader'\ninstall_by_default=true",
+            "kind='requires'\nguid='fixture.loader.b'\ngroup='loader'\noptional=true",
+            "kind='requires'\nguid='fixture.loader.b'\ninstall_by_default=false",
+            "kind='conflicts'\nguid='fixture.loader.b'\ngroup='loader'",
+            "kind='compatible'\nguid='fixture.loader.b'\ngroup='loader'",
+            "kind='requires'\nfilename='loader.dll'\ngroup='loader'",
+            "kind='requires'\nmapid='example.map'\ngroup='loader'",
         ] {
-            assert!(
-                parse(&format!("{source}{fields}\n")).is_err(),
-                "{scope}: {fields}"
-            );
+            let text = format!("{source}{rules}[[maps.relations.{scope}.rules]]\n{invalid}\n");
+            assert!(parse(&text).is_err(), "{scope}: {invalid}");
         }
     }
 }

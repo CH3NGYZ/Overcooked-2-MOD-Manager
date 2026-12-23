@@ -54,7 +54,8 @@ pub(crate) use sources::{sync_developer_mod_sources, synchronize_builtin_reposit
 pub(crate) use validation::check_version_spec;
 pub(crate) use validation::validate_bundled_plugin_guids;
 pub(crate) use validation::{
-    validate_map_relation, validate_mod_repository, validate_release_asset_digests,
+    validate_map_relation, validate_map_relations, validate_mod_repository,
+    validate_relation_groups, validate_release_asset_digests,
 };
 
 /// 配置读写失败。

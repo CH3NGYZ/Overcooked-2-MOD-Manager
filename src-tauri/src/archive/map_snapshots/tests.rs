@@ -47,6 +47,19 @@ fn map_relation_snapshots_are_not_install_manifests() {
 fn map_relation_snapshots_round_trip_and_tolerate_broken_files() {
     let dir = temp_manifest_dir("map-relations");
     let mut snapshots = crate::models::MapRelationSnapshots::default();
+    let mut listed = requires("com.example.listed", "1.0.0");
+    listed.group = "solo_chop_speed".into();
+    listed.install_by_default = true;
+    let mut manual = requires("com.example.manual", "1.1.0");
+    manual.group.clone_from(&listed.group);
+    let mut optional = listed.clone();
+    optional.optional = true;
+    let overrides = vec![crate::models::ReleaseRelationOverride {
+        version: ">=2".into(),
+        relations: vec![optional],
+        file_conflicts: Vec::new(),
+    }];
+    let default = vec![requires("dep.guid", "1.0.0"), listed, manual];
     snapshots.entries.insert(
         "map".into(),
         crate::models::MapRelationSnapshot {
@@ -57,21 +70,16 @@ fn map_relation_snapshots_round_trip_and_tolerate_broken_files() {
             author: "Author".into(),
             group_i18n: BTreeMap::new(),
             group: String::new(),
-            relations: vec![requires("dep.guid", "1.0.0")],
+            relations: default,
             file_conflicts: Vec::new(),
-            release_relations: Vec::new(),
-            installed_mapset_version: String::new(),
+            release_relations: overrides,
+            installed_mapset_version: "2.0".into(),
             installed_release_published_at: None,
         },
     );
     write_map_relation_snapshots(&dir, &snapshots).unwrap();
     let loaded = read_map_relation_snapshots(&dir);
-    assert_eq!(loaded.entries.len(), 1);
-    assert_eq!(loaded.entries["map"].level_set_name, "Set");
-    assert_eq!(
-        loaded.entries["map"].relations,
-        vec![requires("dep.guid", "1.0.0")]
-    );
+    assert_eq!(loaded.entries, snapshots.entries);
 
     // 损坏：返回默认值而不是 Err/panic
     std::fs::write(dir.join("map-relations.json"), b"{ not json").unwrap();

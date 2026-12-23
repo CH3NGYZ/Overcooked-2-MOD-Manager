@@ -54,6 +54,9 @@ oc2-info --convert2lzma <文件或文件夹>    # LZ4/LZ4HC 转 LZMA
 | `--mapid <ID>` | 为当前地图明确登记稳定关系 ID；同一地图所有版本保持一致 | 例 `community.breakfast` | 不写 `mapid`，其他地图不能按 ID 依赖它 |
 | `--relations-for <区间>` | 开始一组按**当前地图包版本**选择的完整关系覆盖 | 例 `">=1.0,<=2.0"` | 后续关系进入 `default` |
 | `--requires` / `--compatible` / `--conflicts` | 开始一条关系；随后必须用 `--guid`、`--mapid` 或 `--filename` 指定唯一目标，可加 `--version`、`--location`、`--hash` | 例 `--requires --guid com.example.base --version ">=1.0"` | 不生成此条关系 |
+| `--group <组名>` | 将这一条 `--requires --guid` 加入依赖组；组内任一成员满足即可 | 例 `--group solo_chop_speed` | 该规则独立判断 |
+| `--install-by-default` | 将当前依赖组成员标为首选安装项，同组最多一项 | 必须同时给 `--group` | 不是首选项 |
+| `--optional` | 将当前 `--requires` 标为可选；同组所有成员必须一致 | 布尔开关 | 依赖为必需 |
 | `--json` | 单行 JSON，含 info 身份、关卡列表、内部路径及外部引用；只有显式给 `--mapid` 才输出该字段 | — | — |
 | `--convert2lz4hc3 <路径>` | 独立将 LZMA UnityFS Bundle 转为 LZ4HC3 | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
 | `--convert2lzma <路径>` | 独立将 LZ4 或任意 HC 等级的 UnityFS Bundle 转为 LZMA | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
@@ -93,7 +96,9 @@ Release note 的 `<!-- oc2-map -->` 块中，每条默认规则单独写成 `[[r
 | `guid` / `mapid` / `filename` | 三选一 | MOD 的插件 GUID、地图身份、精确文件名（含 DLL 或普通文件，不含路径或通配符）。GUID 不受 DLL 改名影响。 |
 | `version` | 选填，仅 GUID / 地图 | 如 `">=1.0,<2.0"`。省略、`""` 或 `"*"` 不限版本。限定的是目标 MOD 或地图集的版本，不是当前地图的版本；文件名关系不写此字段。 |
 | `location` | 选填 | 游戏相对目录字符串或非空数组，仅匹配直接父目录。GUID / 地图只在 `conflicts` 使用；`filename` 的 `requires` 和 `conflicts` 均可使用。省略时，GUID 冲突递归匹配 `BepInEx/plugins` 及所有子目录，文件名目标只查 `BepInEx/plugins` 本层，地图冲突不限目录。文件名作用域限于插件目录及其子目录，排除专用地图目录。 |
-| `optional` | 选填，仅 `requires` | 布尔值；默认 `false`，设为 `true` 时缺失不会阻止安装。 |
+| `optional` | 选填，仅 `requires` | 布尔值；默认 `false`，设为 `true` 时缺失不会阻止安装。同组成员取值必须一致。 |
+| `group` | 选填，仅 `requires` + `guid` | 非空依赖组名（区分大小写）；同一关系范围中的同组成员为备选方案。 |
+| `install_by_default` | 选填，须显式写 `group` | 布尔值；默认 `false`。当需要为该组安装 MOD 时，标记管理器优先选择的安装项。同组最多一个 `true`。 |
 | `prerelease` | 选填，仅 GUID / 地图 | `true` 仅匹配预发布，`false` 仅匹配正式版，省略不限制。地图声明可用于 `requires`，MOD 源的 `requires` 不接受此字段。 |
 
 `mapid` 是数据源维护者明确分配的稳定字符串，不从作者、英文名、中文名、`uid`、`base_uid` 或仓库身份推导。目标源必须在地图条目或 `oc2-map` 块中显式声明同一个 `mapid`；未声明 ID 的地图仍可显示和安装，但不能满足 mapid 关系。匹配保留 ID 拼写并忽略 ASCII 大小写。字段名固定为 `mapid`，不使用 `map_id` 或 `modid`。
@@ -138,6 +143,22 @@ oc2-info --info .\info_my_map --mapid example.maps.my `
 地图的 `location` 填**地图集目录的直接父目录**（通常是框架的 `levels` 目录），不要填 ZIP、
 `info` 文件或地图集目录本身。GUID 填 DLL 的直接父目录；`filename` 填文件的直接父目录。
 列多个目录时，命中任意一个即可，不递归。
+
+### 用多个 MOD 满足同一项依赖
+
+例如地图需要单人切菜加速，两种 MOD 有不同的真实 GUID：一款未收录但玩家可能已手动安装，另一款已收录且适合作为首选。把两条 `requires` 加入同一个 `solo_chop_speed` 组，只在已收录的成员上标 `--install-by-default`：
+
+```powershell
+oc2-info --info .\info_my_map `
+    --requires --guid com.example.solo.manual --group solo_chop_speed `
+    --requires --guid com.example.solo.catalog --group solo_chop_speed --install-by-default
+```
+
+请把示例 GUID 换成实际值。任一已安装成员符合自己的 `--version` 条件就满足整组；未收录的 GUID 不会因此变成可下载的 MOD。两条规则不互相排斥，也不会变成两项都必须安装的独立依赖。
+
+组名逐条显式填写；同组 GUID 不可重复（忽略大小写），`--optional` 要么每个成员都写，要么都不写。若此依赖组仅适用于部分地图包版本，在这两条规则前加 `--relations-for ">=2.0,<3.0"` 即可；写在其后的关系构成完整覆盖，不继承默认规则。同名依赖组在默认关系和不同覆盖组中独立校验。
+
+`--print` 会校验并保留默认与逐版本关系中的 `group` 和 `install_by_default` 字段。识别依赖组需要支持地图依赖组的管理器；更新工具本身不会改变旧版管理器的行为。
 
 ### 文件关系常见问题：目录、更新与 SHA-256
 
@@ -215,6 +236,8 @@ hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 $env:OC2_MAP_RELATIONS = @'
 [
   {"kind":"requires","mapid":"community.daxue","version":">=0.3.1"},
+  {"kind":"requires","guid":"com.example.solo.manual","group":"solo_chop_speed"},
+  {"kind":"requires","guid":"com.example.solo.catalog","group":"solo_chop_speed","install_by_default":true},
   {"kind":"requires","filename":"music.bundle","optional":true},
   {"kind":"conflicts","guid":"com.example.oldloader","version":">=2.0","prerelease":true},
   {"kind":"conflicts","filename":"BundledDependency.dll","location":["BepInEx/plugins","BepInEx/plugins/Legacy"]}
@@ -281,10 +304,9 @@ oc2-info --info .\info_x
 | `OC2_MAP_REQUIRES` | 依赖的 JSON 对象：`{"GUID": "version 表达式"}` 或 `{"GUID": {…}}` |
 | `OC2_MAP_COMPATIBLE` | 兼容关系，同上 |
 | `OC2_MAP_CONFLICTS` | GUID 排斥关系，支持 `version` / `prerelease` / `location`，也支持文件名键及 `{ "filepath": "…", "hash": "…" }` |
-| `OC2_MAP_RELATIONS` | 统一关系 JSON 数组，每项写 `kind` 和 `guid` / `mapid` / `filename` 三者之一 |
+| `OC2_MAP_RELATIONS` | 默认关系 JSON 数组，每项写 `kind` 和 `guid` / `mapid` / `filename` 三者之一；`requires` + `guid` 可写 `group`、`install_by_default` |
 
-命令行优先于环境变量：同 `kind` 和目标的 GUID / 地图规则被替换；统一的文件名规则只覆盖同 `kind`、
-同文件名和同目录的部分，其他目录保留。
+命令行优先于环境变量：同 `kind` 和目标的普通 GUID / 地图规则被替换；依赖组成员只覆盖同组同 GUID 的成员，不覆盖独立规则。统一的文件名规则只覆盖同 `kind`、同文件名和同目录的部分，其他目录保留。合并后的每个关系范围单独校验。`OC2_MAP_RELATIONS` 不声明逐版本覆盖；用 `--relations-for` 和相同的关系参数即可。
 
 ## 输出示例
 

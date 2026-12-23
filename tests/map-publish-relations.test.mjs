@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { buildOverrides, overrideDrafts, buildRelationFields, readRelationTables, relationIssue, emptyRelationTables } from '../src/mapPublishRelations.ts'
+import { assetRelationOverride, buildOverrides, overrideDrafts, buildRelationFields, readRelationTables, relationIssue, emptyRelationTables, withAssetRelations } from '../src/mapPublishRelations.ts'
+import { metadataForStep } from '../src/mapPublishRelease.ts'
 
 const original = [{ version: '>=0.9', relations: [
   { kind: 'requires', guid: 'dev.gua.overcooked.diylevel', version: '>=0.10.0', optional: true },
@@ -135,6 +136,66 @@ test('统一文件关系保留 SHA-256，区分同名文件的不同内容', () 
   assert.equal(buildOverrides(drafts)[0].relations[0].hash, hash.toLowerCase())
   drafts[0].requires[0].hash = 'invalid'
   assert.equal(relationIssue(tables, drafts), 'relation-override-0-requires-0-hash')
+})
+
+const chopSpeedGroup = [
+  { kind: 'requires', guid: 'fixture.local.chopspeed', group: 'solo_chop_speed', version: '>=1' },
+  { kind: 'requires', guid: 'fixture.catalog.chopspeed', group: 'solo_chop_speed', version: '*', install_by_default: true },
+]
+
+test('未上架 GUID 和已收录的默认项同组，地图资料、版本保存与重开保留关系', () => {
+  const initial = {
+    ...buildRelationFields(emptyRelationTables()), relations: chopSpeedGroup,
+    asset: '', asset_versions: [], release_relations: [],
+  }
+  const tables = readRelationTables(initial)
+  assert.equal(relationIssue(tables, []), null)
+  tables.requires[0].group = ' solo_chop_speed '
+  const draft = { ...initial, ...buildRelationFields(tables) }
+  assert.deepEqual(draft.relations, chopSpeedGroup)
+  const wire = metadataForStep('metadata', initial, draft)
+  assert.deepEqual(buildRelationFields(readRelationTables(JSON.parse(JSON.stringify(wire)))).relations, chopSpeedGroup)
+  assert.deepEqual(metadataForStep('versions', initial, { ...draft, relations: [] }).relations, chopSpeedGroup)
+})
+
+test('逐资产预填继承组成员及默认项，确认只替换等值覆写且重开不丢组', () => {
+  const defaults = readRelationTables({ relations: chopSpeedGroup })
+  assert.deepEqual(buildOverrides([assetRelationOverride(defaults, [], '2.1')])[0].relations, chopSpeedGroup)
+  const inherited = [{ version: '>=2,<3', relations: chopSpeedGroup.map(rule => ({ ...rule, optional: true })) }]
+  const entries = overrideDrafts(inherited)
+  const editing = assetRelationOverride(defaults, entries, '2.1')
+  editing.requires[0].range = '>=1.2'
+  assert.deepEqual(buildOverrides(entries), inherited)
+  const saved = buildOverrides(withAssetRelations(entries, '2.1', editing))
+  const reopened = overrideDrafts(JSON.parse(JSON.stringify(saved)))
+  assert.equal(relationIssue(defaults, reopened), null)
+  assert.deepEqual(buildOverrides([assetRelationOverride(defaults, reopened, '2.1')])[0], saved[0])
+  assert.equal(saved[0].relations[0].version, '>=1.2')
+  assert.equal(saved[0].relations[1].install_by_default, true)
+  assert.deepEqual(buildOverrides(withAssetRelations(reopened, '2.1', null)), inherited)
+  assert.deepEqual(buildOverrides([assetRelationOverride(defaults, reopened, '2.2')])[0].relations, inherited[0].relations)
+})
+
+test('依赖组选项限 requires + GUID；组内 GUID 唯一、optional 一致、默认项唯一', () => {
+  for (const [candidate, field] of [
+    [{ guid: 'Fixture.Local.CHOPSPEED', version: '>=2' }, 'guid'],
+    [{ optional: true }, 'group'],
+    [{ group: '', install_by_default: true }, 'group'],
+    [{ group: 'solo\nchop_speed' }, 'group'],
+    [{ guid: 'x'.repeat(257) }, 'guid'],
+  ]) {
+    const tables = readRelationTables({ relations: [chopSpeedGroup[0], { ...chopSpeedGroup[1], ...candidate }] })
+    assert.equal(relationIssue(tables, []), `relation-default-requires-1-${field}`)
+  }
+  const tables = readRelationTables({ relations: chopSpeedGroup.map(rule => ({ ...rule, install_by_default: true })) })
+  assert.equal(relationIssue(tables, []), 'relation-default-requires-1-group')
+  tables.requires[1].group = 'Solo_chop_speed'
+  assert.equal(relationIssue(tables, []), null)
+  tables.requires[1] = { mapid: 'fixture.map', group: 'solo_chop_speed', range: '' }
+  assert.equal(relationIssue(tables, []), 'relation-default-requires-1-mapid')
+  tables.requires.pop()
+  tables.conflicts.push({ guid: 'fixture.conflict', group: 'solo_chop_speed', range: '' })
+  assert.equal(relationIssue(tables, []), 'relation-default-conflicts-0-guid')
 })
 
 test('IPC、草稿重置与保存都携带 release_relations，进度用每次请求的回调开关', () => {

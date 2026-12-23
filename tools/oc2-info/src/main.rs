@@ -92,6 +92,8 @@ mod convert;
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+#[path = "../../../src-tauri/src/relation_groups.rs"]
+mod relation_groups;
 #[path = "../../../src-tauri/src/relation_tables.rs"]
 mod relation_tables;
 
@@ -164,6 +166,9 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   --mapid <本地图 ID>                         在声明块中登记本地图的显式稳定 ID
   --relations-for <本地图版本区间>             开始一组按本地图版本选择的关系覆盖
   --requires   --guid <GUID> [--version <区间>] 必须存在且版本符合要求
+  --group <组名>                               将当前 requires + guid 加入依赖组，组内任一项满足即可
+  --install-by-default                        当前依赖组成员是首选安装项；必须同时给 --group
+  --optional                                  当前 requires 为可选；同组成员须全部给或全部省略
   --compatible --guid <GUID> [--version <区间>] 已安装时版本必须符合要求
   --conflicts  --guid <GUID> [--version <区间>] [--location <目录>] 已安装且命中时冲突
   --requires   --mapid <地图 ID> [--version <区间>] 必须安装指定地图
@@ -193,8 +198,9 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
     *              不限制版本（conflicts 里表示「只要装了就不行」）
   不支持 `~=`：兼容某一段请写成明确的上下限，例如 >=1.0,<2.0
 
-  高级字段（prerelease / optional）命令行不提供，走环境变量的 JSON 写法，
-  见 README「关系」一节。
+  同一依赖组的 GUID 不可重复（忽略大小写），最多一个 --install-by-default。
+  --relations-for 后使用相同的依赖组参数；不同版本覆盖独立校验。
+  prerelease 通过 OC2_MAP_RELATIONS 的 JSON 写法设置，见 README「关系」一节。
 
 其它：
   --convert2lz4hc3     把 LZMA Bundle 转为 LZ4HC3；原 --convert 已改名
@@ -221,7 +227,8 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
       对象值支持 version / prerelease / optional / location。旧 min_version 和 max_version 折成 version。
       OC2_MAP_CONFLICTS 也接受 {"common-old":{"filepath":"BepInEx/plugins/Legacy/common-old"}}。
   OC2_MAP_RELATIONS
-      统一关系 JSON 数组，每项填写 kind，并从 guid、mapid、filename 中选择一个目标字段。
+      默认关系 JSON 数组，每项填写 kind，并从 guid、mapid、filename 中选择一个目标字段。
+      requires + guid 可加 group 和可选布尔字段 install_by_default。
       例：[{"kind":"requires","mapid":"community.daxue","version":">=0.3.1"},
            {"kind":"conflicts","filename":"old.dll","location":["BepInEx/plugins/Legacy"]}]
       GUID 与地图 ID 可省略 version。目录范围用于 conflicts 和 requires + filename。
@@ -348,6 +355,8 @@ struct RelationDetails {
     prerelease: Option<bool>,
     location: Option<Vec<String>>,
     optional: bool,
+    group: Option<String>,
+    install_by_default: Option<bool>,
 }
 
 /// 输出时合并按名索引的 CLI / CI 声明和逐条提供的规则。
@@ -457,6 +466,11 @@ impl VersionedMapRelations {
             return Err(format!("地图版本区间 {} 至少需要一条关系", self.version));
         }
         Ok(())
+    }
+
+    fn validate_groups(&self) -> Result<(), String> {
+        self.relations
+            .validate_groups(&format!("relations.by_version ({})", self.version))
     }
 }
 
@@ -655,10 +669,19 @@ fn main() -> ExitCode {
                 let mut version = None;
                 let mut locations = Vec::new();
                 let mut hash = None;
+                let mut details = RelationDetails::default();
                 while arguments.peek().is_some_and(|next| {
                     matches!(
                         next.as_str(),
-                        "--guid" | "--mapid" | "--filename" | "--version" | "--location" | "--hash"
+                        "--guid"
+                            | "--mapid"
+                            | "--filename"
+                            | "--version"
+                            | "--location"
+                            | "--hash"
+                            | "--group"
+                            | "--install-by-default"
+                            | "--optional"
                     )
                 }) {
                     let option = arguments.next().unwrap();
@@ -704,6 +727,18 @@ fn main() -> ExitCode {
                                 return usage_error("--hash 后面缺少 SHA-256");
                             }
                         }
+                        "--group" => {
+                            if details.group.is_some() {
+                                return usage_error("每条关系只能指定一次 --group");
+                            }
+                            details.group =
+                                arguments.next_if(|next| !next.starts_with("--") && next != "-h");
+                            if details.group.is_none() {
+                                return usage_error("--group 后面缺少依赖组名");
+                            }
+                        }
+                        "--install-by-default" => details.install_by_default = Some(true),
+                        "--optional" => details.optional = true,
                         _ => unreachable!(),
                     }
                 }
@@ -728,9 +763,9 @@ fn main() -> ExitCode {
                     Some(group) => &mut group.relations,
                     None => &mut overrides.relations,
                 };
-                if let Err(message) =
-                    relations.insert_cli(kind, &target, &name, version, locations, hash)
-                {
+                details.version = version.unwrap_or_default();
+                details.location = (!locations.is_empty()).then_some(locations);
+                if let Err(message) = relations.insert_cli(kind, &target, &name, details, hash) {
                     return content_error(&message);
                 }
             }
@@ -767,6 +802,18 @@ fn main() -> ExitCode {
 
 /// 读文件 → 解析 → 输出。
 fn run(path: &str, json_only: bool, overrides: Overrides) -> ExitCode {
+    let (declarations, mapid) = if json_only {
+        (None, overrides.mapid)
+    } else {
+        let mut declarations = match Declarations::from_env() {
+            Ok(declarations) => declarations,
+            Err(message) => return content_error(&message),
+        };
+        if let Err(message) = declarations.apply(overrides) {
+            return content_error(&message);
+        }
+        (Some(declarations), None)
+    };
     let entries = match asset_bundle::read_bundle_metadata_file(std::path::Path::new(path)) {
         Ok(entries) => entries,
         Err(error) => {
@@ -775,7 +822,7 @@ fn run(path: &str, json_only: bool, overrides: Overrides) -> ExitCode {
         }
     };
     let mut documents = asset_bundle::metadata_documents(entries);
-    if json_only {
+    let Some(declarations) = declarations else {
         let documents: Vec<_> = documents.collect();
         let Some(metadata) = documents
             .iter()
@@ -787,17 +834,12 @@ fn run(path: &str, json_only: bool, overrides: Overrides) -> ExitCode {
             Ok(resources) => resources,
             Err(error) => return content_error(&error),
         };
-        return print_json(&metadata, resources, path, overrides.mapid);
-    }
+        return print_json(&metadata, resources, path, mapid);
+    };
     let Some(metadata) = documents.find_map(|(_, file)| asset_bundle::collect_level_set(&file))
     else {
         return content_error(&describe(&asset_bundle::ParseError::MissingLevelSetInfo));
     };
-    let mut declarations = match Declarations::from_env() {
-        Ok(declarations) => declarations,
-        Err(message) => return content_error(&message),
-    };
-    declarations.apply(overrides);
     match render_block(&metadata, &declarations) {
         Ok(text) => {
             print!("{text}");
@@ -878,7 +920,7 @@ impl Declarations {
     }
 
     /// 命令行覆盖环境变量：同名项以命令行为准，不同项合并。
-    fn apply(&mut self, overrides: Overrides) {
+    fn apply(&mut self, overrides: Overrides) -> Result<(), String> {
         for (locale, value) in overrides.names {
             match self.names.iter_mut().find(|(key, _)| *key == locale) {
                 Some(slot) => slot.1 = value,
@@ -916,6 +958,11 @@ impl Declarations {
         self.mapid = overrides.mapid;
         self.relations.merge_overrides(overrides.relations);
         self.version_groups = overrides.version_groups;
+        self.relations.validate_groups("relations.default")?;
+        for group in &self.version_groups {
+            group.validate_groups()?;
+        }
+        Ok(())
     }
 
     /// 没写展示名时用 info 里的名字兜底；显式写了就尊重作者（可能就是想改个更好读的）。
@@ -1428,6 +1475,12 @@ fn render_relation_details(details: &RelationDetails) -> Vec<String> {
     if details.optional {
         parts.push("optional = true".to_string());
     }
+    if let Some(group) = details.group.as_deref() {
+        parts.push(format!("group = {}", toml_string(group)));
+    }
+    if let Some(flag) = details.install_by_default {
+        parts.push(format!("install_by_default = {flag}"));
+    }
     if let Some(locations) = details.location.as_deref() {
         let values = locations
             .iter()
@@ -1585,6 +1638,7 @@ fn parse_block(text: &str) -> Result<ParsedBlock, String> {
             return Err(format!("块里出现未知字段或字段类型无效：`{key}`"));
         }
     }
+    block.relations.validate_groups("relations.default")?;
     Ok(block)
 }
 
@@ -2212,8 +2266,19 @@ guid = "a.b"
 
     #[test]
     fn file_conflicts_and_guid_locations_match_manager_toml() {
-        let note = include_str!("../../../src-tauri/resources/examples/map-release-note.md");
-        let parsed = parse_block(note).expect("管理器示例声明应可回读");
+        let example = include_str!("../../../src-tauri/resources/examples/map-release-note.md");
+        // The published example no longer needs a legacy rule; explicitly exercise one here.
+        let note = example.replacen(
+            "\n-->",
+            r#"
+[[relations.default.file_conflicts]]
+filename = "common-legacy"
+filepath = "BepInEx/plugins/Legacy/common-legacy"
+hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+-->"#,
+            1,
+        );
+        let parsed = parse_block(&note).expect("管理器示例和旧路径冲突应可回读");
         let rendered = render_parsed(&parsed);
         assert!(rendered.contains(
             r#"filepath = "BepInEx/plugins/Legacy/common-legacy"

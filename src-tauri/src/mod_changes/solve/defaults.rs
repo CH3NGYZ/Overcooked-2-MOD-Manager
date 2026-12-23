@@ -22,10 +22,7 @@ impl Search<'_, '_> {
             return Ok(None);
         }
         for (index, node) in state.inventory.nodes.iter().enumerate() {
-            if !node.enabled
-                || node.kind != NodeKind::Mod
-                || self.original.nodes[index].current.is_some()
-            {
+            if !node.enabled || self.original.nodes[index].current.is_some() {
                 continue;
             }
             for owned in scoped_relations(node, false) {

@@ -510,6 +510,16 @@ fn map_foundation_is_hard_requires_and_keeps_explicit_version_range() {
     super::inventory_maps::require_framework(&mut relations);
     assert_eq!(relations.len(), 1);
     assert_eq!(relations[0].version, "==0.10");
+    let mut grouped = relations[0].clone();
+    grouped.group = "alternative".into();
+    let mut alternative = grouped.clone();
+    alternative.guid = "fixture.not-the-framework".into();
+    let mut relations = vec![grouped.clone(), alternative.clone()];
+    super::inventory_maps::require_framework(&mut relations);
+    assert_eq!(&relations[..2], &[grouped, alternative]);
+    assert_eq!(relations.len(), 3);
+    assert_eq!(relations[2].guid, crate::mods::plugin_target::DIYLEVEL_GUID);
+    assert!(relations[2].group.is_empty() && !relations[2].optional);
     let mut relations = vec![];
     super::inventory_maps::require_framework(&mut relations);
     assert_eq!(relations.len(), 1);

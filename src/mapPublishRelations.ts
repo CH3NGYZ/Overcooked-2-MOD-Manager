@@ -4,7 +4,7 @@ import { pickReleaseRelationOverride } from './modRelations.ts'
 import { normalizeMapId, PLUGIN_DIRECTORY, RELATION_TARGETS, relationLocationKey, relationLocations, relationTarget, relationTargetKey, relationTargetValue, type RelationTarget } from './relationTarget.ts'
 
 export const RELATION_KINDS: readonly RelationKind[] = ['requires', 'compatible', 'conflicts']
-export interface RelationRow extends Pick<RepositoryRelation, RelationTarget | 'prerelease' | 'optional' | 'hash'> {
+export interface RelationRow extends Pick<RepositoryRelation, RelationTarget | 'prerelease' | 'optional' | 'hash' | 'group' | 'install_by_default'> {
   range: string
   location?: string[]
 }
@@ -25,6 +25,8 @@ export const allowsTarget = (kind: RelationKind, target: RelationTarget) =>
   target !== 'filename' || kind !== 'compatible'
 export const allowsLocation = (kind: RelationKind, target: RelationTarget) =>
   kind === 'conflicts' || (kind === 'requires' && target === 'filename')
+export const allowsDependencyGroup = (kind: RelationKind, target: RelationTarget) =>
+  kind === 'requires' && target === 'guid'
 
 const cleanPath = (path: string) => path.trim().replaceAll('\\', '/')
 const cleanLocations = (row: RelationRow) => row.location?.map(cleanPath).filter(Boolean) ?? []
@@ -48,11 +50,11 @@ function targetValue(row: RelationRow, target: RelationTarget) {
 function targetKey(kind: RelationKind, row: RelationRow) {
   const target = relationTarget(row)
   return JSON.stringify([target, relationTargetKey(row, target), row.prerelease, !!row.optional,
-    relationLocationKey(kind, target, row.location), row.hash?.trim().toLowerCase() || undefined])
+    relationLocationKey(kind, target, row.location), row.hash?.trim().toLowerCase() || undefined, row.group?.trim() || undefined])
 }
 
-function rowFromRelation({ guid, mapid, filename, hash, version, prerelease, optional, location }: RepositoryRelation): RelationRow {
-  return { guid, mapid, filename, hash, range: version ?? '', prerelease, optional,
+function rowFromRelation({ guid, mapid, filename, hash, version, prerelease, optional, location, group, install_by_default }: RepositoryRelation): RelationRow {
+  return { guid, mapid, filename, hash, range: version ?? '', prerelease, optional, group, install_by_default,
     location: location === undefined ? undefined : [...relationLocations(location)] }
 }
 
@@ -88,8 +90,12 @@ function buildRelations(tables: RelationTables): RepositoryRelation[] {
     const target = relationTarget(row)
     const location = cleanLocations(row)
     const hash = row.hash?.trim().toLowerCase()
+    const group = row.group?.trim()
     return {
       kind, [target]: targetValue(row, target),
+      ...(allowsDependencyGroup(kind, target) && group && { group,
+        ...(row.install_by_default !== undefined && { install_by_default: row.install_by_default }),
+      }),
       ...(target === 'filename' && hash && { hash }),
       ...(target !== 'filename' && { version: formatVersionSpec(row.range) || '*' }),
       ...(target !== 'filename' && row.prerelease !== undefined && { prerelease: row.prerelease }),
@@ -153,6 +159,7 @@ export function withAssetRelations(
 /** 返回界面字段标识；版本区间的解析复用唯一实现，不在发布页另造语法。 */
 export function relationIssue(defaults: RelationTables, overrides: readonly PublishRelationOverride[]): string | null {
   const tableIssue = (tables: RelationTables, prefix: string) => {
+    const groups = new Map<string, { optional: boolean; hasDefault: boolean; guids: Set<string> }>()
     for (const kind of RELATION_KINDS) {
       const seen = new Set<string>()
       for (const [index, row] of tables[kind].entries()) {
@@ -163,6 +170,21 @@ export function relationIssue(defaults: RelationTables, overrides: readonly Publ
         if (RELATION_TARGETS.filter(type => row[type] !== undefined).length !== 1 || !value || /\p{Cc}/u.test(value)
           || !allowsTarget(kind, target) || seen.has(key)) return `${field}-${target}`
         seen.add(key)
+
+        const groupText = row.group ?? ''
+        const group = groupText.trim()
+        if (group || row.install_by_default !== undefined || /\p{Cc}/u.test(groupText)) {
+          if (!allowsDependencyGroup(kind, target)) return `${field}-${target}`
+          if (!group || /\p{Cc}/u.test(groupText)) return `${field}-group`
+          if (new TextEncoder().encode(value).length > 256 || /\p{Cc}/u.test(row.guid!)) return `${field}-${target}`
+          const guid = relationTargetKey(row, 'guid')
+          const members = groups.get(group) ?? { optional: !!row.optional, hasDefault: false, guids: new Set<string>() }
+          if (members.guids.has(guid)) return `${field}-${target}`
+          if (members.optional !== !!row.optional || (members.hasDefault && row.install_by_default)) return `${field}-group`
+          members.guids.add(guid)
+          members.hasDefault ||= !!row.install_by_default
+          groups.set(group, members)
+        }
 
         if (target === 'mapid' && !normalizeMapId(value)) return `${field}-${target}`
         const range = parseVersionSpec(row.range)

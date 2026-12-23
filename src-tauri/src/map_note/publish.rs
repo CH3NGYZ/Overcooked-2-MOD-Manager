@@ -239,6 +239,12 @@ fn render_relation(relation: &RepositoryRelation) -> String {
     if relation.optional {
         fields.push("optional = true".to_owned());
     }
+    if !relation.group.is_empty() {
+        fields.push(format!("group = {}", toml_string(relation.group.trim())));
+    }
+    if relation.install_by_default {
+        fields.push("install_by_default = true".to_owned());
+    }
     fields.join("\n")
 }
 

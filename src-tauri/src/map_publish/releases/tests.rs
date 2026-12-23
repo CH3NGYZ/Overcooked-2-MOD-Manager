@@ -57,6 +57,40 @@ fn publishing_rejects_invalid_relation_overrides_before_writing() {
 }
 
 #[test]
+fn publishing_preserves_dependency_groups_and_validates_each_scope() {
+    let mut metadata: MapPublishMetadata = serde_json::from_value(json!({
+        "level_set_name": "Map",
+        "relations": [
+            {"kind": "requires", "guid": "com.example.manual", "version": ">=1", "group": "solo_chop_speed"},
+            {"kind": "requires", "guid": "com.example.listed", "group": "solo_chop_speed", "install_by_default": true}
+        ],
+        "release_relations": [{"version": ">=2", "relations": [
+            {"kind": "requires", "guid": "com.example.listed", "group": "solo_chop_speed", "optional": true, "install_by_default": true},
+            {"kind": "requires", "guid": "fixture.preview", "group": "solo_chop_speed", "optional": true, "prerelease": true}
+        ]}]
+    })).unwrap();
+    assert!(validate_publish_relations(&metadata).is_ok());
+    let body = render_release_body(&metadata, "News");
+    let block = crate::map_note::parse_release_note(&body).unwrap().unwrap();
+    let parsed = publish_metadata_from_note(&block.metadata);
+    assert_eq!(parsed.relations, metadata.relations);
+    assert_eq!(parsed.release_relations, metadata.release_relations);
+    assert_eq!(block.body, "News");
+
+    metadata.relations[0].install_by_default = true;
+    assert_eq!(
+        validate_publish_relations(&metadata),
+        Err("mapPublish.invalidRelations".into())
+    );
+    metadata.relations[0].install_by_default = false;
+    metadata.release_relations[0].relations[1].optional = false;
+    assert_eq!(
+        validate_publish_relations(&metadata),
+        Err("mapPublish.invalidRelations".into())
+    );
+}
+
+#[test]
 fn release_metadata_survives_the_round_trip_through_the_block() {
     let metadata = MapPublishMetadata {
         level_set_name: "Gaoda".to_string(),

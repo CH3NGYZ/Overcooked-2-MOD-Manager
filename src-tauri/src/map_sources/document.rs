@@ -444,13 +444,9 @@ pub(super) fn validate_map_entry(
             &[("map", &label)],
         )));
     }
-    for relation in entry.relations.iter().chain(
-        entry
-            .release_relations
-            .iter()
-            .flat_map(|entry| &entry.relations),
-    ) {
-        crate::config::validate_map_relation(relation, &label)?;
+    crate::config::validate_map_relations(&entry.relations, &label)?;
+    for override_entry in &entry.release_relations {
+        crate::config::validate_map_relations(&override_entry.relations, &label)?;
     }
     if let Some(tag) = map_tag(entry) {
         let rule = version_rule(&entry.asset_rules).ok_or_else(|| {

@@ -205,36 +205,32 @@ version = ">=2.0"
 }
 
 #[test]
-fn mod_dependency_groups_do_not_become_mandatory_map_dependencies() {
+fn malformed_dependency_groups_cannot_silently_lose_alternatives() {
     for (prefix, scope) in [
         ("", "default"),
         ("[[relations.by_version]]\nversion = '>=2'", "by_version"),
     ] {
-        let text = format!(
-            r#"level_set_name = "A"
-{prefix}
-[[relations.{scope}.rules]]
-kind = "requires"
-guid = "dev.gua.overcooked.diylevel"
-[[relations.{scope}.rules]]
-kind = "requires"
-guid = "fixture_loader_a"
-group = "loader"
-install_by_default = true
-[[relations.{scope}.rules]]
-kind = "requires"
-guid = "fixture_loader_b"
-group = "loader"
-"#
+        let first = format!(
+            "level_set_name = 'A'\n{prefix}\n[[relations.{scope}.rules]]\nkind='requires'\nguid='fixture.loader.a'\ngroup='loader'\ninstall_by_default=true\n"
         );
-        let note = parse_release_note(&body(&text, "")).unwrap().unwrap();
-        let rules = if scope == "default" {
-            &note.metadata.relations
-        } else {
-            &note.metadata.release_relations[0].relations
+        let good_second = "guid='fixture.loader.b'\ngroup='loader'";
+        let note = |row| {
+            let source = format!("{first}[[relations.{scope}.rules]]\nkind='requires'\n{row}");
+            parse_release_note(&body(&source, ""))
         };
-        assert_eq!(rules.len(), 1, "{scope}");
-        assert_eq!(rules[0].guid, "dev.gua.overcooked.diylevel");
+        assert!(note(good_second).unwrap().is_some());
+        for row in [
+            "guid='fixture.loader.b'\ngroup='loader'\nversion='bad'",
+            "guid='fixture.loader.b'\ngroup=1",
+            "guid='fixture.loader.b'\ngroup=''",
+            "guid='fixture.loader.b'\ninstall_by_default=false",
+            "mapid='fixture.map'\ngroup='loader'",
+            "guid=' FIXTURE.LOADER.A '\ngroup='loader'",
+            "guid='fixture.loader.b'\ngroup='loader'\ninstall_by_default=true",
+            "guid='fixture.loader.b'\ngroup='loader'\noptional=true",
+        ] {
+            assert!(note(row).is_err(), "{scope}: {row}");
+        }
     }
 }
 

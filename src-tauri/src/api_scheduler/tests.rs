@@ -8,10 +8,10 @@ fn local_scheduler(window: Duration) -> Arc<Scheduler> {
     })
 }
 
-#[tokio::test]
-async fn sliding_window_admits_three_then_queues_and_prioritizes_installed_across_domains() {
+#[tokio::test(start_paused = true)]
+async fn full_window_queues_and_prioritizes_installed_across_domains() {
     let scheduler = local_scheduler(Duration::from_millis(80));
-    for _ in 0..3 {
+    for _ in 0..MAX_STARTS_PER_WINDOW {
         scheduler.acquire(String::new(), RequestScope::Other).await;
     }
     let started = Arc::new(Mutex::new(Vec::new()));
@@ -61,7 +61,7 @@ async fn cancelled_waiters_are_removed_and_providers_have_independent_queues() {
         scheduler(&Provider::Gitcode)
     ));
     let s = local_scheduler(Duration::from_millis(80));
-    for _ in 0..3 {
+    for _ in 0..MAX_STARTS_PER_WINDOW {
         s.acquire(String::new(), RequestScope::Other).await;
     }
     let task = {
@@ -76,16 +76,26 @@ async fn cancelled_waiters_are_removed_and_providers_have_independent_queues() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn seven_requests_obey_every_sliding_window_not_calendar_buckets() {
+async fn admits_ten_starts_per_rolling_second() {
     let s = local_scheduler(Duration::from_secs(1));
-    let mut starts = Vec::new();
-    for _ in 0..7 {
-        starts.push(s.acquire(String::new(), RequestScope::Other).await.0);
+    let first = s.acquire(String::new(), RequestScope::Other).await.0;
+    let stagger = Duration::from_millis(250);
+    tokio::time::advance(stagger).await;
+    for _ in 0..9 {
+        assert_eq!(
+            s.acquire(String::new(), RequestScope::Other).await.0,
+            first + stagger,
+        );
     }
-    for i in 3..starts.len() {
-        assert!(starts[i].duration_since(starts[i - 3]) >= Duration::from_secs(1));
-    }
-    assert!(starts[6].duration_since(starts[0]) >= Duration::from_secs(2));
+    // The 11th start waits for the first slot; the 12th must wait for the later batch.
+    assert_eq!(
+        s.acquire(String::new(), RequestScope::Other).await.0,
+        first + Duration::from_secs(1),
+    );
+    assert_eq!(
+        s.acquire(String::new(), RequestScope::Other).await.0,
+        first + Duration::from_secs(1) + stagger,
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -93,7 +103,7 @@ async fn delayed_observer_does_not_change_admission_times() {
     let s = local_scheduler(Duration::from_secs(1));
     let mut admitted = Vec::new();
     let mut observed = Vec::new();
-    for i in 0..4 {
+    for i in 0..=MAX_STARTS_PER_WINDOW {
         admitted.push(s.acquire(String::new(), RequestScope::Other).await.0);
         if i == 0 {
             // Model descheduling between admission and the test's old sample.
@@ -101,10 +111,10 @@ async fn delayed_observer_does_not_change_admission_times() {
         }
         observed.push(Instant::now());
     }
-    assert!(admitted[3].duration_since(admitted[0]) >= Duration::from_secs(1));
+    assert!(admitted[MAX_STARTS_PER_WINDOW].duration_since(admitted[0]) >= Duration::from_secs(1));
     // Sampling after acquire would falsely report a 750 ms admission window.
     assert_eq!(
-        observed[3].duration_since(observed[0]),
+        observed[MAX_STARTS_PER_WINDOW].duration_since(observed[0]),
         Duration::from_millis(750)
     );
 }
@@ -146,7 +156,7 @@ async fn queued_api_request_rechecks_cooldown_before_sending() {
     use crate::releases::ReleaseError;
 
     let scheduler = local_scheduler(Duration::from_secs(1));
-    for _ in 0..3 {
+    for _ in 0..MAX_STARTS_PER_WINDOW {
         scheduler.acquire(String::new(), RequestScope::Other).await;
     }
     let gate = ApiRateGate::default();

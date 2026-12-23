@@ -8,6 +8,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+const MAX_STARTS_PER_WINDOW: usize = 10;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RequestScope {
     Other,
@@ -216,7 +218,7 @@ impl Scheduler {
                     })
                     .min_by_key(|(id, key, _)| (!keys.values().any(|set| set.contains(key)), *id))
                     .map(|(id, _, _)| *id);
-                if first == Some(ticket.id) && q.started.len() < 3 {
+                if first == Some(ticket.id) && q.started.len() < MAX_STARTS_PER_WINDOW {
                     q.waiting.retain(|(id, _, _)| *id != ticket.id);
                     q.started.push_back(now);
                     if scope != RequestScope::Other {

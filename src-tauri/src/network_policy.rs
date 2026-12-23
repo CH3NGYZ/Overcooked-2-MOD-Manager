@@ -391,7 +391,7 @@ impl NetworkPolicy {
             return Err("proxy.validationFailed".into());
         }
         plan.api.apply(self, patch.api.as_ref());
-        // Older clients must still be able to read the shared resource package.
+        // Keep WebAPI first when this client reads an older public plan without the step.
         if plan.id == "gitcode-public"
             && plan.provider == Provider::Gitcode
             && plan.access == Access::Public

@@ -163,8 +163,14 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         let plan = snapshot.plan(plan_id, &provider).unwrap();
         let public_id = format!("{prefix}-public-eo");
         assert_eq!(snapshot.proxies[&public_id].access, Access::Public);
+        let api_route = plan.api.route.as_slice();
+        let v5_route = if provider == Provider::Gitcode {
+            api_route.strip_prefix(&[Step::WebApi]).unwrap_or(api_route)
+        } else {
+            api_route
+        };
         assert_eq!(
-            plan.api.route,
+            v5_route,
             [
                 Step::Official,
                 proxy_step(public_id),
@@ -201,20 +207,25 @@ fn gitcode_webapi_is_default_only_for_public_api_routes_and_respects_explicit_v5
         [Step::Official]
     );
     let bundled_route = policy.plans["gitcode-public"].api.route.clone();
+    let v5_route = bundled_route
+        .strip_prefix(&[Step::WebApi])
+        .unwrap_or(&bundled_route)
+        .to_vec();
     let proxy_first = vec![
         proxy_step("oc2gcapi-eo"),
         proxy_step("oc2gcapi-cf"),
         Step::Official,
     ];
-    for fallback in [bundled_route, proxy_first] {
-        policy.plans.get_mut("gitcode-public").unwrap().api.route = fallback.clone();
+    for route in [bundled_route, v5_route, proxy_first] {
+        let fallback = route.strip_prefix(&[Step::WebApi]).unwrap_or(&route);
+        policy.plans.get_mut("gitcode-public").unwrap().api.route = route.clone();
         for region in ["cn", "global"] {
             for kind in [RepositoryKind::Mod, RepositoryKind::Map] {
                 let plan = policy
                     .resolve(&Provider::Gitcode, kind, region, &Default::default())
                     .unwrap();
                 assert_eq!(plan.api.route[0], Step::WebApi);
-                assert_eq!(plan.api.route[1..], fallback);
+                assert_eq!(&plan.api.route[1..], fallback);
                 assert_eq!(plan.release.route, [Step::Direct]);
             }
         }

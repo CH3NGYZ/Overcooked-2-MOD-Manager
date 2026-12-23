@@ -14,15 +14,19 @@ impl Search<'_, '_> {
             })
     }
 
-    pub(super) fn with_first_install_defaults(
+    pub(super) fn with_install_defaults(
         &mut self,
         state: &SearchState,
+        protected: &BTreeSet<usize>,
     ) -> Result<Option<SearchState>, SearchFailure> {
         if self.policy == DependencyPolicy::MapFilesOnly {
             return Ok(None);
         }
         for (index, node) in state.inventory.nodes.iter().enumerate() {
-            if !node.enabled || self.original.nodes[index].current.is_some() {
+            // Map installs revisit defaults on the map and the prerequisites it actually uses.
+            let check_again =
+                self.policy == DependencyPolicy::MapInstall && protected.contains(&index);
+            if !node.enabled || (!check_again && self.original.nodes[index].current.is_some()) {
                 continue;
             }
             for owned in scoped_relations(node, false) {
@@ -34,11 +38,12 @@ impl Search<'_, '_> {
                 {
                     continue;
                 }
-                // A change of source can move a previously installed owner to a new node.
-                if owned
-                    .owner_guid
-                    .as_deref()
-                    .is_some_and(|guid| !targets(self.original, guid, false).is_empty())
+                // Outside the map's dependency closure, a source switch is not a first install.
+                if (!check_again
+                    && owned
+                        .owner_guid
+                        .as_deref()
+                        .is_some_and(|guid| !targets(self.original, guid, false).is_empty()))
                     || alternatives(node, owned).any(|member| {
                         [self.original, &state.inventory].iter().any(|inventory| {
                             !targets(inventory, &member.relation.guid, false).is_empty()
@@ -60,8 +65,7 @@ impl Search<'_, '_> {
                         continue;
                     }
                     branch.adding_defaults = true;
-                    self.trace
-                        .branch(node, "try_first_install_default", Some(rule));
+                    self.trace.branch(node, "try_install_default", Some(rule));
                     match self.visit(branch) {
                         Ok(solution) => return Ok(Some(solution)),
                         Err(SearchFailure::Blocked(_)) => continue,

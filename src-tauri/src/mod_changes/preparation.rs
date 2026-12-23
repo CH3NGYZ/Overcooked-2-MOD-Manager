@@ -402,7 +402,7 @@ fn skip_failed_default(session: &mut PlanSession, id: &str, stage: &str) -> bool
     else {
         return false;
     };
-    log::info!("首装推荐不可用，重新计算安装方案 node={id:?} stage={stage}");
+    log::info!("安装推荐不可用，重新计算安装方案 node={id:?} stage={stage}");
     node.candidates.clear();
     true
 }

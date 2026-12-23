@@ -297,6 +297,79 @@ async fn apply(
 }
 
 #[tokio::test]
+async fn map_update_rechecks_the_installed_runtime_optional_group() {
+    const ALTERNATIVE: &str = "fixture.manual-helper";
+    let rules = [(ALTERNATIVE, false), (HELPER_GUID, true)]
+        .into_iter()
+        .map(|(guid, install_by_default)| RepositoryRelation {
+            group: "runtime_tools".into(),
+            optional: true,
+            install_by_default,
+            ..requires(guid, ">=1")
+        })
+        .collect::<Vec<_>>();
+    let bytes = release_dll(HELPER_GUID, HELPER, "1.0.0");
+    for has_alternative in [false, true] {
+        let server = Server::new(vec![bytes.clone()], false);
+        let mut helper = repository(HELPER, HELPER_GUID, &["1.0.0"], vec![]);
+        helper.cached_releases[0].assets = vec![served(&server, 0, "Helper.dll", &bytes)];
+        let fixture = fixture(vec![
+            repository(DIY, DIY_GUID, &["0.11.1"], rules.clone()),
+            repository(WEB, WEB_GUID, &["3.10.2"], vec![]),
+            helper,
+        ]);
+        write(&fixture.game.join("BepInEx/core/BepInEx.dll"), PE);
+        let diy = fixture
+            .game
+            .join(install(&fixture, DIY, DIY_GUID, "0.11.1", true));
+        install(&fixture, WEB, WEB_GUID, "3.10.2", true);
+        let diy_before = fs::read(&diy).unwrap();
+        let old_map = diy.parent().unwrap().join("levels").join(MAP);
+        write(
+            &old_map.join("info"),
+            &live_game_info::bundle(MAP, AUTHOR, "2.21"),
+        );
+        let manual = fixture
+            .game
+            .join(mods::disabled_dll_file("BepInEx/plugins/Manual.dll"));
+        if has_alternative {
+            write(&manual, &mods::plugin_blob(ALTERNATIVE, "Manual", "1.0.0"));
+        }
+
+        apply(&fixture, map_request(&fixture, false), |plan| {
+            assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+            let actions = &plan.result.actions;
+            assert_eq!(
+                actions.len(),
+                if has_alternative { 1 } else { 2 },
+                "{actions:?}"
+            );
+            assert!(
+                actions
+                    .iter()
+                    .any(|action| action.kind == ActionKind::Upgrade
+                        && action.node_id == format!("map:{MAP}"))
+            );
+            if has_alternative {
+                assert!(plan.result.default_installs.is_empty());
+            } else {
+                assert_eq!(plan.result.default_installs, ["mod:Helper"]);
+            }
+        })
+        .await;
+        assert_eq!(server.request_count(), usize::from(!has_alternative));
+        assert_eq!(fs::read(diy).unwrap(), diy_before);
+        assert_eq!(manual.exists(), has_alternative);
+        let installed_helper = fixture.game.join("BepInEx/plugins/Helper/Helper.dll");
+        if has_alternative {
+            assert!(!installed_helper.exists());
+        } else {
+            assert_eq!(fs::read(installed_helper).unwrap(), bytes);
+        }
+    }
+}
+
+#[tokio::test]
 async fn local_and_online_map_and_mod_installs_keep_the_old_web_chain() {
     let downloads = vec![
         release_dll(DIY_GUID, DIY, "0.11.1"),

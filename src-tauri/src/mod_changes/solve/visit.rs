@@ -186,7 +186,7 @@ impl Search<'_, '_> {
             }
         }
         if issues.is_empty() && (state.adding_defaults || !self.policy.prefers_newest()) {
-            return self.complete(state);
+            return self.complete(state, &protected);
         }
         let distances = self.order(&state);
         issues.sort_by_key(|(index, _, issue, _)| {
@@ -374,11 +374,11 @@ impl Search<'_, '_> {
             }
             return Err(SearchFailure::Blocked(incomplete));
         }
-        self.complete(state)
+        self.complete(state, &protected)
     }
 
-    fn complete(&mut self, state: SearchState) -> Branch {
-        if let Some(solution) = self.with_first_install_defaults(&state)? {
+    fn complete(&mut self, state: SearchState, protected: &BTreeSet<usize>) -> Branch {
+        if let Some(solution) = self.with_install_defaults(&state, protected)? {
             if !state.adding_defaults {
                 self.default_installs = state
                     .inventory

@@ -497,8 +497,8 @@ mod dependency_groups {
     }
 
     #[test]
-    fn optional_map_group_is_first_install_only_and_preserves_a_disabled_manual_dll() {
-        let inventory = map_group(true);
+    fn optional_map_group_rechecks_on_each_install_but_not_on_enable_or_repair() {
+        let mut inventory = map_group(true);
         let request = intent(
             "map",
             Some(inventory.nodes[0].candidates[0].id.clone()),
@@ -507,16 +507,29 @@ mod dependency_groups {
         let (result, solved) = solve_with_inventory(&inventory, &request);
         assert_eq!(result.status, SolveStatus::Ready);
         assert_eq!(result.default_installs, [LISTED_CHOP_SPEED]);
-        let mut installed = solved.unwrap();
-        installed.nodes[1].current = None;
-        installed.nodes[1].enabled = false;
-        assert!(install(&installed, 0).nodes[1].current.is_none());
+        inventory.nodes[0] = solved.unwrap().nodes.remove(0);
+        assert!(install(&inventory, 0).nodes[1].enabled);
 
-        let mut inventory = inventory;
-        append_manual_chop_speed(&mut inventory, "2.0", false);
-        let solved = install(&inventory, 0);
-        assert!(solved.nodes[1].current.is_none());
-        assert_eq!(solved.nodes[2], inventory.nodes[2]);
+        for request in [
+            intent("map", None, true),
+            ChangeRequest {
+                repair_dependencies_of: Some("map".into()),
+                ..Default::default()
+            },
+        ] {
+            let (result, solved) = solve_with_inventory(&inventory, &request);
+            assert_eq!(result.status, SolveStatus::Ready, "{result:?}");
+            assert!(result.default_installs.is_empty());
+            assert!(solved.unwrap().nodes[1].current.is_none());
+        }
+
+        for enabled in [false, true] {
+            let mut inventory = inventory.clone();
+            append_manual_chop_speed(&mut inventory, "2.0", enabled);
+            let solved = install(&inventory, 0);
+            assert!(solved.nodes[1].current.is_none());
+            assert_eq!(solved.nodes[2], inventory.nodes[2]);
+        }
     }
 
     #[test]

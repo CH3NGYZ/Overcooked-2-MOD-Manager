@@ -95,6 +95,7 @@ async function toggleMaximize() {
   })
 }
 const updateBusy = computed(() => appUpdateBlocksOperations())
+const showStatusTools = computed(() => !updateBusy.value && !props.choosingLanguage)
 async function close() {
   await safeTauri(async () => appWindow?.close())
 }
@@ -237,9 +238,9 @@ defineExpose({ onUnmountedCleanup })
       整组包一层，macOS 上靠 `order` 提到左侧、跟在窗控后面（右侧留给身份与主操作）。
     -->
     <div class="toolbar-group" :inert="props.choosingLanguage">
+      <AnnouncementStatus v-if="showStatusTools && canControlWindow" :disabled="false" />
       <AppUpdateStatus />
-      <template v-if="!updateBusy && !props.choosingLanguage">
-        <AnnouncementStatus v-if="canControlWindow" :disabled="false" />
+      <template v-if="showStatusTools">
         <LevelCompressionStatus :disabled="false" />
         <RecycleBinStatus />
         <CacheStatus />

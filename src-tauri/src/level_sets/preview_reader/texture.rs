@@ -97,7 +97,7 @@ impl Context {
             if size > 0 {
                 let offset = stream_number(stream, "offset").ok_or_else(failure)?;
                 let end = offset.checked_add(size).ok_or_else(failure)?;
-                if size > 128 * 1024 * 1024 {
+                if size > crate::asset_bundle::MAX_BUNDLE_RANGE_BYTES {
                     return Err(failure());
                 }
                 let path = super::string_of(stream, "path");

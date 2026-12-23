@@ -169,33 +169,23 @@ mod tests {
     #[ignore = "requires the local XH Horde map and installed game resources"]
     fn real_xh_horde_reads_each_player_config_wave_and_recipe_list() {
         let game = Path::new("E:/SteamLibrary/steamapps/common/Overcooked! 2");
-        let levels = game.join("BepInEx/plugins/oc2diylevel/levels");
-        let set = std::fs::read_dir(levels)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.is_dir()
-                    && path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .starts_with("xh_v1.2.5")
-            })
-            .unwrap();
-        let info = std::fs::read_dir(&set)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .starts_with("info")
-            })
-            .unwrap();
+        let info = std::env::var_os("OC2_HORDE_INFO_FIXTURE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let levels = game.join("BepInEx/plugins/oc2diylevel/levels");
+                let set = std::fs::read_dir(levels)
+                    .unwrap()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|path| {
+                        path.is_dir() && basename(&path.to_string_lossy()).starts_with("xh_v1.2.5")
+                    })
+                    .expect("installed XH Horde map");
+                crate::level_sets::scan::locate_info_file(&set).expect("XH info fixture")
+            });
+        let set = info.parent().unwrap();
         let mut context =
-            Context::load_file(&info, &set, &crate::level_sets::paths::test_roots(game)).unwrap();
+            Context::load_file(&info, set, &crate::level_sets::paths::test_roots(game)).unwrap();
         let level = context
             .levels
             .iter()

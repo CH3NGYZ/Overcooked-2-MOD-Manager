@@ -23,7 +23,7 @@ pub(crate) fn decode_texture(
     data: &[u8],
 ) -> Result<image::RgbaImage, String> {
     let (width, height) = texture_dimensions(map)?;
-    if data.is_empty() || data.len() > 128 * 1024 * 1024 {
+    if data.is_empty() || data.len() > crate::asset_bundle::MAX_BUNDLE_RANGE_BYTES {
         return Err(failure());
     }
     let rgba = std::panic::catch_unwind(|| {

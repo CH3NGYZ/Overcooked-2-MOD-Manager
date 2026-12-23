@@ -1,6 +1,9 @@
 //! 按引用读取关卡声明；图片/配方与普通扫描分离。
 use crate::{
-    asset_bundle::{int_of, string_of, try_read_serialized},
+    asset_bundle::{
+        MAX_METADATA_OBJECT_BYTES, int_of, is_external_resource_node as is_resource_node,
+        is_level_metadata_object, string_of, try_read_serialized,
+    },
     file_metadata::NativeStamp,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -8,6 +11,8 @@ use std::path::{Path, PathBuf};
 use unityfs::{Reader, SerializedFile, UnityValue as V};
 mod external;
 mod horde;
+#[cfg(test)]
+mod large_fixture_tests;
 mod menu;
 mod recipes;
 pub(crate) mod sources;
@@ -127,11 +132,6 @@ fn basename(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
-fn is_resource_node(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        extension.eq_ignore_ascii_case("resS") || extension.eq_ignore_ascii_case("resource")
-    })
-}
 fn array<'a>(map: &'a Map, key: &str) -> &'a [V] {
     match map.get(key) {
         Some(V::Array(a)) => a,
@@ -183,10 +183,9 @@ impl Context {
     ) -> Result<Self, String> {
         let mut context = Self::new(local_root, roots);
         context.info_path = Some(path.to_path_buf());
-        let lzma = crate::asset_bundle::bundle_needs_conversion(path).map_err(|e| e.to_string())?;
-        // Read each LZMA block once for the CABs. Small object reads can require
-        // replaying its compressed prefix. Other layouts can read by object.
-        if lzma || context.load_external(path, "info").is_err() {
+        // A large CAB only needs its object table to open a range-backed preview.
+        // Keep the whole-node path for older layouts that fail the prefix reader.
+        if context.load_external(path, "info").is_err() {
             let names = crate::asset_bundle::bundle_file_names(path).map_err(|_| failure())?;
             let entries =
                 crate::asset_bundle::read_bundle_metadata_file(path).map_err(|e| e.to_string())?;
@@ -231,6 +230,23 @@ impl Context {
     }
 
     fn read_levels(&mut self) -> Result<(), String> {
+        let candidates: Vec<_> = self
+            .documents
+            .iter()
+            .enumerate()
+            .flat_map(|(file, document)| {
+                document
+                    .file
+                    .objects
+                    .iter()
+                    .filter(|object| document.backing.is_some() && is_level_metadata_object(object))
+                    .map(move |object| Ref {
+                        file,
+                        id: object.path_id,
+                    })
+            })
+            .collect();
+        self.prefetch_catalog_objects(candidates);
         let mut set = None;
         // Metadata only: never walk arbitrary scene objects or texture byte arrays here.
         for i in 0..self.documents.len() {
@@ -240,7 +256,7 @@ impl Context {
                 .iter()
                 .filter(|o| {
                     o.class_id == 114
-                        && o.byte_size <= 1024 * 1024
+                        && o.byte_size <= MAX_METADATA_OBJECT_BYTES
                         && o.serialized_type.as_ref().is_some_and(|ty| {
                             ty.nodes.iter().any(|node| node.m_Name == "levelSetName")
                         })
@@ -264,8 +280,12 @@ impl Context {
         if array(&set, "levelInfos").len() > 4096 {
             return Err(failure());
         }
+        let mut configs = Vec::new();
         for v in array(&set, "levelInfos") {
             let r = reference(v, file, &self.documents).ok_or_else(failure)?;
+            if !self.is_catalog_object(r) {
+                return Err(failure());
+            }
             let m = self.object(r)?;
             let scene = string_of(&m, "sceneName");
             let count = array(&m, "recipes").len();
@@ -273,24 +293,13 @@ impl Context {
                 return Err(failure());
             }
             let limit = int_of(&m, "debugRecipeCount");
-            let mut horde_players = Vec::new();
-            for players in 1u8..=4 {
-                let Some(config_value) = m.get(&format!("config_{players}p")) else {
-                    continue;
-                };
-                let Ok(config_ref) = self.resolve(r, config_value) else {
-                    continue;
-                };
-                let Ok(config) = self.object(config_ref) else {
-                    continue;
-                };
-                if config
-                    .get("hordeLevelConfig")
-                    .is_some_and(|value| matches!(value, V::PPtr { path_id, .. } if *path_id != 0))
-                {
-                    horde_players.push(players);
-                }
-            }
+            let config: [Option<Ref>; 4] = std::array::from_fn(|i| {
+                let value = m.get(&format!("config_{}p", i + 1))?;
+                self.resolve(r, value)
+                    .ok()
+                    .filter(|&r| self.is_catalog_object(r))
+            });
+            configs.push(config);
             self.levels.push(Level {
                 name: string_of(&m, "levelName"),
                 name_zh: string_of(&m, "levelNameZH"),
@@ -314,12 +323,34 @@ impl Context {
                 } else {
                     count.min(limit.max(0) as usize)
                 },
-                horde_players,
+                horde_players: Vec::new(),
             });
             self.level_refs.push(r);
         }
+        // Catalog availability is needed before the user opens a Horde tab, but
+        // independent reads of each config replay the same LZMA prefix.
+        self.prefetch_catalog_objects(configs.iter().flatten().flatten().copied());
+        for (level, configs) in configs.into_iter().enumerate() {
+            for (player, r) in configs.into_iter().enumerate() {
+                let Some(r) = r else { continue };
+                let map = self.object(r).ok();
+                if matches!(map.as_ref().and_then(|map| map.get("hordeLevelConfig")),
+                    Some(V::PPtr { path_id, .. }) if *path_id != 0)
+                {
+                    self.levels[level].horde_players.push(player as u8 + 1);
+                }
+            }
+        }
         Ok(())
     }
+
+    fn is_catalog_object(&self, r: Ref) -> bool {
+        let file = &self.documents[r.file].file;
+        file.object_map
+            .get(&r.id)
+            .is_some_and(|&index| file.objects[index].byte_size <= MAX_METADATA_OBJECT_BYTES)
+    }
+
     fn add_entries(&mut self, entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
         let retained: usize = self
             .documents
@@ -566,14 +597,16 @@ impl Picture {
 fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| failure())?;
-    if file.metadata().map_err(|_| failure())?.len() > 256 * 1024 * 1024 {
+    if file.metadata().map_err(|_| failure())?.len()
+        > crate::asset_bundle::MAX_BUNDLE_RANGE_BYTES as u64
+    {
         return Err(failure());
     }
     let mut bytes = Vec::new();
-    file.take(256 * 1024 * 1024 + 1)
+    file.take(crate::asset_bundle::MAX_BUNDLE_RANGE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| failure())?;
-    if bytes.len() > 256 * 1024 * 1024 {
+    if bytes.len() > crate::asset_bundle::MAX_BUNDLE_RANGE_BYTES {
         return Err(failure());
     }
     Ok(bytes)
@@ -651,6 +684,39 @@ mod tests {
             Path::new(""),
             &crate::level_sets::LevelSetRoots::new(PathBuf::new(), None),
         )
+    }
+    #[test]
+    fn loads_large_info_preview_without_whole_cab_fallback() {
+        let Some(path) = std::env::var_os("OC2_LARGE_INFO_FIXTURE") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let local_root = path.parent().expect("fixture parent");
+        let roots = crate::level_sets::LevelSetRoots::new(PathBuf::new(), None);
+        let started = std::time::Instant::now();
+        let context = Context::load_file(&path, local_root, &roots)
+            .expect("load large info through range-backed preview");
+        assert!(!context.levels.is_empty());
+        assert!(context.raw.is_empty());
+        assert!(!context.documents.is_empty());
+        assert!(
+            context
+                .documents
+                .iter()
+                .all(|document| document.backing.is_some())
+        );
+        assert!(!context.objects.is_empty());
+        eprintln!(
+            "Large preview catalog: levels={}, prefix_bytes={}, cached_block_bytes={}, elapsed={:?}",
+            context.levels.len(),
+            context
+                .documents
+                .iter()
+                .map(|doc| doc.file.data.len())
+                .sum::<usize>(),
+            context.blocks.stats().0,
+            started.elapsed()
+        );
     }
     #[test]
     fn rejects_unsafe_paths_and_missing_sources() {

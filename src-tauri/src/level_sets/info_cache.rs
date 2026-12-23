@@ -64,14 +64,14 @@ pub(crate) fn seed_info_metadata(info_path: &Path, metadata: LevelSetMetadata) {
 #[cfg(not(test))]
 const INFO_DISK_CACHE_DIR: &str = "level-info";
 
-/// 第 3 版以参与解析的序列化条目为缓存键，格式转换或独立资源流不影响元数据。
-const INFO_DISK_CACHE_SCHEMA: u32 = 3;
+/// 第 4 版以参与地图解析的 SerializedFile 前缀和对象范围为 SHA-256 缓存键。
+const INFO_DISK_CACHE_SCHEMA: u32 = 4;
 
 /// 磁盘缓存条目。
 #[derive(serde::Serialize, serde::Deserialize)]
 struct InfoDiskEntry {
     schema: u32,
-    /// 参与解析的有序序列化条目的 SHA-256（十六进制）。
+    /// 参与地图解析的 SerializedFile 前缀与对象范围的 SHA-256（十六进制）。
     ///
     /// 冗余存一份是为了自校验：文件名就是哈希，但文件被手工改过时能立刻发现。
     sha256: String,
@@ -113,16 +113,6 @@ pub(super) fn content_sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-fn metadata_sha256(entries: &[(String, Vec<u8>)]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    for (_, data) in entries {
-        hasher.update((data.len() as u64).to_le_bytes());
-        hasher.update(data);
-    }
-    format!("{:x}", hasher.finalize())
 }
 
 /// 读磁盘缓存；不存在、格式不符或哈希对不上时返回 `None`。
@@ -235,23 +225,21 @@ pub(crate) fn read_info_metadata(info_path: &Path) -> Result<LevelSetMetadata, S
     /*
      * 两级缓存：
      *   1. 进程内文件标识与变更时间 —— 命中不读文件内容；
-     *   2. 序列化条目的内容哈希 —— 跨进程有效，也能复用转换前后的解析结果。
+     *   2. 元数据前缀和选中对象的 SHA-256 —— 不受包压缩格式和外置资源流影响。
      *
-     * 从磁盘按块读取。哈希和解析都只处理元数据条目，独立的纹理或资源流不读。
+     * 只读并暂存参与解析的范围；缓存命中时无需解码对象。
      */
-    let entries = asset_bundle::read_bundle_metadata_file(&key);
-    let result = match entries {
-        Ok(entries) => {
+    let result = match asset_bundle::read_level_set_metadata_input(&key) {
+        Ok(input) => {
             if let Some(dir) = info_disk_cache_dir() {
-                let sha256 = metadata_sha256(&entries);
-                read_info_disk_cache(&dir, &sha256).unwrap_or_else(|| {
-                    let parsed = asset_bundle::parse_level_set_entries(entries)
-                        .map_err(|error| error.to_string());
-                    write_info_disk_cache(&dir, &sha256, &parsed);
+                let digest = input.digest().to_owned();
+                read_info_disk_cache(&dir, &digest).unwrap_or_else(|| {
+                    let parsed = input.parse().map_err(|error| error.to_string());
+                    write_info_disk_cache(&dir, &digest, &parsed);
                     parsed
                 })
             } else {
-                asset_bundle::parse_level_set_entries(entries).map_err(|error| error.to_string())
+                input.parse().map_err(|error| error.to_string())
             }
         }
         Err(error) => Err(error.to_string()),

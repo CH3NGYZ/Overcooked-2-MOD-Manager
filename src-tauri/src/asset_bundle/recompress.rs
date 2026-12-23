@@ -252,7 +252,7 @@ fn convert(
     Ok(Some(output_len))
 }
 
-fn lzma_error(error: io::Error) -> ParseError {
+pub(super) fn lzma_error(error: io::Error) -> ParseError {
     match error.kind() {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
             ParseError::Corrupt(format!("lzma: {error}"))

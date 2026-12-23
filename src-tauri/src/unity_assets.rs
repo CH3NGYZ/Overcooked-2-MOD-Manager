@@ -4,7 +4,10 @@ mod texture;
 pub(crate) use sources::{game_resource_roots, game_source_metadata, game_sources};
 pub(crate) use texture::{decode_texture, texture_dimensions};
 
-use crate::asset_bundle::{BundleBlockCache, try_read_serialized};
+use crate::asset_bundle::{
+    BundleBlockCache, MAX_BUNDLE_RANGE_BYTES, MAX_UNITY_OBJECT_BYTES, ParseError,
+    read_serialized_metadata, read_serialized_object,
+};
 use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -27,9 +30,6 @@ pub(crate) fn read_range(
     size: usize,
     cache: &mut BundleBlockCache,
 ) -> Result<Vec<u8>, String> {
-    if size > 128 * 1024 * 1024 {
-        return Err(failure());
-    }
     match source {
         Source::Bundle(path, node) => {
             crate::asset_bundle::read_bundle_file_range(path, node, offset, Some(size), Some(cache))
@@ -42,7 +42,7 @@ pub(crate) fn read_range(
 pub(crate) fn file_range(path: &Path, offset: usize, size: usize) -> Result<Vec<u8>, String> {
     let mut file = std::fs::File::open(path).map_err(|_| failure())?;
     let end = offset.checked_add(size).ok_or_else(failure)? as u64;
-    if end > file.metadata().map_err(|_| failure())?.len() || size > 128 * 1024 * 1024 {
+    if size > MAX_BUNDLE_RANGE_BYTES || end > file.metadata().map_err(|_| failure())?.len() {
         return Err(failure());
     }
     file.seek(SeekFrom::Start(offset as u64))
@@ -57,25 +57,11 @@ pub(crate) fn metadata(
     source: &Source,
     cache: &mut BundleBlockCache,
 ) -> Result<SerializedFile, String> {
-    let header = read_range(source, 0, 48, cache)?;
-    let version = u32::from_be_bytes(header[8..12].try_into().unwrap());
-    if !(9..=30).contains(&version) {
-        return Err(failure());
-    }
-    let offset = if version >= 22 {
-        usize::try_from(u64::from_be_bytes(header[32..40].try_into().unwrap()))
-            .map_err(|_| failure())?
-    } else {
-        u32::from_be_bytes(header[12..16].try_into().unwrap()) as usize
-    };
-    if !(48..=16 * 1024 * 1024).contains(&offset) {
-        return Err(failure());
-    }
-    let mut reader = Reader::new(
-        read_range(source, 0, offset, cache)?,
-        unityfs::UnityVersion::default(),
-    );
-    try_read_serialized(&mut reader).ok_or_else(failure)
+    read_serialized_metadata(|offset, size| {
+        read_range(source, offset, size, cache)
+            .map_err(|_| ParseError::Corrupt("SerializedFile range".into()))
+    })
+    .map_err(|_| failure())
 }
 
 pub(crate) fn object(
@@ -84,45 +70,26 @@ pub(crate) fn object(
     backing: Option<&Source>,
     cache: &mut BundleBlockCache,
 ) -> Result<UnityValue, String> {
-    if object.byte_size > 128 * 1024 * 1024 {
+    if object.byte_size > MAX_UNITY_OBJECT_BYTES {
         return Err(failure());
     }
-    let local_object;
-    let mut reader = if let Some(backing) = backing {
+    if let Some(backing) = backing {
         let bytes = read_range(backing, object.byte_start, object.byte_size, cache)?;
-        // Typetree alignment is relative to the original file offset.
-        let padding = object.byte_start % 16;
-        let mut data = vec![0; padding];
-        data.extend(bytes);
-        local_object = unityfs::objectreader::ObjectReader::new(
-            object.path_id,
-            object.class_id,
-            padding,
-            object.byte_size,
-            object.serialized_type.clone(),
-            object.version,
-        );
-        let mut reader = Reader::new(data, file.unity_version.clone());
-        reader.endian = file.endian;
-        reader
-    } else {
-        local_object = unityfs::objectreader::ObjectReader::new(
-            object.path_id,
-            object.class_id,
-            object.byte_start,
-            object.byte_size,
-            object.serialized_type.clone(),
-            object.version,
-        );
-        Reader {
-            data: file.data.clone(),
-            pos: 0,
-            unity_version: file.unity_version.clone(),
-            endian: file.endian,
-        }
+        return read_serialized_object(file, object, bytes).ok_or_else(failure);
+    }
+    object
+        .byte_start
+        .checked_add(object.byte_size)
+        .filter(|&end| end <= file.data.len())
+        .ok_or_else(failure)?;
+    let mut reader = Reader {
+        data: file.data.clone(),
+        pos: 0,
+        unity_version: file.unity_version.clone(),
+        endian: file.endian,
     };
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        local_object.read_typetree(&mut reader, &file.ref_types)
+        object.read_typetree(&mut reader, &file.ref_types)
     }))
     .map_err(|_| failure())?
     .map_err(|_| failure())

@@ -48,9 +48,18 @@ fn info_disk_cache_round_trips_by_content_hash() {
     write_info_disk_cache(&dir, &sha, &payload);
     assert_eq!(
         read_info_disk_cache(&dir, &sha),
-        Some(payload),
+        Some(payload.clone()),
         "写入后应能读回同一份结果"
     );
+
+    // Legacy full-file fingerprints cannot serve a result under the new schema.
+    let path = dir.join(format!("{sha}.json"));
+    let mut entry: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    entry["schema"] = 3.into();
+    std::fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+    assert!(read_info_disk_cache(&dir, &sha).is_none());
+    write_info_disk_cache(&dir, &sha, &payload);
 
     // 哈希对不上（文件被改过）时不认
     assert!(read_info_disk_cache(&dir, "deadbeef").is_none());

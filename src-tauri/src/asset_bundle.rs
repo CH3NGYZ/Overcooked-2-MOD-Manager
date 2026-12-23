@@ -28,11 +28,28 @@
 //!
 //! 按需关卡预览、对象引用与纹理由 level_sets::preview_reader 拥有；扫描不解码图片。
 use std::io::{Read, Seek, SeekFrom};
-use unityfs::{Reader, SerializedFile, UnityValue};
+use unityfs::{Reader, SerializedFile, UnityValue, objectreader::ObjectReader};
+
+/// 单次从 bundle 或对象中读取的数据上限。逻辑节点可以大于这个值，但不能一次展开。
+pub(crate) const MAX_BUNDLE_RANGE_BYTES: usize = 256 * 1024 * 1024;
+/// 单个 Unity 对象的读取上限。
+pub(crate) const MAX_UNITY_OBJECT_BYTES: usize = 256 * 1024 * 1024;
+/// SerializedFile 元数据前缀上限；它包含类型树和对象目录，不包含对象数据。
+pub(crate) const MAX_SERIALIZED_METADATA_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONVERSION_UNPACKED_SIZE: usize = 1024 * 1024 * 1024;
 #[path = "asset_bundle/block_cache.rs"]
 mod block_cache;
 pub(crate) use block_cache::BundleBlockCache;
+#[path = "asset_bundle/ranges.rs"]
+mod ranges;
+#[allow(unused_imports)] // The standalone CLI only uses the whole-node compatibility entry.
+pub(crate) use ranges::{read_bundle_file_range, read_bundle_file_ranges};
+#[path = "asset_bundle/level_metadata.rs"]
+mod level_metadata;
+#[allow(unused_imports)] // App entry points are unused when the CLI includes this module.
+pub(crate) use level_metadata::{
+    read_level_set_metadata_input, read_serialized_metadata, read_serialized_object,
+};
 #[path = "asset_bundle/recompress.rs"]
 #[cfg(feature = "bundle-recompression")]
 pub(crate) mod recompress;
@@ -143,15 +160,15 @@ pub fn parse_level_set(bytes: &[u8]) -> Result<LevelSetMetadata, ParseError> {
     parse_level_set_entries(read_bundle_metadata_entries(bytes)?)
 }
 
-#[allow(dead_code)] // ZIP input uses a seekable file or a forward-only reader.
 pub(crate) fn parse_level_set_reader(
     reader: impl Read + Seek,
     length: usize,
 ) -> Result<LevelSetMetadata, ParseError> {
-    parse_level_set_entries(read_metadata_entries(reader, length)?)
+    level_metadata::read_metadata_input(reader, length)?.parse()
 }
 
-pub(crate) fn parse_level_set_entries(
+#[cfg(test)]
+fn parse_level_set_entries(
     entries: Vec<(String, Vec<u8>)>,
 ) -> Result<LevelSetMetadata, ParseError> {
     metadata_documents(entries)
@@ -183,34 +200,53 @@ pub(crate) fn try_read_serialized(reader: &mut Reader) -> Option<SerializedFile>
     .ok()
 }
 
-/// 单个对象值得解析的大小上限。
-///
-/// 关卡集与关卡元数据对象是几百字节到几十 KB；超过这个量级的对象只可能是
-/// info 里附带的截图纹理或资源块，解析它们既不产出元数据，又会把逐字节展开
-/// 成 `UnityValue`，是地图列表加载慢的主因。见 `collect_level_set` 的说明。
-const MAX_METADATA_OBJECT_BYTES: usize = 1024 * 1024;
+/// 地图目录扫描和预览目录只解析小型关卡集、关卡与配置对象。
+pub(crate) const MAX_METADATA_OBJECT_BYTES: usize = 4 * 1024 * 1024;
 
-/// 在一个 SerializedFile 里找出关卡集对象与它引用的关卡对象。
+/// 兼容旧整块入口时允许一次展开的节点大小。
 ///
-/// ## 怎么认出是哪种 ScriptableObject
-///
-/// MonoBehaviour 的 `m_Script` 指向 MonoScript，而 `read_typetree` 会把它的
-/// 类名带出来（`m_ClassName`）。所以不需要硬编码 GUID，按类名匹配即可 ——
-/// 这对作者换了导出工具、GUID 变了的情况更稳。
+/// 正常扫描和预览不走这个入口；它只保留给转换和旧格式回退，避免旧路径无界分配。
+const MAX_WHOLE_NODE_READ_BYTES: usize = MAX_BUNDLE_RANGE_BYTES;
+pub(crate) const MAX_MAP_METADATA_INPUT_BYTES: usize = 512 * 1024 * 1024;
+
+fn checked_node_range(
+    node_start: usize,
+    node_size: usize,
+    offset: usize,
+    size: usize,
+    total: usize,
+) -> Result<(usize, usize), ParseError> {
+    if size > MAX_BUNDLE_RANGE_BYTES {
+        return Err(ParseError::Corrupt("range too large".into()));
+    }
+    if offset.checked_add(size).is_none_or(|end| end > node_size) {
+        return Err(ParseError::Corrupt("node range".into()));
+    }
+    let start = node_start
+        .checked_add(offset)
+        .ok_or_else(|| ParseError::Corrupt("node range".into()))?;
+    let end = start
+        .checked_add(size)
+        .filter(|end| *end <= total)
+        .ok_or_else(|| ParseError::Corrupt("node range".into()))?;
+    Ok((start, end))
+}
+
+// Filter by type tree before fetching or decoding data such as inline textures.
+pub(crate) fn is_level_metadata_object(object: &ObjectReader) -> bool {
+    object.byte_size <= MAX_METADATA_OBJECT_BYTES
+        && object.serialized_type.as_ref().is_some_and(|serialized| {
+            serialized
+                .nodes
+                .iter()
+                .any(|node| matches!(node.m_Name.as_str(), "levelSetName" | "levelName"))
+        })
+}
+
 pub(crate) fn collect_level_set(file: &SerializedFile) -> Option<LevelSetMetadata> {
-    let mut set_object = None;
-    let mut set_path_id = 0i64;
-    let mut level_objects: Vec<(i64, LevelMetadata)> = Vec::new();
-
     /*
-     * 对象数据是**小端**，而 `Reader::new` 默认大端。
-     *
-     * 不显式设置的话，`m_Name` 的 4 字节长度会被读成天文数字，随后整段
-     * 读空 —— 表现为「字段名全都对、值全是空串」，非常难查。
-     *
-     * Reader 在循环外建一次：`read_typetree` 内部用 `absolute_reader` 定位到
-     * 对象自己的区间，不会消费外层游标；而 `Reader::new(file.data.to_vec())`
-     * 会把整个 SerializedFile 复制一遍，放进循环等于按对象个数复制。
+     * 对象数据是**小端**，而 `Reader::new` 默认大端。Reader 在循环外建一次：
+     * `read_typetree` 内部会定位到对象自己的区间，不会消费外层游标。
      */
     let mut object_reader = Reader {
         data: file.data.clone(),
@@ -218,77 +254,54 @@ pub(crate) fn collect_level_set(file: &SerializedFile) -> Option<LevelSetMetadat
         endian: file.endian,
         unity_version: file.unity_version.clone(),
     };
+    collect_level_set_values(
+        file.objects
+            .iter()
+            .filter(|object| is_level_metadata_object(object))
+            .filter_map(|object| {
+                object
+                    .read_typetree(&mut object_reader, &file.ref_types)
+                    .ok()
+                    .map(|value| (object.path_id, value))
+            }),
+    )
+}
 
-    for object in &file.objects {
-        /*
-         * 只解析**元数据量级**的对象。
-         *
-         * info 这个 bundle 里除了关卡集/关卡两个 ScriptableObject，还塞了
-         * 一张截图纹理（实测 RW 地图的 info 有 9.4 MB，其中绝大部分是它）。
-         * `read_typetree` 会把纹理的原始字节当成 `UnityValue` 数组逐字节展开，
-         * 一千万级别的元素，单张图就要几十秒 —— 地图列表的加载时间几乎全耗在
-         * 这一个没人读的对象上。
-         *
-         * 关卡集元数据是几百字节到几十 KB；真的超过 1 MiB 的对象不可能是它。
-         * 阈值而不是按类名过滤：`m_ClassName` 依赖导出工具是否写了类型树，
-         * 而大小是文件结构本身的事，遇到不认识的导出方式也不会误伤。
-         */
-        if object.byte_size > MAX_METADATA_OBJECT_BYTES {
-            continue;
-        }
-        // The parser only accepts objects with one of these fields. Inspect
-        // the type tree before decoding values, including inline textures.
-        if !object.serialized_type.as_ref().is_some_and(|serialized| {
-            serialized
-                .nodes
-                .iter()
-                .any(|node| matches!(node.m_Name.as_str(), "levelSetName" | "levelName"))
-        }) {
-            continue;
-        }
-        let Ok(value) = object.read_typetree(&mut object_reader, &[]) else {
-            continue;
-        };
-        let UnityValue::Map(map) = &value else {
+fn collect_level_set_values(
+    objects: impl IntoIterator<Item = (i64, UnityValue)>,
+) -> Option<LevelSetMetadata> {
+    let mut set_object = None;
+    let mut level_objects: Vec<(i64, LevelMetadata)> = Vec::new();
+
+    for (path_id, value) in objects {
+        let UnityValue::Map(map) = value else {
             continue;
         };
         if map.contains_key("levelSetName") {
-            set_object = Some(map.clone());
-            set_path_id = object.path_id;
+            set_object = Some(map);
         } else if map.contains_key("levelName") {
             level_objects.push((
-                object.path_id,
+                path_id,
                 LevelMetadata {
-                    name: string_of(map, "levelName"),
-                    name_zh: non_empty(string_of(map, "levelNameZH")),
-                    scene_name: string_of(map, "sceneName"),
-                    min_order_count: int_of(map, "minOrderCount"),
-                    max_order_count: int_of(map, "maxOrderCount"),
+                    name: string_of(&map, "levelName"),
+                    name_zh: non_empty(string_of(&map, "levelNameZH")),
+                    scene_name: string_of(&map, "sceneName"),
+                    min_order_count: int_of(&map, "minOrderCount"),
+                    max_order_count: int_of(&map, "maxOrderCount"),
                 },
             ));
         }
     }
-    let _ = set_path_id;
 
     let set = set_object?;
     /*
-     * 按 `levelInfos` 的声明**过滤并排序**。
-     *
-     * 两个都不能省：
-     *
-     * - **过滤**：实测 RW 地图的 info 里有 11 个 `LevelInfoSO`，但只声明了
-     *   10 个 —— 多出来的 `rw_test` 是作者的开发残留，连场景文件都没打包。
-     *   不过滤就会报「11 个关卡」，而实际只有 10 个可玩。
-     * - **排序**：对象表顺序不保证与声明一致（oc1_story 从 6-2 开始）。
-     *
-     * 声明为空（老导出）时保持原样，不做过滤 —— 那时对象表是唯一依据。
+     * 按 `levelInfos` 的声明过滤并排序。对象表顺序不保证与声明一致，
+     * 而老导出可能没有声明，所以声明为空时保留对象表中的全部关卡。
      */
     let declared: Vec<i64> = match set.get("levelInfos") {
         Some(UnityValue::Array(items)) => items
             .iter()
             .filter_map(|item| match item {
-                // PPtr 在 UnityValue 里是**独立变体**，不是 Map ——
-                // 按 Map 取 m_PathID 会全部落空，过滤和排序一起静默失效。
                 UnityValue::PPtr { path_id, .. } => Some(*path_id),
                 _ => None,
             })
@@ -304,7 +317,7 @@ pub(crate) fn collect_level_set(file: &SerializedFile) -> Option<LevelSetMetadat
                 .unwrap_or(usize::MAX)
         });
     }
-    let levels: Vec<LevelMetadata> = level_objects.into_iter().map(|(_, level)| level).collect();
+    let levels = level_objects.into_iter().map(|(_, level)| level).collect();
 
     Some(LevelSetMetadata {
         name: string_of(&set, "levelSetName"),
@@ -403,17 +416,21 @@ fn decompress(
     }
 }
 
-/// 解一个 Unity 的 LZMA 块。
-///
-/// Unity 的写法是 `[5 字节 LZMA1 properties][压缩数据]` —— 比标准 `.lzma`
-/// 容器少了那 8 字节的解压长度，说明流里带 EOS marker。所以这里**补回**一个
-/// 13 字节的 alone 头，长度字段填「未知」：`[5 props][8 字节 u64::MAX][数据]`。
-///
-/// **为什么用 liblzma（`xz2`）而不是纯 Rust 的 `lzma-rs`**：实测同一批真实
-/// 地图（合计 131 MB）decompress+解对象表，`lzma-rs` 13584 ms、liblzma
-/// 4557 ms（debug 构建，见 `bench_real_level_sets`）；tutu 那一份 9202 ms →
-/// 2587 ms。C 实现编译期就带优化，因此 debug 构建同样快 —— 开发时进地图页
-/// 也从「等十几秒」变成「等几秒」。
+#[cfg(feature = "bundle-recompression")]
+fn decompress_lzma_block(data: &[u8], uncompressed_size: usize) -> Result<Vec<u8>, ParseError> {
+    let mut decoded = recompress::lzma_reader(data, data.len())?;
+    let mut output = vec![0; uncompressed_size];
+    decoded
+        .read_exact(&mut output)
+        .map_err(recompress::lzma_error)?;
+    if decoded.read(&mut [0]).map_err(recompress::lzma_error)? != 0 {
+        return Err(ParseError::Corrupt("block size".into()));
+    }
+    Ok(output)
+}
+
+// The standalone CLI's no-default build provides a one-shot Rust decoder.
+#[cfg(not(feature = "bundle-recompression"))]
 fn decompress_lzma_block(data: &[u8], uncompressed_size: usize) -> Result<Vec<u8>, ParseError> {
     if data.len() < 5 {
         return Err(ParseError::Corrupt("lzma properties truncated".into()));
@@ -561,8 +578,7 @@ fn read_bundle_header(prefix: &[u8], length: usize) -> Result<BundleHeader, Pars
     let _ = reader.cstr()?;
     #[cfg(feature = "bundle-recompression")]
     let size_offset = reader.pos;
-    let total_size = reader.i64()?;
-    if total_size < 0 || total_size as usize != length {
+    if usize::try_from(reader.i64()?).ok() != Some(length) {
         return Err(ParseError::Corrupt("bundle size".into()));
     }
     let compressed_info_size = reader.u32()? as usize;
@@ -603,11 +619,6 @@ fn read_bundle_header(prefix: &[u8], length: usize) -> Result<BundleHeader, Pars
     })
 }
 
-#[allow(dead_code)] // ZIP inspection can stop before inflating a front-table entry's tail.
-pub(crate) fn bundle_info_at_end(prefix: &[u8], length: usize) -> Result<bool, ParseError> {
-    Ok(read_bundle_header(prefix, length)?.flags & 0x80 != 0)
-}
-
 fn parse_bundle_layout(
     length: usize,
     max_total: usize,
@@ -615,6 +626,14 @@ fn parse_bundle_layout(
 ) -> Result<ParsedBundleLayout, ParseError> {
     let prefix = read(0, length.min(BUNDLE_PREFIX_SIZE))?;
     let header = read_bundle_header(&prefix, length)?;
+    let data_end = if header.flags & 0x80 != 0 {
+        header.info_start
+    } else {
+        length
+    };
+    if header.data_start > data_end {
+        return Err(ParseError::Corrupt("block range".into()));
+    }
     let info = decompress(
         &read(header.info_start, header.compressed_info_size)?,
         header.uncompressed_info_size,
@@ -630,10 +649,15 @@ fn parse_bundle_layout(
     }
     let mut blocks = Vec::with_capacity(count);
     let mut total = 0usize;
+    let mut packed = header.data_start;
     for _ in 0..count {
         let size = ir.u32()? as usize;
         let compressed = ir.u32()? as usize;
         let flags = ir.u16()?;
+        packed = packed
+            .checked_add(compressed)
+            .filter(|&end| end <= data_end)
+            .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
         total = total
             .checked_add(size)
             .filter(|n| *n <= max_total)
@@ -648,14 +672,15 @@ fn parse_bundle_layout(
     }
     let mut directory = Vec::new();
     for _ in 0..nodes {
-        let offset = ir.i64()?;
-        let size = ir.i64()?;
+        let bad_range = || ParseError::Corrupt("node range".into());
+        let offset = usize::try_from(ir.i64()?).map_err(|_| bad_range())?;
+        let size = usize::try_from(ir.i64()?).map_err(|_| bad_range())?;
         let _flags = ir.u32()?;
         let name = ir.cstr()?;
-        if offset < 0 || size < 0 {
-            return Err(ParseError::Corrupt("node range".into()));
+        if offset.checked_add(size).is_none_or(|end| end > total) {
+            return Err(bad_range());
         }
-        directory.push((name, offset as usize, size as usize));
+        directory.push((name, offset, size));
     }
     if directory
         .iter()
@@ -699,170 +724,25 @@ fn bundle_layout(bytes: &[u8]) -> Result<BundleLayout, ParseError> {
 /// Inspect compression without reading scene payloads; the queue skips LZ4 before allocating it.
 #[allow(dead_code)] // Shared with the read-only metadata CLI.
 pub(crate) fn bundle_needs_conversion(path: &std::path::Path) -> Result<bool, ParseError> {
-    use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
     let length = usize::try_from(file.metadata()?.len())
         .map_err(|_| ParseError::Corrupt("file too large".into()))?;
-    let layout = bundle_layout_with_limit(length, usize::MAX, |start, size| {
-        file.seek(SeekFrom::Start(start as u64))?;
-        let mut bytes = vec![0; size];
-        file.read_exact(&mut bytes)?;
-        Ok(bytes)
-    })?;
+    let layout = ranges::read_layout(&mut file, length)?;
     Ok(layout.blocks.iter().any(|block| block.2 & 63 == 1))
 }
 /// Seek only to header and directory: indexing installed game bundles never reads
 /// their scene/texture payloads. The metadata-only CLI does not use this entry.
 #[allow(dead_code)]
 pub(crate) fn bundle_file_names(path: &std::path::Path) -> Result<Vec<String>, ParseError> {
-    use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
     let length = usize::try_from(file.metadata()?.len())
         .map_err(|_| ParseError::Corrupt("file too large".into()))?;
-    let layout = bundle_layout_with_limit(length, usize::MAX, |start, size| {
-        if start.checked_add(size).is_none_or(|end| end > length) {
-            return Err(ParseError::Corrupt("file range".into()));
-        }
-        file.seek(SeekFrom::Start(start as u64))?;
-        let mut bytes = vec![0; size];
-        file.read_exact(&mut bytes)?;
-        Ok(bytes)
-    })?;
+    let layout = ranges::read_layout(&mut file, length)?;
     Ok(layout
         .directory
         .into_iter()
         .map(|(name, _, _)| name)
         .collect())
-}
-/// Read only blocks intersecting a named node/range. External texture streams stay
-/// on disk instead of crowding useful metadata out of the preview cache.
-#[allow(dead_code)]
-pub(crate) fn read_bundle_file_range(
-    path: &std::path::Path,
-    name: &str,
-    offset: usize,
-    size: Option<usize>,
-    cache: Option<&mut BundleBlockCache>,
-) -> Result<Vec<u8>, ParseError> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
-    let length = usize::try_from(file.metadata()?.len())
-        .map_err(|_| ParseError::Corrupt("file too large".into()))?;
-    let read =
-        |file: &mut std::fs::File, start: usize, size: usize| -> Result<Vec<u8>, ParseError> {
-            if start.checked_add(size).is_none_or(|end| end > length) {
-                return Err(ParseError::Corrupt("file range".into()));
-            }
-            file.seek(SeekFrom::Start(start as u64))?;
-            let mut bytes = vec![0; size];
-            file.read_exact(&mut bytes)?;
-            Ok(bytes)
-        };
-    // A CAB may reference hundreds of objects. Its block directory is immutable
-    // within the owning preview context, so parse it once rather than per object.
-    let mut read_layout = || {
-        bundle_layout_with_limit(length, usize::MAX, |start, size| {
-            read(&mut file, start, size)
-        })
-    };
-    let layout = if let Some(cache) = cache.as_ref() {
-        cache.layout(path, read_layout)?
-    } else {
-        std::sync::Arc::new(read_layout()?)
-    };
-    let (_, node_start, node_size) = layout
-        .directory
-        .iter()
-        .find(|(n, _, _)| n == name)
-        .ok_or_else(|| ParseError::Corrupt("missing node".into()))?;
-    let size = size.unwrap_or(*node_size);
-    if size > 128 * 1024 * 1024 || offset.checked_add(size).is_none_or(|end| end > *node_size) {
-        return Err(ParseError::Corrupt("node range".into()));
-    }
-    let start = node_start
-        .checked_add(offset)
-        .ok_or_else(|| ParseError::Corrupt("node range".into()))?;
-    let end = start
-        .checked_add(size)
-        .filter(|end| *end <= layout.total)
-        .ok_or_else(|| ParseError::Corrupt("node range".into()))?;
-    let mut out = Vec::with_capacity(size);
-    let mut packed = layout.data_start;
-    let mut unpacked = 0usize;
-    for &(block_size, compressed, flags) in &layout.blocks {
-        let packed_end = packed
-            .checked_add(compressed)
-            .filter(|end| *end <= length)
-            .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
-        let block_end = unpacked
-            .checked_add(block_size)
-            .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
-        if unpacked < end && block_end > start {
-            let from = start.saturating_sub(unpacked);
-            let until = (end - unpacked).min(block_size);
-            let compression = Compression::from_flags(flags as u32)?;
-            if compression == Compression::None {
-                if compressed != block_size {
-                    return Err(ParseError::Corrupt("block size".into()));
-                }
-                out.extend(read(&mut file, packed + from, until - from)?);
-            } else {
-                #[cfg(feature = "bundle-recompression")]
-                if compression == Compression::Lzma && block_size > block_cache::BUDGET {
-                    file.seek(SeekFrom::Start(packed as u64))?;
-                    let mut decoded = recompress::lzma_reader(&mut file, compressed)?;
-                    if std::io::copy(&mut (&mut decoded).take(from as u64), &mut std::io::sink())?
-                        != from as u64
-                    {
-                        return Err(ParseError::Corrupt("node truncated".into()));
-                    }
-                    let written = out.len();
-                    out.resize(written + until - from, 0);
-                    decoded.read_exact(&mut out[written..])?;
-                    if until == block_size && decoded.read(&mut [0])? != 0 {
-                        return Err(ParseError::Corrupt("block size".into()));
-                    }
-                    packed = packed_end;
-                    unpacked = block_end;
-                    if unpacked >= end {
-                        break;
-                    }
-                    continue;
-                }
-                if compressed > 512 * 1024 * 1024 {
-                    return Err(ParseError::Corrupt("block too large".into()));
-                }
-                let key = (path.to_path_buf(), packed, compressed, block_size, flags);
-                let load = || {
-                    let bytes = decompress(
-                        &read(&mut file, packed, compressed)?,
-                        block_size,
-                        compression,
-                    )?;
-                    if bytes.len() != block_size {
-                        return Err(ParseError::Corrupt("block size".into()));
-                    }
-                    Ok(bytes)
-                };
-                let bytes = if let Some(cache) = cache.as_ref() {
-                    cache.block(key, load)?
-                } else {
-                    let mut load = load;
-                    std::sync::Arc::new(load()?)
-                };
-                out.extend_from_slice(&bytes[from..until]);
-            }
-        }
-        packed = packed_end;
-        unpacked = block_end;
-        if unpacked >= end {
-            break;
-        }
-    }
-    if out.len() != size {
-        return Err(ParseError::Corrupt("node truncated".into()));
-    }
-    Ok(out)
 }
 /// Expand every bundle entry for fixture comparisons.
 #[cfg(test)]
@@ -925,135 +805,34 @@ fn read_metadata_entries(
     mut source: impl Read + Seek,
     length: usize,
 ) -> Result<Vec<(String, Vec<u8>)>, ParseError> {
-    let BundleLayout {
-        directory,
-        data_start,
-        total,
-        blocks,
-        ..
-    } = bundle_layout_with_limit(length, usize::MAX, |start, size| {
-        if start.checked_add(size).is_none_or(|end| end > length) {
-            return Err(ParseError::Corrupt("bundle truncated".into()));
-        }
-        source.seek(SeekFrom::Start(start as u64))?;
-        let mut data = vec![0; size];
-        source.read_exact(&mut data)?;
-        Ok(data)
-    })?;
-    let mut entries = directory
-        .into_iter()
+    let layout = ranges::read_layout(&mut source, length)?;
+    let nodes: Vec<_> = layout
+        .directory
+        .iter()
         .filter(|(name, _, _)| !is_external_resource_node(name))
-        .map(|(name, offset, size)| {
-            if size > 128 * 1024 * 1024 || offset.checked_add(size).is_none_or(|end| end > total) {
-                return Err(ParseError::Corrupt("node range".into()));
-            }
-            Ok((name, offset, size, Vec::with_capacity(size)))
-        })
-        .collect::<Result<Vec<_>, ParseError>>()?;
-    // Validate packed extents even when an unused tail will never be read.
-    blocks
-        .iter()
-        .try_fold(data_start, |offset, (_, packed, _)| {
-            offset
-                .checked_add(*packed)
-                .filter(|end| *end <= length)
-                .ok_or_else(|| ParseError::Corrupt("block range".into()))
-        })?;
-    let metadata_end = entries
-        .iter()
-        .map(|(_, start, size, _)| start + size)
-        .max()
-        .unwrap_or(0);
-    let mut packed = data_start;
-    let mut unpacked = 0usize;
-    for (block_size, compressed_size, flags) in blocks {
-        if unpacked >= metadata_end {
-            break;
+        .collect();
+    // Check all sizes before the compatibility path allocates any whole CABs.
+    let mut retained = 0usize;
+    for (_, _, size) in &nodes {
+        if *size > MAX_WHOLE_NODE_READ_BYTES {
+            return Err(ParseError::Corrupt("range too large".into()));
         }
-        let packed_end = packed + compressed_size;
-        let block_end = unpacked
-            .checked_add(block_size)
-            .ok_or_else(|| ParseError::Corrupt("block range".into()))?;
-        if let Some(last_byte) = entries
-            .iter()
-            .filter(|(_, start, size, _)| *start < block_end && *start + *size > unpacked)
-            .map(|(_, start, size, _)| (start + size).min(block_end))
-            .max()
-        {
-            source.seek(SeekFrom::Start(packed as u64))?;
-            let compression = Compression::from_flags(flags as u32)?;
-            if compression == Compression::None {
-                if compressed_size != block_size {
-                    return Err(ParseError::Corrupt("block size".into()));
-                }
-                append_metadata_stream(&mut entries, &mut source, unpacked, last_byte)?;
-                packed = packed_end;
-                unpacked = block_end;
-                continue;
-            }
-            #[cfg(feature = "bundle-recompression")]
-            if compression == Compression::Lzma {
-                let mut decoded = recompress::lzma_reader(&mut source, compressed_size)?;
-                append_metadata_stream(&mut entries, &mut decoded, unpacked, last_byte)?;
-                if last_byte == block_end && decoded.read(&mut [0])? != 0 {
-                    return Err(ParseError::Corrupt("block size".into()));
-                }
-                packed = packed_end;
-                unpacked = block_end;
-                continue;
-            }
-            if block_size > 512 * 1024 * 1024 || compressed_size > 512 * 1024 * 1024 {
-                return Err(ParseError::Corrupt("block too large".into()));
-            }
-            let mut input = vec![0; compressed_size];
-            source.read_exact(&mut input)?;
-            let block = decompress(&input, block_size, compression)?;
-            if block.len() != block_size {
-                return Err(ParseError::Corrupt("block size".into()));
-            }
-            append_metadata(&mut entries, unpacked, &block);
-        }
-        packed = packed_end;
-        unpacked = block_end;
+        retained = retained
+            .checked_add(*size)
+            .filter(|&n| n <= MAX_MAP_METADATA_INPUT_BYTES)
+            .ok_or_else(|| ParseError::Corrupt("bundle too large".into()))?;
     }
-    entries
+    nodes
         .into_iter()
-        .map(|(name, _, size, data)| {
-            if data.len() != size {
-                return Err(ParseError::Corrupt("node truncated".into()));
-            }
-            Ok((name, data))
+        .map(|node| {
+            let data =
+                ranges::read_ranges(&mut source, &layout, node, &[(0, None)], None)?.remove(0);
+            Ok((node.0.clone(), data))
         })
         .collect()
 }
 
-fn append_metadata_stream(
-    entries: &mut [(String, usize, usize, Vec<u8>)],
-    source: &mut impl Read,
-    mut position: usize,
-    end: usize,
-) -> Result<(), ParseError> {
-    let mut chunk = vec![0; (128 * 1024).min(end - position)];
-    while position < end {
-        let count = chunk.len().min(end - position);
-        source.read_exact(&mut chunk[..count])?;
-        append_metadata(entries, position, &chunk[..count]);
-        position += count;
-    }
-    Ok(())
-}
-
-fn append_metadata(entries: &mut [(String, usize, usize, Vec<u8>)], position: usize, bytes: &[u8]) {
-    for (_, start, size, output) in entries {
-        let overlap_start = (*start).max(position);
-        let overlap_end = (*start + *size).min(position + bytes.len());
-        if overlap_start < overlap_end {
-            output.extend_from_slice(&bytes[overlap_start - position..overlap_end - position]);
-        }
-    }
-}
-
-fn is_external_resource_node(name: &str) -> bool {
+pub(crate) fn is_external_resource_node(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, extension)| {
         extension.eq_ignore_ascii_case("resS") || extension.eq_ignore_ascii_case("resource")
     })

@@ -33,7 +33,7 @@ fn fingerprint(roots: &LevelSetRoots, local: &Path, info: &Path) -> Option<Strin
         .chain(sibling_info_sources(roots))
         .collect();
     let mut keys = vec![format!(
-        "preview-v14|{root:?}|{:?}|{local:?}|{info:?}",
+        "preview-v15|{root:?}|{:?}|{local:?}|{info:?}",
         roots.package_root()
     )];
     for path in paths {

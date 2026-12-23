@@ -669,7 +669,7 @@ mod tests {
             .unwrap();
         assert!(document.backing.is_some());
         assert!(
-            document.file.data.len() < 16 * 1024 * 1024,
+            document.file.data.len() <= crate::asset_bundle::MAX_SERIALIZED_METADATA_BYTES,
             "retain only metadata, not 218MiB CAB"
         );
         eprintln!(

@@ -170,74 +170,75 @@ fn read_zip_metadata(
 }
 
 fn read_entry_metadata(
-    mut entry: impl Read,
+    entry: impl Read,
     length: usize,
 ) -> Result<LevelSetMetadata, asset_bundle::ParseError> {
-    let mut prefix = vec![0; length.min(asset_bundle::BUNDLE_PREFIX_SIZE)];
-    entry.read_exact(&mut prefix)?;
-    if asset_bundle::bundle_info_at_end(&prefix, length)? {
-        // A ZIP entry cannot rewind through its outer compression stream. Spool
-        // the uncommon end-table layout to disk so it never needs a full buffer.
-        let mut spool = tempfile::tempfile()?;
-        spool.write_all(&prefix)?;
-        if io::copy(&mut entry, &mut spool)? != (length - prefix.len()) as u64 {
-            return Err(asset_bundle::ParseError::Corrupt("bundle size".into()));
-        }
-        return asset_bundle::parse_level_set_reader(spool, length);
-    }
-    // Front-table info can be recognized from a prefix of the ZIP entry. The
-    // installation's extraction still reads the whole entry and checks its CRC.
     asset_bundle::parse_level_set_reader(
-        ForwardInfo {
+        SeekableZipInfo {
             entry,
-            prefix,
+            spool: tempfile::tempfile()?,
+            length: length as u64,
             position: 0,
+            available: 0,
         },
         length,
     )
 }
 
-struct ForwardInfo<R> {
+/// The outer ZIP stream cannot rewind. Mirror only the packed UnityFS bytes
+/// the parser reaches; front-table entries still need not inflate the tail.
+struct SeekableZipInfo<R> {
     entry: R,
-    prefix: Vec<u8>,
-    position: usize,
+    spool: fs::File,
+    length: u64,
+    position: u64,
+    available: u64,
 }
 
-impl<R: Read> Read for ForwardInfo<R> {
+impl<R: Read> Read for SeekableZipInfo<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = if let Some(remaining) = self
-            .prefix
-            .get(self.position..)
-            .filter(|bytes| !bytes.is_empty())
-        {
-            let count = buffer.len().min(remaining.len());
-            buffer[..count].copy_from_slice(&remaining[..count]);
-            count
+        let wanted = (self.length - self.position).min(buffer.len() as u64) as usize;
+        if wanted == 0 {
+            return Ok(0);
+        }
+        if self.position > self.available {
+            self.spool.seek(SeekFrom::Start(self.available))?;
+            let gap = self.position - self.available;
+            let copied = io::copy(&mut (&mut self.entry).take(gap), &mut self.spool)?;
+            self.available += copied;
+            if copied != gap {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        self.spool.seek(SeekFrom::Start(self.position))?;
+        let count = if self.position < self.available {
+            let buffered = (self.available - self.position).min(wanted as u64) as usize;
+            self.spool.read(&mut buffer[..buffered])?
         } else {
-            self.entry.read(buffer)?
+            let count = self.entry.read(&mut buffer[..wanted])?;
+            self.spool.write_all(&buffer[..count])?;
+            self.available += count as u64;
+            // If we reached the end, let the ZIP reader finish its CRC check.
+            if self.available == self.length && self.entry.read(&mut [0])? != 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            count
         };
-        self.position += count;
+        self.position += count as u64;
         Ok(count)
     }
 }
 
-impl<R: Read> Seek for ForwardInfo<R> {
+impl<R> Seek for SeekableZipInfo<R> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         let SeekFrom::Start(target) = position else {
             return Err(io::ErrorKind::Unsupported.into());
         };
-        let target = usize::try_from(target).map_err(io::Error::other)?;
-        if target <= self.prefix.len() && self.position <= self.prefix.len() {
-            self.position = target;
-        } else if target < self.position {
-            return Err(io::ErrorKind::Unsupported.into());
-        } else {
-            let distance = (target - self.position) as u64;
-            if io::copy(&mut self.take(distance), &mut io::sink())? != distance {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
+        if target > self.length {
+            return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(target as u64)
+        self.position = target;
+        Ok(target)
     }
 }
 
@@ -269,20 +270,23 @@ mod tests {
 
     #[test]
     fn front_table_inspection_does_not_read_the_external_stream_tail() {
+        let cab_offset = asset_bundle::BUNDLE_PREFIX_SIZE as u32;
+        let cab_size = 48u32;
+        let stream_offset = cab_offset + cab_size;
         let stream_length = 1024 * 1024u32;
         let mut info = vec![0; 16];
         info.extend_from_slice(&2u32.to_be_bytes());
-        for size in [20u32, stream_length] {
+        for size in [stream_offset, stream_length] {
             info.extend_from_slice(&size.to_be_bytes());
             info.extend_from_slice(&size.to_be_bytes());
             info.extend_from_slice(&0u16.to_be_bytes());
         }
         info.extend_from_slice(&2u32.to_be_bytes());
         for (offset, size, name) in [
-            (0u64, 20u32, "CAB-test"),
-            (20, stream_length, "CAB-test.resS"),
+            (cab_offset, cab_size, "CAB-test"),
+            (stream_offset, stream_length, "CAB-test.resS"),
         ] {
-            info.extend_from_slice(&offset.to_be_bytes());
+            info.extend_from_slice(&u64::from(offset).to_be_bytes());
             info.extend_from_slice(&(size as u64).to_be_bytes());
             info.extend_from_slice(&0u32.to_be_bytes());
             info.extend_from_slice(name.as_bytes());
@@ -291,15 +295,16 @@ mod tests {
         let mut prefix = b"UnityFS\0\0\0\0\x06".to_vec();
         prefix.extend_from_slice(b"5.x.x\0");
         prefix.extend_from_slice(b"2018.4.0f1\0");
-        let length = prefix.len() + 20 + info.len() + 20 + stream_length as usize;
+        let metadata_end = prefix.len() + 20 + info.len() + stream_offset as usize;
+        let length = metadata_end + stream_length as usize;
         prefix.extend_from_slice(&(length as u64).to_be_bytes());
         prefix.extend_from_slice(&(info.len() as u32).to_be_bytes());
         prefix.extend_from_slice(&(info.len() as u32).to_be_bytes());
         prefix.extend_from_slice(&0x40u32.to_be_bytes());
         prefix.extend(info);
-        prefix.resize(asset_bundle::BUNDLE_PREFIX_SIZE, 0);
+        prefix.resize(metadata_end, 0);
 
-        // Reaching the synthetic CAB with only the prefix proves the tail was skipped.
+        // The CAB header is beyond the initial prefix. No external-stream bytes exist.
         assert!(matches!(
             read_entry_metadata(prefix.as_slice(), length),
             Err(ParseError::MissingLevelSetInfo)
@@ -309,7 +314,17 @@ mod tests {
     #[cfg(feature = "bundle-recompression")]
     #[test]
     fn end_table_inspection_spools_the_entry_and_reads_its_metadata() {
-        let bytes = asset_bundle::recompress::tests::fixture(&[0; 8192], true);
+        let mut state = 1u32;
+        let payload: Vec<_> = (0..8192)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let bytes = asset_bundle::recompress::tests::fixture(&payload, true);
+        assert!(bytes.len() > asset_bundle::BUNDLE_PREFIX_SIZE);
         assert!(matches!(
             read_entry_metadata(bytes.as_slice(), bytes.len()),
             Err(ParseError::MissingLevelSetInfo)

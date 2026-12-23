@@ -132,6 +132,67 @@ fn assert_relations(inventory: &Inventory, secondary_enabled: bool) {
 }
 
 #[test]
+fn snapshot_projects_real_conflicts_emitted_by_a_scanned_package_member() {
+    let mut primary = repository("a", "fixture-a", &["1.0.0"], vec![]);
+    primary.asset_rules[0].value = "a.zip".into();
+    primary.cached_releases[0].assets[0].name = "a.zip".into();
+    let mut rule = requires("fixture-c", "==1.0.0");
+    rule.kind = RelationKind::Conflicts;
+    rule.location = Some(vec!["BepInEx/plugins/c".into()]);
+    let group = ["fixture-c", "fixture-b"].map(|guid| {
+        let mut entry = requires(guid, ">=2");
+        entry.group = "fixture-runtime".into();
+        entry
+    });
+    let f = fixture(vec![
+        primary,
+        repository("b", "fixture-b", &[], vec![rule]),
+        repository("c", "fixture-c", &["1.0.0"], vec![]),
+        repository("options", "fixture-options", &["1.0.0"], group.into()),
+    ]);
+    install(&f, "a", "fixture-a", "1.0.0", true);
+    install(&f, "c", "fixture-c", "1.0.0", true);
+    let secondary = "BepInEx/plugins/a/b.dll";
+    write(
+        &f.game.join(secondary),
+        &mods::plugin_blob("fixture-b", "B", "1.0.0"),
+    );
+    let mut manifest = archive::read_manifests(&f.state.config.manifests_dir())
+        .into_iter()
+        .find(|manifest| manifest.repository_id == "a")
+        .unwrap();
+    manifest.files.push(secondary.into());
+    archive::write_manifest(&f.state.config.manifests_dir(), &manifest).unwrap();
+
+    let snapshot = planning::evaluate(
+        &f.state,
+        vec![planning::EvaluationSubject {
+            repository_id: Some("options".into()),
+            tag: Some("v1.0.0".into()),
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    let options = snapshot
+        .evaluations
+        .iter()
+        .find(|node| node.node_id == "subject:options:v1.0.0")
+        .unwrap();
+    assert!(options.runtime.is_empty());
+    let row = &options.readiness[0];
+    assert_eq!(row.state, EvaluationState::VersionMismatch);
+    let [victim, emitter] = row.group_members.as_slice() else {
+        panic!("expected both declared members: {row:?}");
+    };
+    assert_eq!(victim.relation.guid, "fixture-c");
+    assert_eq!(victim.installed_enabled, Some(true));
+    assert_eq!(victim.conflicts_with, ["fixture-b"]);
+    assert_eq!(emitter.relation.guid, "fixture-b");
+    assert_eq!(emitter.installed_enabled, Some(true));
+    assert_eq!(emitter.conflicts_with, ["fixture-c"]);
+}
+
+#[test]
 fn installed_secondary_declarations_survive_actual_prepare_commit_and_rescan() {
     for secondary_enabled in [true, false] {
         let f = package(secondary_enabled);

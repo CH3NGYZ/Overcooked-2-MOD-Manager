@@ -1,6 +1,8 @@
 use super::super::evaluate::dependent_after_member_removal;
 use super::*;
 
+mod group_members;
+
 #[test]
 fn duplicate_cleanup_checks_active_required_guid_and_version_for_mods_and_maps() {
     for kind in [NodeKind::Mod, NodeKind::Map] {

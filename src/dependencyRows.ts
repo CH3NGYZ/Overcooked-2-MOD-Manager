@@ -30,6 +30,7 @@ import {
   relationStatusView,
   relationTargetRepository,
   resolveRelation,
+  sameGuid,
   relationsForRelease,
   relationStatusesForSubject,
   type RelationStatus,
@@ -246,7 +247,7 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
   const row: DependencyRow = {
     key: status.file ? JSON.stringify(status.file) : JSON.stringify([
       target, relationTargetKey(relation, target), kind, line, version, relationLocationKey(kind, target, relation.location), relation.hash,
-      relation.group, !!relation.install_by_default, status.groupOwnerId ?? status.alternatives,
+      relation.group, !!relation.install_by_default, status.groupOwnerId, status.groupMembers?.map(member => member.relation),
     ]),
     name: status.file?.filename ?? dependencyTargetName(relation, options, status.targetMap),
     kind,
@@ -308,19 +309,45 @@ export function dependencyRowsFor(
 }
 
 function rowsFromStatuses(statuses: readonly RelationStatus[], options: DependencyRowOptions, pending?: string) {
+  const translate = options.translate ?? identityTranslate
   return distinctDependencyRows(statuses.flatMap(status => {
-    const row = dependencyRowFromStatus(status, options)
-    if (pending && !row.optional) {
-      row.status = pending
-      row.tone = 'muted'
+    const members = status.groupMembers
+    const representative = dependencyRowFromStatus(status, options)
+    if (pending && !representative.optional) {
+      representative.status = pending
+      representative.tone = 'muted'
     }
-    // 后端只评估组代表项。别把它的结论或修复入口复制给其他候选。
-    return status.alternatives?.map(relation => sameRelation(relation, status.relation)
-      ? row
-      : dependencyRowFromStatus({
-          relation, state: 'unassessed', installedVersion: null,
-          alternatives: status.alternatives, groupOwnerId: status.groupOwnerId,
-        }, options)) ?? [row]
+    if (!members?.length) return [representative]
+    const installed = members.filter(member => member.installed_enabled !== undefined)
+    const fallback = members.find(member => member.relation.install_by_default)
+    const visible = installed.length ? installed : fallback ? [fallback] : members
+    return visible.map(member => {
+      // Only the representative carries the group's verdict and repair action.
+      const row = sameRelation(member.relation, status.relation) ? representative
+        : dependencyRowFromStatus({
+            relation: member.relation, state: 'unassessed', installedVersion: null,
+            groupMembers: members, groupOwnerId: status.groupOwnerId,
+          }, options)
+      if (!row.status && member.installed_enabled !== undefined) {
+        row.status = translate(member.installed_enabled ? 'modsLocal.installed' : 'modsLocal.disabled')
+        row.tone = 'muted'
+      } else if (!row.status && pending && visible.length === 1 && (!row.optional || row.installByDefault)) {
+        row.status = pending
+        row.tone = 'muted'
+      }
+      const peers = visible.filter(peer => {
+        const target = peer.relation.guid
+        return target && member.conflicts_with?.some(guid => sameGuid(guid, target))
+      })
+      if (peers.length) {
+        row.status = translate('tools.relationConflicts')
+        row.tone = 'critical'
+        row.reason = translate('tools.relationConflictsWith', {
+          targets: peers.map(peer => dependencyTargetName(peer.relation, options)).join(' · '),
+        })
+      }
+      return row
+    })
   }))
 }
 

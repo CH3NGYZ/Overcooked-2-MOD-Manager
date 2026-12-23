@@ -1,6 +1,8 @@
 use super::model::*;
 use crate::models::RelationKind;
 
+mod group_members;
+
 pub(super) const DUPLICATE_ENABLED_PROVIDERS: &str = "duplicate_enabled_providers";
 
 pub(crate) fn same_guid(left: &str, right: &str) -> bool {
@@ -368,6 +370,7 @@ pub(super) fn evaluate_relation_member(
             targets: Vec::new(),
             paths: Vec::new(),
             reason: "relation_metadata_unknown".into(),
+            group_members: Vec::new(),
         };
     }
     let installed = owned_targets(inventory, owner, owned, false);
@@ -452,6 +455,7 @@ pub(super) fn evaluate_relation_member(
         targets: target_ids,
         paths: Vec::new(),
         reason: reason.into(),
+        group_members: Vec::new(),
     }
 }
 
@@ -512,4 +516,10 @@ pub(crate) fn evaluate(inventory: &Inventory) -> Vec<NodeEvaluation> {
             file_conflicts: Vec::new(),
         })
         .collect()
+}
+
+pub(super) fn evaluate_snapshot(inventory: &Inventory) -> Vec<NodeEvaluation> {
+    let mut evaluations = evaluate(inventory);
+    group_members::project(inventory, &mut evaluations);
+    evaluations
 }

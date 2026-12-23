@@ -143,6 +143,19 @@ pub struct RelationEvaluation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_members: Vec<GroupMemberEvaluation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GroupMemberEvaluation {
+    pub relation: RepositoryRelation,
+    /// Physical presence and switch state, regardless of the group requirement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_enabled: Option<bool>,
+    /// GUIDs of incompatible enabled peers in this group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

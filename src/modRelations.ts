@@ -6,7 +6,7 @@
 // 该文件同时被 Vite 打包，两种加载方式都要能用（与 statusTags 的写法一致）。
 import { compareVersions, isPrereleaseVersion } from './modStatus.ts'
 import { relationsForSubject, repairTarget, sameRelation, targetMap, targetMod } from './modChanges/evaluationProjection.ts'
-import type { ChangeNode, DependencyRepairTarget, EvaluationSubject, RelationEvaluation } from './modChanges/types'
+import type { ChangeNode, DependencyRepairTarget, EvaluationSubject, GroupMemberEvaluation, RelationEvaluation } from './modChanges/types'
 import { relationTarget } from './relationTarget.ts'
 import { parseVersionSpec, versionMatches } from './versionSpec.ts'
 import type { TagTone } from './theme'
@@ -19,8 +19,8 @@ export type RelationState = 'ok' | 'installable' | 'missing' | 'conflict' | 'unk
 
 export interface RelationStatus {
   relation: RepositoryRelation
-  /** 同一声明方的组成员，仅用于展示；relation 仍是后端评估的代表项。 */
-  alternatives?: RepositoryRelation[]
+  /** 同一声明方的组成员，仅用于详情；relation 仍是组评估的代表项。 */
+  groupMembers?: GroupMemberEvaluation[]
   /** 同包的多个 DLL 可能引用同一份评估。 */
   groupOwnerId?: string
   state: RelationState
@@ -193,8 +193,15 @@ export function resolveRelation(
 }
 
 export interface RelationStatusOptions {
-  /** Details can show optional groups as declarations, never as issues. */
+  /** Details can show optional groups without turning them into requirements. */
   includeOptionalGroups?: boolean
+  /** Uninstalled map: use only the group-member facts, not preflight verdicts. */
+  deferAssessment?: boolean
+}
+
+function declaredGroupMember(relation: RepositoryRelation, mods: readonly InstalledMod[]): GroupMemberEvaluation {
+  const copies = relation.guid ? installedForGuid(mods, relation.guid) : []
+  return copies.length ? { relation, installed_enabled: copies.some(mod => mod.enabled) } : { relation }
 }
 
 /** A known empty assessment still overrides source declarations. */
@@ -203,22 +210,24 @@ export function relationStatusesForSubject(
   mods: readonly InstalledMod[],
   declarations?: () => readonly RepositoryRelation[],
   fileDeclarations?: () => readonly MapFileConflict[],
-  { includeOptionalGroups = false }: RelationStatusOptions = {},
+  { includeOptionalGroups = false, deferAssessment = false }: RelationStatusOptions = {},
 ): RelationStatus[] {
-  const assessment = subject && relationsForSubject(subject, mods)
+  const projection = subject && relationsForSubject(subject, mods)
+  const assessment = deferAssessment ? undefined : projection
   const visible = (rule: RepositoryRelation) => !rule.optional || (includeOptionalGroups && !!rule.group)
   // File conflicts share the conflict action and table, with a separate display identity.
   const fileRow = (file: MapFileConflict, state: RelationState, matchedPaths?: string[]): RelationStatus => ({
     relation: { filename: file.filename, kind: 'conflicts' }, file, state, matchedPaths, installedVersion: null,
     repair: state === 'conflict' && assessment ? repairTarget(assessment.ownerId) : undefined,
   })
-  // 原始声明只补充候选说明，不参与判定。已评估时只展示后端返回的组。
-  const statuses = assessment
-    ? assessment.rows.filter(({ relation }) => visible(relation))
-      .map(entry => assessment.assessed && !entry.relation.optional
-        ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation))
+  const statuses: RelationStatus[] = assessment
+    ? assessment.rows.filter(({ relation }) => visible(relation)).map(entry => ({
+        ...(assessment.assessed && !entry.relation.optional
+          ? relationStatusFromEvaluation(entry, mods) : unassessedRelation(entry.relation)),
+        groupMembers: includeOptionalGroups ? entry.group_members : undefined,
+      }))
     : []
-  if (!assessment || statuses.some(status => status.relation.group)) {
+  if (!assessment || (includeOptionalGroups && statuses.some(status => status.relation.group && !status.groupMembers?.length))) {
     const groups = new Map<string, RepositoryRelation[]>()
     for (const rule of declarations?.() ?? []) {
       if (!visible(rule)) continue
@@ -229,13 +238,20 @@ export function relationStatusesForSubject(
       }
       if (!assessment) statuses.push(unassessedRelation(rule))
     }
-    for (const status of statuses) {
-      const group = status.relation.group
-      if (!group) continue
-      const members = groups.get(group)
-      if (members?.some(rule => sameRelation(rule, status.relation))) status.alternatives = members
-      status.groupOwnerId = assessment?.ownerId
+    if (includeOptionalGroups) {
+      for (const status of statuses) {
+        const members = status.relation.group && groups.get(status.relation.group)
+        if (status.groupMembers?.length || !members || !members.some(rule => sameRelation(rule, status.relation))) continue
+        // Pending maps still show declarations. Accept group facts only for the same set of rules.
+        const evaluated = deferAssessment ? projection?.rows.find(({ group_members }) =>
+          group_members?.length === members.length && members.every(rule =>
+            group_members.some(member => sameRelation(member.relation, rule))))?.group_members : undefined
+        status.groupMembers = evaluated ?? members.map(rule => declaredGroupMember(rule, mods))
+      }
     }
+  }
+  for (const status of statuses) {
+    if (status.relation.group) status.groupOwnerId = projection?.ownerId ?? subject?.dll_file
   }
   const files = assessment ? assessment.fileConflicts.map(({ rule, state, paths }) =>
     fileRow(rule, state === 'satisfied' ? 'ok' : state, paths))

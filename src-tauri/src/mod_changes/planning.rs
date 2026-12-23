@@ -39,7 +39,7 @@ pub(crate) fn evaluate(
     for subject in subjects.into_iter().take(512) {
         add_subject(&mut trusted, subject)?;
     }
-    let mut evaluations = super::evaluate(&trusted.inventory);
+    let mut evaluations = super::evaluate::evaluate_snapshot(&trusted.inventory);
     let mut matcher = super::map_file_conflicts::Matcher::new(&trusted.game_root);
     for evaluation in &mut evaluations {
         if let Some(files) = trusted.files.get(&evaluation.node_id) {

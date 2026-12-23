@@ -29,7 +29,7 @@ export type { DependencyJump, DependencyRow } from '../dependencyRows'
  * 只做版式：`rows` 为空时整块不渲染 —— 没有依赖声明的条目不该留一行
  * 「无依赖」，那会让详情面板多出一条没有信息量的分隔线。
  *
- * 表头就是标题（「目标 / 依赖组 / 关系 / 要求 / 状态」），不再在表格上方重复一行
+ * 表头就是标题（「目标 / 关系组 / 关系 / 要求 / 状态」），不再在表格上方重复一行
  * 「依赖」：用户看的是表格内容，标题只占高度。
  *
  * 状态列那枚标签与卡片上的状态标签是**同一档**（`.state-tag`，同一套
@@ -69,7 +69,6 @@ function clickStatus(row: DependencyRow, event?: Event) {
 /** 关系列文案：依赖 / 排斥 / 兼容；缺少关系信息时用 `-` 占位。 */
 function kindLabel(row: DependencyRow): string {
   if (!row.kind) return '-'
-  if (row.optional) return t('tools.relationOptional')
   if (row.kind === 'conflicts') return t('tools.relationConflicts')
   if (row.kind === 'compatible') return t('tools.relationCompatible')
   return t('tools.relationRequires')
@@ -103,6 +102,7 @@ function lineLabel(line: DependencyRow['line']): string {
             <td class="dep-group" :title="row.group">{{ row.group }}</td>
             <td class="dep-kind">
               <span class="dep-kind-label">{{ kindLabel(row) }}</span>
+              <span v-if="row.optional" class="dep-line">{{ t('tools.relationOptional') }}</span>
               <span v-if="row.installByDefault" class="dep-line" :title="t('tools.installByDefault')">{{ t('tools.relationDefault') }}</span>
             </td>
             <td class="dep-req" :title="row.requirement">

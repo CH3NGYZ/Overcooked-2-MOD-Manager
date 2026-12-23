@@ -60,6 +60,14 @@ export interface RelationEvaluation {
   /** Matched game-relative paths supplied by the backend for filename relations. */
   paths?: string[]
   reason: string
+  group_members?: GroupMemberEvaluation[]
+}
+export interface GroupMemberEvaluation {
+  relation: RepositoryRelation
+  /** Missing = not installed; false = installed but disabled. */
+  installed_enabled?: boolean
+  /** Group peers in active conflict, by GUID; matching is done only in Rust. */
+  conflicts_with?: string[]
 }
 export interface NodeEvaluation {
   node_id: string

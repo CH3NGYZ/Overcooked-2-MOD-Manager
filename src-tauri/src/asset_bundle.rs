@@ -57,6 +57,7 @@ pub(crate) mod recompress;
 #[derive(Clone, Copy)]
 pub(crate) enum Recompression {
     Lz4Hc3,
+    #[cfg_attr(not(test), allow(dead_code, reason = "LZMA output is CLI-only"))]
     Lzma,
 }
 
@@ -182,6 +183,7 @@ fn parse_level_set_entries(
         .ok_or(ParseError::MissingLevelSetInfo)
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "Only used by oc2-info"))]
 pub(crate) fn metadata_documents(
     entries: Vec<(String, Vec<u8>)>,
 ) -> impl Iterator<Item = (String, SerializedFile)> {
@@ -249,6 +251,7 @@ pub(crate) fn is_level_metadata_object(object: &ObjectReader) -> bool {
         })
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "Only used by oc2-info"))]
 pub(crate) fn collect_level_set(file: &SerializedFile) -> Option<LevelSetMetadata> {
     /*
      * 对象数据是**小端**，而 `Reader::new` 默认大端。Reader 在循环外建一次：

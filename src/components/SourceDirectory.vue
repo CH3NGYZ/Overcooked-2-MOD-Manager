@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T">
 import { computed } from 'vue'
-import { NCollapse, NCollapseItem, NButton, NTag, NAlert, NSpin } from 'naive-ui'
+import { NCollapse, NCollapseItem, NButton, NTag, NAlert } from 'naive-ui'
 import { RefreshOutline } from '@vicons/ionicons5'
 import SourceTitle from './SourceTitle.vue'
 import SourceGroupSlot from './SourceGroupSlot.vue'
@@ -47,7 +47,7 @@ const children = computed(() => {
       </div>
     </n-alert>
     <div v-else-if="node.status === 'pending' || node.status === 'loading'" class="source-feedback source-loading" role="status">
-      <n-spin size="small" aria-hidden="true" />{{ t('common.loading') }}
+      {{ t('common.loading') }}
     </div>
     <slot v-if="node.groups.length" :node="node" />
   </SourceGroupSlot>
@@ -58,8 +58,8 @@ const children = computed(() => {
           <div class="source-head" :data-source-id="node.id">
             <SourceTitle :label="node.label" :note-i18n="node.note_i18n" />
             <n-tag size="tiny" :bordered="false">{{ node.count }}</n-tag>
-            <n-button size="tiny" quaternary :loading="node.status === 'pending' || node.status === 'loading' || busy(node)"
-              :disabled="disabled" @click.stop="emit('refresh', node)">
+            <n-button size="tiny" quaternary :disabled="disabled || node.status === 'pending' || node.status === 'loading' || busy(node)"
+              @click.stop="emit('refresh', node)">
               <template #icon><RefreshOutline width="13" height="13" /></template>
             </n-button>
           </div>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
-import { NAlert, NButton, NCheckbox, NCheckboxGroup, NProgress, NSpin } from 'naive-ui'
+import { NAlert, NButton, NCheckbox, NCheckboxGroup, NProgress } from 'naive-ui'
 import AppModal from '../components/AppModal.vue'
 import { locale, pickI18n, t } from '../i18n'
 import { backendMessageOf, backendPayloadOf } from '../locale/backend'
@@ -146,8 +146,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
     @update:show="(show: boolean) => { if (!show) void changes.cancel() }">
     <template #header-extra>
       <div ref="statusElement" class="plan-phase" role="status" tabindex="-1" data-plan-status>
-        <NSpin v-if="working" size="small" class="plan-phase-spinner" aria-hidden="true" />
-        <span>{{ phase }}</span>
+        {{ phase }}
       </div>
     </template>
     <div class="change-plan" data-mod-changes-plan :data-plan-phase="state?.phase" :data-plan-review="applyReview">
@@ -271,7 +270,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
           </template>
         </section>
         <div ref="buttons" class="plan-buttons">
-          <NButton v-if="showDownloadFallback" :loading="changes.cancellingDownload.value"
+          <NButton v-if="showDownloadFallback"
             :disabled="!changes.canCancelDownload.value" @click="changes.cancelPreparationDownload">{{ t('common.cancelDownload') }}</NButton>
           <NButton data-plan-action="cancel" :disabled="!canCancel" @click="changes.cancel">{{ t('common.action.cancel') }}</NButton>
           <NButton v-if="offerOverwrite" data-plan-action="overwrite-manifest" type="warning"
@@ -281,7 +280,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
             @click="changes.retry">{{ t('modChanges.retry') }}</NButton>
           <TransactionConflictConfirmation v-else-if="recoveryReview && plan && !showTransactionRecovery"
             :plan="plan" @approve="changes.confirmRecovery" />
-          <NButton v-else data-plan-action="confirm" :type="overwriteReview || backupPaths.length || unverifiedOverwrite ? 'warning' : 'primary'" :loading="working" :disabled="working || completedPreparation || plan?.status !== 'ready' || recoveryReview"
+          <NButton v-else data-plan-action="confirm" :type="overwriteReview || backupPaths.length || unverifiedOverwrite ? 'warning' : 'primary'" :disabled="working || completedPreparation || plan?.status !== 'ready' || recoveryReview"
             @click="changes.confirm">{{ t(confirmLabel) }}</NButton>
         </div>
       </div>
@@ -295,8 +294,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
 .plan-bottom { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .plan-buttons { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; }
 :global(.mod-changes-modal .n-card-header__extra) { min-width: 0; max-width: min(60%, 360px); margin-inline-start: 12px; }
-.plan-phase { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; line-height: 1.4; color: var(--oc2-text-2); text-align: end; overflow-wrap: anywhere; }
-.plan-phase-spinner { flex: none; }
+.plan-phase { min-width: 0; font-size: 12px; line-height: 1.4; color: var(--oc2-text-2); text-align: end; overflow-wrap: anywhere; }
 .progress-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--oc2-text-3); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
 .plan-notes { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
 .plan-error { display: block; }

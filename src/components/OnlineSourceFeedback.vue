@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T">
 import { computed } from 'vue'
-import { NAlert, NButton, NSpin } from 'naive-ui'
+import { NAlert, NButton } from 'naive-ui'
 import { t } from '../i18n'
 import { backendMessageOf } from '../locale/backend'
 import type { SourceGroupSource } from '../composables/useSourceGroupTree'
@@ -20,7 +20,7 @@ const sourceStates = computed(() => props.nodes.filter(node => node.error || nod
       </div>
     </n-alert>
     <div v-else class="source-feedback source-loading" role="status">
-      <n-spin size="small" aria-hidden="true" />{{ state.label }} · {{ t('common.loading') }}
+      {{ state.label }} · {{ t('common.loading') }}
     </div>
   </template>
 </template>

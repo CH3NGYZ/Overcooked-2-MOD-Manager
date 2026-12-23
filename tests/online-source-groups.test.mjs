@@ -338,6 +338,25 @@ for (const domain of ['Mods', 'Maps']) {
   })
 }
 
+test('online refresh animates active cards, not sources, groups or the batch button', () => {
+  const component = path => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
+  const card = component('components/OnlineCard.vue')
+  assert.match(card, /:loading="refreshing && !action.loading" :disabled="refreshDisabled \|\| refreshing \|\| action.loading"/)
+  assert.match(card, /v-if="refreshing && !sourceChoice && !action.loading" class="spin-icon"/)
+  for (const [domain, item] of [['Mods', 'repo'], ['Maps', 'map']]) {
+    const view = component(`views/${domain}OnlineView.vue`)
+    const cards = [...view.matchAll(/<OnlineCard\b([\s\S]*?)\/>/g)]
+    assert.ok(cards.length)
+    for (const [, template] of cards) {
+      assert.ok(template.includes(`:refreshing="isReleaseRefreshing(${item})" :refresh-disabled="isRefreshing(${item})"`))
+    }
+    assert.doesNotMatch(view, /:loading="groupRefreshing|spin-icon/)
+  }
+  for (const name of ['SourceDirectory', 'OnlineSourceFeedback']) {
+    assert.doesNotMatch(component(`components/${name}.vue`), /<n-spin|:loading=/)
+  }
+})
+
 test('map group refresh excludes cross-region choices but explicit single refresh takes exactly the selected item', async () => {
   const here = map('here'), foreign = map('foreign', { region_alternative: true })
   const calls = []

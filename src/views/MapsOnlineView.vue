@@ -480,7 +480,7 @@ function actionOf(map: MapInfo): CardAction {
   return {
     kind,
     label: t(mapCardActionLabel(map, sets.value, maps.value)),
-    loading: kind === 'refresh' ? isRefreshing(map) : isInstalling(map),
+    loading: isInstalling(map),
     disabled: isInstalling(map) || (kind === 'refresh' ? isRefreshing(map) : isReleaseRefreshing(map)),
   }
 }
@@ -554,12 +554,12 @@ function runAction(map: MapInfo) {
   openDetail(map.id, 'install')
 }
 
-/** 分类里是否有卡片正在刷新/安装（决定分类刷新按钮的转圈与禁用）。 */
+/** 分类里已有刷新或安装任务时不重复发起。 */
 function groupRefreshing(group: SourceGroupLeaf<MapInfo>): boolean {
   return itemsForRefresh(group).some((map) => isRefreshing(map) || isInstalling(map))
 }
 
-/** 源里是否有卡片正在忙（决定源刷新按钮的转圈）。 */
+/** 源内已有任务时不重复发起刷新。 */
 function sourceRefreshing(node: SourceGroupSource<MapInfo>): boolean {
   if (refreshingSources.value[node.id]) return true
   return node.groups.some(groupRefreshing)
@@ -627,7 +627,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
           :status-text="t(statusOf(map).text)" :status-tone="statusOf(map).tone"
           :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
           :dependency="dependencyOf(map)" :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')"
-          :refreshing="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
+          :refreshing="isReleaseRefreshing(map)" :refresh-disabled="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
           :error="map.last_error" :active="detailId === map.id" :focus-flash="highlightId === map.id"
           :recent-highlight="recentAccentMix(time, onlineTime)"
           @open="openDetail(map.id)" @status-click="openInLevelSets(map)"
@@ -647,7 +647,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     <n-tag size="tiny" :bordered="false">{{ group.items.length }}</n-tag>
                     <!-- 分类刷新：只刷新本分类内的地图，不影响其它分类 -->
                     <n-button size="tiny" quaternary class="group-refresh"
-                      :loading="groupRefreshing(group)" :disabled="anyRefreshing || itemsForRefresh(group).every(map => map.region_alternative)"
+                      :disabled="anyRefreshing || groupRefreshing(group) || itemsForRefresh(group).every(map => map.region_alternative)"
                       :title="t('common.action.refresh')" @click.stop="refreshGroup(group)">
                       <template #icon><RefreshOutline width="12" height="12" /></template>
                     </n-button>
@@ -667,7 +667,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     :status-clickable="hasLocalMap(map)"
                     :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
                     :dependency="dependencyOf(map)"
-                    :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')" :refreshing="isRefreshing(map)"
+                    :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')" :refreshing="isReleaseRefreshing(map)" :refresh-disabled="isRefreshing(map)"
                     :downloads="downloadCount(map)"
                     :action="actionOf(map)"
                     :error="map.last_error"
@@ -754,12 +754,11 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     - 禁用看共享的 `anyRefreshing`（不再只看 `refreshingAll`）：地图管理页正在
       「检查更新」时同一批图也在刷，这时候再点整源刷新会并发两批请求、列表以
       后完成的那批为准 —— 用户看到的是「刷新完又变回去」。
-    - 图标只在 `refreshingAll` 时转：单张图或管理页的检查更新不该让这个
-      「刷新全部」按钮一直转，那会让人以为整源刷新还没结束。
+    - 动态反馈只显示在 Release 请求实际在途的卡片上。
   -->
   <n-float-button position="fixed" bottom="28" right="32" :disabled="anyRefreshing"
     :tooltip="t('levelSet.refreshAllHint')" @click="refreshAll({ force: true })">
-    <RefreshOutline width="17" height="17" :class="{ 'spin-icon': refreshingAll }" />
+    <RefreshOutline width="17" height="17" />
   </n-float-button>
 </template>
 
@@ -776,21 +775,6 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   font-size: 12.5px;
 }
 
-
-/* 浮动刷新按钮转圈（本页作用域，keyframes 名称与其它页区分） */
-.spin-icon {
-  flex: 0 0 auto;
-  color: var(--oc2-accent);
-  animation: oc2-map-download-spin .8s linear infinite;
-}
-
-@keyframes oc2-map-download-spin {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spin-icon { animation: none; }
-}
 
 /*
  * 与 `ModsOnlineView.vue` 的 `.source-collapse` / `.source-head` /

@@ -280,6 +280,12 @@ test('the plan table shows live preparation only in the affected row and leaves 
   await nextTick()
   assert.deepEqual(bodyRows(root).map(stage), ['verifying', 'queued'])
   assert.equal(statuses(bodyRows(root)[0])[0].props.title, '正在验证')
+  const phase = find(root, n => n.props?.['data-plan-status'] !== undefined)[0]
+  assert.match(text(phase), /正在验证下载内容/)
+  assert.equal(find(root, n => n.tag === 'spin').length, 1, 'only the active row spins')
+  const confirm = find(root, n => n.props?.['data-plan-action'] === 'confirm')[0]
+  assert.equal(confirm.props.disabled, true)
+  assert.ok(!confirm.props.loading, 'disabled confirm does not duplicate row progress')
   assert.equal(find(table, n => n.tag === 'progress').length, 0)
   assert.doesNotMatch(text(table), /100%|100 B|KB\/s/)
   fixture.preparation.value = { ...fixture.preparation.value, stage: 'failed', items: [{ ...fixture.preparation.value.items[0], stage: 'failed' }] }

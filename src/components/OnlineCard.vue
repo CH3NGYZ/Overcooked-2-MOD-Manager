@@ -71,8 +71,10 @@ const props = defineProps<{
   version: VersionDisplay
   /** Scene-specific label for the shared version row. */
   versionLabel?: string
-  /** 该行是否正在刷新（版本号旁转圈）。 */
+  /** 仅条目自己的 Release 请求在途时转圈。 */
   refreshing?: boolean
+  /** 排队或源读取期间禁止重复发起刷新，但不转圈。 */
+  refreshDisabled?: boolean
   downloads?: number | null
   action: CardAction
   /**
@@ -183,7 +185,7 @@ function runAction() {
         :consistent-menu-width="false" :virtual-scroll="false"
         @update:value="(id: string) => emit('select-source', id)" />
       <n-button size="tiny" quaternary circle :title="t('common.action.refresh')" :aria-label="t('common.action.refresh')"
-        :loading="refreshing" :disabled="refreshing || action.loading" @click="emit('refresh-source')">
+        :loading="refreshing && !action.loading" :disabled="refreshDisabled || refreshing || action.loading" @click="emit('refresh-source')">
         <template #icon><RefreshOutline width="13" height="13" /></template>
       </n-button>
     </div>
@@ -197,8 +199,8 @@ function runAction() {
             type="warning">{{ version.marker }}</n-tag>
           <n-tag v-if="version.showPrereleaseBadge" size="tiny" :bordered="false" class="version-marker"
             type="warning">{{ t('modsOnline.preRelease') }}</n-tag>
-          <!-- 刷新状态：转圈即表示该行正在拉取 Release -->
-          <RefreshOutline v-if="refreshing" class="spin-icon" width="12" height="12" />
+          <RefreshOutline v-if="refreshing && !sourceChoice && !action.loading" class="spin-icon" width="12" height="12"
+            role="img" :aria-label="t('common.loading')" />
         </span>
       </span>
       <!--

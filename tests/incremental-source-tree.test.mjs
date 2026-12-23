@@ -542,7 +542,7 @@ test('MOD full pass rebuilds only the online projection after main success, hidi
   const before = e.visibleRepositories.value
   const pending = e.refreshEverything()
   await tick()
-  assert.equal(e.repositoriesLoading.value, true, 'full spinner starts with the main document')
+  assert.equal(e.repositoriesLoading.value, true, 'full batch remains busy while reading the main document')
   assert.deepEqual(e.visibleRepositories.value, before, 'pending main cannot clear trusted old online cards')
   root.resolve(); await tick(); await tick()
   assert.deepEqual(e.visibleRepositories.value.map(row => row.id), [main.id])

@@ -537,7 +537,7 @@ async function refreshGroup(group: SourceGroupLeaf<ModRepository>) {
   errors.forEach((error) => message.error(error))
 }
 
-/** 该组是否有仓库正在刷新（决定分组按钮的转圈）。 */
+/** 组内已有刷新任务时不重复发起。 */
 function groupRefreshing(group: SourceGroupLeaf<ModRepository>) {
   return itemsForRefresh(group).some(isRefreshing)
 }
@@ -602,7 +602,7 @@ defineExpose({ refreshAll, visibleCount })
             :note="repoNote(repo) || repo.repository" :status-text="t(statusOf(repo).text)"
             :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
             :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
-            :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isRefreshing(repo)"
+            :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isReleaseRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
             :downloads="downloadCount(repo)" :action="cardAction(repo)" :error="repo.last_error"
             :active="detailId === repo.id" :focus-flash="highlightId === repo.id"
             :recent-highlight="recentAccentMix(time, onlineTime)"
@@ -624,8 +624,7 @@ defineExpose({ refreshAll, visibleCount })
                       <n-tag size="tiny" :bordered="false">{{ group.items.length }}</n-tag>
                       <!-- 分组刷新：只刷新本组内的仓库，不影响其它组 -->
                       <n-button size="tiny" quaternary class="group-refresh"
-                        :loading="groupRefreshing(group)"
-                        :disabled="anyRefreshing" @click.stop="refreshGroup(group)">
+                        :disabled="anyRefreshing || groupRefreshing(group)" @click.stop="refreshGroup(group)">
                         <template #icon><RefreshOutline width="12" height="12" /></template>
                       </n-button>
                     </div>
@@ -642,7 +641,7 @@ defineExpose({ refreshAll, visibleCount })
                       :status-clickable="hasLocalInstall(repo)"
                       :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
                       :dependency="cardDependency(repo)"
-                      :version="versionParts(repo)" :refreshing="isRefreshing(repo)"
+                      :version="versionParts(repo)" :refreshing="isReleaseRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
                       :downloads="downloadCount(repo)"
                       :action="cardAction(repo)"
                       :error="repo.last_error" :active="detailId === repo.id"
@@ -691,7 +690,7 @@ defineExpose({ refreshAll, visibleCount })
                   :status-clickable="hasLocalInstall(repo)"
                   :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
                   :dependency="cardDependency(repo)"
-                  :version="versionParts(repo)" :refreshing="isRefreshing(repo)"
+                  :version="versionParts(repo)" :refreshing="isReleaseRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
                   :downloads="downloadCount(repo)"
                   :action="cardAction(repo)"
                   :error="repo.last_error" :active="detailId === repo.id"
@@ -713,12 +712,11 @@ defineExpose({ refreshAll, visibleCount })
   <!--
     整源刷新入口。
     - 禁用看 `anyRefreshing`：源文档阶段也算忙，防止重复点。
-    - 图标只随全量刷新旋转，从主文件读取持续到最后一个 Release 返回；
-      局部源/分组刷新仅点亮对应标题和条目。
+    - 动态反馈只显示在 Release 请求实际在途的卡片上。
   -->
   <n-float-button position="fixed" bottom="28" right="32" :disabled="anyRefreshing"
     :tooltip="t('tools.reloadSourceDocumentsThenRefreshRepositoriesInParallel')" @click="refreshAll">
-    <RefreshOutline width="17" height="17" :class="{ 'spin-icon': repositoriesLoading }" />
+    <RefreshOutline width="17" height="17" />
   </n-float-button>
 
   <!--
@@ -779,12 +777,6 @@ defineExpose({ refreshAll, visibleCount })
   color: var(--oc2-text-3);
 }
 .group-refresh:hover { color: var(--oc2-accent); }
-/* 页内浮动刷新按钮转圈。 */
-.spin-icon { flex: 0 0 auto; color: var(--oc2-accent); animation: oc2-spin .8s linear infinite; }
-@keyframes oc2-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .spin-icon { animation: none; }
-}
 .releases {
   padding-top: 8px;
   border-top: 1px dashed var(--oc2-row-line);

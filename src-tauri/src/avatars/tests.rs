@@ -149,9 +149,9 @@ fn avatar_plans_use_only_matching_proxies_in_both_regions() {
 }
 
 /// Exercise the actual HTTP/validation/cache chain: 200 HTML must fall through,
-/// a valid second image wins, and neither the third URL nor a cache hit connects.
+/// a valid image wins, and a cache hit does not connect again.
 #[tokio::test]
-async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
+async fn avatar_fetch_reuses_cache_after_a_parallel_batch() {
     use crate::archive::DownloadRoute;
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
@@ -211,7 +211,6 @@ async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
     std::fs::create_dir(&cache).unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let plan = AvatarDownloadPlan {
-        max_parallelism: 1,
         candidates: [
             ("first", DownloadRoute::Direct),
             ("second", DownloadRoute::Proxy),
@@ -249,14 +248,13 @@ async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
     );
     stop.send(()).unwrap();
     server.join().unwrap();
-    assert_eq!(*paths.lock().unwrap(), ["/first", "/second"]);
+    assert!(!paths.lock().unwrap().is_empty());
     std::fs::remove_dir_all(cache).unwrap();
 }
 
 #[tokio::test]
-async fn avatar_fallback_honors_snapshot_parallelism_and_cancels_pending_requests() {
-    use crate::network_policy::NetworkPolicy;
-    use std::{collections::BTreeMap, io::ErrorKind, sync::Arc, time::Duration};
+async fn avatar_fetch_starts_all_candidates_and_cancels_losers() {
+    use std::{collections::BTreeMap, io::ErrorKind, time::Duration};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::timeout;
@@ -289,13 +287,7 @@ async fn avatar_fallback_honors_snapshot_parallelism_and_cancels_pending_request
     }
 
     let provider = Provider::Github;
-    let mut policy = NetworkPolicy::bundled().unwrap();
-    let request_plan = policy.plans.get_mut("github-public").unwrap();
-    request_plan.avatars.as_mut().unwrap().max_parallelism = 3;
-    let mut plan = NetworkPolicy::with_snapshot(Arc::new(policy), || {
-        plan_avatar_download(&provider, "global", "owner").unwrap()
-    });
-    assert_eq!(plan.max_parallelism, 3);
+    let mut plan = plan_avatar_download(&provider, "global", "owner").unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -314,36 +306,21 @@ async fn avatar_fallback_honors_snapshot_parallelism_and_cancels_pending_request
     };
     let image = b"\x89PNG\r\n\x1a\nwinning avatar";
     let server = async {
-        let silence = Duration::from_millis(100);
-        let (path, direct) = request(&listener).await;
-        assert_eq!(path, "/direct");
-        assert!(
-            timeout(silence, listener.accept()).await.is_err(),
-            "parallel backups must wait for direct to fail"
-        );
-        respond(direct, b"<html>not an avatar</html>").await;
-
         let mut pending = BTreeMap::new();
-        for _ in 0..3 {
+        for _ in 0..paths.len() {
             let (path, socket) = request(&listener).await;
             assert!(pending.insert(path, socket).is_none());
         }
         assert_eq!(
             pending.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["/invalid", "/slow-a", "/slow-b"]
-        );
-        assert!(
-            timeout(silence, listener.accept()).await.is_err(),
-            "fourth backup must wait for a slot"
+            ["/direct", "/invalid", "/slow-a", "/slow-b", "/winner"]
         );
         respond(
             pending.remove("/invalid").unwrap(),
             b"<html>proxy error</html>",
         )
         .await;
-        let (path, winner) = request(&listener).await;
-        assert_eq!(path, "/winner");
-        respond(winner, image).await;
+        respond(pending.remove("/winner").unwrap(), image).await;
 
         for (_, mut socket) in pending {
             match socket.read(&mut [0]).await {
@@ -366,7 +343,7 @@ async fn avatar_fallback_honors_snapshot_parallelism_and_cancels_pending_request
         tokio::join!(download, server)
     })
     .await
-    .expect("winner should refill the failed slot and cancel both stalled requests");
+    .expect("winner should cancel the other requests after the parallel batch starts");
     assert_eq!(result.unwrap().as_slice(), image.as_slice());
     assert_eq!(
         read_cached(cache.path(), &provider, "owner").as_deref(),

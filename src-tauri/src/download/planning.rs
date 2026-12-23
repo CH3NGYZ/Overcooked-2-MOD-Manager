@@ -343,7 +343,6 @@ fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> boo
 
 pub(crate) struct AvatarDownloadPlan {
     pub candidates: Vec<DownloadCandidate>,
-    pub max_parallelism: usize,
 }
 
 /// Avatars belong to a platform owner, so they use the provider/region default
@@ -386,7 +385,6 @@ pub(crate) fn plan_avatar_download(
             .into_iter()
             .map(|(candidate, _)| candidate)
             .collect(),
-        max_parallelism: route.max_parallelism as usize,
     })
 }
 

@@ -1,12 +1,12 @@
-//! 仓库 owner 头像：磁盘缓存 + 直连优先 + 同一 owner 单飞。
+//! 仓库 owner 头像：磁盘缓存 + 全候选并行 + 同一 owner 单飞。
 //!
 //! 头像不是关键数据，但有几个约束必须守住：
 //!
 //! 1. **缓存优先，但有有效期**。头像几乎不变，每次都联网既慢又浪费流量；
 //!    落盘后 12 小时内直接读文件、不发请求。超过 12 小时当作未命中重新
 //!    下载（用户偶尔会换头像，永久缓存会让界面一直显示旧图）。
-//! 2. **直连优先**。直连失败后按 `request_plans.avatars.max_parallelism`
-//!    尝试备用代理，首张通过校验的图片胜出。
+//! 2. **全候选并行**。直连和所有备用线路同时请求，首张通过校验的图片胜出，
+//!    其余请求随 future 销毁而取消。
 //! 3. **同一 owner 单飞**。一次刷新会同时刷出几十个仓库，其中很多属于
 //!    同一个 owner（例如所有 BepInEx 插件）。若每个仓库各起一次下载，
 //!    同一个人会被并发下载几十次。这里用进程内的 in-flight 表把同一
@@ -219,9 +219,8 @@ async fn download_and_store(
 ) -> Result<Vec<u8>, String> {
     let plan = plan_avatar_download(provider, &config.region, owner)?;
     log::info!(
-        "开始下载头像：provider={provider:?} owner={owner} 候选数={} 备用并行数={}",
-        plan.candidates.len(),
-        plan.max_parallelism
+        "开始下载头像：provider={provider:?} owner={owner} 并行候选数={}",
+        plan.candidates.len()
     );
 
     let client = crate::releases::build_download_client(config.network.first_byte_timeout())
@@ -237,15 +236,17 @@ async fn fetch_and_store_candidates(
     plan: AvatarDownloadPlan,
     network: &crate::models::NetworkConfig,
 ) -> Result<Vec<u8>, String> {
-    let mut candidates = plan.candidates.into_iter();
-    let direct = candidates.next().ok_or("avatar.noSource")?;
+    let candidates = plan.candidates;
+    let parallelism = candidates.len();
+    if parallelism == 0 {
+        return Err("avatar.noSource".into());
+    }
     let fetch = |candidate: DownloadCandidate| async move {
         fetch_avatar(client, &candidate.url, network).await
     };
     let bytes = {
-        // The first validated route is direct. Do not start backups until it fails.
-        let attempts = stream::once(fetch(direct))
-            .chain(stream::iter(candidates.map(fetch)).buffer_unordered(plan.max_parallelism));
+        let attempts =
+            stream::iter(candidates.into_iter().map(fetch)).buffer_unordered(parallelism);
         tokio::pin!(attempts);
         let mut last_error = "avatar.noSource".to_owned();
         loop {

@@ -34,6 +34,7 @@ import {
   relationStatusesForSubject,
   type RelationStatus,
 } from './modRelations.ts'
+import { sameRelation } from './modChanges/evaluationProjection.ts'
 import type { DependencyRepairTarget, EvaluationSubject } from './modChanges/types'
 import { compareVersions, formatVersion, isPrereleaseVersion, localVersion, repositoryForMod } from './modStatus.ts'
 import { levelSetRelationStatuses, mapRelationStatuses } from './levelSetStatus.ts'
@@ -66,20 +67,10 @@ export interface DependencyRow {
   key: string
   /** 依赖目标名：仓库名、本地 MOD 包名，或解析不出名字时的 GUID。 */
   name: string
-  /** 组共用一条评估；默认安装与版本要求各自属于候选项。 */
-  group?: {
-    id: string
-    optional: boolean
-    hiddenCount: number
-    members: {
-      key: string
-      name: string
-      requirement: string
-      line: DependencyRow['line']
-      installByDefault: boolean
-      visibleByDefault: boolean
-    }[]
-  }
+  /** 声明的组 ID，只用于列出候选归属，不生成组标题行。 */
+  group?: string
+  optional?: boolean
+  installByDefault?: boolean
   /** 关系种类；省略时按 `requires` 处理。 */
   kind?: RelationKind
   /**
@@ -262,28 +253,9 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
     line,
     requirement: [version, paths].filter(Boolean).join(' · '),
   }
-  if (relation.group) {
-    const rules = status.alternatives ?? [relation]
-    // 只按本地清单判断是否装过；停用、版本不符也显示，满足性仍由后端评估。
-    const mods = options.mods ?? []
-    const installed = rules.filter(rule => rule.guid && installedForGuid(mods, rule.guid).length > 0)
-    const defaultRule = rules.find(rule => rule.install_by_default)
-    const visible = installed.length ? installed : defaultRule ? [defaultRule] : rules
-    const members = rules.map(rule => ({
-      key: relationTargetKey(rule),
-      name: dependencyTargetName(rule, options),
-      requirement: [dependencyRequirement(rule), ...relationLocations(rule.location)].filter(Boolean).join(' · '),
-      line: dependencyLine(rule),
-      installByDefault: !!rule.install_by_default,
-      visibleByDefault: visible.includes(rule),
-    }))
-    row.group = { id: relation.group, optional: !!relation.optional, hiddenCount: members.length - visible.length, members }
-    row.name = members.map(member => [member.name, member.requirement,
-      member.line && translate(member.line === 'prerelease' ? 'tools.testLine' : 'tools.stableLine'),
-    ].filter(Boolean).join(' ')).join(' / ')
-    row.line = undefined
-    row.requirement = translate('tools.relationAnyOf')
-  }
+  if (relation.group) row.group = relation.group
+  if (relation.optional) row.optional = true
+  if (relation.install_by_default) row.installByDefault = true
   if (view) {
     row.status = translate(view.text)
     row.tone = view.tone
@@ -335,17 +307,25 @@ export function dependencyRowsFor(
     undefined, detailStatusOptions), options)
 }
 
-function rowsFromStatuses(statuses: readonly RelationStatus[], options: DependencyRowOptions) {
-  return distinctDependencyRows(statuses.map(status => dependencyRowFromStatus(status, options)))
+function rowsFromStatuses(statuses: readonly RelationStatus[], options: DependencyRowOptions, pending?: string) {
+  return distinctDependencyRows(statuses.flatMap(status => {
+    const row = dependencyRowFromStatus(status, options)
+    if (pending && !row.optional) {
+      row.status = pending
+      row.tone = 'muted'
+    }
+    // 后端只评估组代表项。别把它的结论或修复入口复制给其他候选。
+    return status.alternatives?.map(relation => sameRelation(relation, status.relation)
+      ? row
+      : dependencyRowFromStatus({
+          relation, state: 'unassessed', installedVersion: null,
+          alternatives: status.alternatives, groupOwnerId: status.groupOwnerId,
+        }, options)) ?? [row]
+  }))
 }
 
 function distinctDependencyRows(rows: readonly DependencyRow[]): DependencyRow[] {
-  const distinct = new Map<string, DependencyRow>()
-  for (const row of rows) {
-    const previous = distinct.get(row.key)
-    if ((previous?.group?.members.length ?? 0) <= (row.group?.members.length ?? 0)) distinct.set(row.key, row)
-  }
-  return [...distinct.values()]
+  return [...new Map(rows.map(row => [row.key, row])).values()]
 }
 
 /* ===== 卡片上的关系提醒标签 → 见 `modRelations.dependencyTagFor` ===== */
@@ -404,8 +384,10 @@ export function mergedModDependencyRows(
   members: readonly InstalledMod[],
   options: Omit<DependencyRowOptions, 'ownerRepository'> = {},
 ): DependencyRow[] {
-  return distinctDependencyRows(members.filter(mod => !mod.is_dependency)
-    .flatMap(mod => installedModDependencyRows(mod, options)))
+  const owners = members.filter(mod => !mod.is_dependency)
+  // 先投影拥有完整声明的主 DLL；附属 DLL 的同包评估可能只带代表项。
+  owners.sort((a, b) => Number(!!a.release_companion) - Number(!!b.release_companion))
+  return distinctDependencyRows(owners.flatMap(mod => installedModDependencyRows(mod, options)))
 }
 
 export function mapDependencyRows(
@@ -414,16 +396,8 @@ export function mapDependencyRows(
 ): DependencyRow[] {
   const { mods = [], repositories, version, jumpToRepository = true, deferAssessment } = options
   const statuses = mapRelationStatuses(map, mods, repositories, version, { ...detailStatusOptions, deferAssessment })
-  const rows = rowsFromStatuses(statuses, { ...options, jumpToRepository })
-  if (deferAssessment) {
-    const pending = (options.translate ?? identityTranslate)('tools.relationPendingCheck')
-    for (const row of rows) {
-      if (row.group?.optional) continue
-      row.status = pending
-      row.tone = 'muted'
-    }
-  }
-  return rows
+  const pending = deferAssessment ? (options.translate ?? identityTranslate)('tools.relationPendingCheck') : undefined
+  return rowsFromStatuses(statuses, { ...options, jumpToRepository }, pending)
 }
 
 /** 本地关卡集的依赖表行（地图管理页详情用；与地图下载页同一口径）。 */

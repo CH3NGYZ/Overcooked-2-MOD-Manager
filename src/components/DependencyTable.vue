@@ -29,7 +29,7 @@ export type { DependencyJump, DependencyRow } from '../dependencyRows'
  * 只做版式：`rows` 为空时整块不渲染 —— 没有依赖声明的条目不该留一行
  * 「无依赖」，那会让详情面板多出一条没有信息量的分隔线。
  *
- * 表头就是标题（「目标 / 关系 / 要求 / 状态」），不再在表格上方重复一行
+ * 表头就是标题（「目标 / 依赖组 / 关系 / 要求 / 状态」），不再在表格上方重复一行
  * 「依赖」：用户看的是表格内容，标题只占高度。
  *
  * 状态列那枚标签与卡片上的状态标签是**同一档**（`.state-tag`，同一套
@@ -37,7 +37,7 @@ export type { DependencyJump, DependencyRow } from '../dependencyRows'
  * 以为它们是两回事。行带 `jump` 时标签变成可点标签并抛 `jump` 事件 ——
  * 组件不认识路由，「跳到哪个页面哪张卡片」由调用方决定。
  */
-import { computed, reactive, useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { NTag } from 'naive-ui'
 import { useDependencyNavigation } from '../composables/useDependencyNavigation'
 import { useHorizontalOverflow } from '../composables/useHorizontalOverflow'
@@ -55,11 +55,6 @@ const props = withDefaults(defineProps<{
 
 const visible = computed(() => props.rows.length > 0)
 const overflowing = useHorizontalOverflow(useTemplateRef('scroll'), useTemplateRef('table'))
-const expandedGroups = reactive(new Set<string>())
-
-function toggleGroup(key: string) {
-  if (!expandedGroups.delete(key)) expandedGroups.add(key)
-}
 /** 状态标签被点击：只有带 `jump` 的行会发，调用方据此跳转。 */
 const emit = defineEmits<{ jump: [row: DependencyRow] }>()
 const navigation = useDependencyNavigation(row => emit('jump', row))
@@ -74,7 +69,7 @@ function clickStatus(row: DependencyRow, event?: Event) {
 /** 关系列文案：依赖 / 排斥 / 兼容；缺少关系信息时用 `-` 占位。 */
 function kindLabel(row: DependencyRow): string {
   if (!row.kind) return '-'
-  if (row.group?.optional) return t('tools.optionalDependencyGroup')
+  if (row.optional) return t('tools.relationOptional')
   if (row.kind === 'conflicts') return t('tools.relationConflicts')
   if (row.kind === 'compatible') return t('tools.relationCompatible')
   return t('tools.relationRequires')
@@ -94,28 +89,26 @@ function lineLabel(line: DependencyRow['line']): string {
         <thead>
           <tr>
             <th scope="col">{{ t('tools.relationTarget') }}</th>
+            <th scope="col" class="oc2-table-fit">{{ t('tools.relationGroupColumn') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.relation') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.requirement') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.status') }}</th>
           </tr>
         </thead>
-        <tbody v-for="row in rows" :key="row.key" :class="{ 'dep-group': row.group }">
-          <tr>
-            <th v-if="row.group" scope="rowgroup" class="dep-group-label">
-              {{ t('tools.relationGroup', { group: row.group.id }) }}
-              <button v-if="row.group.hiddenCount" type="button" class="dep-alternatives"
-                :aria-expanded="expandedGroups.has(row.key)" @click.stop="toggleGroup(row.key)">
-                {{ expandedGroups.has(row.key) ? t('tools.hideGroupAlternatives') : t('tools.showGroupAlternatives', { count: row.group.hiddenCount }) }}
-              </button>
+        <tbody>
+          <tr v-for="row in rows" :key="row.key">
+            <th scope="row" class="dep-name" :class="{ mono: monoName }" :title="row.name">
+              <div class="dep-target">
+                <span class="dep-name-text">{{ row.name || '-' }}</span>
+                <span v-if="row.installByDefault" class="dep-line">{{ t('tools.installByDefault') }}</span>
+              </div>
             </th>
-            <td v-else class="dep-name" :class="{ mono: monoName }" :title="row.name">
-              <span class="dep-name-text">{{ row.name || '-' }}</span>
-            </td>
-            <td class="dep-kind">
-              {{ kindLabel(row) }}
+            <td class="dep-group" :title="row.group">{{ row.group }}</td>
+            <td class="dep-kind">{{ kindLabel(row) }}</td>
+            <td class="dep-req" :title="row.requirement">
+              <span class="mono">{{ row.requirement || '-' }}</span>
               <span v-if="row.line" class="dep-line">{{ lineLabel(row.line) }}</span>
             </td>
-            <td class="dep-req" :class="{ 'oc2-table-version mono': !row.group }" :title="row.requirement">{{ row.requirement || '-' }}</td>
             <td class="dep-state">
               <div v-if="row.status" class="dep-verdict">
                 <n-tag size="tiny" :bordered="false" class="state-tag"
@@ -128,25 +121,9 @@ function lineLabel(line: DependencyRow['line']): string {
                 </n-tag>
                 <span v-if="row.reason" class="dep-reason">{{ row.reason }}</span>
               </div>
-              <span v-else>—</span>
+              <span v-else-if="!row.group">—</span>
             </td>
           </tr>
-          <template v-if="row.group">
-            <template v-for="member in row.group.members" :key="member.key">
-              <tr v-if="member.visibleByDefault || expandedGroups.has(row.key)" class="dep-member">
-                <th scope="row" class="dep-name">
-                  {{ member.name }}
-                  <span v-if="member.installByDefault" class="dep-line">{{ t('tools.installByDefault') }}</span>
-                </th>
-                <td></td>
-                <td class="dep-req">
-                  <span class="mono">{{ member.requirement || '-' }}</span>
-                  <span v-if="member.line" class="dep-line">{{ lineLabel(member.line) }}</span>
-                </td>
-                <td></td>
-              </tr>
-            </template>
-          </template>
         </tbody>
       </table>
     </div>
@@ -165,93 +142,49 @@ function lineLabel(line: DependencyRow['line']): string {
 
 .dep-name {
   color: var(--oc2-text-1);
+  text-align: start;
+  font-weight: 400;
+}
+
+.dep-target {
+  display: flex;
+  align-items: center;
 }
 
 .dep-name-text {
-  /* 名称只使用其余列分配后的宽度，不用长名称撑宽整张表。 */
-  display: block;
+  /* 长目标名省略，但保留能识别目标的最小空间。 */
   contain: inline-size;
+  min-inline-size: 8ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dep-group-label,
-.dep-member > th,
-.dep-member .mono {
-  overflow-wrap: anywhere;
+.dep-target .dep-line { flex: none; }
+
+.dep-table tr > :not(:first-child) {
+  border-inline-start: 1px solid var(--oc2-table-line);
 }
 
-.dep-member .mono {
-  display: inline-block;
-  inline-size: max-content;
-  max-inline-size: 24ch;
-  vertical-align: middle;
-}
-
-.dep-group-label,
-.dep-member > th {
-  text-align: start;
-  font-weight: 400;
-}
-
-.dep-group-label {
-  color: var(--oc2-text-2);
-  font-size: 11px;
-}
-
-.dep-member > :is(th, td) {
-  border-block-start: 0;
-  padding-block: 2px;
-}
-
-.dep-member:last-child > :is(th, td) {
-  padding-block-end: 6px;
-}
-
-.dep-member > th {
-  padding-inline-start: 18px;
-}
-
-.dep-alternatives {
-  display: block;
-  min-block-size: 24px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--oc2-text-2);
-  font: inherit;
-  text-align: start;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.dep-alternatives:focus-visible {
-  outline: 2px solid var(--oc2-accent);
-}
-
-.dep-kind,
-.dep-verdict {
-  white-space: nowrap;
-}
-
-.dep-group .dep-kind,
-.dep-group .dep-reason {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.dep-group .dep-verdict {
-  display: grid;
-  justify-items: start;
-  gap: 2px;
-  max-inline-size: 14ch;
-}
-
+.dep-group,
 .dep-kind,
 .dep-req {
   color: var(--oc2-text-3);
 }
+
+.dep-group,
+.dep-kind { text-align: center; }
+.dep-group { white-space: nowrap; }
+
+.dep-req .mono {
+  display: inline-block;
+  inline-size: max-content;
+  max-inline-size: 24ch;
+  overflow-wrap: anywhere;
+  vertical-align: middle;
+}
+
+.dep-state .state-tag { white-space: nowrap; }
 
 /* 发布线小标：跟在关系名后面，说明这条关系指的是测试版还是正式版 */
 .dep-line {
@@ -266,15 +199,14 @@ function lineLabel(line: DependencyRow['line']): string {
 }
 
 .dep-verdict {
-  inline-size: max-content;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: grid;
+  justify-items: start;
+  gap: 2px;
 }
 
-.dep-verdict .state-tag { flex: none; }
-
 .dep-reason {
+  max-inline-size: 14ch;
+  overflow-wrap: anywhere;
   color: var(--oc2-text-3);
 }
 

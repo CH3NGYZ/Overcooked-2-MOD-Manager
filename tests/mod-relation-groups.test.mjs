@@ -182,8 +182,10 @@ test('详情表只渲染平铺的五列表体，没有组标题、合并单元�
   const columns = [...table.matchAll(/<th scope="col"[^>]*>{{ t\('tools\.(\w+)'\) }}<\/th>/g)].map(match => match[1])
   assert.deepEqual(columns, ['relationTarget', 'relationGroupColumn', 'relation', 'requirement', 'status'])
   const row = table.match(/<tr v-for="row in rows"[^>]*>[\s\S]*?<\/tr>/)?.[0] ?? ''
-  assert.match(row, /<th scope="row"[^>]*>[\s\S]*?row\.name[\s\S]*?row\.installByDefault[\s\S]*?<\/th>/)
+  assert.match(row, /<th scope="row"[^>]*>[\s\S]*?{{ row\.name \|\| '-' }}[\s\S]*?<\/th>/)
+  assert.doesNotMatch(row.match(/<th scope="row"[^>]*>[\s\S]*?<\/th>/)?.[0], /installByDefault/)
   assert.match(row, /<td class="dep-group"[^>]*>{{ row\.group }}<\/td>/)
+  assert.match(row, /<td class="dep-kind">[\s\S]*?kindLabel\(row\)[\s\S]*?row\.installByDefault[\s\S]*?tools\.relationDefault[\s\S]*?<\/td>/)
   assert.match(row, /<td class="dep-req"[^>]*>[\s\S]*?row\.requirement[\s\S]*?lineLabel\(row\.line\)[\s\S]*?<\/td>/)
   assert.match(row, /@click="clickStatus\(row, \$event\)"/)
   assert.doesNotMatch(table, /rowgroup|rowspan|expandedGroups|toggleGroup|dep-member/)

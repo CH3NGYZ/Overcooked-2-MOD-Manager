@@ -98,13 +98,13 @@ function lineLabel(line: DependencyRow['line']): string {
         <tbody>
           <tr v-for="row in rows" :key="row.key">
             <th scope="row" class="dep-name" :class="{ mono: monoName }" :title="row.name">
-              <div class="dep-target">
-                <span class="dep-name-text">{{ row.name || '-' }}</span>
-                <span v-if="row.installByDefault" class="dep-line">{{ t('tools.installByDefault') }}</span>
-              </div>
+              <span class="dep-name-text">{{ row.name || '-' }}</span>
             </th>
             <td class="dep-group" :title="row.group">{{ row.group }}</td>
-            <td class="dep-kind">{{ kindLabel(row) }}</td>
+            <td class="dep-kind">
+              <span class="dep-kind-label">{{ kindLabel(row) }}</span>
+              <span v-if="row.installByDefault" class="dep-line" :title="t('tools.installByDefault')">{{ t('tools.relationDefault') }}</span>
+            </td>
             <td class="dep-req" :title="row.requirement">
               <span class="mono">{{ row.requirement || '-' }}</span>
               <span v-if="row.line" class="dep-line">{{ lineLabel(row.line) }}</span>
@@ -146,21 +146,14 @@ function lineLabel(line: DependencyRow['line']): string {
   font-weight: 400;
 }
 
-.dep-target {
-  display: flex;
-  align-items: center;
-}
-
 .dep-name-text {
-  /* 长目标名省略，但保留能识别目标的最小空间。 */
+  display: block;
   contain: inline-size;
-  min-inline-size: 8ch;
+  min-inline-size: 12ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.dep-target .dep-line { flex: none; }
 
 .dep-table tr > :not(:first-child) {
   border-inline-start: 1px solid var(--oc2-table-line);
@@ -174,7 +167,11 @@ function lineLabel(line: DependencyRow['line']): string {
 
 .dep-group,
 .dep-kind { text-align: center; }
-.dep-group { white-space: nowrap; }
+.dep-group,
+.dep-kind-label,
+.dep-kind .dep-line { white-space: nowrap; }
+
+.dep-kind-label { display: inline-block; }
 
 .dep-req .mono {
   display: inline-block;
@@ -186,7 +183,7 @@ function lineLabel(line: DependencyRow['line']): string {
 
 .dep-state .state-tag { white-space: nowrap; }
 
-/* 发布线小标：跟在关系名后面，说明这条关系指的是测试版还是正式版 */
+/* 关系列的默认标记，以及要求列的测试版／正式版标记。 */
 .dep-line {
   display: inline-block;
   margin-inline-start: 6px;

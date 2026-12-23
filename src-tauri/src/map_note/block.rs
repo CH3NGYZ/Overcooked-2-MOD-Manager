@@ -71,10 +71,14 @@ pub fn parse_release_note(body: &str) -> Result<Option<NoteBlock>, String> {
     let syntax: toml_edit::Document = toml_text
         .parse()
         .map_err(|error: toml_edit::TomlError| error_message(error.to_string()))?;
-    crate::relation_tables::check_note_tables(syntax.as_table())?;
+    let legacy_relations = super::legacy::check_tables(syntax.as_table())?;
     let mut table: toml::Table =
         toml_edit::de::from_document(syntax).map_err(|error| error_message(error.to_string()))?;
-    crate::relation_tables::unpack(&mut table, crate::relation_tables::MAP)?;
+    if legacy_relations {
+        super::legacy::unpack(&mut table)?;
+    } else {
+        crate::relation_tables::unpack(&mut table, crate::relation_tables::MAP)?;
+    }
     let metadata: MapNoteMetadata = toml::Value::Table(table)
         .try_into()
         .map_err(|error| error_message(error.to_string()))?;

@@ -223,12 +223,52 @@ guid = 'core'"#;
 }
 
 #[test]
-fn replacing_the_body_rejects_invalid_blocks_without_rewriting_them() {
-    for invalid in [
-        "latest_version = '1'",
-        "requires = { dep = '*' }",
-        "bad = [",
+fn editing_legacy_metadata_writes_current_format_but_a_body_only_edit_preserves_it() {
+    let old = r#"level_set_name = 'A'
+latest_version = '2'
+asset_versions = [{ mapset_version = '1', info_version = '1' }, { mapset_version = '2', info_version = '1.9' }]
+[requires]
+loader = '>=1'
+[conflicts]
+'old.dll' = { filepath = 'plugins/old.dll' }
+[[release_relations]]
+version = '>=2'
+requires = { loader = '>=2' }"#;
+    let old_body = body(old, "old");
+    assert_eq!(
+        replace_body_keeping_block(&old_body, "new").unwrap(),
+        format!("<!-- oc2-map\n{old}\n-->\n\nnew\n")
+    );
+    let legacy = parse_release_note(&old_body).unwrap().unwrap();
+    let updated = render_release_body(&publish_metadata_from_note(&legacy.metadata), "new");
+    assert!(updated.contains("[[relations.default.rules]]"));
+    assert!(updated.contains("[[relations.default.file_conflicts]]"));
+    assert!(updated.contains("[[relations.by_version.rules]]"));
+    for old_field in [
+        "latest_version",
+        "[requires]",
+        "[conflicts]",
+        "[[release_relations]]",
     ] {
+        assert!(!updated.contains(old_field), "{updated}");
+    }
+    let note = parse_release_note(&updated).unwrap().unwrap();
+    assert_eq!(note.body, "new");
+    assert_eq!(note.metadata.asset_versions, legacy.metadata.asset_versions);
+    assert_eq!(note.metadata.relations(), legacy.metadata.relations());
+    assert_eq!(
+        note.metadata.file_conflicts(),
+        legacy.metadata.file_conflicts()
+    );
+    assert_eq!(
+        note.metadata.release_relation_overrides(),
+        legacy.metadata.release_relation_overrides()
+    );
+}
+
+#[test]
+fn replacing_the_body_rejects_invalid_blocks_without_rewriting_them() {
+    for invalid in ["latest_version = 1", "requires = false", "bad = ["] {
         let remote = body(&format!("level_set_name = 'A'\n{invalid}"), "old");
         assert!(replace_body_keeping_block(&remote, "new").is_err());
     }

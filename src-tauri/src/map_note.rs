@@ -2,6 +2,7 @@
 
 mod assets;
 mod block;
+mod legacy;
 mod metadata;
 mod publish;
 mod relations;

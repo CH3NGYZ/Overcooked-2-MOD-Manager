@@ -36,25 +36,63 @@ prerelease = true
 }
 
 #[test]
-fn legacy_and_mixed_relation_tables_are_rejected() {
-    for legacy in [
-        "requires = { dep = '*' }",
-        "compatible = { dep = '*' }",
-        "conflicts = { dep = '*' }",
-        "relations = [{ kind = 'requires', guid = 'dep' }]",
-        "[[relations]]\nkind = 'requires'\nguid = 'dep'",
-        "[[release_relations]]\nversion = '>=1'",
-        "[[file_conflicts]]\nfilename = 'a'\nfilepath = 'plugins/a'",
+fn legacy_keyed_and_flat_rules_project_into_the_same_models() {
+    let text = r#"level_set_name = 'A'
+requires = { loader = { min_version = '1', max_version = '2', prerelease = false, optional = true }, broken = 2 }
+compatible = { toolbox = '>=1' }
+conflicts = { old = { location = 'BepInEx\plugins\Legacy' }, 'old.dll' = { filepath = 'BepInEx/plugins/old.dll', hash = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' } }
+relations = [{ kind = 'requires', guid = 'flat' }]
+file_conflicts = [{ filename = 'flat.dll', filepath = 'flat.dll' }]
+
+[[release_relations]]
+min_version = '2'
+requires = { loader = '>=3' }
+relations = [{ kind = 'conflicts', guid = 'toolbox' }]
+conflicts = { 'v2.dll' = { filepath = 'v2.dll' } }
+"#;
+    let metadata = parse_release_note(&body(text, ""))
+        .unwrap()
+        .unwrap()
+        .metadata;
+    let relations = metadata.relations();
+    assert_eq!(relations.len(), 4);
+    let find = |guid| relations.iter().find(|rule| rule.guid == guid).unwrap();
+    let loader = find("loader");
+    assert_eq!(loader.version, ">=1,<=2");
+    assert!(loader.optional);
+    assert_eq!(loader.prerelease, Some(false));
+    assert_eq!(find("toolbox").kind, RelationKind::Compatible);
+    assert_eq!(
+        find("old").location.as_deref().unwrap(),
+        ["BepInEx/plugins/Legacy"]
+    );
+    assert_eq!(find("flat").kind, RelationKind::Requires);
+    let files = metadata.file_conflicts();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].filepath, "BepInEx/plugins/old.dll");
+    assert_eq!(
+        files[0].hash.as_deref(),
+        Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    );
+    let overrides = metadata.release_relation_overrides();
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].version, ">=2");
+    assert_eq!(overrides[0].relations[0].version, ">=3");
+    assert_eq!(overrides[0].relations[1].guid, "toolbox");
+    assert_eq!(overrides[0].file_conflicts[0].filepath, "v2.dll");
+}
+
+#[test]
+fn mixed_and_unknown_relation_tables_are_still_rejected() {
+    for invalid in [
+        "requires = { dep = '*' }\n[[relations.default.rules]]\nkind = 'requires'\nguid = 'new'",
+        "[[relations.default.rules]]\nkind = 'requires'\nguid = 'new'\n[[release_relations]]\nversion = '>=1'",
+        "requires = false",
         "[[map_relations.default.rules]]\nkind = 'requires'\nguid = 'dep'",
         "[relations.default]\nrules = [{ kind = 'requires', guid = 'dep' }]",
     ] {
-        for suffix in [
-            "",
-            "\n[[relations.default.rules]]\nkind = 'requires'\nguid = 'new'",
-        ] {
-            let text = format!("level_set_name = 'A'\n{legacy}{suffix}");
-            assert!(parse_release_note(&body(&text, "")).is_err(), "{text}");
-        }
+        let text = format!("level_set_name = 'A'\n{invalid}");
+        assert!(parse_release_note(&body(&text, "")).is_err(), "{text}");
     }
 }
 

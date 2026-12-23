@@ -8,9 +8,16 @@ fn tool_version_hints_do_not_create_a_version_table() {
     let text = "level_set_name = 'GAODA'\nlatest_mapset_version = '9'\nlatest_info_version = '8'";
     let note = parse_release_note(&body(text, "")).unwrap().unwrap();
     assert!(note.metadata.asset_versions.is_empty());
+    let legacy = body("level_set_name = 'GAODA'\nlatest_version = '1'", "");
     assert!(
-        parse_release_note(&body("level_set_name = 'GAODA'\nlatest_version = '1'", "")).is_err()
+        parse_release_note(&legacy)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .asset_versions
+            .is_empty()
     );
+    assert!(parse_release_note(&body("level_set_name = 'GAODA'\nlatest_version = 1", "")).is_err());
 }
 
 #[test]

@@ -210,6 +210,56 @@ version = ">=1.0"
     assert!(map.asset_rules[0].value.ends_with('$'));
 }
 
+#[test]
+fn release_tag_discovery_keeps_old_requires_maps_and_their_assets() {
+    let doc = parse("[[map_sources]]\nid = 'fixture'\nmode = 'release-tags'\nprovider = 'gitcode'\nusername = 'fixture'\nrepository = 'maps'").unwrap();
+    let declaration = &doc.map_sources[0];
+    let label = SourceLabel::default().child(declaration);
+    let releases = [
+        ("ChanmaoBreakfast", "chanmao", vec!["2.2.1", "2.2.2", "2.2.4"]),
+        ("DmmsKitchen", "Dmm's Kitchen", vec!["10.1.1"]),
+    ]
+    .map(|(tag, name, versions)| {
+        let entries = versions.iter().map(|version| format!(
+            "{{ mapset_version = '{version}', info_version = '{version}' }}"
+        )).collect::<Vec<_>>().join(", ");
+        serde_json::from_value(serde_json::json!({
+            "tag_name": tag, "name": name, "prerelease": false, "draft": false,
+            "body": format!("<!-- oc2-map\nlevel_set_name = {name:?}\nasset_versions = [{entries}]\nrequires = {{ 'oc2.oc2diylevelruntimewloader' = '>=3.10.2' }}\n-->\nChangelog"),
+            "assets": versions.iter().map(|version| serde_json::json!({
+                "name": format!("{tag}_v{version}.zip"),
+                "size": 1, "download_url": "https://example.invalid/fixture.zip"
+            })).collect::<Vec<_>>(),
+        })).unwrap()
+    });
+    let maps = super::release_tags::project_release_tag_maps(
+        declaration,
+        &label,
+        false,
+        &origin(),
+        &releases,
+        999,
+        None,
+    );
+    assert_eq!(maps.len(), 2);
+    for (map, versions) in maps
+        .iter()
+        .zip([&["2.2.4", "2.2.2", "2.2.1"][..], &["10.1.1"]])
+    {
+        assert_eq!(
+            map.cached_releases
+                .iter()
+                .map(|release| release.tag_name.as_str())
+                .collect::<Vec<_>>(),
+            versions
+        );
+        assert_eq!(map.relations.len(), 1);
+        assert_eq!(map.relations[0].guid, "oc2.oc2diylevelruntimewloader");
+        assert_eq!(map.relations[0].version, ">=3.10.2");
+        assert!(map.last_error.is_none());
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the local Chanmao ZIP specified by OC2_CHANMAO_SEARCH_ZIP"]
 async fn real_chanmao_zip_publishes_searchable_level_names() {

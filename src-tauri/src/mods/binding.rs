@@ -15,51 +15,55 @@ pub(crate) fn installed_prerelease(
     version: Option<&str>,
 ) -> bool {
     let binding = binding.filter(|binding| binding.is_valid());
-    let api = binding.and_then(|binding| {
-        let key = crate::releases::repository_cache_key(
-            binding.provider.clone(),
-            &binding.owner,
-            &binding.repository,
-        );
-        let current = config
-            .repositories
-            .iter()
-            .filter(|repo| {
-                repo.download_mode == ModDownloadMode::Release && binding.matches_identity(repo)
-            })
-            .filter_map(|repo| {
-                repo.release_prerelease_metadata
-                    .get(&binding.tag)
-                    .copied()
-                    .or_else(|| {
-                        repo.cached_releases
-                            .iter()
-                            .find(|release| release.tag_name == binding.tag)
-                            .and_then(|release| release.api_prerelease)
-                    })
-                    .map(|value| (repo.releases_cached_at, value))
-            });
-        let staged = config
-            .staged_release_cache
-            .values()
-            .filter(|snapshot| snapshot.repository_key.as_deref() == Some(key.as_str()))
-            .filter_map(|snapshot| {
-                snapshot
-                    .release_prerelease_metadata
-                    .get(&binding.tag)
-                    .copied()
-                    .map(|value| (snapshot.cached_at, value))
-            });
-        current
-            .chain(staged)
-            .max_by_key(|(time, _)| *time)
-            .map(|(_, value)| value)
-    });
     crate::releases::resolve_prerelease(
-        api,
+        binding.and_then(|binding| release_prerelease_metadata(config, binding)),
         legacy,
         binding.map(|binding| binding.tag.as_str()).or(version),
     )
+}
+
+pub(crate) fn release_prerelease_metadata(
+    config: &crate::models::AppConfig,
+    binding: &ModRepositoryBinding,
+) -> Option<bool> {
+    let key = crate::releases::repository_cache_key(
+        binding.provider.clone(),
+        &binding.owner,
+        &binding.repository,
+    );
+    let current = config
+        .repositories
+        .iter()
+        .filter(|repo| {
+            repo.download_mode == ModDownloadMode::Release && binding.matches_identity(repo)
+        })
+        .filter_map(|repo| {
+            repo.release_prerelease_metadata
+                .get(&binding.tag)
+                .copied()
+                .or_else(|| {
+                    repo.cached_releases
+                        .iter()
+                        .find(|release| release.tag_name == binding.tag)
+                        .and_then(|release| release.api_prerelease)
+                })
+                .map(|value| (repo.releases_cached_at, value))
+        });
+    let staged = config
+        .staged_release_cache
+        .values()
+        .filter(|snapshot| snapshot.repository_key.as_deref() == Some(key.as_str()))
+        .filter_map(|snapshot| {
+            snapshot
+                .release_prerelease_metadata
+                .get(&binding.tag)
+                .copied()
+                .map(|value| (snapshot.cached_at, value))
+        });
+    current
+        .chain(staged)
+        .max_by_key(|(time, _)| *time)
+        .map(|(_, value)| value)
 }
 
 pub(super) fn select_repository<'a>(

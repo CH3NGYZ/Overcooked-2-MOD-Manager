@@ -12,7 +12,7 @@ mod declared_bundles;
 mod duplicate_releases;
 mod revision;
 pub(super) use duplicate_releases::{DuplicateReleaseUpgrade, DuplicateReleases};
-pub(super) use revision::{disk_revision, revision_for_disk};
+pub(super) use revision::{disk_revision, revision_for_disk, same_release_snapshot};
 pub(crate) use revision::{replan_scope, revision};
 
 #[derive(Debug, Clone, Serialize)]

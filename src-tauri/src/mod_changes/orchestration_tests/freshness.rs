@@ -57,6 +57,11 @@ fn refreshing_release_cache_does_not_change_the_installation_scope() {
     config.repositories[0].releases_cached_at = Some(2);
     config.repositories[0].etag = Some("refreshed-etag".into());
     config.repositories[0].cached_releases[0].assets[0].download_count = Some(25);
+    // The selected tag stays pinned even if this same repository publishes a newer release.
+    let mut newer = config.repositories[0].cached_releases[0].clone();
+    newer.tag_name = "v2.0.0".into();
+    newer.version = Some("2.0.0".into());
+    config.repositories[0].cached_releases.insert(0, newer);
     fixture.state.config.save(&config).unwrap();
     preparation::finish(&fixture.state, &mut session).unwrap();
     assert_eq!(Fingerprint::capture(&fixture.game).unwrap(), before);

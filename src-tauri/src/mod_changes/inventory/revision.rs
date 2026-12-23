@@ -43,6 +43,7 @@ pub(crate) fn replan_scope(
     }
     for repository in &mut settings.map_repositories {
         repository.cached_releases.clear();
+        repository.cached_level_names.clear();
         repository.releases_cached_at = None;
         repository.releases_cache_expires_at = None;
         repository.last_error = None;
@@ -83,6 +84,18 @@ fn strip_download_counts(releases: &mut [ReleaseInfo]) {
     for asset in releases.iter_mut().flat_map(|release| &mut release.assets) {
         asset.download_count = None;
     }
+}
+
+pub(in crate::mod_changes) fn same_release_snapshot(
+    before: &ReleaseInfo,
+    after: &ReleaseInfo,
+) -> Result<bool, String> {
+    fn snapshot(release: &ReleaseInfo) -> Result<Vec<u8>, String> {
+        let mut release = release.clone();
+        strip_download_counts(std::slice::from_mut(&mut release));
+        serde_json::to_vec(&release).map_err(|_| "modChanges.targetChanged".into())
+    }
+    Ok(snapshot(before)? == snapshot(after)?)
 }
 
 /// Keep cache availability and the ordering used to select exact prerelease

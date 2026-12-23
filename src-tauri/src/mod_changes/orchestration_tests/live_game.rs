@@ -143,6 +143,48 @@ fn assert_map_only(plan: &ChangePlan) {
 }
 
 #[tokio::test]
+async fn map_install_survives_release_refresh_during_prepare_and_apply() {
+    let f = setup(
+        vec![repository(EXTRA, EXTRA_GUID, &["1.0.0"], vec![])],
+        vec![requires(mods::plugin_target::DIYLEVEL_GUID, ">=0.11.1")],
+    );
+    let before = snapshot(&f);
+    let plan = planning::create(&f.state, import(&f, &[])).unwrap();
+    assert_map_only(&plan);
+
+    let mut config = f.state.config.load_or_default();
+    let unused_mod = config
+        .repositories
+        .iter_mut()
+        .find(|repo| repo.id == EXTRA)
+        .unwrap();
+    let mut next = unused_mod.cached_releases[0].clone();
+    next.tag_name = "v2.0.0".into();
+    next.version = Some("2.0.0".into());
+    unused_mod.cached_releases.insert(0, next.clone());
+    unused_mod.releases_cache_expires_at = Some(20);
+    let map = &mut config.map_repositories[0];
+    map.cached_releases.push(next);
+    map.releases_cached_at = Some(10);
+    map.releases_cache_expires_at = Some(20);
+    f.state.config.save(&config).unwrap();
+
+    let prepared = ready(prepare(&f, &plan).await);
+    assert_eq!(snapshot(&f), before);
+    let map = &mut config.map_repositories[0];
+    map.releases_cache_expires_at = Some(30);
+    map.cached_releases[0].assets[0].download_count = Some(42);
+    map.cached_level_names
+        .push(crate::map_level_names::LevelName {
+            name: "Refresh-only level title".into(),
+            name_zh: None,
+        });
+    f.state.config.save(&config).unwrap();
+    execution::commit(&f.state, &mut take(&f, &prepared), |_| {}).unwrap();
+    assert_eq!(fs::read(installed_map(&f).join("scene")).unwrap(), SCENE);
+}
+
+#[tokio::test]
 async fn local_zip_keeps_its_identity_with_conflicting_lagging_map_sources() {
     let shared = requires(mods::plugin_target::DIYLEVEL_GUID, ">=0.11.1");
     let first_only = requires("fixture.first-only", ">=1.0.0");

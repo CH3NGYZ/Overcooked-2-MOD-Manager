@@ -1,7 +1,12 @@
 use super::{
     inventory, live_game, mutations, session::PlanSession, transaction::verify_frozen_targets,
 };
-use crate::{app_state::AppState, game, models::AppConfig};
+use crate::{
+    app_state::AppState,
+    game,
+    models::{AppConfig, ReleaseInfo},
+    mods,
+};
 use std::path::{Path, PathBuf};
 
 const TARGET_CHANGED: &str = "modChanges.targetChanged";
@@ -52,6 +57,14 @@ pub(super) fn check_revision(
     if revision == session.trusted.revision {
         return Ok(());
     }
+    // The session solves and downloads against its frozen catalog. A refresh may
+    // add unrelated releases, but it must not change the approved inputs or disk.
+    if !recovered
+        && inventory::revision_for_disk(&session.trusted.config, disk)? == session.trusted.revision
+        && release_evidence_unchanged(session, &config)?
+    {
+        return Ok(());
+    }
     live_game::check_plan(state, session)?;
     if recovered || !session.may_replan_inventory() {
         return Err(TARGET_CHANGED.into());
@@ -75,4 +88,67 @@ pub(super) fn check_revision(
         return Err(TARGET_CHANGED.into());
     }
     Err("modChanges.inventoryChanged".into())
+}
+
+fn release_evidence_unchanged(session: &PlanSession, config: &AppConfig) -> Result<bool, String> {
+    let before = &session.trusted.config;
+    for installed in session.trusted.installed_mods.iter() {
+        let Some(binding) = installed
+            .repository_binding
+            .as_ref()
+            .filter(|binding| binding.is_valid())
+        else {
+            continue;
+        };
+        let current = mods::release_prerelease_metadata(config, binding);
+        // Learning the same verdict as the installed fallback does not change
+        // the plan. A different verdict or withdrawal of proof may change it.
+        if current != Some(installed.prerelease)
+            && current != mods::release_prerelease_metadata(before, binding)
+        {
+            return Ok(false);
+        }
+    }
+
+    let Some(solved) = &session.solved else {
+        return Ok(false);
+    };
+    for candidate in solved.nodes.iter().filter_map(|node| node.current.as_ref()) {
+        let map = candidate.id.starts_with("map-release:");
+        if !map && !candidate.id.starts_with("release:") {
+            continue;
+        }
+        let Some((source, tag)) = candidate.source_id.as_deref().zip(candidate.tag.as_deref())
+        else {
+            return Ok(false);
+        };
+        let (Some(old), Some(new)) = (
+            cached_release(before, map, source, tag),
+            cached_release(config, map, source, tag),
+        ) else {
+            return Ok(false);
+        };
+        if !inventory::same_release_snapshot(old, new)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn cached_release<'a>(
+    config: &'a AppConfig,
+    map: bool,
+    source: &str,
+    tag: &str,
+) -> Option<&'a ReleaseInfo> {
+    let releases = if map {
+        &crate::level_sets::map_repository_by_id(&config.map_repositories, source)?.cached_releases
+    } else {
+        &config
+            .repositories
+            .iter()
+            .find(|repo| repo.id == source)?
+            .cached_releases
+    };
+    releases.iter().find(|release| release.tag_name == tag)
 }

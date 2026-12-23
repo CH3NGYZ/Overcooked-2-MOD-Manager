@@ -20,8 +20,8 @@ mod tests;
 pub(crate) mod watch;
 
 pub(crate) use binding::{
-    installed_prerelease, legacy_diylevel_stub, rebind_installed_mods, repository_matches_identity,
-    repository_matches_mod,
+    installed_prerelease, legacy_diylevel_stub, rebind_installed_mods, release_prerelease_metadata,
+    repository_matches_identity, repository_matches_mod,
 };
 pub(crate) use file_state::{canonical_dll_name, disabled_dll_file, manifest_dll_key};
 pub(crate) use identity::{

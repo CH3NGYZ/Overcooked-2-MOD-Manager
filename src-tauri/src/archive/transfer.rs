@@ -7,6 +7,7 @@ use reqwest::{Client, Response, StatusCode, Url, header};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -15,7 +16,7 @@ use uuid::Uuid;
 mod ranges;
 
 const FIRST_BYTE_TIMEOUT_ERROR: &str = "download.firstByteTimeout";
-pub(super) const RANGE_SIZE_THRESHOLD: u64 = 1024 * 1024;
+pub(super) const RANGE_SIZE_THRESHOLD: u64 = 2 * ranges::MIN_BLOCK_SIZE;
 pub(crate) const MAX_SEGMENTS: u32 = 64;
 
 /// One deadline covers connection, response headers and the first nonempty payload.
@@ -92,6 +93,7 @@ pub async fn download_to_temp_with_threads_and_first_byte_timeout(
         threads,
         first_byte_timeout,
         None,
+        &AtomicBool::new(false),
     )
     .await
 }
@@ -106,6 +108,7 @@ pub(super) async fn download_with_budget(
     threads: u32,
     first_byte_timeout: Option<Duration>,
     budget: Option<&Semaphore>,
+    helper_used: &AtomicBool,
 ) -> Result<PathBuf, String> {
     reporter.update(DownloadProgress::connecting(label));
     fs::create_dir_all(temp_dir).map_err(|error| error.to_string())?;
@@ -159,6 +162,7 @@ pub(super) async fn download_with_budget(
                         first_byte_timeout,
                         etag.as_ref(),
                         budget,
+                        helper_used,
                     ))
                     .await
                     {

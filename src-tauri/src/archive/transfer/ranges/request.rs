@@ -1,0 +1,117 @@
+use super::super::{FIRST_BYTE_TIMEOUT_ERROR, send_before_first_byte_deadline, validate_partial};
+use bytes::Bytes;
+use reqwest::{Client, Response, header};
+use tokio::sync::{SemaphorePermit, oneshot};
+use tokio::time::Instant;
+
+pub(super) enum ReadError {
+    TimedOut,
+    Interrupted(String),
+    Invalid(String),
+}
+
+impl ReadError {
+    pub(super) fn message(self) -> String {
+        match self {
+            Self::TimedOut => FIRST_BYTE_TIMEOUT_ERROR.into(),
+            Self::Interrupted(message) | Self::Invalid(message) => message,
+        }
+    }
+}
+
+pub(super) struct RangeRequest<'a> {
+    pub(super) part_start: u64,
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) deadline: Instant,
+    response: Option<Response>,
+    _permit: Option<SemaphorePermit<'a>>,
+}
+
+impl<'a> RangeRequest<'a> {
+    pub(super) fn new(
+        start: u64,
+        end: u64,
+        deadline: Instant,
+        permit: Option<SemaphorePermit<'a>>,
+    ) -> Self {
+        Self {
+            part_start: start,
+            start,
+            end,
+            deadline,
+            response: None,
+            _permit: permit,
+        }
+    }
+
+    pub(super) fn restart(&mut self, start: u64, end: u64, deadline: Instant) {
+        self.response = None;
+        self.start = start;
+        self.end = end;
+        self.deadline = deadline;
+    }
+
+    async fn next_chunk(
+        &mut self,
+        client: &Client,
+        url: &str,
+        total: u64,
+        etag: Option<&header::HeaderValue>,
+    ) -> Result<Option<Bytes>, ReadError> {
+        if self.response.is_none() {
+            let mut request = client
+                .get(url)
+                .header(header::ACCEPT_ENCODING, "identity")
+                .header(
+                    header::RANGE,
+                    format!("bytes={}-{}", self.start, self.end - 1),
+                );
+            if let Some(etag) = etag {
+                request = request.header(header::IF_RANGE, etag.clone());
+            }
+            let response = send_before_first_byte_deadline(request, Some(self.deadline))
+                .await
+                .map_err(|error| {
+                    if error == FIRST_BYTE_TIMEOUT_ERROR {
+                        ReadError::TimedOut
+                    } else {
+                        ReadError::Invalid(error)
+                    }
+                })?;
+            validate_partial(&response, self.start, self.end, total, etag)
+                .map_err(ReadError::Invalid)?;
+            self.response = Some(response);
+        }
+        let response = self.response.as_mut().unwrap();
+        loop {
+            let chunk = tokio::time::timeout_at(self.deadline, response.chunk())
+                .await
+                .map_err(|_| ReadError::TimedOut)?
+                .map_err(|error| ReadError::Interrupted(error.without_url().to_string()))?;
+            if !chunk.as_ref().is_some_and(|chunk| chunk.is_empty()) {
+                return Ok(chunk);
+            }
+        }
+    }
+}
+
+pub(super) async fn next_range_chunk<'a>(
+    mut request: RangeRequest<'a>,
+    mut stop: oneshot::Receiver<()>,
+    client: &Client,
+    url: &str,
+    total: u64,
+    etag: Option<&header::HeaderValue>,
+) -> Option<(
+    RangeRequest<'a>,
+    oneshot::Receiver<()>,
+    Result<Option<Bytes>, ReadError>,
+)> {
+    let result = tokio::select! {
+        biased;
+        _ = &mut stop => return None,
+        result = request.next_chunk(client, url, total, etag) => result,
+    };
+    Some((request, stop, result))
+}

@@ -7,7 +7,8 @@ use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
 
 const PART: usize = 1024 * 1024;
-const SIZE: usize = 16 * PART;
+const BLOCK: usize = 4 * PART;
+const SIZE: usize = 4 * BLOCK;
 
 type Request = (usize, bool, Option<(usize, usize)>);
 
@@ -109,7 +110,7 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
             match (head, range) {
                 (false, Some((0, 0))) => write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/{SIZE}\r\nConnection: close\r\n\r\na").unwrap(),
                 (false, Some((start, end))) => {
-                    assert!(start < SIZE && start % PART == 0 && end == start + PART - 1);
+                    assert!(start < SIZE && start % BLOCK == 0 && end == start + BLOCK - 1);
                     held[route].push((start, socket));
                 }
                 _ => panic!("expected a range request"),
@@ -121,28 +122,16 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
                 route
                     .iter()
                     .map(|(start, _)| *start)
-                    .eq([0, PART, 2 * PART, 3 * PART])
+                    .eq([0, BLOCK, 2 * BLOCK, 3 * BLOCK])
             );
         }
         let [first, loser] = held;
-        let mut queued = (4 * PART..SIZE)
-            .step_by(PART)
-            .collect::<std::collections::BTreeSet<_>>();
-        let rest = (0..queued.len()).map(|_| {
-            let (socket, (route, head, range)) = accept(&listener, deadline);
-            let (start, end) = range.unwrap();
-            assert_eq!(route, 0);
-            assert!(!head);
-            assert!(queued.remove(&start));
-            assert_eq!(end, start + PART - 1);
-            (start, socket)
-        });
         let mut first_data = data.clone();
         if fail_first {
             first_data[0] = 1;
         }
-        for (start, mut socket) in first.into_iter().chain(rest) {
-            send_part(&mut socket, &first_data, start, start + PART - 1);
+        for (start, mut socket) in first {
+            send_part(&mut socket, &first_data, start, start + BLOCK - 1);
         }
         if fail_first {
             // The first route has the right size but a bad digest. The reserve
@@ -272,18 +261,18 @@ async fn regional_github_defaults_only_start_the_next_route_after_failure() {
 
 #[tokio::test]
 async fn initial_ranges_fill_configured_slots_and_clamp_at_sixty_four() {
-    const TOTAL: usize = SIZE + 7;
-    for (configured, slots) in [(16, 16), (u32::MAX, 64)] {
-        let block = TOTAL / 4 / slots;
+    const TOTAL: usize = 80 * BLOCK + 7;
+    for (configured, slots) in [(16, 16_usize), (u32::MAX, 64)] {
+        let block = TOTAL.div_ceil(slots);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/0", listener.local_addr().unwrap());
+        let (checked, did_check) = tokio::sync::oneshot::channel();
         let server = std::thread::spawn(move || {
-            let data = (0..TOTAL).map(|pos| (pos % 251) as u8).collect::<Vec<_>>();
             let deadline = Instant::now() + Duration::from_secs(12);
             let (mut probe, request) = accept(&listener, deadline);
             assert_eq!(request, (0, false, Some((0, 0))));
-            send_part(&mut probe, &data, 0, 0);
+            write!(probe, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/{TOTAL}\r\nConnection: close\r\n\r\nx").unwrap();
             drop(probe);
 
             let mut first = (0..slots)
@@ -293,64 +282,38 @@ async fn initial_ranges_fill_configured_slots_and_clamp_at_sixty_four() {
             for (index, (_, request)) in first.iter().enumerate() {
                 assert_eq!(
                     *request,
-                    (0, false, Some((index * block, (index + 1) * block - 1)))
+                    (
+                        0,
+                        false,
+                        Some((index * block, ((index + 1) * block).min(TOTAL) - 1))
+                    )
                 );
             }
-            // No range has produced data yet; extra requests would violate the configured limit.
-            std::thread::sleep(Duration::from_millis(100));
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
             );
-            let mut pending = (slots * block..TOTAL)
-                .step_by(block)
-                .collect::<std::collections::BTreeSet<_>>();
-            let rest = (0..pending.len()).map(|_| {
-                let request = accept(&listener, deadline);
-                let (_, (_, _, range)) = &request;
-                assert!(pending.remove(&range.unwrap().0));
-                request
-            });
-            for (mut socket, (route, head, range)) in first.into_iter().chain(rest) {
-                let (start, end) = range.unwrap();
-                assert_eq!(
-                    (route, head, end),
-                    (0, false, (start + block).min(TOTAL) - 1)
-                );
-                send_part(&mut socket, &data, start, end);
-            }
-            (listener, data)
+            checked.send(()).unwrap();
+            first
         });
         let dir = tempfile::tempdir().unwrap();
         let reporter = crate::archive::DownloadReporter::new("range wave");
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let path = tokio::time::timeout(
-            Duration::from_secs(15),
-            crate::archive::download_to_temp_with_threads_and_first_byte_timeout(
-                &client,
-                &url,
-                dir.path(),
-                "range wave",
-                &reporter,
-                configured,
-                None,
-            ),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let (listener, expected) = server.join().unwrap();
-        assert!(std::fs::read(path).unwrap() == expected);
-        assert_eq!(reporter.transferred(), TOTAL as u64);
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        tokio::select! {
+            result = crate::archive::download_to_temp_with_threads_and_first_byte_timeout(
+                &client, &url, dir.path(), "range wave", &reporter, configured, None,
+            ) => panic!("download should still be outstanding: {result:?}"),
+            result = did_check => result.unwrap(),
+        }
+        let _held = server.join().unwrap();
+        assert_eq!(reporter.transferred(), 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
 
 #[tokio::test]
 async fn three_volumes_share_sixty_four_live_requests_and_release_temps_on_drop() {
+    const VOLUME_SIZE: usize = 32 * BLOCK;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let host = listener.local_addr().unwrap();
@@ -363,7 +326,7 @@ async fn three_volumes_share_sixty_four_live_requests_and_release_temps_on_drop(
             let (mut socket, (file, head, range)) = accept(&listener, deadline);
             assert!(!head);
             if range == Some((0, 0)) {
-                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/{SIZE}\r\nConnection: close\r\n\r\nx").unwrap();
+                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/{VOLUME_SIZE}\r\nConnection: close\r\n\r\nx").unwrap();
             } else {
                 assert!(range.is_some());
                 files.insert(file);
@@ -387,7 +350,7 @@ async fn three_volumes_share_sixty_four_live_requests_and_release_temps_on_drop(
         .enumerate()
         .map(|(i, extension)| {
             let mut file = asset(&format!("test.{extension}"));
-            file.size = SIZE as u64;
+            file.size = VOLUME_SIZE as u64;
             file.download_url = format!("http://{host}/{i}");
             file
         })

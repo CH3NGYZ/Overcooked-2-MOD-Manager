@@ -1,27 +1,30 @@
-use super::{
-    DownloadReporter, FIRST_BYTE_TIMEOUT_ERROR, acquire_slot, is_download_cancelled,
-    send_before_first_byte_deadline, validate_partial,
-};
+use super::{DownloadReporter, acquire_slot, is_download_cancelled};
 use crate::archive::integrity::validate_download_size;
 use crate::archive::progress::DownloadSegmentProgress;
-use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use reqwest::{Client, Response, header};
+use request::{RangeRequest, ReadError, next_range_chunk};
+use reqwest::{Client, header};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::time::Instant;
 
+mod request;
+
 const MIB: u64 = 1024 * 1024;
-const MIN_BLOCK_SIZE: u64 = 4 * MIB;
+pub(super) const MIN_BLOCK_SIZE: u64 = 4 * MIB;
 const MIN_SPLIT_HALF: u64 = MIB;
-const STALLED: Duration = Duration::from_millis(750);
+const STALLED: Duration = Duration::from_secs(2);
 const ZERO_PROGRESS_RETRY: Duration = Duration::from_secs(5);
-const MAX_ZERO_PROGRESS_RETRIES: u8 = 3;
-const RATE_WARMUP: Duration = Duration::from_secs(1);
+const MAX_PART_RETRIES: u8 = 3;
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+const RATE_MAX_AGE: Duration = Duration::from_secs(5);
+const HELPER_STARTUP_SECONDS: f64 = 0.5;
+const MIN_SAVING_SECONDS: f64 = 1.0;
 const TICK: Duration = Duration::from_millis(225);
 
 struct Part {
@@ -32,8 +35,10 @@ struct Part {
     last_write: Option<Instant>,
     donated: bool,
     single_owner: bool,
-    zero_progress_retries: u8,
+    retries: u8,
     sample: (Instant, u64),
+    rate_sample: (Instant, u64),
+    recent_rate: Option<u64>,
     _stop: Option<oneshot::Sender<()>>,
 }
 
@@ -47,50 +52,48 @@ impl Part {
             last_write: None,
             donated: false,
             single_owner: false,
-            zero_progress_retries: 0,
+            retries: 0,
             sample: (now, start),
+            rate_sample: (now, start),
+            recent_rate: None,
             _stop: None,
         }
     }
 
     fn retry(&mut self, now: Instant) -> bool {
-        if self.cursor == self.end || self.zero_progress_retries >= MAX_ZERO_PROGRESS_RETRIES {
+        if self.cursor == self.end || self.retries >= MAX_PART_RETRIES {
             return false;
         }
-        self.zero_progress_retries += 1;
+        self.retries += 1;
         self.attempt_start = self.cursor;
         self.started = now;
         self.last_write = None;
+        self.rate_sample = (now, self.cursor);
+        self.recent_rate = None;
         true
     }
 
-    fn handoff_start(&self, now: Instant, fastest_finished: u64) -> Option<u64> {
-        let last_write = self.last_write?;
-        let remaining = self.end - self.cursor;
-        if self.donated || remaining == 0 {
-            return None;
-        }
-        if !self.single_owner && remaining >= 2 * MIN_SPLIT_HALF {
-            return Some(self.cursor + remaining / 2);
-        }
-
-        // A short suffix always has one owner. Give its replacement a full
-        // five seconds before conceding the remaining bytes again.
-        let (stall_limit, warmup) = if self.single_owner {
-            (ZERO_PROGRESS_RETRY, ZERO_PROGRESS_RETRY)
+    fn rate(&self, now: Instant) -> Option<u64> {
+        if now.duration_since(self.last_write?) >= STALLED {
+            Some(0)
         } else {
-            (STALLED, RATE_WARMUP)
-        };
-        let elapsed = now.duration_since(self.started);
-        let stalled = now.duration_since(last_write) >= stall_limit;
-        let slow = elapsed >= warmup
-            && bytes_per_second(self.cursor - self.attempt_start, elapsed) < fastest_finished / 2;
-        (stalled || slow).then_some(self.cursor)
+            self.recent_rate.filter(|rate| *rate > 0)
+        }
+    }
+
+    fn observe_rate(&mut self, now: Instant) {
+        let (sample_time, sample_cursor) = self.rate_sample;
+        let elapsed = now.duration_since(sample_time);
+        if elapsed >= RATE_WINDOW {
+            self.recent_rate = Some(bytes_per_second(self.cursor - sample_cursor, elapsed));
+            self.rate_sample = (now, self.cursor);
+        }
     }
 }
 
 fn initial_block_size(total: u64, threads: u32) -> u64 {
-    (total / 2 / u64::from(threads)).max(MIN_BLOCK_SIZE)
+    let parts = (total / MIN_BLOCK_SIZE).clamp(1, u64::from(threads));
+    total.div_ceil(parts)
 }
 
 fn bytes_per_second(bytes: u64, duration: Duration) -> u64 {
@@ -104,22 +107,24 @@ struct Assignment {
     donor: Option<u64>,
 }
 
-struct Schedule {
+struct Schedule<'a> {
     total: u64,
     block_size: u64,
     next_block: u64,
-    fastest_finished: u64,
+    last_finished_rate: Option<(Instant, u64)>,
+    helper_used: &'a AtomicBool,
     active: BTreeMap<u64, Part>,
     finished: BTreeMap<u64, u64>,
 }
 
-impl Schedule {
-    fn new(total: u64, block_size: u64) -> Self {
+impl<'a> Schedule<'a> {
+    fn new(total: u64, block_size: u64, helper_used: &'a AtomicBool) -> Self {
         Self {
             total,
             block_size,
             next_block: 0,
-            fastest_finished: 0,
+            last_finished_rate: None,
+            helper_used,
             active: BTreeMap::new(),
             finished: BTreeMap::new(),
         }
@@ -130,60 +135,126 @@ impl Schedule {
             return None;
         }
 
-        // Active ranges are ordered by their file offsets, ahead of the untouched tail.
-        self.active
-            .iter()
-            .find_map(|(&part_start, part)| {
-                let start = part.handoff_start(now, self.fastest_finished)?;
-                Some(Assignment {
-                    start,
-                    end: part.end,
-                    donor: Some(part_start),
-                })
-            })
-            .or_else(|| {
-                (self.next_block < self.total).then(|| Assignment {
-                    start: self.next_block,
-                    end: self
-                        .next_block
-                        .saturating_add(self.block_size)
-                        .min(self.total),
-                    donor: None,
-                })
-            })
+        if self.next_block < self.total {
+            return Some(Assignment {
+                start: self.next_block,
+                end: self
+                    .next_block
+                    .saturating_add(self.block_size)
+                    .min(self.total),
+                donor: None,
+            });
+        }
+        if self.helper_used.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.help_slowest(now)
     }
 
-    fn start(&mut self, work: &Assignment, now: Instant) -> &mut Part {
-        let single_owner = if let Some(donor) = work.donor {
+    fn help_slowest(&self, now: Instant) -> Option<Assignment> {
+        let helper_rate = self
+            .last_finished_rate
+            .filter(|(time, _)| now.duration_since(*time) <= RATE_MAX_AGE)
+            .map_or(0, |(_, rate)| rate)
+            .max(
+                self.active
+                    .values()
+                    .filter_map(|part| part.rate(now))
+                    .max()
+                    .unwrap_or(0),
+            );
+        if helper_rate == 0 {
+            return None;
+        }
+        let helper_rate = helper_rate as f64;
+        let mut slowest = None;
+        let mut longest = 0.0;
+        let mut runner_up = 0.0_f64;
+        for (&start, part) in &self.active {
+            let remaining = part.end - part.cursor;
+            if remaining == 0 {
+                continue;
+            }
+            let rate = part.rate(now)?;
+            let eta = if rate == 0 {
+                let quiet = now.duration_since(part.last_write?);
+                // Without a helper, the ordinary retry will pick up the same suffix.
+                ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64()
+                    + HELPER_STARTUP_SECONDS
+                    + remaining as f64 / helper_rate
+            } else {
+                remaining as f64 / rate as f64
+            };
+            if eta > longest {
+                runner_up = longest;
+                longest = eta;
+                slowest = Some((start, part, rate));
+            } else {
+                runner_up = runner_up.max(eta);
+            }
+        }
+        let (donor, part, rate) = slowest?;
+        let remaining = part.end - part.cursor;
+        let split_at = if rate == 0 {
+            part.cursor
+        } else if remaining >= 2 * MIN_SPLIT_HALF {
+            part.cursor + remaining / 2
+        } else {
+            return None;
+        };
+        let helper_eta = HELPER_STARTUP_SECONDS + (part.end - split_at) as f64 / helper_rate;
+        let donor_eta = if rate == 0 {
+            0.0
+        } else {
+            (split_at - part.cursor) as f64 / rate as f64
+        };
+        // File offset is irrelevant; help only if it shortens the whole download.
+        (longest - helper_eta.max(donor_eta).max(runner_up) >= MIN_SAVING_SECONDS).then_some(
+            Assignment {
+                start: split_at,
+                end: part.end,
+                donor: Some(donor),
+            },
+        )
+    }
+
+    fn start(&mut self, work: &Assignment, now: Instant) -> Option<&mut Part> {
+        let takeover_retries = if let Some(donor) = work.donor {
+            if self.helper_used.swap(true, Ordering::Relaxed) {
+                return None;
+            }
             let part = self.active.get_mut(&donor).unwrap();
             part.end = work.start;
-            // Don't carve up this response again while it is still paused.
             part.donated = true;
-            let takeover = part.cursor == part.end;
-            if takeover {
+            let takeover = (part.cursor == part.end).then_some(part.retries);
+            if takeover.is_some() {
                 // Removing the donor closes its stop channel and releases the old response.
                 self.finish(donor, now);
             }
             takeover
         } else {
             self.next_block = work.end;
-            false
+            None
         };
         debug_assert!(!self.active.contains_key(&work.start));
-        self.active.entry(work.start).or_insert_with(|| {
-            let mut part = Part::new(work.start, work.end, now);
-            part.single_owner = single_owner;
-            part
-        })
+        let mut part = Part::new(work.start, work.end, now);
+        if let Some(retries) = takeover_retries {
+            part.single_owner = true;
+            part.retries = retries;
+        }
+        Some(self.active.entry(work.start).or_insert(part))
     }
 
     fn finish(&mut self, start: u64, now: Instant) {
         let part = self.active.remove(&start).unwrap();
         debug_assert_eq!(part.cursor, part.end);
         if !part.donated {
-            self.fastest_finished = self.fastest_finished.max(bytes_per_second(
-                part.end - part.attempt_start,
-                now.duration_since(part.started),
+            self.last_finished_rate = Some((
+                now,
+                bytes_per_second(
+                    part.end - part.attempt_start,
+                    now.duration_since(part.started),
+                ),
             ));
         }
         let mut merged_start = start;
@@ -215,6 +286,7 @@ impl Schedule {
             });
         }
         for (&start, part) in &mut self.active {
+            part.observe_rate(now);
             let (sample_time, sample_cursor) = part.sample;
             segments.push(DownloadSegmentProgress {
                 start,
@@ -243,71 +315,6 @@ impl Schedule {
     }
 }
 
-struct RangeRequest<'a> {
-    part_start: u64,
-    start: u64,
-    end: u64,
-    deadline: Instant,
-    response: Option<Response>,
-    _permit: Option<SemaphorePermit<'a>>,
-}
-
-impl RangeRequest<'_> {
-    async fn next_chunk(
-        &mut self,
-        client: &Client,
-        url: &str,
-        total: u64,
-        etag: Option<&header::HeaderValue>,
-    ) -> Result<Option<Bytes>, String> {
-        if self.response.is_none() {
-            let mut request = client
-                .get(url)
-                .header(header::ACCEPT_ENCODING, "identity")
-                .header(
-                    header::RANGE,
-                    format!("bytes={}-{}", self.start, self.end - 1),
-                );
-            if let Some(etag) = etag {
-                request = request.header(header::IF_RANGE, etag.clone());
-            }
-            let response = send_before_first_byte_deadline(request, Some(self.deadline)).await?;
-            validate_partial(&response, self.start, self.end, total, etag)?;
-            self.response = Some(response);
-        }
-        let response = self.response.as_mut().unwrap();
-        loop {
-            let chunk = tokio::time::timeout_at(self.deadline, response.chunk())
-                .await
-                .map_err(|_| FIRST_BYTE_TIMEOUT_ERROR.to_string())?
-                .map_err(|error| error.without_url().to_string())?;
-            if !chunk.as_ref().is_some_and(|chunk| chunk.is_empty()) {
-                return Ok(chunk);
-            }
-        }
-    }
-}
-
-async fn next_range_chunk<'a>(
-    mut request: RangeRequest<'a>,
-    mut stop: oneshot::Receiver<()>,
-    client: &Client,
-    url: &str,
-    total: u64,
-    etag: Option<&header::HeaderValue>,
-) -> Option<(
-    RangeRequest<'a>,
-    oneshot::Receiver<()>,
-    Result<Option<Bytes>, String>,
-)> {
-    let result = tokio::select! {
-        biased;
-        _ = &mut stop => return None,
-        result = request.next_chunk(client, url, total, etag) => result,
-    };
-    Some((request, stop, result))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn download_ranges(
     client: &Client,
@@ -320,13 +327,14 @@ pub(super) async fn download_ranges(
     first_byte_timeout: Option<Duration>,
     etag: Option<&header::HeaderValue>,
     budget: Option<&Semaphore>,
+    helper_used: &AtomicBool,
 ) -> Result<(), String> {
     if is_download_cancelled() {
         return Err("download.cancelled".into());
     }
     let mut output = File::create(target).map_err(|error| error.to_string())?;
     output.set_len(total).map_err(|error| error.to_string())?;
-    let mut schedule = Schedule::new(total, initial_block_size(total, threads));
+    let mut schedule = Schedule::new(total, initial_block_size(total, threads), helper_used);
     let mut active = FuturesUnordered::new();
     let mut permit_wait = None;
     let limit = threads as usize;
@@ -383,16 +391,10 @@ pub(super) async fn download_ranges(
                 let work = work.unwrap();
                 let now = Instant::now();
                 let (stop, stopped) = oneshot::channel();
-                let part = schedule.start(&work, now);
+                let Some(part) = schedule.start(&work, now) else { continue };
                 part._stop = Some(stop);
-                let request = RangeRequest {
-                    part_start: work.start,
-                    start: work.start,
-                    end: work.end,
-                    deadline: now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait },
-                    response: None,
-                    _permit: permit,
-                };
+                let deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
+                let request = RangeRequest::new(work.start, work.end, deadline, permit);
                 active.push(next_range_chunk(request, stopped, client, url, total, etag));
             }
             result = active.next(), if !active.is_empty() => {
@@ -404,18 +406,25 @@ pub(super) async fn download_ranges(
                 };
                 let now = Instant::now();
                 let part = schedule.active.get_mut(&request.part_start).unwrap();
+                let result = result.and_then(|chunk| {
+                    if chunk.is_none() && part.cursor != part.end {
+                        return Err(ReadError::Interrupted(crate::locale_tag::with_params(
+                            "download.chunkLengthMismatch",
+                            &[("bytes", &(part.cursor - request.start).to_string())],
+                        )));
+                    }
+                    Ok(chunk)
+                });
                 let chunk = match result {
                     Ok(chunk) => chunk,
-                    Err(error) if error == FIRST_BYTE_TIMEOUT_ERROR && part.retry(now) => {
+                    Err(ReadError::TimedOut | ReadError::Interrupted(_)) if part.retry(now) => {
                         // Keep the slot and the progress; only the unfinished suffix needs a new GET.
-                        request.response = None;
-                        request.start = part.cursor;
-                        request.end = part.end;
-                        request.deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
+                        let deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
+                        request.restart(part.cursor, part.end, deadline);
                         active.push(next_range_chunk(request, stopped, client, url, total, etag));
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.message()),
                 };
                 if let Some(chunk) = chunk {
                     if chunk.len() as u64 > request.end - part.cursor {
@@ -430,7 +439,6 @@ pub(super) async fn download_ranges(
                     part.cursor += count as u64;
                     let written_at = Instant::now();
                     part.last_write = Some(written_at);
-                    part.zero_progress_retries = 0;
                     downloaded += count as u64;
                     reporter.received(count as u64);
                     if part.cursor < part.end || part.end == request.end {
@@ -439,11 +447,6 @@ pub(super) async fn download_ranges(
                         active.push(next_range_chunk(request, stopped, client, url, total, etag));
                         continue;
                     }
-                } else if part.cursor != part.end {
-                    return Err(crate::locale_tag::with_params(
-                        "download.chunkLengthMismatch",
-                        &[("bytes", &(part.cursor - request.start).to_string())],
-                    ));
                 }
                 schedule.finish(request.part_start, Instant::now());
                 // A donor need not read the rest of its original response.

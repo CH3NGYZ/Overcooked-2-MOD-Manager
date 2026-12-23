@@ -268,6 +268,9 @@ where
                 } else {
                     planned.download_threads
                 };
+                // Candidate races and volume retries share one proactive helper for this asset.
+                let helper_used = std::sync::atomic::AtomicBool::new(false);
+                let helper_used = &helper_used;
                 for retry in 0..=if split { 3 } else { 0 } {
                     if super::is_download_cancelled() {
                         return Err("download.cancelled".into());
@@ -288,6 +291,7 @@ where
                                     threads,
                                     Some(network.first_byte_timeout()),
                                     budget,
+                                    helper_used,
                                 )
                                 .await?;
                                 super::verify_temp_download(

@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::ConfigService;
+use std::fs;
 
 #[test]
 fn cache_reset_preserves_all_compression_materials_and_resets_release_completeness() {

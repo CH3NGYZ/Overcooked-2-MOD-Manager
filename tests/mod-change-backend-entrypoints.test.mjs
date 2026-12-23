@@ -48,7 +48,8 @@ test('recovery gate protects write and game handoff commands while holding their
   assert.match(method('ensure_plannable'), /try_automatic\(state\)[\s\S]*records_for_plan\(state, None\)/)
   assert.match(method('ensure_recovered'), /try_automatic\(state\)[\s\S]*check_unscoped_write\(state\)/)
   assert.match(method('records_for_plan'), /list\(state\)[\s\S]*all\(can_plan\)/)
-  assert.match(method('check_unscoped_write'), /list\(state\)[\s\S]*any\(blocks_unscoped_write\)/)
+  assert.match(method('check_unscoped_write'), /list_recoveries\(&state\.config\.mod_change_transactions_dir\(\), None\)[\s\S]*any\(blocks_unscoped_write\)/)
+  assert.doesNotMatch(method('check_unscoped_write'), /selected_roots\(|state\.config\.load/)
   assert.match(method('ensure_game_stopped'), /game::ensure_game_stopped/)
   assert.match(method('try_automatic'), /recover_files\([\s\S]*transaction::recover_all[\s\S]*!report\.blocked\.is_empty\(\)/)
   for (const name of ['ensure_plannable', 'ensure_recovered', 'records_for_plan', 'check_unscoped_write', 'try_automatic']) {

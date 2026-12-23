@@ -20,6 +20,7 @@ import { APP_DISPLAY_NAME } from '../appBrand'
 import appIcon from '../assets/app-icon.png'
 import LevelCompressionStatus from './LevelCompressionStatus.vue'
 import RecycleBinStatus from './RecycleBinStatus.vue'
+import CacheStatus from './CacheStatus.vue'
 import AppUpdateStatus from './AppUpdateStatus.vue'
 import AnnouncementStatus from './AnnouncementStatus.vue'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
@@ -241,6 +242,7 @@ defineExpose({ onUnmountedCleanup })
         <AnnouncementStatus v-if="canControlWindow" :disabled="false" />
         <LevelCompressionStatus :disabled="false" />
         <RecycleBinStatus />
+        <CacheStatus />
       </template>
       <button v-if="transactionRecoveries.length || transactionRecoveryReadError" type="button"
         class="pill icon-only transaction-recovery-entry" data-transaction-recovery-entry

@@ -79,7 +79,9 @@ pub(super) fn records_for_plan(
 
 /// Call while holding operation, including the eventual write.
 pub(crate) fn check_unscoped_write(state: &AppState) -> Result<(), String> {
-    if list(state)
+    // Journal protection does not depend on the selected game. Avoid loading a
+    // configuration here: loading can repair or migrate it even on rejection.
+    if transaction::list_recoveries(&state.config.mod_change_transactions_dir(), None)
         .map_err(gate_error)?
         .iter()
         .any(blocks_unscoped_write)

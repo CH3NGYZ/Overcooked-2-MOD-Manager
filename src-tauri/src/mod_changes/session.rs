@@ -5,8 +5,8 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Arguments,
     path::PathBuf,
-    sync::Arc,
-    time::Instant,
+    sync::{Arc, TryLockError},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -307,6 +307,10 @@ pub(crate) struct PlanSession {
 }
 
 impl PlanSession {
+    fn is_expired(&self) -> bool {
+        self.created.elapsed() >= Duration::from_secs(3600)
+    }
+
     pub(super) fn selected_map_batches<'a>(
         &'a self,
         solved: &'a Inventory,
@@ -382,6 +386,23 @@ pub(crate) struct SessionLease {
     pub session: Option<PlanSession>,
 }
 impl SessionLease {
+    /// Exclude new chain work without holding the session mutex across the caller's I/O.
+    pub(crate) fn try_idle(state: &crate::app_state::AppState) -> Result<Option<Self>, String> {
+        let mut sessions = match state.mod_changes.try_lock() {
+            Ok(sessions) => sessions,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err("lock.poisoned".into()),
+        };
+        if sessions.busy.is_some() || sessions.plans.values().any(|plan| !plan.is_expired()) {
+            return Ok(None);
+        }
+        sessions.busy = Some(uuid::Uuid::new_v4().to_string());
+        Ok(Some(Self {
+            state: state.clone(),
+            session: None,
+        }))
+    }
+
     pub fn creating(state: &crate::app_state::AppState) -> Result<Self, String> {
         let expired = {
             let mut sessions = state.mod_changes.lock().map_err(|_| "lock.poisoned")?;
@@ -391,9 +412,7 @@ impl SessionLease {
             let ids = sessions
                 .plans
                 .iter()
-                .filter(|(_, session)| {
-                    session.created.elapsed() >= std::time::Duration::from_secs(3600)
-                })
+                .filter(|(_, session)| session.is_expired())
                 .map(|(id, _)| id.clone())
                 .collect::<Vec<_>>();
             ids.into_iter()
@@ -435,7 +454,7 @@ impl SessionLease {
             .plans
             .remove(id)
             .ok_or_else(|| rejected("modChanges.planExpired"))?;
-        if session.created.elapsed() >= std::time::Duration::from_secs(3600) {
+        if session.is_expired() {
             drop(sessions);
             let trace = OperationTrace::new(session.operation_id(), "expire_plan");
             let step = match super::execution::cleanup(state, &session.staging) {

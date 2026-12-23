@@ -88,6 +88,11 @@ async function readDashboard(): Promise<DashboardSummary> {
  * 教程、社区搜索、代理管理、导入导出、配置编辑器等 v1 功能已裁剪；
  * 后端命令仍全部注册，供后续版本按需恢复。
  */
+export interface CacheUsage {
+  bytes: number
+  clearable: boolean
+}
+
 export const api = {
   evaluateModChanges: (subjects?: EvaluationSubject[]) => invoke<EvaluationSnapshot>('evaluate_mod_changes', { subjects }),
   previewModInstallNote: (repositoryId: string) => invoke<ChangeInstallNote | null>('preview_mod_install_note', { repositoryId }),
@@ -255,6 +260,8 @@ export const api = {
   switchWinhttp: (enabled: boolean) => invoke<OperationResult>('switch_winhttp', { enabled }),
   openDevtools: () => invoke<OperationResult>('open_devtools'),
   resetUi: () => invoke<OperationResult>('reset_ui'),
+  cacheUsage: () => invoke<CacheUsage>('get_cache_usage'),
+  clearCache: () => invoke<CacheUsage>('clear_cache'),
   /** 只向握手文件指定的街机 MOD 端口推送多彩名字。 */
   colorfulNameReady: () => invoke<boolean>('colorful_name_ready'),
   pushColorfulName: (name: string) => invoke<OperationResult>('push_colorful_name', { name }),

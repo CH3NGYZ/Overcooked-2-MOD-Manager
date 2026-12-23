@@ -1,7 +1,7 @@
+use super::cache::clear_resettable_cache;
 use crate::app_state::AppState;
 use crate::game;
 use crate::models::{GameRuntime, OperationResult, PublicConfig, SettingsPatch, TokenPatch};
-use std::fs;
 use std::path::Path;
 use tauri::State;
 
@@ -254,39 +254,6 @@ fn reset_ui_in(state: &AppState) -> Result<OperationResult, String> {
         ok: true,
         message: "tools.cacheCleared".into(),
     })
-}
-
-fn clear_resettable_cache(cache: &Path) -> Result<(), String> {
-    fs::create_dir_all(cache).map_err(|error| error.to_string())?;
-    for entry in fs::read_dir(cache).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        // Converters create their backups before taking operation. Preserve the
-        // complete reserved tree, including in-flight work and pending recovery.
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case("level-compression"))
-        {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                continue;
-            }
-        }
-        if metadata.is_dir() {
-            fs::remove_dir_all(entry.path()).map_err(|error| error.to_string())?;
-        } else if metadata.is_file() {
-            fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -81,6 +81,7 @@ export const DOMAINS = [
   'download',    // 下载
   'direct',      // 直链安装
   'recycle',     // 回收站
+  'cache',       // 标题栏缓存清理
   'source',      // 仓库源与仓库
   'proxy',       // 代理
   'config',      // 配置读写

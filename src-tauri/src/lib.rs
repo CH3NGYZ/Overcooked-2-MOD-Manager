@@ -327,6 +327,8 @@ pub fn run() {
             commands::dashboard::get_mod_updates,
             commands::settings::get_config,
             commands::settings::get_install_language,
+            commands::cache::get_cache_usage,
+            commands::cache::clear_cache,
             commands::manager_data::get_manager_data_directory,
             commands::manager_data::open_manager_data_directory,
             commands::manager_data::clear_all_config,

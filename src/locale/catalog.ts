@@ -40,6 +40,7 @@ import { overview } from './overview.ts'
 import { frameworkUi } from './frameworkUi.ts'
 import { overlays } from './overlays.ts'
 import { recycleUi } from './recycleUi.ts'
+import { cache } from './cache.ts'
 import { modsOnline } from './modsOnline.ts'
 import { modsLocal } from './modsLocal.ts'
 import { settings } from './settings.ts'
@@ -174,6 +175,7 @@ export const TABLES: DomainTable[] = [
   { domain: 'framework', messages: frameworkUi },
   { domain: 'overlays', messages: overlays },
   { domain: 'recycle', messages: recycleUi },
+  { domain: 'cache', messages: cache },
   { domain: 'modsOnline', messages: modsOnline },
   { domain: 'modsLocal', messages: modsLocal },
   { domain: 'settings', messages: settings },

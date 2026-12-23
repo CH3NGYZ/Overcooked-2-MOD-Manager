@@ -3,6 +3,7 @@
 pub(crate) mod announcements;
 pub(crate) mod avatars;
 pub(crate) mod bepinex;
+pub(crate) mod cache;
 pub(crate) mod clipboard;
 pub(crate) mod colorful_name;
 pub(crate) mod dashboard;

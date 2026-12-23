@@ -81,8 +81,9 @@ pub(crate) struct Route {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url_template: Option<String>,
     pub route: Vec<Step>,
+    /// Concurrent routes; for avatars this only counts backups after direct.
     pub max_parallelism: u32,
-    /// Explicitly race this whole route group; otherwise try in listed order.
+    /// Explicitly race the whole route group for file downloads.
     #[serde(default)]
     pub race: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -42,6 +42,7 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
             .map(|proxy| (proxy.id.as_str(), proxy.name.as_str()))
             .collect::<Vec<_>>(),
         [
+            ("gcapi-public-eo", "gcapi-public-eo"),
             ("oc2gcapi-eo", "oc2gcapi-eo"),
             ("oc2gcapi-cf", "oc2gcapi-cf"),
         ]
@@ -51,6 +52,7 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
     assert_eq!(
         proxy_urls(proxies, official, false, None),
         [
+            "https://gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2",
             "https://oc2gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2",
             "https://oc2gcapi.ch3ng.top/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2"
         ]
@@ -59,7 +61,7 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
     config.github_proxies = bundled;
     assert_eq!(
         crate::providers::api_proxies(&config, &crate::models::Provider::Gitcode)[0].id,
-        "oc2gcapi-eo"
+        "gcapi-public-eo"
     );
     let invalid =
         "[[gitcode_api_proxies]]\nid='bad'\nname='Bad'\ntemplate='http://proxy.example/{url}'";

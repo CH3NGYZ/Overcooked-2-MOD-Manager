@@ -1,12 +1,12 @@
-//! 仓库 owner 头像：磁盘缓存 + 计划内顺序下载 + 同一 owner 单飞。
+//! 仓库 owner 头像：磁盘缓存 + 直连优先 + 同一 owner 单飞。
 //!
 //! 头像不是关键数据，但有几个约束必须守住：
 //!
 //! 1. **缓存优先，但有有效期**。头像几乎不变，每次都联网既慢又浪费流量；
 //!    落盘后 12 小时内直接读文件、不发请求。超过 12 小时当作未命中重新
 //!    下载（用户偶尔会换头像，永久缓存会让界面一直显示旧图）。
-//! 2. **顺序下载**。按 request_plans.avatars 先直连再尝试头像代理，
-//!    成功立即停止；候选展开复用文件下载的共享规划器。
+//! 2. **直连优先**。直连失败后按 `request_plans.avatars.max_parallelism`
+//!    尝试备用代理，首张通过校验的图片胜出。
 //! 3. **同一 owner 单飞**。一次刷新会同时刷出几十个仓库，其中很多属于
 //!    同一个 owner（例如所有 BepInEx 插件）。若每个仓库各起一次下载，
 //!    同一个人会被并发下载几十次。这里用进程内的 in-flight 表把同一
@@ -20,6 +20,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use futures_util::{StreamExt, stream};
+
+use crate::download::DownloadCandidate;
+use crate::download::planning::{AvatarDownloadPlan, plan_avatar_download};
 use crate::models::{AppConfig, Provider};
 
 /// 单个头像的大小上限。
@@ -147,7 +151,7 @@ pub fn read_cached(
     Some(bytes)
 }
 
-/// 拿到一个 owner 的头像字节：缓存优先，未命中则按计划顺序下载并落盘。
+/// 拿到一个 owner 的头像字节：缓存优先，未命中则按计划下载并落盘。
 ///
 /// 同一 `(provider, owner)` 并发调用只会产生**一次**实际下载：先到的负责
 /// 下载，其余等待后重新读缓存。这样一次刷新里几十个同 owner 的仓库
@@ -206,35 +210,23 @@ async fn wait_for_cache(
     Err("avatar.waitTimeout".into())
 }
 
-/// 按受信头像计划顺序下载，成功后落盘。
+/// 按受信头像计划下载，成功后落盘。
 async fn download_and_store(
     config: &AppConfig,
     cache_dir: &std::path::Path,
     provider: &Provider,
     owner: &str,
 ) -> Result<Vec<u8>, String> {
-    let candidates =
-        crate::download::planning::plan_avatar_download(provider, &config.region, owner)?;
-    if candidates.is_empty() {
-        log::warn!("头像没有可用下载候选：provider={provider:?} owner={owner}");
-        return Err("avatar.noSource".into());
-    }
+    let plan = plan_avatar_download(provider, &config.region, owner)?;
     log::info!(
-        "开始下载头像：provider={provider:?} owner={owner} 候选数={}",
-        candidates.len()
+        "开始下载头像：provider={provider:?} owner={owner} 候选数={} 备用并行数={}",
+        plan.candidates.len(),
+        plan.max_parallelism
     );
 
     let client = crate::releases::build_download_client(config.network.first_byte_timeout())
         .map_err(|error| error.to_string())?;
-    fetch_and_store_candidates(
-        &client,
-        cache_dir,
-        provider,
-        owner,
-        candidates,
-        &config.network,
-    )
-    .await
+    fetch_and_store_candidates(&client, cache_dir, provider, owner, plan, &config.network).await
 }
 
 async fn fetch_and_store_candidates(
@@ -242,30 +234,41 @@ async fn fetch_and_store_candidates(
     cache_dir: &std::path::Path,
     provider: &Provider,
     owner: &str,
-    candidates: Vec<crate::download::DownloadCandidate>,
+    plan: AvatarDownloadPlan,
     network: &crate::models::NetworkConfig,
 ) -> Result<Vec<u8>, String> {
-    // 逐个尝试而不是竞速：头像是几十 KB 的小文件，竞速的并发开销比省下的
-    // 时间更贵，而且一次刷新里会有很多 owner 同时请求，再竞速会把连接数
-    // 放大好几倍（用户明确要求「同一 owner 只做一次」，同样适用于彼此）。
-    let mut last_error = String::new();
-    for candidate in candidates {
-        match fetch_avatar(client, &candidate.url, network).await {
-            Ok(bytes) => {
-                if let Err(error) = store(cache_dir, provider, owner, &bytes) {
-                    // 落盘失败不影响本次显示，只是下次还要重新下载
-                    log::warn!("头像缓存写入失败：owner={owner} 原因={error}");
+    let mut candidates = plan.candidates.into_iter();
+    let direct = candidates.next().ok_or("avatar.noSource")?;
+    let fetch = |candidate: DownloadCandidate| async move {
+        fetch_avatar(client, &candidate.url, network).await
+    };
+    let bytes = {
+        // The first validated route is direct. Do not start backups until it fails.
+        let attempts = stream::once(fetch(direct))
+            .chain(stream::iter(candidates.map(fetch)).buffer_unordered(plan.max_parallelism));
+        tokio::pin!(attempts);
+        let mut last_error = "avatar.noSource".to_owned();
+        loop {
+            match attempts.next().await {
+                Some(Ok(bytes)) => break bytes,
+                Some(Err(error)) => {
+                    log::debug!("头像候选失败：owner={owner} 原因={error}");
+                    last_error = error;
                 }
-                return Ok(bytes);
-            }
-            Err(error) => {
-                log::debug!("头像下载失败，尝试下一个候选：owner={owner} 原因={error}");
-                last_error = error;
+                None => {
+                    log::warn!(
+                        "头像全部候选失败：provider={provider:?} owner={owner} 原因={last_error}"
+                    );
+                    return Err(last_error);
+                }
             }
         }
+    }; // Cancel unfinished requests before the synchronous cache write.
+    if let Err(error) = store(cache_dir, provider, owner, &bytes) {
+        // 落盘失败不影响本次显示，只是下次还要重新下载
+        log::warn!("头像缓存写入失败：owner={owner} 原因={error}");
     }
-    log::warn!("头像全部候选失败：provider={provider:?} owner={owner} 原因={last_error}");
-    Err(last_error)
+    Ok(bytes)
 }
 
 /// 下载单个候选并做基本校验（状态码、大小、看起来像图片）。

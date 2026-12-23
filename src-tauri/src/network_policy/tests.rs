@@ -1,17 +1,24 @@
 use super::*;
 
 #[test]
-fn avatars_validate_endpoint_intent_and_sequential_execution() {
+fn avatars_validate_endpoint_intent_and_bounded_parallelism() {
     let mut policy = NetworkPolicy::bundled().unwrap();
     let plan = policy
         .plan("github-public", &Provider::Github)
         .unwrap()
         .clone();
-    assert!(validation::plan(&policy, &plan).is_ok());
+    for parallelism in [0, 1, 2, 3, 4] {
+        let mut configured = plan.clone();
+        configured.avatars.as_mut().unwrap().max_parallelism = parallelism;
+        assert_eq!(
+            validation::plan(&policy, &configured).is_ok(),
+            (1..=3).contains(&parallelism),
+            "avatar max_parallelism={parallelism}"
+        );
+    }
     for invalid in [
         "endpoint",
         "race",
-        "parallel",
         "threads",
         "raw",
         "official",
@@ -22,7 +29,6 @@ fn avatars_validate_endpoint_intent_and_sequential_execution() {
         match invalid {
             "endpoint" => route.url_template = Some("https://example.com/{owner}.png".into()),
             "race" => route.race = true,
-            "parallel" => route.max_parallelism = 2,
             "threads" => route.download_threads = Some(2),
             "raw" => route.route.push(proxy_step("oc2gh-raw-cf")),
             "official" => route.route.push(Step::Official),
@@ -149,26 +155,24 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         assert_eq!(public.name, public_id);
     }
     for (plan_id, provider, prefix) in [
-        ("github-public-mod", Provider::Github, "oc2ghapi"),
-        ("github-mainland-mod", Provider::Github, "oc2ghapi"),
-        ("gitee-public-mod", Provider::Gitee, "oc2gtapi"),
-        ("gitcode-public-mod", Provider::Gitcode, "oc2gcapi"),
+        ("github-public-mod", Provider::Github, "ghapi"),
+        ("github-mainland-mod", Provider::Github, "ghapi"),
+        ("gitee-public-mod", Provider::Gitee, "gtapi"),
+        ("gitcode-public-mod", Provider::Gitcode, "gcapi"),
     ] {
         let plan = snapshot.plan(plan_id, &provider).unwrap();
-        let expected_route = if plan_id == "gitcode-public-mod" {
-            [
-                proxy_step(format!("{prefix}-eo")),
-                proxy_step(format!("{prefix}-cf")),
-                Step::Official,
-            ]
-        } else {
+        let public_id = format!("{prefix}-public-eo");
+        assert_eq!(snapshot.proxies[&public_id].access, Access::Public);
+        assert_eq!(
+            plan.api.route,
             [
                 Step::Official,
-                proxy_step(format!("{prefix}-eo")),
-                proxy_step(format!("{prefix}-cf")),
-            ]
-        };
-        assert_eq!(plan.api.route, expected_route);
+                proxy_step(public_id),
+                proxy_step(format!("oc2{prefix}-eo")),
+                proxy_step(format!("oc2{prefix}-cf")),
+            ],
+            "{plan_id}"
+        );
         assert_eq!(plan.api.cache_seconds, Some(60), "{plan_id}");
         assert_eq!(plan.api.max_parallelism, 1);
         assert!(!plan.api.race);
@@ -274,7 +278,7 @@ fn gitcode_webapi_is_default_only_for_public_api_routes_and_respects_explicit_v5
 }
 
 #[test]
-fn bundled_community_maps_use_edgeone_then_cloudflare_in_both_regions() {
+fn bundled_community_maps_use_cf_first_for_api_and_eo_first_for_downloads() {
     let snapshot = NetworkPolicy::bundled().unwrap();
     let maps = crate::repository_sources::SourceLocation::parse("maps.toml").unwrap();
     let index: toml::Value = toml::from_str(maps.bundled_text().unwrap()).unwrap();
@@ -292,18 +296,15 @@ fn bundled_community_maps_use_edgeone_then_cloudflare_in_both_regions() {
             .unwrap();
         assert_eq!(plan.id, "qingyuqingxue-map-proxy-only");
         assert_eq!(plan.api.cache_seconds, Some(60));
-        for (route, prefix, threads) in [
-            (&plan.api, "oc2ghapi", 1),
-            (&plan.release, "oc2gh-release", 16),
-            (&plan.raw, "oc2gh-raw", 16),
+        for (route, expected, threads) in [
+            (&plan.api, ["oc2ghapi-cf", "oc2ghapi-eo"], 1),
+            (&plan.release, ["oc2gh-release-eo", "oc2gh-release-cf"], 16),
+            (&plan.raw, ["oc2gh-raw-eo", "oc2gh-raw-cf"], 16),
         ] {
             assert_eq!(
                 route.route,
-                [
-                    proxy_step(format!("{prefix}-eo")),
-                    proxy_step(format!("{prefix}-cf")),
-                ],
-                "{region}: {prefix}"
+                expected.map(proxy_step),
+                "{region}: {expected:?}"
             );
             assert_eq!(route.max_parallelism, 1);
             assert!(!route.race);

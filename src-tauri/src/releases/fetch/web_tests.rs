@@ -152,7 +152,10 @@ fn gitcode_default_branch_and_integrity_only_requests_stay_with_v5() {
         .route
         .targets(v5, Some("dummy-token-not-a-secret"))
         .unwrap();
-    assert_eq!(targets.len(), 3);
+    assert!(
+        targets.iter().any(|(url, _)| url != v5),
+        "v5 proxy fallback must remain available"
+    );
     assert!(targets.contains(&(v5.into(), Some("dummy-token-not-a-secret"))));
     assert!(targets.iter().all(|(url, token)| {
         !url.contains("web-api.gitcode.com") && (url == v5 || token.is_none())

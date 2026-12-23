@@ -1,7 +1,9 @@
 use super::*;
 
 fn direct_url(provider: &Provider, owner: &str) -> String {
-    crate::download::planning::plan_avatar_download(provider, "global", owner).unwrap()[0]
+    plan_avatar_download(provider, "global", owner)
+        .unwrap()
+        .candidates[0]
         .url
         .clone()
 }
@@ -117,10 +119,11 @@ fn unsafe_owner_characters_are_encoded() {
 #[test]
 fn avatar_plans_use_only_matching_proxies_in_both_regions() {
     use crate::archive::DownloadRoute;
-    use crate::download::planning::plan_avatar_download;
     for region in ["global", "cn"] {
         for provider in [Provider::Github, Provider::Gitee, Provider::Gitcode] {
-            let candidates = plan_avatar_download(&provider, region, "ch3ngyz").unwrap();
+            let candidates = plan_avatar_download(&provider, region, "ch3ngyz")
+                .unwrap()
+                .candidates;
             assert!(matches!(candidates[0].route, DownloadRoute::Direct));
             if provider == Provider::Github {
                 assert!(candidates.len() > 1);
@@ -150,7 +153,6 @@ fn avatar_plans_use_only_matching_proxies_in_both_regions() {
 #[tokio::test]
 async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
     use crate::archive::DownloadRoute;
-    use crate::download::DownloadCandidate;
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
 
@@ -208,20 +210,27 @@ async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
     ));
     std::fs::create_dir(&cache).unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let candidates = ["first", "second", "third"]
+    let plan = AvatarDownloadPlan {
+        max_parallelism: 1,
+        candidates: [
+            ("first", DownloadRoute::Direct),
+            ("second", DownloadRoute::Proxy),
+            ("third", DownloadRoute::Proxy),
+        ]
         .into_iter()
-        .map(|path| DownloadCandidate {
-            route: DownloadRoute::Direct,
+        .map(|(path, route)| DownloadCandidate {
+            route,
             url: format!("http://{address}/{path}"),
             identity: None,
         })
-        .collect();
+        .collect(),
+    };
     let bytes = fetch_and_store_candidates(
         &client,
         &cache,
-        &Provider::Gitcode,
+        &Provider::Github,
         "owner",
-        candidates,
+        plan,
         &crate::models::NetworkConfig::default(),
     )
     .await
@@ -231,7 +240,7 @@ async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
         load(
             &crate::config::default_config(),
             &cache,
-            &Provider::Gitcode,
+            &Provider::Github,
             "owner"
         )
         .await
@@ -242,6 +251,127 @@ async fn sequential_avatar_fetch_stops_after_valid_image_and_reuses_cache() {
     server.join().unwrap();
     assert_eq!(*paths.lock().unwrap(), ["/first", "/second"]);
     std::fs::remove_dir_all(cache).unwrap();
+}
+
+#[tokio::test]
+async fn avatar_fallback_honors_snapshot_parallelism_and_cancels_pending_requests() {
+    use crate::network_policy::NetworkPolicy;
+    use std::{collections::BTreeMap, io::ErrorKind, sync::Arc, time::Duration};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::timeout;
+
+    async fn request(listener: &TcpListener) -> (String, TcpStream) {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            assert!(header.len() < 8192);
+            let mut byte = [0];
+            socket.read_exact(&mut byte).await.unwrap();
+            header.push(byte[0]);
+        }
+        let path = std::str::from_utf8(&header)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_owned();
+        (path, socket)
+    }
+
+    async fn respond(mut socket: TcpStream, body: &[u8]) {
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(header.as_bytes()).await.unwrap();
+        socket.write_all(body).await.unwrap();
+    }
+
+    let provider = Provider::Github;
+    let mut policy = NetworkPolicy::bundled().unwrap();
+    let request_plan = policy.plans.get_mut("github-public").unwrap();
+    request_plan.avatars.as_mut().unwrap().max_parallelism = 3;
+    let mut plan = NetworkPolicy::with_snapshot(Arc::new(policy), || {
+        plan_avatar_download(&provider, "global", "owner").unwrap()
+    });
+    assert_eq!(plan.max_parallelism, 3);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let paths = ["/direct", "/slow-a", "/invalid", "/slow-b", "/winner"];
+    assert!(plan.candidates.len() >= paths.len());
+    plan.candidates.truncate(paths.len());
+    for (candidate, path) in plan.candidates.iter_mut().zip(paths) {
+        candidate.url = format!("http://{address}{path}");
+    }
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let network = crate::models::NetworkConfig {
+        first_byte_timeout_seconds: 30,
+        ..Default::default()
+    };
+    let image = b"\x89PNG\r\n\x1a\nwinning avatar";
+    let server = async {
+        let silence = Duration::from_millis(100);
+        let (path, direct) = request(&listener).await;
+        assert_eq!(path, "/direct");
+        assert!(
+            timeout(silence, listener.accept()).await.is_err(),
+            "parallel backups must wait for direct to fail"
+        );
+        respond(direct, b"<html>not an avatar</html>").await;
+
+        let mut pending = BTreeMap::new();
+        for _ in 0..3 {
+            let (path, socket) = request(&listener).await;
+            assert!(pending.insert(path, socket).is_none());
+        }
+        assert_eq!(
+            pending.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["/invalid", "/slow-a", "/slow-b"]
+        );
+        assert!(
+            timeout(silence, listener.accept()).await.is_err(),
+            "fourth backup must wait for a slot"
+        );
+        respond(
+            pending.remove("/invalid").unwrap(),
+            b"<html>proxy error</html>",
+        )
+        .await;
+        let (path, winner) = request(&listener).await;
+        assert_eq!(path, "/winner");
+        respond(winner, image).await;
+
+        for (_, mut socket) in pending {
+            match socket.read(&mut [0]).await {
+                Ok(0) => (),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    ()
+                }
+                other => panic!("expected unfinished connection to close: {other:?}"),
+            }
+        }
+    };
+    let download =
+        fetch_and_store_candidates(&client, cache.path(), &provider, "owner", plan, &network);
+    let (result, ()) = timeout(Duration::from_secs(8), async {
+        tokio::join!(download, server)
+    })
+    .await
+    .expect("winner should refill the failed slot and cancel both stalled requests");
+    assert_eq!(result.unwrap().as_slice(), image.as_slice());
+    assert_eq!(
+        read_cached(cache.path(), &provider, "owner").as_deref(),
+        Some(image.as_slice())
+    );
 }
 
 #[test]
@@ -268,9 +398,9 @@ fn non_image_payloads_are_rejected() {
  */
 #[test]
 fn avatar_candidates_are_not_rewritten_into_raw_paths() {
-    let candidates =
-        crate::download::planning::plan_avatar_download(&Provider::Github, "cn", "gua248").unwrap();
-    let urls = candidates
+    let plan = plan_avatar_download(&Provider::Github, "cn", "gua248").unwrap();
+    let urls = plan
+        .candidates
         .into_iter()
         .map(|candidate| candidate.url)
         .collect::<Vec<_>>();

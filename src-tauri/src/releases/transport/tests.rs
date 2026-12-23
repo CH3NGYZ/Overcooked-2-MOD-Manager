@@ -372,9 +372,23 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
     repo.provider = Provider::Github;
     repo.kind = crate::models::RepositoryKind::Map;
     let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
-    for selection in [
-        "international = 'qingyuqingxue-map-proxy-only'",
-        "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
+    let edgeone = (
+        "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
+        None,
+    );
+    let cloudflare = (
+        "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
+        None,
+    );
+    for (selection, expected) in [
+        (
+            "international = 'qingyuqingxue-map-proxy-only'",
+            [cloudflare, edgeone],
+        ),
+        (
+            "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
+            [edgeone, cloudflare],
+        ),
     ] {
         repo.network_plan = toml::from_str(selection).unwrap();
         let targets =
@@ -384,16 +398,7 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
                 .iter()
                 .map(|(url, token)| (url.as_str(), *token))
                 .collect::<Vec<_>>(),
-            [
-                (
-                    "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
-                    None,
-                ),
-                (
-                    "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
-                    None,
-                ),
-            ],
+            expected,
             "{selection}"
         );
     }

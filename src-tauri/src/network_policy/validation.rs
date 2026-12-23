@@ -75,7 +75,6 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             );
             if route.url_template.as_deref() != Some(endpoint.as_str())
                 || route.race
-                || route.max_parallelism != 1
                 || threads != 1
                 || route.cache_seconds.is_some()
                 || route.route.first() != Some(&Step::Direct)
@@ -92,7 +91,7 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             || !(1..=3).contains(&route.max_parallelism)
             || (route.race && threads * route.max_parallelism > crate::archive::MAX_SEGMENTS)
             || (intent == Intent::Api && threads != 1)
-            || (!route.race && route.max_parallelism != 1)
+            || (intent != Intent::Avatar && !route.race && route.max_parallelism != 1)
             || (intent == Intent::Api && (route.race || route.max_parallelism != 1))
             || (intent != Intent::Api && route.cache_seconds.is_some())
             || route.cache_seconds.is_some_and(|seconds| seconds > 86_400)

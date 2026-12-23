@@ -341,13 +341,18 @@ fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> boo
     }
 }
 
+pub(crate) struct AvatarDownloadPlan {
+    pub candidates: Vec<DownloadCandidate>,
+    pub max_parallelism: usize,
+}
+
 /// Avatars belong to a platform owner, so they use the provider/region default
 /// (shared MOD/map plans), not whichever repository happens to request first.
 pub(crate) fn plan_avatar_download(
     provider: &Provider,
     region: &str,
     owner: &str,
-) -> Result<Vec<DownloadCandidate>, String> {
+) -> Result<AvatarDownloadPlan, String> {
     use crate::models::{NetworkPlanSelection, RepositoryKind};
     use crate::network_policy::{Intent, NetworkPolicy};
     let policy = NetworkPolicy::active()?;
@@ -376,12 +381,13 @@ pub(crate) fn plan_avatar_download(
         .ok_or("avatar.noSource")?
         .replace("{owner}", &encoded);
     // No raw context: owner PNGs must never be rewritten as repository files.
-    Ok(
-        materialize_route(&policy, route, &url, false, None, None, None)?
+    Ok(AvatarDownloadPlan {
+        candidates: materialize_route(&policy, route, &url, false, None, None, None)?
             .into_iter()
             .map(|(candidate, _)| candidate)
             .collect(),
-    )
+        max_parallelism: route.max_parallelism as usize,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

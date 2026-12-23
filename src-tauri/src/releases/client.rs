@@ -3,7 +3,7 @@ use reqwest::Client;
 use std::time::Duration;
 
 pub fn build_client(timeout: Duration) -> Result<Client, ReleaseError> {
-    Client::builder()
+    crate::dns::client_builder()
         .timeout(timeout)
         .connect_timeout(timeout)
         .referer(false)
@@ -21,7 +21,7 @@ pub fn build_client(timeout: Duration) -> Result<Client, ReleaseError> {
 /// timeout is disabled so a download is allowed to run as long as data keeps
 /// arriving. The read timeout still aborts a connection that has gone idle.
 pub fn build_download_client(first_byte_timeout: Duration) -> Result<Client, ReleaseError> {
-    Client::builder()
+    crate::dns::client_builder()
         .connect_timeout(first_byte_timeout)
         .read_timeout(std::time::Duration::from_secs(120))
         .referer(false)

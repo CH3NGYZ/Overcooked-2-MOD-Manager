@@ -79,10 +79,9 @@ pub(crate) async fn load_public_document<T>(
     let host = url.domain().ok_or_else(invalid)?;
     let timeout = network.api_timeout();
     let (bytes, _) = tokio::time::timeout(timeout, async {
-        let addresses = tokio::net::lookup_host((host, url.port().unwrap_or(443)))
+        let addresses = crate::dns::lookup(host, url.port().unwrap_or(443))
             .await
-            .map_err(|e| ConfigError::Read(e.to_string()))?
-            .collect::<Vec<_>>();
+            .map_err(|e| ConfigError::Read(e.to_string()))?;
         if addresses.is_empty() || addresses.iter().any(|addr| !public(addr.ip())) {
             return Err(invalid());
         }

@@ -194,6 +194,10 @@ impl ConfigService {
         self.proxies.select_provider(provider, None);
     }
 
+    pub(crate) fn bind_dns_region(&self) {
+        crate::dns::bind_region(&self.proxies);
+    }
+
     pub(crate) fn set_source_browser(&self, browser: tauri::AppHandle) {
         self.proxies.set_source_browser(browser);
     }

@@ -31,7 +31,7 @@ pub(super) fn api_client(network: &NetworkConfig) -> Result<reqwest::Client, Str
 }
 
 pub(super) fn upload_client(network: &NetworkConfig) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::dns::client_builder()
         .connect_timeout(network.first_byte_timeout())
         .timeout(UPLOAD_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())

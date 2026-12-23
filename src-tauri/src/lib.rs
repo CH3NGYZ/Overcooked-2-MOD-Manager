@@ -27,6 +27,7 @@ mod diy_maintenance;
 mod diychef;
 // 展示用路径归一化：送给前端的路径只从这里出口，不参与 I/O
 mod display_path;
+mod dns;
 mod download;
 #[cfg(windows)]
 mod elevation;
@@ -212,7 +213,8 @@ pub fn run() {
                 std::io::Error::other(error.to_string())
             })?;
             let proxy_config = state.config.clone();
-            // Bind native downloads before exposing state to startup commands.
+            // Bind the desktop session before exposing state to startup commands.
+            proxy_config.bind_dns_region();
             proxy_config.set_source_browser(app.handle().clone());
             let mut provider_changes = state.config.data_selection_changes();
             let provider_events = app.handle().clone();

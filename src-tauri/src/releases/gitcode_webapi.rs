@@ -29,7 +29,7 @@ impl GitcodeWebApi {
         WEB.get_or_init(|| {
             Some(Self {
                 projects: Url::parse(PROJECTS_URL).expect("fixed GitCode projects URL"),
-                client: Client::builder()
+                client: crate::dns::client_builder()
                     .redirect(Policy::none())
                     .referer(false)
                     .timeout(Duration::from_secs(6))

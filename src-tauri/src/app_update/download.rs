@@ -347,6 +347,7 @@ async fn macos_update(
     };
     let updater = app
         .updater_builder()
+        .configure_client(|client| client.dns_resolver(crate::dns::ManagerDns))
         .target(target.manifest_key())
         .timeout(MANIFEST_TIMEOUT)
         .header("Cache-Control", "no-cache, no-store")

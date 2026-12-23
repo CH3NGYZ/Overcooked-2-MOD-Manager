@@ -36,6 +36,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "stream",
     "rustls-tls",
 ] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio"] }
 futures-util = "0.3"
 bytes = "1"
 http = "1"
@@ -78,8 +79,11 @@ xz2 = { version = "0.1.7", features = ["static"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+updater-reqwest = { package = "reqwest", version = "0.13", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The updater's manifest recheck uses a different reqwest than the app.
+updater-reqwest = { package = "reqwest", version = "0.13", default-features = false }
 flate2 = "1.1.10"
 libc = "0.2"
 block2 = "0.6.2"

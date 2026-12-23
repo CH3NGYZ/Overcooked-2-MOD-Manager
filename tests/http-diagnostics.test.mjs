@@ -114,6 +114,20 @@ test('production HTTP cannot bypass diagnostics with RequestBuilder.send or Clie
   assert.deepEqual(violations, [], 'only http_diagnostics.rs may send or execute raw HTTP; send(value) channels are excluded')
 })
 
+test('desktop HTTP uses regional DNS except for loopback and previously validated addresses', () => {
+  assert.match(rust.get('lib.rs'), /proxy_config\.bind_dns_region\(\);[\s\S]*?app\.manage\(state\.clone\(\)\)/)
+  assert.match(rust.get('app_update/download.rs'), /\.dns_resolver\(crate::dns::ManagerDns\)/)
+  const pinned = 'repository_sources/developer/remote.rs'
+  assert.match(rust.get(pinned), /crate::dns::lookup\(host,[\s\S]*?!public\(addr\.ip\(\)\)[\s\S]*?\.resolve_to_addrs\(host, &addresses\)/)
+  for (const [path, code] of rust) {
+    if (path === 'dns.rs' || path.includes('_tests/')) continue
+    assert.doesNotMatch(code, /\blookup_host\s*\(/, path)
+    if (![pinned, 'commands/colorful_name.rs', 'map_sources/local.rs'].includes(path)) {
+      assert.doesNotMatch(code, /\bClient::(?:builder|new)\s*\(/, path)
+    }
+  }
+})
+
 test('only the direct HTTP sender and updater set the application User-Agent', () => {
   assert.match(rust.get('http_diagnostics.rs'), /\.insert\(\s*USER_AGENT,\s*HeaderValue::from_static\(crate::http_user_agent::app_user_agent\(\)\),?\s*\)/)
   const updaterSource = readText(resolve(rustRoot, 'lib.rs'))

@@ -116,7 +116,7 @@ fn parse_snapshot(bytes: &[u8]) -> Result<AnnouncementSnapshot, ReadError> {
 }
 
 fn client_builder() -> ClientBuilder {
-    Client::builder()
+    crate::dns::client_builder()
         .timeout(REQUEST_TIMEOUT)
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())

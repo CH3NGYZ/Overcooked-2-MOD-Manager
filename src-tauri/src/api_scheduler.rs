@@ -86,21 +86,26 @@ pub(crate) fn is_installed(provider: &Provider, owner: &str, repo: &str) -> bool
 
 fn request_key(provider: &Provider, url: &url::Url) -> String {
     let parts: Vec<_> = url.path().split('/').collect();
+    // Decode path escapes without treating a literal '+' or '&' as form syntax.
+    let decode = |segment: &str| {
+        let encoded = format!("value={}", segment.replace('&', "%26").replace('+', "%2B"));
+        url::form_urlencoded::parse(encoded.as_bytes())
+            .next()
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    if *provider == Provider::Gitcode
+        && url.host_str() == Some("web-api.gitcode.com")
+        && let ["", "api", "v2", "projects", coordinate, "releases"] = parts.as_slice()
+        && let Some((owner, repo)) = decode(coordinate).split_once('/')
+    {
+        return repository_key(provider, owner, repo);
+    }
     parts
         .windows(3)
         .find(|p| p[0] == "repos")
-        .map(|p| {
-            // Decode path escapes without treating a literal '+' or '&' as form syntax.
-            let decode = |segment: &str| {
-                let encoded = format!("value={}", segment.replace('&', "%26").replace('+', "%2B"));
-                url::form_urlencoded::parse(encoded.as_bytes())
-                    .next()
-                    .unwrap()
-                    .1
-                    .into_owned()
-            };
-            repository_key(provider, &decode(p[1]), &decode(p[2]))
-        })
+        .map(|p| repository_key(provider, &decode(p[1]), &decode(p[2])))
         .unwrap_or_default()
 }
 

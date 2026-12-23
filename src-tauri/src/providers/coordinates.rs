@@ -80,7 +80,7 @@ pub fn repository_release_api_url_page(
     Ok(url.into())
 }
 
-/// Shared paginated Tags endpoint used by Gitee and GitCode enrichment.
+/// Paginated Tags endpoint used for Gitee's Release timestamp fallback.
 pub fn repository_tags_api_url_page(
     provider: &Provider,
     username: &str,

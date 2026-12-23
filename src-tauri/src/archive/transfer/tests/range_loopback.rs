@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const BLOCK: usize = 4 * 1024 * 1024;
-const TOTAL: usize = 2 * BLOCK;
+const BLOCK: usize = 2 * 1024 * 1024;
+const TOTAL: usize = 4 * 2 * BLOCK;
 const PREFIX: usize = 256 * 1024;
 const SPLIT: usize = PREFIX + (BLOCK - PREFIX) / 2;
 const WATCHDOG: Duration = Duration::from_secs(10);
@@ -100,13 +100,31 @@ fn probe(listener: &TcpListener, data: &[u8]) {
 }
 
 fn blocks(listener: &TcpListener) -> [TcpStream; 2] {
+    const SECOND_END: usize = 2 * BLOCK;
     let (first, a) = accept(listener);
     let (second, b) = accept(listener);
     match (a, b) {
-        (Some((0, BLOCK)), Some((BLOCK, TOTAL))) => [first, second],
-        (Some((BLOCK, TOTAL)), Some((0, BLOCK))) => [second, first],
+        (Some((0, BLOCK)), Some((BLOCK, SECOND_END))) => [first, second],
+        (Some((BLOCK, SECOND_END)), Some((0, BLOCK))) => [second, first],
         _ => panic!("expected both original blocks, got {a:?} and {b:?}"),
     }
+}
+
+fn send_part(socket: &mut TcpStream, data: &[u8], start: usize, end: usize) {
+    partial_headers(socket, start, end);
+    socket.write_all(&data[start..end]).unwrap();
+}
+
+// Keep the donor paused while the other slot drains all untouched blocks.
+fn queue_to_last_block(listener: &TcpListener, mut fast: TcpStream, data: &[u8]) -> TcpStream {
+    for start in (BLOCK..TOTAL - BLOCK).step_by(BLOCK) {
+        send_part(&mut fast, data, start, start + BLOCK);
+        drop(fast);
+        let (next, range) = accept(listener);
+        assert_eq!(range, Some((start + BLOCK, start + 2 * BLOCK)));
+        fast = next;
+    }
+    fast
 }
 
 fn progress_at(reporter: &DownloadReporter, bytes: usize) -> DownloadProgress {
@@ -178,14 +196,14 @@ async fn slow_tail_requests_and_writes_suffix_without_draining_donor() {
     let server = thread::spawn(move || {
         let data = payload();
         probe(&listener, &data);
-        let [mut donor, mut fast] = blocks(&listener);
+        let [mut donor, fast] = blocks(&listener);
         partial_headers(&mut donor, 0, BLOCK);
         let started = Instant::now();
         donor.write_all(&data[..PREFIX]).unwrap();
         assert_partition(&progress_at(&observed, PREFIX));
-        partial_headers(&mut fast, BLOCK, TOTAL);
-        fast.write_all(&data[BLOCK..]).unwrap();
-        drop(fast);
+        let mut last = queue_to_last_block(&listener, fast, &data);
+        send_part(&mut last, &data, TOTAL - BLOCK, TOTAL);
+        drop(last);
 
         let (mut helper, suffix) = accept(&listener);
         assert_eq!(suffix, Some((SPLIT, BLOCK)));
@@ -235,14 +253,14 @@ async fn profile_slow_tail_with_and_without_helper() {
         let server = thread::spawn(move || {
             let data = payload();
             probe(&listener, &data);
-            let [mut donor, mut fast] = blocks(&listener);
-            opened.send(()).unwrap();
-            ready.blocking_recv().unwrap();
+            let [mut donor, fast] = blocks(&listener);
             partial_headers(&mut donor, 0, BLOCK);
             donor.write_all(&data[..PREFIX]).unwrap();
-            partial_headers(&mut fast, BLOCK, TOTAL);
-            fast.write_all(&data[BLOCK..]).unwrap();
-            drop(fast);
+            let mut last = queue_to_last_block(&listener, fast, &data);
+            opened.send(()).unwrap();
+            ready.blocking_recv().unwrap();
+            send_part(&mut last, &data, TOTAL - BLOCK, TOTAL);
+            drop(last);
             if helper {
                 let (mut tail, suffix) = accept(&listener);
                 assert_eq!(suffix, Some((SPLIT, BLOCK)));
@@ -321,10 +339,15 @@ async fn dropping_parent_during_stalled_range_removes_temp_file() {
 }
 
 #[tokio::test]
-async fn cloudflare_host_stays_single_flow_even_when_eight_slots_are_requested() {
+async fn one_slot_and_direct_cloudflare_do_not_send_a_range_probe() {
+    for (host, threads) in [("127.0.0.1", 1), ("oc2gh.ch3ng.top", 64)] {
+        assert_single_flow(host, threads).await;
+    }
+}
+
+async fn assert_single_flow(host: &str, threads: u32) {
     let (listener, _) = loopback();
     let address = listener.local_addr().unwrap();
-    let host = "https://oc2gh.ch3ng.top".trim_start_matches("https://");
     let url = format!("http://{host}:{}/asset", address.port());
     let dir = tempfile::tempdir().unwrap();
     let reporter = DownloadReporter::new("single-flow fixture");
@@ -353,7 +376,7 @@ async fn cloudflare_host_stays_single_flow_even_when_eight_slots_are_requested()
             dir.path(),
             "single-flow fixture",
             &reporter,
-            8,
+            threads,
             None,
         ),
     )

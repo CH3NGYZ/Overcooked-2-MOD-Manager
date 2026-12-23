@@ -16,7 +16,7 @@ use crate::models::Provider;
  * 两把锁对应两类凭据：
  *   anonymous —— 不带 Token 的官方直连
  *   token     —— 带个人 Token 的官方请求
- * GitCode 代理的 429 单独冷却该代理端点，不消耗官方配额。
+ * GitCode 网页接口及各代理的 429 独立冷却，不影响官方 v5。
  */
 
 /// Gitee 匿名 403 + 正文含 “Rate Limit Exceeded” 后锁定的时长。
@@ -34,6 +34,7 @@ pub enum GateKind<'a> {
     Anonymous,
     /// 带个人 Token 的官方请求。
     Token,
+    GitcodeWeb,
     Proxy(&'a str),
 }
 
@@ -42,6 +43,7 @@ impl GateKind<'_> {
         match self {
             Self::Anonymous => "official_direct",
             Self::Token => "official_token",
+            Self::GitcodeWeb => "webapi",
             Self::Proxy(_) => "proxy",
         }
     }
@@ -56,6 +58,7 @@ struct GateState {
     github_token: Option<Instant>,
     gitcode_anonymous: Option<Instant>,
     gitcode_token: Option<Instant>,
+    gitcode_web: Option<Instant>,
     gitcode_proxies: HashMap<Origin, Instant>,
     /// 连续二级限流次数，用于指数退避。
     github_secondary_hits: u32,
@@ -144,10 +147,11 @@ impl ApiRateGate {
             (Provider::Github, GateKind::Token) => state.github_token,
             (Provider::Gitcode, GateKind::Anonymous) => state.gitcode_anonymous,
             (Provider::Gitcode, GateKind::Token) => state.gitcode_token,
+            (Provider::Gitcode, GateKind::GitcodeWeb) => state.gitcode_web,
             (Provider::Gitcode, GateKind::Proxy(url)) => {
                 proxy_origin(url).and_then(|origin| state.gitcode_proxies.get(&origin).copied())
             }
-            (_, GateKind::Proxy(_)) => None,
+            (_, GateKind::GitcodeWeb | GateKind::Proxy(_)) => None,
         };
         match until {
             Some(deadline) if deadline > now => Err(deadline - now),
@@ -164,7 +168,10 @@ impl ApiRateGate {
         signal: &RateLimitSignal,
     ) -> Option<Duration> {
         let gitcode_429 = *provider == Provider::Gitcode && status == StatusCode::TOO_MANY_REQUESTS;
-        if !gitcode_429 && (matches!(kind, GateKind::Proxy(_)) || !signal.has_limit_evidence()) {
+        if !gitcode_429
+            && (matches!(kind, GateKind::GitcodeWeb | GateKind::Proxy(_))
+                || !signal.has_limit_evidence())
+        {
             return None;
         }
         let mut state = match self.state.lock() {
@@ -224,6 +231,7 @@ impl ApiRateGate {
                 let slot = match kind {
                     GateKind::Anonymous => &mut state.gitcode_anonymous,
                     GateKind::Token => &mut state.gitcode_token,
+                    GateKind::GitcodeWeb => &mut state.gitcode_web,
                     GateKind::Proxy(url) => {
                         let origin = proxy_origin(url)?;
                         state.gitcode_proxies.retain(|_, until| *until > now);

@@ -1,6 +1,6 @@
 export type * from './diychef/types'
 export type * from './diychef/preview/types'
-export type RequestPlanStep = { kind: 'official' | 'direct' } | { kind: 'proxy'; id: string }
+export type RequestPlanStep = { kind: 'webapi' | 'official' | 'direct' } | { kind: 'proxy'; id: string }
 export interface RequestRouteOverride {
   route?: RequestPlanStep[]
   race?: boolean

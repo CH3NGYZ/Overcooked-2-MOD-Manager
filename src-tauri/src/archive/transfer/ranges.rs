@@ -1,5 +1,5 @@
 use super::{
-    DownloadReporter, FIRST_BYTE_TIMEOUT_ERROR, MAX_SEGMENTS, acquire_slot, is_download_cancelled,
+    DownloadReporter, FIRST_BYTE_TIMEOUT_ERROR, acquire_slot, is_download_cancelled,
     send_before_first_byte_deadline, validate_partial,
 };
 use crate::archive::integrity::validate_download_size;
@@ -15,7 +15,6 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
-const BLOCK: u64 = 4 * 1024 * 1024;
 const MIN_HALF: u64 = 512 * 1024;
 const STALLED: Duration = Duration::from_millis(750);
 const RATE_WARMUP: Duration = Duration::from_secs(1);
@@ -69,6 +68,7 @@ struct Assignment {
 
 struct Schedule {
     total: u64,
+    block_size: u64,
     next_block: u64,
     fastest_finished: u64,
     active: BTreeMap<u64, Part>,
@@ -76,9 +76,10 @@ struct Schedule {
 }
 
 impl Schedule {
-    fn new(total: u64) -> Self {
+    fn new(total: u64, block_size: u64) -> Self {
         Self {
             total,
+            block_size,
             next_block: 0,
             fastest_finished: 0,
             active: BTreeMap::new(),
@@ -93,7 +94,10 @@ impl Schedule {
         if self.next_block < self.total {
             return Some(Assignment {
                 start: self.next_block,
-                end: self.next_block.saturating_add(BLOCK).min(self.total),
+                end: self
+                    .next_block
+                    .saturating_add(self.block_size)
+                    .min(self.total),
                 donor: None,
             });
         }
@@ -257,10 +261,11 @@ pub(super) async fn download_ranges(
     }
     let mut output = File::create(target).map_err(|error| error.to_string())?;
     output.set_len(total).map_err(|error| error.to_string())?;
-    let mut schedule = Schedule::new(total);
+    let block_size = (total / 4 / u64::from(threads)).max(1);
+    let mut schedule = Schedule::new(total, block_size);
     let mut active = FuturesUnordered::new();
     let mut permit_wait = None;
-    let limit = threads.clamp(1, MAX_SEGMENTS) as usize;
+    let limit = threads as usize;
     let mut downloaded = 0;
     let now = Instant::now();
     let mut ticker = tokio::time::interval_at(now + TICK, TICK);
@@ -385,10 +390,12 @@ pub(super) async fn download_ranges(
 mod tests {
     use super::*;
 
+    const BLOCK: u64 = 4 * 1024 * 1024;
+
     #[test]
     fn claims_queued_blocks_before_splitting_the_unwritten_tail() {
         let now = Instant::now();
-        let mut schedule = Schedule::new(2 * BLOCK);
+        let mut schedule = Schedule::new(2 * BLOCK, BLOCK);
         let first = schedule.next(3, now).unwrap();
         schedule.start(&first, now);
         let part = schedule.active.get_mut(&0).unwrap();

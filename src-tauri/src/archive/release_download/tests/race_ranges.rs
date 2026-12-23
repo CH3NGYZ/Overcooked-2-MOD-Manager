@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
 
-const PART: usize = 4 * 1024 * 1024;
-const SIZE: usize = 4 * PART;
+const PART: usize = 1024 * 1024;
+const SIZE: usize = 16 * PART;
 
 type Request = (usize, bool, Option<(usize, usize)>);
 
@@ -59,6 +59,13 @@ fn accept(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
     (socket, (route, head, range))
 }
 
+fn send_part(socket: &mut TcpStream, data: &[u8], start: usize, end: usize) {
+    let total = data.len();
+    let length = end - start + 1;
+    write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nConnection: close\r\n\r\n").unwrap();
+    socket.write_all(&data[start..=end]).unwrap();
+}
+
 async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bool) {
     let mut plan = plan_pasted_file(
         &Url::parse(url).unwrap(),
@@ -67,7 +74,6 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
         region,
     )
     .unwrap();
-    assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
     assert_eq!(plan.execution.max_parallelism, 1);
     assert!(!plan.execution.race);
     // The opt-in race fixture uses two active routes and one reserve.
@@ -119,15 +125,24 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
             );
         }
         let [first, loser] = held;
-        for (start, mut socket) in first {
-            let end = start + PART - 1;
-            write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: {PART}\r\nContent-Range: bytes {start}-{end}/{SIZE}\r\nConnection: close\r\n\r\n").unwrap();
-            if fail_first && start == 0 {
-                socket.write_all(&[1]).unwrap();
-                socket.write_all(&data[1..=end]).unwrap();
-            } else {
-                socket.write_all(&data[start..=end]).unwrap();
-            }
+        let mut queued = (4 * PART..SIZE)
+            .step_by(PART)
+            .collect::<std::collections::BTreeSet<_>>();
+        let rest = (0..queued.len()).map(|_| {
+            let (socket, (route, head, range)) = accept(&listener, deadline);
+            let (start, end) = range.unwrap();
+            assert_eq!(route, 0);
+            assert!(!head);
+            assert!(queued.remove(&start));
+            assert_eq!(end, start + PART - 1);
+            (start, socket)
+        });
+        let mut first_data = data.clone();
+        if fail_first {
+            first_data[0] = 1;
+        }
+        for (start, mut socket) in first.into_iter().chain(rest) {
+            send_part(&mut socket, &first_data, start, start + PART - 1);
         }
         if fail_first {
             // The first route has the right size but a bad digest. The reserve
@@ -256,7 +271,86 @@ async fn regional_github_defaults_only_start_the_next_route_after_failure() {
 }
 
 #[tokio::test]
-async fn three_volumes_share_eight_live_requests_and_release_temps_on_drop() {
+async fn initial_ranges_fill_configured_slots_and_clamp_at_sixty_four() {
+    const TOTAL: usize = SIZE + 7;
+    for (configured, slots) in [(16, 16), (u32::MAX, 64)] {
+        let block = TOTAL / 4 / slots;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/0", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let data = (0..TOTAL).map(|pos| (pos % 251) as u8).collect::<Vec<_>>();
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let (mut probe, request) = accept(&listener, deadline);
+            assert_eq!(request, (0, false, Some((0, 0))));
+            send_part(&mut probe, &data, 0, 0);
+            drop(probe);
+
+            let mut first = (0..slots)
+                .map(|_| accept(&listener, deadline))
+                .collect::<Vec<_>>();
+            first.sort_unstable_by_key(|(_, (_, _, range))| *range);
+            for (index, (_, request)) in first.iter().enumerate() {
+                assert_eq!(
+                    *request,
+                    (0, false, Some((index * block, (index + 1) * block - 1)))
+                );
+            }
+            // No range has produced data yet; extra requests would violate the configured limit.
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            let mut pending = (slots * block..TOTAL)
+                .step_by(block)
+                .collect::<std::collections::BTreeSet<_>>();
+            let rest = (0..pending.len()).map(|_| {
+                let request = accept(&listener, deadline);
+                let (_, (_, _, range)) = &request;
+                assert!(pending.remove(&range.unwrap().0));
+                request
+            });
+            for (mut socket, (route, head, range)) in first.into_iter().chain(rest) {
+                let (start, end) = range.unwrap();
+                assert_eq!(
+                    (route, head, end),
+                    (0, false, (start + block).min(TOTAL) - 1)
+                );
+                send_part(&mut socket, &data, start, end);
+            }
+            (listener, data)
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let reporter = crate::archive::DownloadReporter::new("range wave");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let path = tokio::time::timeout(
+            Duration::from_secs(15),
+            crate::archive::download_to_temp_with_threads_and_first_byte_timeout(
+                &client,
+                &url,
+                dir.path(),
+                "range wave",
+                &reporter,
+                configured,
+                None,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (listener, expected) = server.join().unwrap();
+        assert!(std::fs::read(path).unwrap() == expected);
+        assert_eq!(reporter.transferred(), TOTAL as u64);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[tokio::test]
+async fn three_volumes_share_sixty_four_live_requests_and_release_temps_on_drop() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let host = listener.local_addr().unwrap();
@@ -265,7 +359,7 @@ async fn three_volumes_share_eight_live_requests_and_release_temps_on_drop() {
         let mut held = Vec::new();
         let mut files = std::collections::HashSet::new();
         let deadline = Instant::now() + Duration::from_secs(8);
-        while held.len() < crate::archive::MAX_SEGMENTS as usize {
+        while held.len() < 64 {
             let (mut socket, (file, head, range)) = accept(&listener, deadline);
             assert!(!head);
             if range == Some((0, 0)) {
@@ -302,7 +396,7 @@ async fn three_volumes_share_eight_live_requests_and_release_temps_on_drop() {
         result = download(&client, files, dir.path(), None, "volume budget fixture", None, &network, |url| {
             Ok(RepositoryDownloadPlan {
                 candidates: vec![DownloadCandidate {route: DownloadRoute::Direct, url: url.into(), identity: None}],
-                download_threads: 4,
+                download_threads: 32,
                 execution: DownloadExecution {max_parallelism: 1, race: false},
             })
         }) => panic!("download should still be outstanding: {result:?}"),

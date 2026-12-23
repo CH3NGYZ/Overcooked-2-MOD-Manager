@@ -136,7 +136,20 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
                     .collect::<Vec<_>>(),
                 [direct, edgeone, cloudflare]
             );
-            for plan in [mainland, global] {
+            let policy = crate::network_policy::NetworkPolicy::active().unwrap();
+            let intent = if url_kind == RemoteUrlKind::Raw {
+                crate::network_policy::Intent::Raw
+            } else {
+                crate::network_policy::Intent::Release
+            };
+            for (region, plan) in [("cn", mainland), ("global", global)] {
+                let configured = policy
+                    .resolve(&Provider::Github, kind, region, &Default::default())
+                    .unwrap();
+                assert_eq!(
+                    plan.download_threads,
+                    configured.route(intent).unwrap().download_threads()
+                );
                 for candidate in &plan.candidates {
                     assert!(candidate.history_identity().is_none());
                     assert_eq!(
@@ -144,7 +157,6 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
                         candidate.route == DownloadRoute::Proxy
                     );
                 }
-                assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
                 assert!(!plan.execution.race);
                 assert_eq!(plan.execution.max_parallelism, 1);
             }
@@ -188,7 +200,7 @@ fn generic_file_threads_preserve_platform_region_and_configured_count() {
     );
     assert_eq!(generic_download_threads(None, mainland, 16), 16);
     assert_eq!(generic_download_threads(None, mainland, 0), 1);
-    assert_eq!(generic_download_threads(None, mainland, 64), 32);
+    assert_eq!(generic_download_threads(None, mainland, 65), 64);
 }
 
 #[test]
@@ -286,7 +298,11 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
             ),
         ]
     );
-    assert_eq!(plan.download_threads, 8);
+    let policy = crate::network_policy::NetworkPolicy::active().unwrap();
+    let configured = policy
+        .resolve(&Provider::Github, RepositoryKind::Map, "cn", &selection)
+        .unwrap();
+    assert_eq!(plan.download_threads, configured.release.download_threads());
     assert!(!plan.execution.race);
     assert_eq!(plan.execution.max_parallelism, 1);
     assert!(

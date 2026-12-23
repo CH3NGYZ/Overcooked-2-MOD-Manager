@@ -69,6 +69,10 @@ impl RepositoryApiRoute {
         self.cache_seconds
     }
 
+    pub(super) fn prefers_web(&self, token: Option<&str>, include_times: bool) -> bool {
+        include_times && token.is_none() && self.steps.first() == Some(&Step::WebApi)
+    }
+
     pub(super) fn targets<'a>(
         &self,
         official: &str,
@@ -77,6 +81,8 @@ impl RepositoryApiRoute {
         let mut targets = Vec::new();
         for step in &self.steps {
             match step {
+                // The web route owns the complete Release list, not v5 pages or other API verbs.
+                Step::WebApi => continue,
                 Step::Official => targets.push((official.to_string(), token)),
                 Step::Proxy { id } => {
                     let proxy = self
@@ -133,9 +139,23 @@ impl<'a> RepositoryApiTarget<'a> {
         }
     }
 
+    pub(super) fn gitcode_web(url: &'a str, gate: &'a ApiRateGate) -> Self {
+        Self {
+            url,
+            provider: &Provider::Gitcode,
+            token: None,
+            cache_seconds: DEFAULT_API_CACHE_SECONDS,
+            gate: Some((gate, GateKind::GitcodeWeb)),
+        }
+    }
+
     pub(super) fn with_cache_seconds(mut self, cache_seconds: u32) -> Self {
         self.cache_seconds = cache_seconds;
         self
+    }
+
+    fn is_web(&self) -> bool {
+        matches!(self.gate, Some((_, GateKind::GitcodeWeb)))
     }
 
     fn check(&self) -> Result<(), ReleaseError> {
@@ -177,7 +197,7 @@ pub(super) async fn fetch_release_api_with_retries(
             .as_array()
             .ok_or_else(|| ReleaseError::Json("source.releaseResponseInvalid".into()))?
             .len();
-        Ok((parse_release_json(value, provider)?, count))
+        Ok((parse_release_json(&value, provider)?, count))
     })
     .await
     .map(|((releases, count), expires_at)| (releases, count, expires_at))
@@ -186,16 +206,21 @@ pub(super) async fn fetch_release_api_with_retries(
 pub(super) async fn fetch_api_with_retries<T>(
     client: &Client,
     target: RepositoryApiTarget<'_>,
-    parse: impl Fn(&Value) -> Result<T, ReleaseError>,
+    parse: impl Fn(Value) -> Result<T, ReleaseError>,
 ) -> Result<(T, i64), ReleaseError> {
     let provider = target.provider;
+    let attempts = if target.is_web() {
+        1
+    } else {
+        REPOSITORY_API_ATTEMPTS
+    };
     let mut last_error = None;
-    for attempt in 0..REPOSITORY_API_ATTEMPTS {
+    for attempt in 0..attempts {
         log::debug!(
             "Release API 请求: provider={:?} attempt={}/{} token_attached={}",
             provider,
             attempt + 1,
-            REPOSITORY_API_ATTEMPTS,
+            attempts,
             target.token.is_some()
         );
         // Keep the slot until response consumption and cooldown updates finish.
@@ -205,7 +230,7 @@ pub(super) async fn fetch_api_with_retries<T>(
                     fetch_api_json(response, &target)
                         .await
                         .and_then(|(value, expires_at)| {
-                            parse(&value).map(|result| (result, expires_at))
+                            parse(value).map(|result| (result, expires_at))
                         });
                 (Some(in_flight), result)
             }
@@ -244,12 +269,12 @@ pub(super) async fn fetch_api_with_retries<T>(
                     release_error_kind(&error)
                 );
                 last_error = Some(error);
-                if attempt + 1 < REPOSITORY_API_ATTEMPTS {
+                if attempt + 1 < attempts {
                     log::debug!(
                         "Release API 将重试: provider={:?} next_attempt={}/{}",
                         provider,
                         attempt + 2,
-                        REPOSITORY_API_ATTEMPTS
+                        attempts
                     );
                     continue;
                 }
@@ -263,7 +288,7 @@ pub(super) async fn fetch_api_with_retries<T>(
     log::warn!(
         "Release API 重试耗尽: provider={:?} attempts={} error_kind={}",
         provider,
-        REPOSITORY_API_ATTEMPTS,
+        attempts,
         release_error_kind(&error)
     );
     Err(error)
@@ -306,11 +331,13 @@ async fn fetch_api_json(
         response.status()
     );
     let status = response.status();
-    if !status.is_success() {
+    if !status.is_success() || (target.is_web() && status != StatusCode::OK) {
         // 403/429 可能是限流：把响应头与正文交给闸门判定，并上报给调用方
         if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
             let mut signal = RateLimitSignal::from_headers(provider, status, response.headers());
-            if *provider != Provider::Gitcode || status != StatusCode::TOO_MANY_REQUESTS {
+            if !target.is_web()
+                && (*provider != Provider::Gitcode || status != StatusCode::TOO_MANY_REQUESTS)
+            {
                 signal.body_limit_message =
                     body_reports_rate_limit(&response.text().await.unwrap_or_default());
             }
@@ -324,16 +351,39 @@ async fn fetch_api_json(
     let fetched_at = crate::release_cache::freshness::now_millis();
     let expires_at =
         response_cache_expires_at(response.headers(), target.cache_seconds, fetched_at);
-    let value = response.json::<Value>().await.map_err(|e| {
-        let error = ReleaseError::Json(e.without_url().to_string());
-        log::warn!(
-            "Release API JSON 解析失败: provider={:?} error_kind={}",
-            provider,
-            release_error_kind(&error)
-        );
-        error
-    })?;
+    let value = if target.is_web() {
+        read_web_json(response).await?
+    } else {
+        response.json::<Value>().await.map_err(|e| {
+            let error = ReleaseError::Json(e.without_url().to_string());
+            log::warn!(
+                "Release API JSON 解析失败: provider={:?} error_kind={}",
+                provider,
+                release_error_kind(&error)
+            );
+            error
+        })?
+    };
     Ok((value, expires_at))
+}
+
+async fn read_web_json(mut response: reqwest::Response) -> Result<Value, ReleaseError> {
+    const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
+    let invalid = || ReleaseError::Json("source.releaseResponseInvalid".into());
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_PAGE_BYTES as u64)
+    {
+        return Err(invalid());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > MAX_PAGE_BYTES - body.len() {
+            return Err(invalid());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| invalid())
 }
 
 fn response_cache_expires_at(

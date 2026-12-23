@@ -87,10 +87,10 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             return Err("proxy.validationFailed".into());
         }
         if route.route.is_empty()
-            || route.route.len() > 128
-            || !(1..=32).contains(&threads)
+            || route.route.len() > MAX_ROUTE_STEPS
+            || !(1..=crate::archive::MAX_SEGMENTS).contains(&threads)
             || !(1..=3).contains(&route.max_parallelism)
-            || (route.race && threads * route.max_parallelism > 8)
+            || (route.race && threads * route.max_parallelism > crate::archive::MAX_SEGMENTS)
             || (intent == Intent::Api && threads != 1)
             || (!route.race && route.max_parallelism != 1)
             || (intent == Intent::Api && (route.race || route.max_parallelism != 1))
@@ -100,8 +100,17 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
             return Err("proxy.validationFailed".into());
         }
         let mut steps = HashSet::new();
-        for step in &route.route {
+        for (index, step) in route.route.iter().enumerate() {
             let key = match step {
+                Step::WebApi
+                    if intent == Intent::Api
+                        && plan.provider == Provider::Gitcode
+                        && plan.access == Access::Public
+                        && index == 0
+                        && route.route.len() > 1 =>
+                {
+                    "webapi"
+                }
                 Step::Official if intent == Intent::Api => "official",
                 Step::Direct if intent != Intent::Api => "direct",
                 Step::Proxy { id } => {

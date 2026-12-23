@@ -9,7 +9,8 @@ const owners = {
   assets: ['asset_matches', 'select_install_asset'],
   client: ['build_client', 'build_download_client'],
   error: ['release_error_kind'],
-  fetch: ['cached_releases_with_expiry', 'resolve_release_route', 'fetch_releases_on_route', 'fetch_releases_from_targets', 'fetch_repository_default_branch'],
+  fetch: ['cached_releases_with_expiry', 'resolve_release_route', 'fetch_release_snapshot', 'fetch_releases_on_route', 'fetch_releases_from_targets', 'fetch_repository_default_branch'],
+  gitcode_webapi: ['into_release_json', 'into_asset_json'],
   projection: ['parse_release_json', 'filter_channel'],
   transport: ['api_target_kind', 'repository_api_targets', 'fetch_api_with_retries', 'fetch_release_api_with_retries', 'fetch_api_json'],
   version: ['parse_version', 'compare_release_versions', 'is_strict_semver', 'is_prerelease_version', 'suffix_identifiers', 'split_alpha_numeric', 'compare_prerelease_parts'],
@@ -53,7 +54,10 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(read('client.rs'), /\.referer\(false\)/)
   assert.match(transport, /ReleaseError::Json\(e\.without_url\(\)\.to_string\(\)\)/)
   assert.match(read('error.rs'), /Self::Http\(error\.without_url\(\)\.to_string\(\)\)/)
-  assert.match(transport, /for attempt in 0\.\.REPOSITORY_API_ATTEMPTS/)
+  assert.match(transport, /let attempts = if target\.is_web\(\)\s*\{\s*1\s*\}\s*else\s*\{\s*REPOSITORY_API_ATTEMPTS\s*\}/)
+  assert.match(transport, /for attempt in 0\.\.attempts/)
+  assert.match(transport, /fn gitcode_web\([\s\S]*?token: None,[\s\S]*?GateKind::GitcodeWeb/)
+  assert.match(read('gitcode_webapi.rs'), /\.redirect\(Policy::none\(\)\)/)
   assert.match(transport, /Err\(error\)\s+if error\.should_advance_network_path\(\) =>/)
   assert.match(transport, /gate\.record_limit\(self\.provider, kind, status, signal\)/)
   const fetch = read('fetch.rs')

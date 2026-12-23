@@ -16,7 +16,7 @@ mod ranges;
 
 const FIRST_BYTE_TIMEOUT_ERROR: &str = "download.firstByteTimeout";
 pub(super) const RANGE_SIZE_THRESHOLD: u64 = 1024 * 1024;
-pub(crate) const MAX_SEGMENTS: u32 = 8;
+pub(crate) const MAX_SEGMENTS: u32 = 64;
 
 /// One deadline covers connection, response headers and the first nonempty payload.
 pub(crate) async fn send_before_first_byte_deadline(

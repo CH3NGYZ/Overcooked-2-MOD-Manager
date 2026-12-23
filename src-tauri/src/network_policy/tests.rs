@@ -155,14 +155,20 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         ("gitcode-public-mod", Provider::Gitcode, "oc2gcapi"),
     ] {
         let plan = snapshot.plan(plan_id, &provider).unwrap();
-        assert_eq!(
-            plan.api.route,
+        let expected_route = if plan_id == "gitcode-public-mod" {
+            [
+                proxy_step(format!("{prefix}-eo")),
+                proxy_step(format!("{prefix}-cf")),
+                Step::Official,
+            ]
+        } else {
             [
                 Step::Official,
                 proxy_step(format!("{prefix}-eo")),
                 proxy_step(format!("{prefix}-cf")),
             ]
-        );
+        };
+        assert_eq!(plan.api.route, expected_route);
         assert_eq!(plan.api.cache_seconds, Some(60), "{plan_id}");
         assert_eq!(plan.api.max_parallelism, 1);
         assert!(!plan.api.race);
@@ -175,6 +181,96 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
             .ascii_serialization(),
         "https://oc2ghapi.ch3ng.top"
     );
+}
+
+#[test]
+fn gitcode_webapi_is_default_only_for_public_api_routes_and_respects_explicit_v5() {
+    let mut policy = NetworkPolicy::bundled().unwrap();
+    let custom: NetworkPlanSelection =
+        toml::from_str("mainland = { api = { route = [{ kind = 'official' }] } }").unwrap();
+    assert_eq!(
+        policy
+            .resolve(&Provider::Gitcode, RepositoryKind::Mod, "cn", &custom)
+            .unwrap()
+            .api
+            .route,
+        [Step::Official]
+    );
+    let bundled_route = policy.plans["gitcode-public"].api.route.clone();
+    let proxy_first = vec![
+        proxy_step("oc2gcapi-eo"),
+        proxy_step("oc2gcapi-cf"),
+        Step::Official,
+    ];
+    for fallback in [bundled_route, proxy_first] {
+        policy.plans.get_mut("gitcode-public").unwrap().api.route = fallback.clone();
+        for region in ["cn", "global"] {
+            for kind in [RepositoryKind::Mod, RepositoryKind::Map] {
+                let plan = policy
+                    .resolve(&Provider::Gitcode, kind, region, &Default::default())
+                    .unwrap();
+                assert_eq!(plan.api.route[0], Step::WebApi);
+                assert_eq!(plan.api.route[1..], fallback);
+                assert_eq!(plan.release.route, [Step::Direct]);
+            }
+        }
+    }
+    let proxy_only = vec![proxy_step("oc2gcapi-eo")];
+    policy.plans.get_mut("gitcode-public").unwrap().api.route = proxy_only.clone();
+    let plan = policy
+        .resolve(
+            &Provider::Gitcode,
+            RepositoryKind::Mod,
+            "cn",
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(plan.api.route, proxy_only);
+
+    policy.plans.get_mut("gitcode-public").unwrap().api.route = vec![Step::WebApi, Step::Official];
+    assert_eq!(
+        policy
+            .resolve(
+                &Provider::Gitcode,
+                RepositoryKind::Map,
+                "cn",
+                &Default::default()
+            )
+            .unwrap()
+            .api
+            .route,
+        [Step::WebApi, Step::Official]
+    );
+
+    let explicit: NetworkPlanSelection = toml::from_str(
+        "mainland = { api = { route = [{ kind = 'webapi' }, { kind = 'official' }] } }",
+    )
+    .unwrap();
+    let valid = policy
+        .resolve(&Provider::Gitcode, RepositoryKind::Map, "cn", &explicit)
+        .unwrap();
+    assert_eq!(valid.api.route, [Step::WebApi, Step::Official]);
+    assert!(
+        policy
+            .resolve(&Provider::Github, RepositoryKind::Map, "cn", &explicit)
+            .is_err()
+    );
+    assert!(
+        policy
+            .resolve(&Provider::Gitee, RepositoryKind::Mod, "cn", &explicit)
+            .is_err()
+    );
+    for invalid in ["private", "non-api", "non-first", "no-fallback"] {
+        let mut plan = valid.clone();
+        match invalid {
+            "private" => plan.access = Access::Private,
+            "non-api" => plan.release.route.insert(0, Step::WebApi),
+            "non-first" => plan.api.route.swap(0, 1),
+            "no-fallback" => plan.api.route.truncate(1),
+            _ => unreachable!(),
+        }
+        assert!(validation::plan(&policy, &plan).is_err(), "{invalid}");
+    }
 }
 
 #[test]
@@ -198,8 +294,8 @@ fn bundled_community_maps_use_edgeone_then_cloudflare_in_both_regions() {
         assert_eq!(plan.api.cache_seconds, Some(60));
         for (route, prefix, threads) in [
             (&plan.api, "oc2ghapi", 1),
-            (&plan.release, "oc2gh-release", 8),
-            (&plan.raw, "oc2gh-raw", 8),
+            (&plan.release, "oc2gh-release", 16),
+            (&plan.raw, "oc2gh-raw", 16),
         ] {
             assert_eq!(
                 route.route,
@@ -423,12 +519,16 @@ fn defaults_are_selected_by_provider_kind_and_region() {
                     ),
                     _ => (vec![Step::Direct], vec![Step::Direct]),
                 };
+                let threads = match expected {
+                    "github-mainland" | "github-public" => 16,
+                    _ => 1,
+                };
                 for (route, steps) in [(&plan.release, release), (&plan.raw, raw)] {
                     assert_eq!(route.route, steps, "{expected}: {kind:?} / {region}");
                     assert!(!route.race);
                     assert_eq!(route.max_parallelism, 1);
-                    assert_eq!(route.download_threads, Some(8));
-                    assert_eq!(route.download_threads(), 8);
+                    assert_eq!(route.download_threads, Some(threads));
+                    assert_eq!(route.download_threads(), threads);
                 }
             }
         }
@@ -521,10 +621,14 @@ fn race_thread_defaults_respect_explicit_limits_and_sequential_overrides() {
         ("race = true, max_parallelism = 2, download_threads = 4", 4),
         ("race = true, max_parallelism = 3", 1),
         ("race = true, max_parallelism = 3, download_threads = 2", 2),
+        (
+            "race = true, max_parallelism = 2, download_threads = 32",
+            32,
+        ),
         ("race = false, max_parallelism = 1", 1),
         (
-            "race = false, max_parallelism = 1, download_threads = 32",
-            32,
+            "race = false, max_parallelism = 1, download_threads = 64",
+            64,
         ),
     ] {
         let selection =
@@ -543,11 +647,11 @@ fn effective_overrides_reject_wrong_provider_kind_threads_and_proxy_intent() {
         "mainland = 'does-not-exist'",
         "mainland = 'gitcode-public'",
         "mainland = 'qingyuqingxue-map-proxy-only'",
-        "mainland = { release = { race = true, max_parallelism = 2, download_threads = 5 } }", // 2 x 5 exceeds the budget
-        "mainland = { release = { race = true, max_parallelism = 3, download_threads = 3 } }",
+        "mainland = { release = { race = true, max_parallelism = 2, download_threads = 33 } }",
+        "mainland = { release = { race = true, max_parallelism = 3, download_threads = 22 } }",
         "mainland = { release = { download_threads = 4294967295 } }",
         "mainland = { release = { download_threads = 0 } }",
-        "mainland = { release = { download_threads = 33 } }",
+        "mainland = { release = { download_threads = 65 } }",
         "mainland = { api = { download_threads = 2 } }",
         "mainland = { release = { route = [] } }",
         "mainland = { release = { route = [{kind = 'proxy', id = 'oc2ghapi-cf'}] } }",

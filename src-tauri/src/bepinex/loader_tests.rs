@@ -48,7 +48,16 @@ fn assert_github_framework_plan(url: &str, region: &str) {
     }
     assert!(!plan.execution.race);
     assert_eq!(plan.execution.max_parallelism, 1);
-    assert_eq!(plan.download_threads, crate::archive::MAX_SEGMENTS);
+    let policy = crate::network_policy::NetworkPolicy::active().unwrap();
+    let configured = policy
+        .resolve(
+            &crate::models::Provider::Github,
+            crate::models::RepositoryKind::Mod,
+            region,
+            &crate::models::NetworkPlanSelection::default(),
+        )
+        .unwrap();
+    assert_eq!(plan.download_threads, configured.release.download_threads());
 }
 
 #[test]

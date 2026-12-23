@@ -15,6 +15,8 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
     let server_truncated = truncated.clone();
     listener.set_nonblocking(true).unwrap();
     const SIZE: usize = 9 * 1024 * 1024;
+    const THREADS: u32 = 32;
+    const BLOCK: usize = SIZE / 4 / THREADS as usize;
     // Serve the real probe and file ranges, including one truncated body.
     // The downloader must drop the partial attempt and fetch one fresh stream.
     let server = std::thread::spawn(move || {
@@ -39,9 +41,21 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
                 socket
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
+                socket
+                    .set_write_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 let mut request = String::new();
-                reader.read_line(&mut request).unwrap();
+                // Losing range sockets can be dropped before sending a request.
+                match reader.read_line(&mut request) {
+                    Ok(0) => return,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+                        ) => return,
+                    read => assert!(read.unwrap() > 0),
+                }
                 assert!(request.starts_with("GET "), "unexpected request: {request}");
                 let mut range = None;
                 loop {
@@ -77,9 +91,7 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
                 .unwrap();
                 recorded.lock().unwrap().push(range);
                 let bytes: Vec<u8> = (start..=end).map(|index| (index % 251) as u8).collect();
-                if start == 4 * 1024 * 1024
-                    && !truncated.swap(true, std::sync::atomic::Ordering::AcqRel)
-                {
+                if start == BLOCK && !truncated.swap(true, std::sync::atomic::Ordering::AcqRel) {
                     socket.write_all(&bytes[..bytes.len() / 2]).unwrap();
                 } else if range.is_none() {
                     socket.write_all(&bytes).unwrap();
@@ -102,7 +114,7 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
         &cache,
         "direct test",
         &reporter,
-        32,
+        THREADS,
         Some(Duration::from_secs(5)),
     )
     .await
@@ -121,7 +133,7 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
     let actual = ranges.lock().unwrap();
     assert_eq!(actual.first(), Some(&Some((0, 0))));
     assert_eq!(actual.iter().filter(|range| range.is_none()).count(), 1);
-    let truncated = Some((4 * 1024 * 1024, 8 * 1024 * 1024 - 1));
+    let truncated = Some((BLOCK, 2 * BLOCK - 1));
     assert_eq!(
         actual.iter().filter(|range| **range == truncated).count(),
         1

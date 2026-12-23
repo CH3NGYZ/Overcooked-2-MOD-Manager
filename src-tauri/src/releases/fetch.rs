@@ -1,5 +1,6 @@
 use super::error::ReleaseError;
 use super::error::release_error_kind;
+use super::gitcode_webapi::GitcodeWebApi;
 use super::transport::api_target_kind;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
 use super::transport::{fetch_api_with_retries, fetch_release_api_with_retries};
@@ -30,25 +31,21 @@ pub(crate) async fn cached_releases_with_expiry(
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     let ResolvedReleaseRoute { route, first, key } =
         resolve_release_route(repo, region, token).map_err(|error| error.to_string())?;
-    let attach_times = repo.provider == Provider::Gitcode && previous_tag_times.is_some();
-    let key = attachment_cache_key(key, attach_times);
+    // A document integrity check stays on v5 and must not share a web snapshot.
+    let prefer_web = route.prefers_web(token, previous_tag_times.is_some());
+    let key = web_api_cache_key(key, prefer_web);
     let (releases, release_expires_at) = cache
         .list_with_expiry(key, pass_id, force, || async {
-            let (mut releases, expires_at) =
-                fetch_releases_on_route(client, repo, &route, first, token)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            if attach_times {
-                super::gitcode_attachment_times::enrich(repo, &mut releases).await;
-            }
-            Ok((releases, expires_at))
+            let web = prefer_web.then(GitcodeWebApi::shared).flatten();
+            fetch_release_snapshot(client, repo, &route, first, token, web)
+                .await
+                .map_err(|error| error.to_string())
         })
         .await?;
-    // A document integrity check only needs the Release asset digest.
     let Some(previous_tag_times) = previous_tag_times else {
         return Ok((releases, release_expires_at));
     };
-    if repo.provider == Provider::Github || releases.is_empty() {
+    if repo.provider != Provider::Gitee || releases.is_empty() {
         return Ok((releases, release_expires_at));
     }
 
@@ -202,9 +199,9 @@ fn release_route_cache_key(
     format!("{repo}:{:x}", hash.finalize())
 }
 
-fn attachment_cache_key(key: String, include_attachment_times: bool) -> String {
-    if include_attachment_times {
-        format!("attachment-times:{key}")
+fn web_api_cache_key(key: String, prefer_web: bool) -> String {
+    if prefer_web {
+        format!("webapi:{key}")
     } else {
         key
     }
@@ -216,10 +213,8 @@ pub(crate) fn release_cache_key_for_test(
     region: &str,
     token: Option<&str>,
 ) -> String {
-    attachment_cache_key(
-        resolve_release_route(repo, region, token).unwrap().key,
-        repo.provider == Provider::Gitcode,
-    )
+    let resolved = resolve_release_route(repo, region, token).unwrap();
+    web_api_cache_key(resolved.key, resolved.route.prefers_web(token, true))
 }
 
 async fn fetch_tags_on_route(
@@ -322,7 +317,7 @@ async fn fetch_tags_from_targets_with_expiry(
         let target =
             RepositoryApiTarget::new(official, &url, &repo.provider, request_token, Some(gate))
                 .with_cache_seconds(cache_seconds);
-        match fetch_api_with_retries(client, target, parse_tag_json).await {
+        match fetch_api_with_retries(client, target, |value| parse_tag_json(&value)).await {
             Ok(((tags, received), expires_at)) => {
                 log::debug!(
                     "Tags API 获取成功：repository_id={} provider={:?} target_kind={} target_index={} tag_count={}",
@@ -350,6 +345,37 @@ async fn fetch_tags_from_targets_with_expiry(
         }
     }
     Err(last_error.unwrap_or_else(|| ReleaseError::Http("proxy.validationFailed".into())))
+}
+
+async fn fetch_release_snapshot(
+    client: &Client,
+    repo: &RepositoryRequest,
+    route: &RepositoryApiRoute,
+    first: (String, ApiTargets<'_>),
+    token: Option<&str>,
+    web: Option<&GitcodeWebApi>,
+) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
+    if let Some(web) = web.filter(|_| route.prefers_web(token, true)) {
+        match web
+            .releases(repo, route.cache_seconds(), global_gate())
+            .await
+        {
+            Ok((releases, expires_at)) => {
+                log::info!(
+                    "Release API 获取成功: repository_id={} provider=Gitcode target_kind=webapi release_count={}",
+                    repo.id,
+                    releases.len()
+                );
+                return Ok((releases, expires_at));
+            }
+            Err(error) => log::warn!(
+                "GitCode 网页 Release 读取失败，回退 v5: repository_id={} error_kind={}",
+                repo.id,
+                release_error_kind(&error)
+            ),
+        }
+    }
+    fetch_releases_on_route(client, repo, route, first, token).await
 }
 
 async fn fetch_releases_on_route(
@@ -596,3 +622,5 @@ async fn fetch_default_branch_from_targets(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod web_tests;

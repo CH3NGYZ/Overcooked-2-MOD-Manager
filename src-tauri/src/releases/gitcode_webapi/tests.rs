@@ -1,0 +1,207 @@
+use super::*;
+use crate::models::Channel;
+use crate::releases::project_mod_releases;
+use crate::releases::test_support::{ApiTestServer, api_test_client, api_test_repository};
+
+const UPLOAD_TIME: &str = "2026-12-01T12:31:01.123+08:00";
+const SHA: &str = concat!(
+    "0123456789abcdef",
+    "0123456789abcdef",
+    "0123456789abcdef",
+    "0123456789abcdef",
+);
+const SOURCE_NOTE: &str = "# Notes\n\n<!-- oc2-map\nasset = '地图.zip'\n-->\n";
+
+fn item(tag: &str, status: u8) -> Value {
+    json!({
+        "id": 123,
+        "tag_name": tag,
+        "name": "Version",
+        "description": SOURCE_NOTE,
+        "description_html": "wrong representation",
+        "release_status": status,
+        "created_at": "2026-12-01T12:40:01.123+08:00",
+        "assets": {
+            "sources": [{ "name": "archive.zip" }],
+            "links": [{
+                "name": "地图.zip",
+                "url": format!("https://gitcode.com/Owner/Repo/releases/download/{tag}/%E5%9C%B0%E5%9B%BE.zip"),
+                "external": false,
+                "attachment_id": "upload-id",
+                "size": 4,
+                "size_bytes": 4021,
+                "created_at": UPLOAD_TIME,
+                "sha256": SHA,
+            }, {
+                "name": "external link",
+                "url": "https://example.invalid/file.zip",
+                "external": true,
+                "sha256": null,
+            }]
+        },
+    })
+}
+
+fn adapt(value: Value) -> Result<Value, ReleaseError> {
+    serde_json::from_value::<WebRelease>(value)
+        .map_err(|_| invalid())?
+        .into_release_json("owner", "repo")
+}
+
+#[test]
+fn projections_keep_raw_description_time_and_channel_semantics() {
+    let values = [
+        ("v1.0.0", 0),
+        ("v1.0.1", 1),
+        ("v1.0.2", 2),
+        ("v1.0.3-rc.1", 2),
+    ]
+    .into_iter()
+    .map(|(tag, status)| adapt(item(tag, status)).unwrap())
+    .collect::<Vec<_>>();
+    let releases = parse_release_json(&Value::Array(values), &Provider::Gitcode).unwrap();
+    let release = &releases[0];
+    assert_eq!(release.release_id, Some(123));
+    assert_eq!(release.body, SOURCE_NOTE);
+    assert_eq!(release.assets.len(), 1);
+    assert_eq!(release.assets[0].size, 4021);
+    assert_eq!(release.assets[0].digest.as_deref(), Some(SHA));
+    assert_eq!(release.assets[0].created_at.as_deref(), Some(UPLOAD_TIME));
+    assert_eq!(release.published_at, release.release_created_at);
+    assert!(release.tag_created_at.is_none());
+    let stable = project_mod_releases(releases.clone(), &Channel::Stable);
+    let beta = project_mod_releases(releases, &Channel::Beta);
+    assert_eq!(stable.release_prerelease_metadata["v1.0.0"], false);
+    assert_eq!(stable.release_prerelease_metadata["v1.0.1"], true);
+    assert_eq!(stable.release_prerelease_metadata["v1.0.2"], false);
+    assert_eq!(stable.release_prerelease_metadata["v1.0.3-rc.1"], false);
+    assert_eq!(stable.cached_releases.len(), 2);
+    assert_eq!(beta.cached_releases.len(), 2);
+    assert!(beta.cached_releases.iter().any(|r| r.tag_name == "v1.0.1"));
+    assert!(
+        beta.cached_releases
+            .iter()
+            .any(|r| r.tag_name == "v1.0.3-rc.1")
+    );
+}
+
+#[test]
+fn rounded_kib_is_never_a_byte_count_and_known_legacy_links_are_preserved() {
+    let mut value = item("v1.0.0", 2);
+    let asset = &mut value["assets"]["links"][0];
+    asset["size_bytes"] = Value::Null;
+    assert!(adapt(value.clone()).unwrap()["assets"][0]["size"].is_null());
+    let asset = &mut value["assets"]["links"][0];
+    asset["sha256"] = Value::Null;
+    assert!(
+        adapt(value.clone()).is_err(),
+        "do not drop the digest of a stored upload"
+    );
+    let asset = &mut value["assets"]["links"][0];
+    asset["created_at"] = Value::Null;
+    asset["size"] = Value::Null;
+    asset["attachment_id"] = Value::Null;
+    assert!(adapt(value).unwrap()["assets"][0]["sha256"].is_null());
+}
+
+#[test]
+fn unknown_web_status_or_unbound_asset_fails_closed() {
+    assert!(adapt(item("v1.0.0", 3)).is_err());
+    let mut wrong = item("v1.0.0", 2);
+    wrong["draft"] = json!(true);
+    assert!(adapt(wrong).is_err());
+    for url in [
+        "https://gitcode.com/Owner/OtherRepo/releases/download/v1.0.0/%E5%9C%B0%E5%9B%BE.zip",
+        "https://gitcode.com/Owner/Repo/releases/download/v2.0.0/%E5%9C%B0%E5%9B%BE.zip",
+        "https://gitcode.com/Owner/Repo/releases/download/v1.0.0/other.zip",
+        "https://example.invalid/Owner/Repo/releases/download/v1.0.0/%E5%9C%B0%E5%9B%BE.zip",
+        "https://not-allowed@gitcode.com/Owner/Repo/releases/download/v1.0.0/%E5%9C%B0%E5%9B%BE.zip",
+    ] {
+        let mut wrong = item("v1.0.0", 2);
+        wrong["assets"]["links"][0]["url"] = json!(url);
+        assert!(adapt(wrong).is_err(), "{url}");
+    }
+}
+
+#[tokio::test]
+async fn web_429_cools_only_web_without_retry() {
+    let server = ApiTestServer::with_headers(
+        vec![("429 Too Many Requests", "")],
+        Duration::ZERO,
+        "Retry-After: 60\r\n",
+    );
+    let web = GitcodeWebApi::for_test(&server.url, api_test_client());
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Gitcode;
+    let gate = ApiRateGate::default();
+    let first = web.releases(&repo, 60, &gate).await.unwrap_err();
+    assert!(first.is_too_many_requests());
+    assert!(matches!(
+        web.releases(&repo, 60, &gate).await,
+        Err(ReleaseError::Cooldown)
+    ));
+    assert_eq!(server.requests().len(), 1);
+    for kind in [
+        crate::api_rate_gate::GateKind::Anonymous,
+        crate::api_rate_gate::GateKind::Token,
+    ] {
+        assert!(gate.check(&Provider::Gitcode, kind).is_ok());
+    }
+}
+
+#[tokio::test]
+#[ignore = "reads public GitCode web data"]
+async fn real_gitcode_web_preserves_upload_times_and_map_descriptions() {
+    let cache = crate::release_cache::RepoReleaseCache::default();
+    let client = crate::releases::build_client(Duration::from_secs(10)).unwrap();
+    let tag_times = crate::release_cache::TagTimes::new();
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Gitcode;
+    repo.username = "xingkong123456".into();
+    repo.repository = "maxorderfix".into();
+    let (releases, _) = crate::releases::cached_releases_with_expiry(
+        &cache,
+        &client,
+        &repo,
+        "global",
+        None,
+        None,
+        true,
+        Some(&tag_times),
+    )
+    .await
+    .unwrap();
+    let release = releases
+        .iter()
+        .find(|release| release.tag_name == "v1.0.0")
+        .unwrap();
+    let upload_time = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.ends_with("v1.0.0.zip") && asset.digest.is_some())
+        .and_then(|asset| asset.created_at.as_deref())
+        .expect("MOD ZIP has an upload time and SHA-256 digest");
+    println!("maxorderfix upload time {upload_time}");
+    repo.username = "CH3NGY2".into();
+    repo.repository = "OC2-Map-Bundle".into();
+    let (releases, _) = crate::releases::cached_releases_with_expiry(
+        &cache,
+        &client,
+        &repo,
+        "global",
+        None,
+        None,
+        true,
+        Some(&tag_times),
+    )
+    .await
+    .unwrap();
+    assert!(releases.iter().any(|release| {
+        crate::map_note::parse_release_note(&release.body).is_ok_and(|note| note.is_some())
+            && release
+                .assets
+                .iter()
+                .any(|asset| asset.created_at.is_some())
+    }));
+    println!("OC2-Map-Bundle releases {}", releases.len());
+}

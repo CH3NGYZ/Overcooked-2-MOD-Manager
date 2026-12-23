@@ -260,7 +260,7 @@ where
             let budget = budget.as_ref();
             async move {
                 let expected_size = expected_size(&asset);
-                // Known small assets cannot use ranges, so avoid a HEAD before each GET.
+                // Known small assets cannot use ranges, so skip the probe.
                 let threads = if expected_size
                     .is_some_and(|size| size <= super::transfer::RANGE_SIZE_THRESHOLD)
                 {

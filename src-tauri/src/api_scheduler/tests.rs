@@ -110,6 +110,21 @@ async fn delayed_observer_does_not_change_admission_times() {
 }
 
 #[test]
+fn gitcode_web_and_v5_share_the_installed_repository_key() {
+    let web = url::Url::parse(
+        "https://web-api.gitcode.com/api/v2/projects/Owner%2FMap+Bundle&Tools/releases?page=1",
+    )
+    .unwrap();
+    let v5 = url::Url::parse(
+        "https://api.atomgit.com/api/v5/repos/Owner/Map+Bundle&Tools/releases?page=1",
+    )
+    .unwrap();
+    let expected = repository_key(&Provider::Gitcode, "Owner", "Map+Bundle&Tools");
+    assert_eq!(request_key(&Provider::Gitcode, &web), expected);
+    assert_eq!(request_key(&Provider::Gitcode, &v5), expected);
+}
+
+#[test]
 fn official_and_proxy_coordinates_share_installed_keys_including_unicode_paths() {
     for provider in [Provider::Github, Provider::Gitee, Provider::Gitcode] {
         let expected = repository_key(&provider, "维护者", "Map+Bundle&Tools");

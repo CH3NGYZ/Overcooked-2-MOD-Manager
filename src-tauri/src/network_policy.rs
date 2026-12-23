@@ -7,6 +7,8 @@ use crate::models::{GitHubProxy, Provider};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+const MAX_ROUTE_STEPS: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Intent {
@@ -388,6 +390,17 @@ impl NetworkPolicy {
             return Err("proxy.validationFailed".into());
         }
         plan.api.apply(self, patch.api.as_ref());
+        // Older clients must still be able to read the shared resource package.
+        if plan.id == "gitcode-public"
+            && plan.provider == Provider::Gitcode
+            && plan.access == Access::Public
+            && patch.api.as_ref().is_none_or(|api| api.route.is_none())
+            && plan.api.route.contains(&Step::Official)
+            && !plan.api.route.contains(&Step::WebApi)
+            && plan.api.route.len() < MAX_ROUTE_STEPS
+        {
+            plan.api.route.insert(0, Step::WebApi);
+        }
         plan.release.apply(self, patch.release.as_ref());
         plan.raw.apply(self, patch.raw.as_ref());
         validation::plan(self, &plan)?;

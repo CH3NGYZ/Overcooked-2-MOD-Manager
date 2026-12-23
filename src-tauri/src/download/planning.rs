@@ -114,7 +114,7 @@ pub(crate) fn generic_download_threads(
     {
         1
     } else {
-        configured.clamp(1, 32)
+        configured.clamp(1, crate::archive::MAX_SEGMENTS)
     }
 }
 
@@ -297,23 +297,9 @@ fn plan_repository_file(
             candidate
         })
         .collect();
-    let mut download_threads = route.download_threads();
-    // Resource files are also read by older clients that cannot cap CF per transport.
-    // Upgrade only the unmodified sequential GitHub defaults in this client.
-    if *provider == Provider::Github
-        && matches!(plan.id.as_str(), "github-mainland" | "github-public")
-        && download_threads == 4
-        && !route.race
-        && fixed_route.is_none()
-        && patch
-            .as_ref()
-            .is_none_or(|patch| patch.download_threads.is_none() && patch.route.is_none())
-    {
-        download_threads = crate::archive::MAX_SEGMENTS;
-    }
     Ok(RepositoryDownloadPlan {
         candidates,
-        download_threads,
+        download_threads: route.download_threads(),
         execution: super::DownloadExecution {
             max_parallelism: route.max_parallelism,
             race: route.race,

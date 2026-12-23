@@ -10,6 +10,7 @@ const files = sourceFiles(base, ['.rs']).map(path => [path, readText(path)])
 
 const owners = {
   metadata: ['struct MapNoteMetadata'],
+  legacy: ['fn check_tables', 'fn unpack_scope'],
   relations: ['enum RelationSpec', 'struct NoteReleaseRelations', 'fn deserialize_relation_rows', 'fn release_relation_overrides'],
   block: ['const NOTE_BLOCK_OPEN', 'const NOTE_BLOCK_CLOSE', 'struct NoteBlock', 'fn parse_release_note', 'fn strip_note_block', 'fn block_span'],
   assets: ['const VERSION_PLACEHOLDER', 'const VERSION_PATTERN', 'fn versioned_asset_rule', 'fn template_rule'],
@@ -47,7 +48,11 @@ test('Map-note parser, relation rules and writer cases remain covered by their o
   assert.match(relations, /range\.is_any\(\)/)
   assert.match(relations, /crate::config::validate_map_relation\(relation, "oc2-map"\)/)
   const block = read('map_note/block.rs')
-  assert.match(block, /relation_tables::check_note_tables\(syntax\.as_table\(\)\)/)
+  assert.match(block, /legacy::check_tables\(syntax\.as_table\(\)\)/)
+  assert.match(block, /legacy::unpack\(&mut table\)/)
+  const legacy = read('map_note/legacy.rs')
+  assert.match(legacy, /check_note_tables\(owner\)/)
+  assert.match(legacy, /check_note_tables\(&current\)/)
   assert.match(block, /relation_tables::unpack\(&mut table, crate::relation_tables::MAP\)/)
   assert.match(block, /metadata\.level_set_name\.trim\(\)\.is_empty\(\)/)
   assert.match(block, /Some\(\(start, end\)\) => format!/)
@@ -66,7 +71,8 @@ test('Map-note parser, relation rules and writer cases remain covered by their o
   for (const name of [
     'tool_version_hints_do_not_create_a_version_table',
     'publish_projection_keeps_the_author_order_and_the_last_info_version',
-    'legacy_and_mixed_relation_tables_are_rejected',
+    'legacy_keyed_and_flat_rules_project_into_the_same_models',
+    'mixed_and_unknown_relation_tables_are_still_rejected',
     'rules_require_kind_and_reject_legacy_bounds_in_both_scopes',
     'an_empty_table_tail_means_unknown_instead_of_borrowing_older_versions',
     'a_bad_relation_is_skipped_instead_of_dropping_the_map',
@@ -74,6 +80,7 @@ test('Map-note parser, relation rules and writer cases remain covered by their o
     'release_relations_override_the_relations_for_that_version',
     'replacing_the_body_keeps_the_existing_block',
     'replacing_the_body_preserves_valid_tables_verbatim',
+    'editing_legacy_metadata_writes_current_format_but_a_body_only_edit_preserves_it',
     'replacing_the_body_rejects_invalid_blocks_without_rewriting_them',
     'rules_and_path_conflicts_survive_publish_round_trip',
     'the_asset_template_becomes_an_anchored_regex',

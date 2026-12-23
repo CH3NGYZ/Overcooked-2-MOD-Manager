@@ -54,6 +54,12 @@ pub(crate) use level_metadata::{
 #[cfg(feature = "bundle-recompression")]
 pub(crate) mod recompress;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Recompression {
+    Lz4Hc3,
+    Lzma,
+}
+
 /// 解析出来的关卡集元数据。
 ///
 /// 可序列化是为了**磁盘缓存**：解析一份 info 在 debug 构建下要几秒，而内容
@@ -551,20 +557,6 @@ struct ParsedBundleLayout {
     directory_start: usize,
 }
 
-#[cfg(feature = "bundle-recompression")]
-fn bundle_conversion_layout(
-    length: usize,
-    read: impl FnMut(usize, usize) -> Result<Vec<u8>, ParseError>,
-) -> Result<(BundleLayout, BundleHeader, Vec<u8>, usize), ParseError> {
-    let parsed = parse_bundle_layout(length, usize::MAX, read)?;
-    Ok((
-        parsed.layout,
-        parsed.header,
-        parsed.info,
-        parsed.directory_start,
-    ))
-}
-
 fn read_bundle_header(prefix: &[u8], length: usize) -> Result<BundleHeader, ParseError> {
     if !prefix.starts_with(b"UnityFS\0") {
         return Err(ParseError::NotABundle);
@@ -720,15 +712,6 @@ fn bundle_layout(bytes: &[u8]) -> Result<BundleLayout, ParseError> {
             .map(|b| b.to_vec())
             .ok_or_else(|| ParseError::Corrupt("bundle truncated".into()))
     })
-}
-/// Inspect compression without reading scene payloads; the queue skips LZ4 before allocating it.
-#[allow(dead_code)] // Shared with the read-only metadata CLI.
-pub(crate) fn bundle_needs_conversion(path: &std::path::Path) -> Result<bool, ParseError> {
-    let mut file = std::fs::File::open(path)?;
-    let length = usize::try_from(file.metadata()?.len())
-        .map_err(|_| ParseError::Corrupt("file too large".into()))?;
-    let layout = ranges::read_layout(&mut file, length)?;
-    Ok(layout.blocks.iter().any(|block| block.2 & 63 == 1))
 }
 /// Seek only to header and directory: indexing installed game bundles never reads
 /// their scene/texture payloads. The metadata-only CLI does not use this entry.

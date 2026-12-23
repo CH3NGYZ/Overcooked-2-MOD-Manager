@@ -349,6 +349,7 @@ fn stage(
         request.origin.as_ref(),
     )?;
     verify_staged_source(&manifests_root, primary)?;
+    super::level_trees::convert_staged_map_tree(&stage_root)?;
     if request.origin.is_none() {
         let snapshots = archive::read_map_relation_snapshots(&manifests_root);
         for metadata in metadata {

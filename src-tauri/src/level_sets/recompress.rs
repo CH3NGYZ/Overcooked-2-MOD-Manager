@@ -409,7 +409,9 @@ fn convert(
     if file.read_exact(&mut magic).is_err() || &magic != b"UnityFS\0" {
         return Ok(Some(false));
     }
-    if !crate::asset_bundle::bundle_needs_conversion(path).map_err(|e| e.to_string())? {
+    use crate::asset_bundle::{Recompression, recompress as bundle};
+    let target = Recompression::Lz4Hc3;
+    if !bundle::needs_conversion(path, target).map_err(|e| e.to_string())? {
         return Ok(Some(false));
     }
     if !may_convert() {
@@ -437,12 +439,7 @@ fn convert(
             .write(true)
             .create_new(true)
             .open(&output_path)?;
-        if !crate::asset_bundle::recompress::to_lz4hc3_file(
-            &backup,
-            &mut output,
-            progress,
-            &may_convert,
-        )? {
+        if !bundle::convert_file(&backup, &mut output, target, progress, &may_convert)? {
             return Ok(None);
         }
         output.sync_all()?;

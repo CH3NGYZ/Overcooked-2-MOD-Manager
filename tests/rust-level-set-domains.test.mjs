@@ -59,7 +59,7 @@ test('map IPCs defer the game gate to concrete MOD mutations', () => {
   const recovery = readText(resolve(root, 'recompress/recovery.rs'))
   assert.match(recovery, /fn retry_recovery\([\s\S]*registry\(\)\.retry\([\s\S]*&crate::game::ensure_game_stopped/)
   assert.match(recovery, /registry\(\)\.restore_all\(&crate::game::ensure_game_stopped\)/)
-  assert.match(recovery, /ensure_stopped\(&item\.game_root\)\?[\s\S]*overwrite\(/)
+  assert.match(recovery, /let staged = stage_copy\([^;]+\)\?;\s*ensure_stopped\(&item\.game_root\)\?;[^}]*let result = atomic_replace\(/)
   const operations = readText(resolve(root, 'operations.rs'))
   assert.doesNotMatch(operations, /ALLOW_LEVEL_SET|levelSet\.gameRunning|allowed_while_running/)
   assert.match(operations, /crate::game::ensure_game_stopped\(game_root\)/)

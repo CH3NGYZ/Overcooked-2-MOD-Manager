@@ -36,8 +36,9 @@ rem    --relations-for <range>    start a [[relations.by_version]] group for the
 rem                               package, with [[relations.by_version.rules]]
 rem    --print <note file>        validate and print the oc2-map block (read-only)
 rem    --json                     print info metadata and paths (one JSON line)
-rem    --convert <path>           convert one file or recursively scan a folder;
-rem                               LZMA to LZ4HC3, ignoring all other operations
+rem    --convert2lz4hc3 <path>    convert LZMA to LZ4HC3
+rem    --convert2lzma <path>      convert LZ4 or any LZ4HC level to LZMA
+rem                               use one mode on a file or recursively on a folder
 rem    --help                     full help
 rem
 rem  Range syntax is a pip-style version spec (ALWAYS quote it, otherwise

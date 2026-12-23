@@ -7,6 +7,7 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
     let package = crate::framework::DIYLEVEL_DIR;
     let dll = format!("{package}/DIYLevel.dll");
     let sample = format!("{package}/levels/BundledExample/info");
+    let bundled_resource = format!("{package}/levels/BundledExample/resource.bundle");
     let replaced_sample = format!("{package}/levels/KeepDirectory/info");
     let old_manifest = archive::new_manifest(
         "framework",
@@ -57,6 +58,12 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
     let stage = f.session.staging.join("framework");
     write(&stage, &dll, b"new framework");
     write(&stage, &sample, b"new bundled sample");
+    let bundle_data = (0..400_000)
+        .map(|index| (index % 251) as u8)
+        .collect::<Vec<_>>();
+    let bundle_bytes = crate::asset_bundle::recompress::tests::fixture(&bundle_data, false);
+    let bundle_content = crate::asset_bundle::recompress::content_digest(&bundle_bytes).unwrap();
+    write(&stage, &bundled_resource, &bundle_bytes);
     write(
         &stage,
         &replaced_sample,
@@ -87,7 +94,12 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
             release_zip_sha256: None,
             is_zip: true,
             downloaded: false,
-            files: vec![dll.clone(), sample, replaced_sample],
+            files: vec![
+                dll.clone(),
+                sample,
+                bundled_resource.clone(),
+                replaced_sample,
+            ],
             manifest: Some(archive::new_manifest(
                 "framework",
                 "0.10",
@@ -144,6 +156,22 @@ fn same_root_framework_bundle_and_map_update_keep_disjoint_tree_endpoints() {
         )
         .unwrap(),
         b"new bundled sample"
+    );
+    let installed_bundle = f
+        .roots
+        .game_root
+        .join(format!("{package}/levels/BundledExample/resource.bundle"));
+    assert!(
+        !crate::asset_bundle::recompress::needs_conversion(
+            &installed_bundle,
+            crate::asset_bundle::Recompression::Lz4Hc3,
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        crate::asset_bundle::recompress::content_digest(&fs::read(installed_bundle).unwrap())
+            .unwrap(),
+        bundle_content
     );
     assert!(
         !f.roots

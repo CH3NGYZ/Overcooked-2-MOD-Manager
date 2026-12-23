@@ -136,7 +136,9 @@ fn errors_and_panics_release_same_block_waiters_and_remain_retryable() {
 #[test]
 #[ignore = "requires the installed commonW3 LZMA bundle; reads only"]
 fn real_large_lzma_ranges_match_uncached_reads_and_reuse_one_block() {
-    use crate::asset_bundle::{bundle_file_names, bundle_needs_conversion, read_bundle_file_range};
+    use crate::asset_bundle::{
+        Recompression, bundle_file_names, read_bundle_file_range, recompress,
+    };
 
     let path = std::env::var_os("OC2_LZMA_BUNDLE_FIXTURE")
         .map(PathBuf::from)
@@ -144,7 +146,10 @@ fn real_large_lzma_ranges_match_uncached_reads_and_reuse_one_block() {
             "E:/SteamLibrary/steamapps/common/Overcooked! 2/BepInEx/plugins/OC2DIYLevelRuntimeWLoader/commonW3"
                 .into()
         });
-    assert!(bundle_needs_conversion(&path).unwrap(), "LZMA fixture");
+    assert!(
+        recompress::needs_conversion(&path, Recompression::Lz4Hc3).unwrap(),
+        "LZMA fixture"
+    );
     let name = bundle_file_names(&path).unwrap().remove(0);
     let started = std::time::Instant::now();
     let expected = read_bundle_file_range(&path, &name, 0, Some(8192), None).unwrap();

@@ -70,11 +70,36 @@ pub(crate) fn content_digest(bytes: &[u8]) -> Result<[u8; 32], ParseError> {
 const CHUNK_SIZE: usize = 128 * 1024;
 const LZMA_MEMORY_LIMIT: u64 = 128 * 1024 * 1024;
 
+#[path = "recompress/encoding.rs"]
+mod encoding;
+
+impl Recompression {
+    fn matches_source(self, layout: &BundleLayout) -> bool {
+        layout.blocks.iter().any(|&(_, _, flags)| match self {
+            Self::Lz4Hc3 => flags & 63 == 1,
+            Self::Lzma => matches!(flags & 63, 2 | 3),
+        })
+    }
+}
+
+/// Inspect only the header and block table before allocating staging files.
+pub(crate) fn needs_conversion(path: &Path, target: Recompression) -> Result<bool, ParseError> {
+    let mut file = File::open(path)?;
+    let length = file_length(&file)?;
+    Ok(target.matches_source(&ranges::read_layout(&mut file, length)?))
+}
+
+fn file_length(file: &File) -> Result<usize, ParseError> {
+    usize::try_from(file.metadata()?.len())
+        .map_err(|_| ParseError::Corrupt("file too large".into()))
+}
+
 /// `output` must be a separate, readable and writable staging file. Publish it
 /// only on `Ok(true)` and after checking that the source still matches the snapshot.
-pub(crate) fn to_lz4hc3_file(
+pub(crate) fn convert_file(
     source: &Path,
     output: &mut File,
+    target: Recompression,
     progress: &dyn Fn(usize, usize),
     should_continue: &dyn Fn() -> bool,
 ) -> Result<bool, ParseError> {
@@ -82,9 +107,16 @@ pub(crate) fn to_lz4hc3_file(
         return Ok(false);
     }
     let mut source = File::open(source)?;
-    let length = usize::try_from(source.metadata()?.len())
-        .map_err(|_| ParseError::Corrupt("file too large".into()))?;
-    let Some(length) = convert(&mut source, length, output, progress, should_continue)? else {
+    let length = file_length(&source)?;
+    let Some(length) = convert(
+        &mut source,
+        length,
+        output,
+        target,
+        progress,
+        should_continue,
+    )?
+    else {
         return Ok(false);
     };
     output.set_len(length as u64)?;
@@ -106,44 +138,49 @@ fn convert(
     source: &mut (impl Read + Seek),
     length: usize,
     output: &mut (impl Read + Write + Seek),
+    target: Recompression,
     progress: &dyn Fn(usize, usize),
     should_continue: &dyn Fn() -> bool,
 ) -> Result<Option<usize>, ParseError> {
-    let (layout, header, info, directory_start) =
-        bundle_conversion_layout(length, |start, size| read_range(source, start, size))?;
-    if !layout.blocks.iter().any(|block| block.2 & 63 == 1) {
+    let ParsedBundleLayout {
+        layout,
+        header,
+        info,
+        directory_start,
+    } = parse_bundle_layout(length, usize::MAX, |start, size| {
+        read_range(source, start, size)
+    })?;
+    if !target.matches_source(&layout) {
         return Ok(None);
     }
     if header.version != 6 || header.flags & !0xff != 0 || header.flags & 0x40 == 0 {
         return Err(ParseError::Corrupt("unsupported conversion layout".into()));
     }
-    let [(plain, packed, kind)] = *layout.blocks.as_slice() else {
-        return Err(ParseError::Corrupt("unsupported conversion blocks".into()));
-    };
-    if kind & !0x7f != 0 {
-        return Err(ParseError::Corrupt("unsupported conversion blocks".into()));
-    }
     if layout
-        .directory
+        .blocks
         .iter()
-        .any(|(_, offset, size)| offset.checked_add(*size).is_none_or(|end| end > plain))
+        .any(|&(_, _, flags)| flags & !0x7f != 0 || flags & 63 > 3)
+        || (matches!(target, Recompression::Lz4Hc3) && layout.blocks.len() != 1)
     {
-        return Err(ParseError::Corrupt("directory extent".into()));
+        return Err(ParseError::Corrupt("unsupported conversion blocks".into()));
     }
     let data_end = if header.flags & 0x80 != 0 {
         header.info_start
     } else {
         length
     };
-    if layout.data_start.checked_add(packed) != Some(data_end) {
+    if !fills_data_extent(&layout, data_end) {
         return Err(ParseError::Corrupt("data extent".into()));
     }
-
+    // Either input or output uses the game's single LZMA block layout (u32 sizes).
+    let plain = u32::try_from(layout.total)
+        .map_err(|_| ParseError::Corrupt("LZMA block too large".into()))?;
+    let count = match target {
+        Recompression::Lz4Hc3 => (plain as usize).div_ceil(CHUNK_SIZE),
+        Recompression::Lzma => 1,
+    };
     let prefix = read_range(source, 0, header.size_offset)?;
-    source.seek(SeekFrom::Start(layout.data_start as u64))?;
-    let mut decoder = lzma_reader(source, packed)?;
     let directory = &info[directory_start..];
-    let count = plain.div_ceil(CHUNK_SIZE);
     let table_size = count * 10;
     let info_size = u32::try_from(20 + table_size + directory.len())
         .map_err(|_| ParseError::Corrupt("info too large".into()))?;
@@ -152,51 +189,50 @@ fn convert(
     output.write_all(&0i64.to_be_bytes())?;
     output.write_all(&info_size.to_be_bytes())?;
     output.write_all(&info_size.to_be_bytes())?;
-    // Front metadata is uncompressed and data blocks are independently decompressible.
-    output.write_all(&0x40u32.to_be_bytes())?;
+    output.write_all(&0x40u32.to_be_bytes())?; // Uncompressed front metadata.
     output.write_all(&info[..16])?;
     output.write_all(&(count as u32).to_be_bytes())?;
     let table_start = output.stream_position()?;
     output.seek(SeekFrom::Current(table_size as i64))?;
     output.write_all(directory)?;
     drop(info);
+    let data_start = output.stream_position()?;
 
     let mut records = Vec::with_capacity(table_size);
     let mut decoded_hash = Sha256::new();
-    let mut chunk = vec![0; CHUNK_SIZE];
-    let progress_total = plain.saturating_mul(2);
-    for start in (0..plain).step_by(CHUNK_SIZE) {
-        if !should_continue() {
-            return Ok(None);
+    let plain_size = plain as usize;
+    let progress_total = plain_size.saturating_mul(2);
+    let mut encoded_length = 0;
+    let mut record_progress = |chunk: &[u8]| {
+        decoded_hash.update(chunk);
+        encoded_length += chunk.len();
+        progress(encoded_length, progress_total);
+    };
+    match target {
+        Recompression::Lz4Hc3 => {
+            if !visit_decoded(source, &layout, should_continue, |chunk| {
+                encoding::write_lz4hc3(output, &mut records, chunk)?;
+                record_progress(chunk);
+                Ok(())
+            })? {
+                return Ok(None);
+            }
         }
-        let chunk = &mut chunk[..(plain - start).min(CHUNK_SIZE)];
-        decoder.read_exact(chunk).map_err(lzma_error)?;
-        decoded_hash.update(&*chunk);
-        // UnityFS stores raw LZ4HC level 3 blocks without a frame header.
-        let compressed = lz4::block::compress(
-            chunk,
-            Some(lz4::block::CompressionMode::HIGHCOMPRESSION(3)),
-            false,
-        )
-        .map_err(|err| ParseError::Corrupt(format!("LZ4HC3 compression: {err}")))?;
-        let (payload, kind) = if compressed.len() < chunk.len() {
-            (compressed.as_slice(), 3u16)
-        } else {
-            (&*chunk, 0u16)
-        };
-        output.write_all(payload)?;
-        records.extend_from_slice(&(chunk.len() as u32).to_be_bytes());
-        records.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        records.extend_from_slice(&kind.to_be_bytes());
-        progress(start + chunk.len(), progress_total);
+        Recompression::Lzma => {
+            let mut encoder = encoding::lzma_encoder(&mut *output)?;
+            if !visit_decoded(source, &layout, should_continue, |chunk| {
+                encoder.write_all(chunk)?;
+                record_progress(chunk);
+                Ok(())
+            })? {
+                return Ok(None);
+            }
+            encoder.finish()?;
+            let packed = u32::try_from(output.stream_position()? - data_start)
+                .map_err(|_| ParseError::Corrupt("compressed LZMA block too large".into()))?;
+            encoding::push_record(&mut records, plain, packed, 0x41);
+        }
     }
-    if !should_continue() {
-        return Ok(None);
-    }
-    if decoder.read(&mut [0]).map_err(lzma_error)? != 0 {
-        return Err(ParseError::Corrupt("LZMA size overflow".into()));
-    }
-    drop(decoder);
     let output_len = usize::try_from(output.stream_position()?)
         .map_err(|_| ParseError::Corrupt("file too large".into()))?;
     let bundle_size =
@@ -210,46 +246,114 @@ fn convert(
     let rewritten = bundle_layout_with_limit(output_len, usize::MAX, |start, size| {
         read_range(output, start, size)
     })?;
-    if rewritten.total != plain || rewritten.directory_digest != layout.directory_digest {
+    if rewritten.total != plain_size || rewritten.directory_digest != layout.directory_digest {
         return Err(ParseError::Corrupt(
             "recompression directory mismatch".into(),
         ));
     }
-    output.seek(SeekFrom::Start(rewritten.data_start as u64))?;
+    let valid_blocks = match target {
+        Recompression::Lz4Hc3 => {
+            rewritten.blocks.len() == count
+                && rewritten.blocks.iter().all(|&(size, packed, flags)| {
+                    matches!(flags, 0 | 3) && size <= CHUNK_SIZE && packed <= size
+                })
+        }
+        Recompression::Lzma => matches!(rewritten.blocks.as_slice(), [(_, _, 0x41)]),
+    };
+    if !valid_blocks || !fills_data_extent(&rewritten, output_len) {
+        return Err(ParseError::Corrupt("recompression block extent".into()));
+    }
     let mut verified_hash = Sha256::new();
-    let mut verified_length = 0usize;
-    let mut verified_packed = rewritten.data_start;
-    for (plain_block, packed_block, kind) in rewritten.blocks {
-        if !should_continue() {
-            return Ok(None);
+    let mut verified_length = 0;
+    if !visit_decoded(output, &rewritten, should_continue, |chunk| {
+        verified_hash.update(chunk);
+        verified_length += chunk.len();
+        if verified_length < plain_size {
+            progress(plain_size.saturating_add(verified_length), progress_total);
         }
-        if !matches!(kind, 0 | 3) || plain_block > CHUNK_SIZE || packed_block > plain_block {
-            return Err(ParseError::Corrupt("recompression block extent".into()));
-        }
-        verified_packed = verified_packed
-            .checked_add(packed_block)
-            .filter(|&end| end <= output_len)
-            .ok_or_else(|| ParseError::Corrupt("recompression block extent".into()))?;
-        let mut payload = vec![0; packed_block];
-        output.read_exact(&mut payload)?;
-        let block = decompress(&payload, plain_block, Compression::from_flags(kind as u32)?)?;
-        verified_hash.update(&block);
-        verified_length += block.len();
-        if verified_length < plain {
-            progress(plain.saturating_add(verified_length), progress_total);
-        }
-    }
-    if verified_length != plain
-        || verified_packed != output_len
-        || verified_hash.finalize() != decoded_hash.finalize()
-    {
-        return Err(ParseError::Corrupt("recompression content mismatch".into()));
-    }
-    if !should_continue() {
+        Ok(())
+    })? {
         return Ok(None);
+    }
+    if verified_length != plain_size || verified_hash.finalize() != decoded_hash.finalize() {
+        return Err(ParseError::Corrupt("recompression content mismatch".into()));
     }
     progress(progress_total, progress_total);
     Ok(Some(output_len))
+}
+
+// The layout parser already bounds each packed block by the end of the file.
+fn fills_data_extent(layout: &BundleLayout, end: usize) -> bool {
+    layout.data_start + layout.blocks.iter().map(|block| block.1).sum::<usize>() == end
+}
+
+fn visit_decoded(
+    source: &mut (impl Read + Seek),
+    layout: &BundleLayout,
+    should_continue: &dyn Fn() -> bool,
+    mut visit: impl FnMut(&[u8]) -> Result<(), ParseError>,
+) -> Result<bool, ParseError> {
+    let mut chunk = vec![0; CHUNK_SIZE];
+    let mut offset = layout.data_start;
+    source.seek(SeekFrom::Start(offset as u64))?;
+    for &(plain, packed, kind) in &layout.blocks {
+        if !should_continue() {
+            return Ok(false);
+        }
+        let compression = Compression::from_flags(kind.into())?;
+        let mut read_chunks = |decoded: &mut dyn Read| -> Result<bool, ParseError> {
+            let lzma = compression == Compression::Lzma;
+            for start in (0..plain).step_by(CHUNK_SIZE) {
+                if !should_continue() {
+                    return Ok(false);
+                }
+                let chunk = &mut chunk[..(plain - start).min(CHUNK_SIZE)];
+                decoded
+                    .read_exact(chunk)
+                    .map_err(|err| if lzma { lzma_error(err) } else { err.into() })?;
+                visit(chunk)?;
+            }
+            if lzma {
+                if !should_continue() {
+                    return Ok(false);
+                }
+                if decoded.read(&mut [0]).map_err(lzma_error)? != 0 {
+                    return Err(ParseError::Corrupt("LZMA size overflow".into()));
+                }
+            }
+            Ok(true)
+        };
+        offset += packed;
+        let completed = match compression {
+            Compression::None if plain == packed => read_chunks(source)?,
+            Compression::None => return Err(ParseError::Corrupt("raw block size".into())),
+            Compression::Lzma => {
+                let completed = read_chunks(&mut lzma_reader(&mut *source, packed)?)?;
+                // A valid stream can end before the last byte of its declared block.
+                if completed {
+                    source.seek(SeekFrom::Start(offset as u64))?;
+                }
+                completed
+            }
+            Compression::Lz4 | Compression::Lz4HighCompression => {
+                // Raw LZ4 requires one complete block, not the whole bundle, in memory.
+                if plain > MAX_BUNDLE_RANGE_BYTES || packed > MAX_BUNDLE_RANGE_BYTES {
+                    return Err(ParseError::Corrupt("LZ4 block too large".into()));
+                }
+                let mut payload = vec![0; packed];
+                source.read_exact(&mut payload)?;
+                let block = decompress(&payload, plain, compression)?;
+                if block.len() != plain {
+                    return Err(ParseError::Corrupt("LZ4 block size".into()));
+                }
+                read_chunks(&mut block.as_slice())?
+            }
+        };
+        if !completed {
+            return Ok(false);
+        }
+    }
+    Ok(should_continue())
 }
 
 pub(super) fn lzma_error(error: io::Error) -> ParseError {
@@ -330,6 +434,16 @@ pub(crate) fn to_lz4hc3(
     progress: &dyn Fn(usize, usize),
     should_continue: &dyn Fn() -> bool,
 ) -> Result<Option<Vec<u8>>, ParseError> {
+    convert_bytes(bytes, Recompression::Lz4Hc3, progress, should_continue)
+}
+
+#[cfg(test)]
+fn convert_bytes(
+    bytes: &[u8],
+    target: Recompression,
+    progress: &dyn Fn(usize, usize),
+    should_continue: &dyn Fn() -> bool,
+) -> Result<Option<Vec<u8>>, ParseError> {
     if !should_continue() {
         return Ok(None);
     }
@@ -338,6 +452,7 @@ pub(crate) fn to_lz4hc3(
         &mut Cursor::new(bytes),
         bytes.len(),
         &mut output,
+        target,
         progress,
         should_continue,
     )?
@@ -345,193 +460,5 @@ pub(crate) fn to_lz4hc3(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-
-    pub(crate) fn fixture(data: &[u8], at_end: bool) -> Vec<u8> {
-        use std::io::Write;
-        let options = xz2::stream::LzmaOptions::new_preset(1).unwrap();
-        let stream = xz2::stream::Stream::new_lzma_encoder(&options).unwrap();
-        let mut encoder = xz2::write::XzEncoder::new_stream(Vec::new(), stream);
-        encoder.write_all(data).unwrap();
-        let encoded = encoder.finish().unwrap();
-        let mut packed = encoded[..5].to_vec();
-        packed.extend_from_slice(&encoded[13..]);
-        let mut info = vec![0; 16];
-        info.extend_from_slice(&1u32.to_be_bytes());
-        info.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        info.extend_from_slice(&(packed.len() as u32).to_be_bytes());
-        info.extend_from_slice(&0x41u16.to_be_bytes());
-        info.extend_from_slice(&1u32.to_be_bytes());
-        info.extend_from_slice(&0i64.to_be_bytes());
-        info.extend_from_slice(&(data.len() as i64).to_be_bytes());
-        info.extend_from_slice(&4u32.to_be_bytes());
-        info.extend_from_slice(b"CAB-test\0");
-        let mut bundle = b"UnityFS\0".to_vec();
-        bundle.extend_from_slice(&6u32.to_be_bytes());
-        bundle.extend_from_slice(b"5.x.x\02018.4.0f1\0");
-        let size_offset = bundle.len();
-        bundle.extend_from_slice(&0i64.to_be_bytes());
-        bundle.extend_from_slice(&(info.len() as u32).to_be_bytes());
-        bundle.extend_from_slice(&(info.len() as u32).to_be_bytes());
-        bundle.extend_from_slice(&(if at_end { 0xc0u32 } else { 0x40u32 }).to_be_bytes());
-        if at_end {
-            bundle.extend(packed);
-            bundle.extend(info);
-        } else {
-            bundle.extend(info);
-            bundle.extend(packed);
-        }
-        let size = bundle.len() as i64;
-        bundle[size_offset..size_offset + 8].copy_from_slice(&size.to_be_bytes());
-        bundle
-    }
-    #[test]
-    fn front_and_end_metadata_preserve_payload_and_skip_second_conversion() {
-        let data = (0..400_000).map(|i| (i % 251) as u8).collect::<Vec<_>>();
-        for at_end in [false, true] {
-            let source = fixture(&data, at_end);
-            let output = to_lz4hc3(&source, &|_, _| {}, &|| true).unwrap().unwrap();
-            assert_eq!(
-                read_bundle_entries(&source).unwrap(),
-                read_bundle_entries(&output).unwrap()
-            );
-            assert_eq!(bundle_layout(&output).unwrap().blocks.len(), 4);
-            assert_eq!(
-                content_digest(&source).unwrap(),
-                content_digest(&output).unwrap()
-            );
-            assert!(
-                bundle_layout(&output)
-                    .unwrap()
-                    .blocks
-                    .iter()
-                    .all(|b| b.2 == 3)
-            );
-            let layout = bundle_layout(&output).unwrap();
-            let mut position = layout.data_start;
-            for (block, (_, packed, _)) in data.chunks(128 * 1024).zip(&layout.blocks) {
-                let expected = lz4::block::compress(
-                    block,
-                    Some(lz4::block::CompressionMode::HIGHCOMPRESSION(3)),
-                    false,
-                )
-                .unwrap();
-                assert_eq!(&output[position..position + packed], expected);
-                position += packed;
-            }
-            assert!(to_lz4hc3(&output, &|_, _| {}, &|| true).unwrap().is_none());
-            // Existing ordinary LZ4 blocks use the same decoder and remain untouched.
-            let mut ordinary = output.clone();
-            let mut header = BundleReader {
-                bytes: &ordinary,
-                pos: 8,
-            };
-            header.u32().unwrap();
-            header.cstr().unwrap();
-            header.cstr().unwrap();
-            header.i64().unwrap();
-            header.u32().unwrap();
-            header.u32().unwrap();
-            header.u32().unwrap();
-            let info_start = header.pos;
-            for i in 0..layout.blocks.len() {
-                let flag = info_start + 20 + i * 10 + 8;
-                ordinary[flag..flag + 2].copy_from_slice(&2u16.to_be_bytes());
-            }
-            assert!(
-                to_lz4hc3(&ordinary, &|_, _| {}, &|| true)
-                    .unwrap()
-                    .is_none()
-            );
-        }
-    }
-    #[test]
-    fn pause_interrupts_lzma_between_chunks_without_producing_a_replacement() {
-        use std::cell::Cell;
-        let data = vec![7; 1024 * 1024];
-        let source = fixture(&data, false);
-        let calls = Cell::new(0);
-        let result = to_lz4hc3(&source, &|_, _| {}, &|| {
-            calls.set(calls.get() + 1);
-            calls.get() <= 3
-        })
-        .unwrap();
-        assert!(result.is_none());
-        assert_eq!(calls.get(), 4);
-        assert!(to_lz4hc3(&source, &|_, _| {}, &|| true).unwrap().is_some());
-    }
-    #[test]
-    fn truncated_bundle_cannot_convert() {
-        let mut source = fixture(&vec![7; 1024], false);
-        source.pop();
-        assert!(to_lz4hc3(&source, &|_, _| {}, &|| true).is_err());
-    }
-
-    #[test]
-    fn recompresses_large_info_without_changing_level_metadata() {
-        let Some(path) = std::env::var_os("OC2_LARGE_INFO_FIXTURE") else {
-            return;
-        };
-        let path = Path::new(&path);
-        let parse = |path| {
-            let entries = read_bundle_metadata_file(path).expect("read large info metadata nodes");
-            metadata_documents(entries)
-                .find_map(|(_, file)| collect_level_set(&file))
-                .expect("parse level set metadata")
-        };
-        let before = parse(path);
-        let mut output = tempfile::NamedTempFile::new().unwrap();
-        if to_lz4hc3_file(path, output.as_file_mut(), &|_, _| {}, &|| true)
-            .expect("process large info")
-        {
-            assert_eq!(parse(output.path()), before);
-            let mut skipped = tempfile::tempfile().unwrap();
-            assert!(!to_lz4hc3_file(output.path(), &mut skipped, &|_, _| {}, &|| true).unwrap());
-        } else {
-            assert!(!bundle_needs_conversion(path).unwrap());
-        }
-    }
-
-    #[test]
-    fn incompressible_block_stays_raw() {
-        let mut state = 0x12345678u32;
-        let data = (0..128 * 1024)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                state as u8
-            })
-            .collect::<Vec<_>>();
-        let source = fixture(&data, false);
-        let output = to_lz4hc3(&source, &|_, _| {}, &|| true).unwrap().unwrap();
-        assert_eq!(bundle_layout(&output).unwrap().blocks[0].2, 0);
-        assert_eq!(
-            read_bundle_entries(&source).unwrap(),
-            read_bundle_entries(&output).unwrap()
-        );
-        assert!(to_lz4hc3(&output, &|_, _| {}, &|| true).unwrap().is_none());
-    }
-    #[test]
-    #[ignore = "requires the installed pear info fixture"]
-    fn real_lzma_info_recompresses_without_changing_entries() {
-        let path = std::env::var_os("OC2_LZMA_INFO_FIXTURE").map(std::path::PathBuf::from).unwrap_or_else(||
-            "E:/SteamLibrary/steamapps/common/Overcooked! 2/BepInEx/plugins/OC2DIYLevel/levels/pear_v11.0(菊花梨）/info_pear".into()
-        );
-        let bytes = std::fs::read(path).expect("real info fixture");
-        let source = bytes.clone();
-        let output = to_lz4hc3(&source, &|_, _| {}, &|| true)
-            .expect("recompress")
-            .expect("LZMA fixture");
-        assert_ne!(bytes, output);
-        assert_eq!(
-            read_bundle_entries(&source).unwrap(),
-            read_bundle_entries(&output).unwrap()
-        );
-        assert_eq!(
-            parse_level_set(&source).unwrap(),
-            parse_level_set(&output).unwrap()
-        );
-    }
-}
+#[path = "recompress/tests.rs"]
+pub(crate) mod tests;

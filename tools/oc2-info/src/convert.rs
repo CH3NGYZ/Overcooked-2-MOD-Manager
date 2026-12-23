@@ -1,4 +1,5 @@
 //! Standalone conversion and directory traversal; the shared converter owns the codec.
+use crate::asset_bundle::Recompression;
 use std::{ffi::OsString, path::Path, process::ExitCode};
 #[cfg(feature = "bundle-recompression")]
 use std::{fs, io};
@@ -8,30 +9,39 @@ mod replace;
 use replace::{replace, snapshot};
 
 /// Select conversion before parsing any other operation or its environment variables.
-pub(super) fn target(arguments: &[OsString]) -> Result<Option<&Path>, &'static str> {
-    let mut positions = arguments
-        .iter()
-        .enumerate()
-        .filter(|(_, arg)| *arg == "--convert");
-    let Some((index, _)) = positions.next() else {
+pub(super) fn request(
+    arguments: &[OsString],
+) -> Result<Option<(Recompression, &Path)>, &'static str> {
+    if arguments.iter().any(|arg| arg == "--convert") {
+        return Err("--convert 已改名为 --convert2lz4hc3；反向转换请用 --convert2lzma");
+    }
+    let mut modes = arguments.iter().enumerate().filter_map(|(index, arg)| {
+        let target = match arg.to_str()? {
+            "--convert2lz4hc3" => Recompression::Lz4Hc3,
+            "--convert2lzma" => Recompression::Lzma,
+            _ => return None,
+        };
+        Some((index, target))
+    });
+    let Some((index, target)) = modes.next() else {
         return Ok(None);
     };
-    if positions.next().is_some() {
-        return Err("--convert 只能给一次");
+    if modes.next().is_some() {
+        return Err("只能指定一个转换参数：--convert2lz4hc3 或 --convert2lzma");
     }
     let path = arguments
         .get(index + 1)
         .filter(|path| !path.is_empty() && !path.to_string_lossy().starts_with('-'))
-        .ok_or("--convert 后面缺少文件或文件夹路径")?;
-    Ok(Some(Path::new(path)))
+        .ok_or("转换参数后面缺少文件或文件夹路径")?;
+    Ok(Some((target, Path::new(path))))
 }
 
-pub(super) fn run(path: &Path) -> ExitCode {
+pub(super) fn run(target: Recompression, path: &Path) -> ExitCode {
     #[cfg(feature = "bundle-recompression")]
     {
-        let stats = scan(path);
+        let stats = scan(target, path);
         eprintln!(
-            "转换完成：扫描 {} 个文件，已转换 {}，跳过非 UnityFS {}，跳过非 LZMA {}，跳过链接 {}，失败 {}",
+            "转换完成：扫描 {} 个文件，已转换 {}，跳过非 UnityFS {}，跳过无需转换 {}，跳过链接 {}，失败 {}",
             stats.files,
             stats.converted,
             stats.not_bundle,
@@ -43,8 +53,8 @@ pub(super) fn run(path: &Path) -> ExitCode {
     }
     #[cfg(not(feature = "bundle-recompression"))]
     {
-        let _ = path;
-        eprintln!("此构建为只读版，不支持 --convert；请使用默认功能重新构建");
+        let _ = (target, path);
+        eprintln!("此构建为只读版，不支持转换；请使用默认功能重新构建");
         ExitCode::from(1)
     }
 }
@@ -67,7 +77,7 @@ fn failed(stats: &mut Summary, path: &Path, error: impl std::fmt::Display) {
 }
 
 #[cfg(feature = "bundle-recompression")]
-fn scan(path: &Path) -> Summary {
+fn scan(target: Recompression, path: &Path) -> Summary {
     let mut stats = Summary::default();
     let mut pending = vec![path.to_path_buf()];
     while let Some(path) = pending.pop() {
@@ -96,7 +106,7 @@ fn scan(path: &Path) -> Summary {
             }
         } else if metadata.is_file() {
             stats.files += 1;
-            match convert_file(&path) {
+            match convert_file(target, &path) {
                 Ok(Outcome::Converted) => stats.converted += 1,
                 Ok(Outcome::NotBundle) => stats.not_bundle += 1,
                 Ok(Outcome::Unchanged) => stats.unchanged += 1,
@@ -131,14 +141,17 @@ enum Outcome {
 }
 
 #[cfg(feature = "bundle-recompression")]
-fn convert_file(path: &Path) -> io::Result<Outcome> {
-    use crate::asset_bundle::{ParseError, bundle_needs_conversion, recompress::to_lz4hc3_file};
-    // Read only the header and block table before creating a snapshot or staging file.
-    match bundle_needs_conversion(path) {
+fn convert_file(target: Recompression, path: &Path) -> io::Result<Outcome> {
+    use crate::asset_bundle::{ParseError, recompress};
+    let codec = match target {
+        Recompression::Lz4Hc3 => "LZ4HC3",
+        Recompression::Lzma => "LZMA",
+    };
+    match recompress::needs_conversion(path, target) {
         Err(ParseError::NotABundle) => return Ok(Outcome::NotBundle),
         Err(error) => return Err(io::Error::other(crate::describe(&error))),
         Ok(false) => {
-            eprintln!("跳过转换：资源已非 LZMA：{}", path.display());
+            eprintln!("跳过转换为 {codec}：{}（不含待转换数据）", path.display());
             return Ok(Outcome::Unchanged);
         }
         Ok(true) => {}
@@ -151,25 +164,30 @@ fn convert_file(path: &Path) -> io::Result<Outcome> {
     let filename = path
         .file_name()
         .ok_or_else(|| io::Error::other("缺少文件名"))?;
-    let target = parent.join(filename);
+    let source = parent.join(filename);
     let mut backup = tempfile::Builder::new()
         .prefix(".oc2-info-backup-")
         .tempfile_in(&parent)?;
-    snapshot(&target, backup.as_file_mut())?;
+    snapshot(&source, backup.as_file_mut())?;
     let mut staging = tempfile::Builder::new()
         .prefix(".oc2-info-convert-")
         .tempfile_in(&parent)?;
     let original_len = backup.as_file().metadata()?.len();
-    let original_path = backup.path().to_owned();
-    if !to_lz4hc3_file(&original_path, staging.as_file_mut(), &|_, _| {}, &|| true)
-        .map_err(|error| io::Error::other(crate::describe(&error)))?
+    if !recompress::convert_file(
+        backup.path(),
+        staging.as_file_mut(),
+        target,
+        &|_, _| {},
+        &|| true,
+    )
+    .map_err(|error| io::Error::other(crate::describe(&error)))?
     {
         return Ok(Outcome::Unchanged);
     }
     let output_len = staging.as_file().metadata()?.len();
-    replace(&target, backup, staging)?;
+    replace(&source, backup, staging)?;
     eprintln!(
-        "已转换为 LZ4HC3：{}（{} → {} 字节）",
+        "已转换为 {codec}：{}（{} → {} 字节）",
         path.display(),
         original_len,
         output_len

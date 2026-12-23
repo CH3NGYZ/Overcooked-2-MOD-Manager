@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    asset_bundle::recompress::{tests::fixture, to_lz4hc3},
+    asset_bundle::{
+        Recompression,
+        recompress::{needs_conversion, tests::fixture, to_lz4hc3},
+    },
     config::ConfigService,
 };
 use std::sync::atomic::Ordering;
@@ -129,7 +132,7 @@ fn real_guid_selected_common_bundles_convert_through_streaming_transactions() {
         let files = paths(&directory, family).unwrap();
         assert!(!files.is_empty(), "{}", directory.display());
         for path in files {
-            let needed = crate::asset_bundle::bundle_needs_conversion(&path).unwrap();
+            let needed = needs_conversion(&path, Recompression::Lz4Hc3).unwrap();
             let started = std::time::Instant::now();
             let convert = || {
                 super::super::convert(
@@ -145,7 +148,7 @@ fn real_guid_selected_common_bundles_convert_through_streaming_transactions() {
                 .unwrap()
             };
             assert_eq!(convert(), Some(needed));
-            assert!(!crate::asset_bundle::bundle_needs_conversion(&path).unwrap());
+            assert!(!needs_conversion(&path, Recompression::Lz4Hc3).unwrap());
             assert_eq!(convert(), Some(false));
             converted[index] += usize::from(needed);
             eprintln!(

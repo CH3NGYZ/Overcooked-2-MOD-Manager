@@ -13,19 +13,29 @@ fn cli(arguments: &[&str]) -> Output {
 }
 
 #[test]
-fn convert_requires_its_own_single_path_even_with_help() {
+fn conversion_modes_require_one_path_and_reject_old_or_mixed_options() {
     for arguments in [
         vec!["--convert"],
-        vec!["--convert", ""],
-        vec!["--help", "--convert"],
-        vec!["--convert", "--json"],
-        vec!["--convert", "first", "--convert", "second"],
-        vec!["--info", "file", "--convert"],
+        vec!["--convert2lz4hc3"],
+        vec!["--convert2lzma"],
+        vec!["--convert2lz4hc3", ""],
+        vec!["--help", "--convert2lz4hc3"],
+        vec!["--convert2lz4hc3", "--json"],
+        vec!["--convert2lz4hc3", "first", "--convert2lz4hc3", "second"],
+        vec!["--convert2lz4hc3", "first", "--convert2lzma", "second"],
+        vec!["--info", "file", "--convert2lzma"],
     ] {
         let output = cli(&arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert!(output.stdout.is_empty());
     }
+    let legacy = cli(&["--convert", "unused-path"]);
+    assert_eq!(legacy.status.code(), Some(2));
+    assert!(
+        String::from_utf8(legacy.stderr)
+            .unwrap()
+            .contains("已改名为 --convert2lz4hc3")
+    );
     assert!(cli(&["--help"]).status.success());
     assert_eq!(cli(&["--not-an-option"]).status.code(), Some(2));
 }
@@ -33,10 +43,12 @@ fn convert_requires_its_own_single_path_even_with_help() {
 #[cfg(not(feature = "bundle-recompression"))]
 #[test]
 fn read_only_build_refuses_conversion() {
-    let output = cli(&["--help", "--convert", "unused-path", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8(output.stderr).unwrap().contains("只读版"));
+    for mode in ["--convert2lz4hc3", "--convert2lzma"] {
+        let output = cli(&["--help", mode, "unused-path", "--json"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr).unwrap().contains("只读版"));
+    }
 }
 
 #[cfg(feature = "bundle-recompression")]
@@ -56,9 +68,10 @@ mod writable {
                 let encoded = encoder.finish().unwrap();
                 [&encoded[..5], &encoded[13..]].concat()
             }
-            2 | 3 => lz4::block::compress(
+            2 => lz4::block::compress(data, None, false).unwrap(),
+            3 => lz4::block::compress(
                 data,
-                Some(lz4::block::CompressionMode::HIGHCOMPRESSION(3)),
+                Some(lz4::block::CompressionMode::HIGHCOMPRESSION(12)),
                 false,
             )
             .unwrap(),
@@ -94,9 +107,12 @@ mod writable {
         bytes
     }
 
-    fn convert(path: &Path) -> Output {
-        cli(&["--convert", path.to_str().unwrap()])
+    fn convert(mode: &str, path: &Path) -> Output {
+        cli(&[mode, path.to_str().unwrap()])
     }
+
+    const TO_LZ4HC3: &str = "--convert2lz4hc3";
+    const TO_LZMA: &str = "--convert2lzma";
 
     fn assert_payload(path: &Path, expected: &[u8]) {
         let bytes = fs::read(path).unwrap();
@@ -130,7 +146,7 @@ mod writable {
             "missing-note",
             "--requires",
             "bad",
-            "--convert",
+            TO_LZ4HC3,
             path.to_str().unwrap(),
             "--asset-version",
         ]);
@@ -142,9 +158,59 @@ mod writable {
         assert!(output.stdout.is_empty());
         assert_payload(&path, &payload);
         let converted = snapshot(&path);
-        assert!(convert(&path).status.success());
+        assert!(convert(TO_LZ4HC3, &path).status.success());
         assert_eq!(snapshot(&path), converted, "second pass must not write");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn reverse_recurses_converts_lz4_and_hc12_and_preserves_skipped_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("子目录");
+        fs::create_dir(&nested).unwrap();
+        let payload = (0..350_000).map(|i| (i % 239) as u8).collect::<Vec<_>>();
+        let lz4 = dir.path().join("lz4");
+        let hc12 = nested.join("hc12");
+        fs::write(&lz4, fixture(&payload, 2, false)).unwrap();
+        fs::write(&hc12, fixture(&payload, 3, true)).unwrap();
+        let raw = dir.path().join("raw");
+        let lzma = nested.join("already-lzma");
+        fs::write(&raw, fixture(&payload, 0, false)).unwrap();
+        fs::write(&lzma, fixture(&payload, 1, false)).unwrap();
+        let raw_before = snapshot(&raw);
+        let lzma_before = snapshot(&lzma);
+
+        let output = cli(&["--help", TO_LZMA, dir.path().to_str().unwrap(), "--json"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("已转换 2")
+        );
+        assert_eq!(snapshot(&raw), raw_before);
+        assert_eq!(snapshot(&lzma), lzma_before);
+        let encoded = [snapshot(&lz4), snapshot(&hc12)];
+        assert!(convert(TO_LZMA, dir.path()).status.success());
+        for (path, before) in [lz4, hc12].into_iter().zip(encoded) {
+            assert_eq!(snapshot(&path), before, "second pass must not write");
+            let output = convert(TO_LZ4HC3, &path);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8(output.stderr)
+                    .unwrap()
+                    .contains("已转换 1")
+            );
+            assert_payload(&path, &payload);
+        }
     }
 
     #[test]
@@ -171,7 +237,7 @@ mod writable {
             fs::write(&path, data).unwrap();
             untouched.push((path.clone(), snapshot(&path)));
         }
-        let output = convert(dir.path());
+        let output = convert(TO_LZ4HC3, dir.path());
         assert!(
             output.status.success(),
             "{}",
@@ -181,7 +247,7 @@ mod writable {
         let report = String::from_utf8(output.stderr).unwrap();
         assert!(
             report.contains(
-                "扫描 7 个文件，已转换 2，跳过非 UnityFS 2，跳过非 LZMA 3，跳过链接 0，失败 0"
+                "扫描 7 个文件，已转换 2，跳过非 UnityFS 2，跳过无需转换 3，跳过链接 0，失败 0"
             ),
             "{report}"
         );
@@ -190,7 +256,7 @@ mod writable {
         }
         assert_payload(&first, &payload);
         assert_payload(&second, &payload);
-        let output = convert(dir.path());
+        let output = convert(TO_LZ4HC3, dir.path());
         assert!(output.status.success());
         assert!(
             String::from_utf8(output.stderr)
@@ -213,7 +279,7 @@ mod writable {
         bytes[8..12].copy_from_slice(&5u32.to_be_bytes());
         fs::write(&unsupported, bytes).unwrap();
         let original = [snapshot(&broken), snapshot(&unsupported)];
-        let output = convert(dir.path());
+        let output = convert(TO_LZ4HC3, dir.path());
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         let report = String::from_utf8(output.stderr).unwrap();
@@ -227,14 +293,30 @@ mod writable {
     }
 
     #[test]
+    fn invalid_lz4_payload_does_not_replace_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid-lz4");
+        let payload = b"bad blocks should fail";
+        let mut bytes = fixture(payload, 2, false);
+        // Keep the UnityFS layout valid while corrupting the LZ4 token stream.
+        let data_start = bytes.len() - lz4::block::compress(payload, None, false).unwrap().len();
+        bytes[data_start..].fill(0xff);
+        fs::write(&path, bytes).unwrap();
+        let before = snapshot(&path);
+        assert_eq!(convert(TO_LZMA, &path).status.code(), Some(1));
+        assert_eq!(snapshot(&path), before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn missing_target_fails_and_plain_file_is_skipped() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("not-here");
-        assert_eq!(convert(&missing).status.code(), Some(1));
+        assert_eq!(convert(TO_LZ4HC3, &missing).status.code(), Some(1));
         let plain = dir.path().join("plain");
         fs::write(&plain, b"plain bytes").unwrap();
         let before = snapshot(&plain);
-        assert!(convert(&plain).status.success());
+        assert!(convert(TO_LZMA, &plain).status.success());
         assert_eq!(snapshot(&plain), before);
     }
 
@@ -248,7 +330,7 @@ mod writable {
         let mut readonly = permissions.clone();
         readonly.set_readonly(true);
         fs::set_permissions(&path, readonly).unwrap();
-        let output = convert(&path);
+        let output = convert(TO_LZ4HC3, &path);
         let after = snapshot(&path);
         fs::set_permissions(&path, permissions).unwrap();
         assert_eq!(output.status.code(), Some(1));
@@ -277,7 +359,7 @@ mod writable {
             "{}",
             String::from_utf8_lossy(&created.stderr)
         );
-        let output = convert(dir.path());
+        let output = convert(TO_LZ4HC3, dir.path());
         fs::remove_dir(&junction).unwrap();
         assert!(output.status.success());
         assert!(output.stdout.is_empty());

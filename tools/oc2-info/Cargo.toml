@@ -17,7 +17,7 @@ toml = { version = "0.8", features = ["preserve_order"] }
 toml_edit = { version = "0.20", features = ["serde"] }
 unityfs = "0.1"
 lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
-# Default builds support --convert; --no-default-features keeps the pure Rust reader.
+# Default builds support recompression; --no-default-features keeps the pure Rust reader.
 lz4 = { version = "1.28", optional = true }
 native-xz2 = { package = "xz2", version = "0.1.7", features = ["static"], optional = true }
 tempfile = { version = "3", optional = true }

@@ -54,12 +54,17 @@ impl Fixture {
 #[test]
 fn retry_restores_original_and_clears_only_the_recovery_record() {
     let fixture = Fixture::new();
+    let failed_identity = FileIdentity::capture(&fixture.source).unwrap().unwrap();
     assert!(fixture.registry.has_pending(&fixture.root));
     fixture.retry().unwrap();
     assert!(!fixture.registry.has_pending(&fixture.root));
     assert!(!fixture.registry.blocks_conversion(&fixture.source));
     assert_eq!(fs::read(&fixture.source).unwrap(), b"original");
     assert_eq!(fs::read(&fixture.backup).unwrap(), b"original");
+    assert_ne!(
+        FileIdentity::capture(&fixture.source).unwrap().unwrap(),
+        failed_identity
+    );
 }
 
 #[test]

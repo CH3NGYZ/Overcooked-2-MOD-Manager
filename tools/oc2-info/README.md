@@ -15,7 +15,8 @@
 oc2-info --info <info 文件路径> [选项]   # 读 info 生成声明块
 oc2-info --info <info 文件路径> --json   # 读取 info 版本、关卡与资源路径
 oc2-info --print <note 文件>             # 回读已有声明块，校验后重新输出
-oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操作
+oc2-info --convert2lz4hc3 <文件或文件夹>  # LZMA 转 LZ4HC3
+oc2-info --convert2lzma <文件或文件夹>    # LZ4/LZ4HC 转 LZMA
 ```
 
 ### 参数
@@ -54,8 +55,9 @@ oc2-info --convert <文件或文件夹>        # 独立转换，忽略其他操�
 | `--relations-for <区间>` | 开始一组按**当前地图包版本**选择的完整关系覆盖 | 例 `">=1.0,<=2.0"` | 后续关系进入 `default` |
 | `--requires` / `--compatible` / `--conflicts` | 开始一条关系；随后必须用 `--guid`、`--mapid` 或 `--filename` 指定唯一目标，可加 `--version`、`--location`、`--hash` | 例 `--requires --guid com.example.base --version ">=1.0"` | 不生成此条关系 |
 | `--json` | 单行 JSON，含 info 身份、关卡列表、内部路径及外部引用；只有显式给 `--mapid` 才输出该字段 | — | — |
-| `--convert <路径>` | 独立将 LZMA UnityFS Bundle 转为 LZ4HC3，文件夹递归扫描所有文件 | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
-| `--print <文件>` | 回读并校验 `<!-- oc2-map -->` 块，再按当前格式重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（1）；与 `--info` / `--json` 互斥；存在 `--convert` 时忽略本操作 |
+| `--convert2lz4hc3 <路径>` | 独立将 LZMA UnityFS Bundle 转为 LZ4HC3 | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
+| `--convert2lzma <路径>` | 独立将 LZ4 或任意 HC 等级的 UnityFS Bundle 转为 LZMA | 一个文件或文件夹；忽略其他参数和 `OC2_MAP_*` 环境变量 | 不给则执行原有读取/回读操作 |
+| `--print <文件>` | 回读并校验 `<!-- oc2-map -->` 块，再按当前格式重新输出 | 一份 Release note 的 markdown 文件 | 报错退出（1）；与 `--info` / `--json` 互斥；存在转换参数时忽略本操作 |
 | `--help` / `-h` | 打印完整说明 | — | — |
 
 关系参数可以重复，也可以混用三种目标。每条关系必须显式写 `--guid`、`--mapid` 或 `--filename`；目标版本用 `--version`，当前地图版本覆盖用 `--relations-for`。地图 ID 和区间务必加引号，避免 shell 将 `>` 等字符当作重定向。
@@ -518,32 +520,34 @@ BAT 默认从 `target/release/` 查找 exe。若指定了其他 `--target-dir`�
 普通声明和 `--json` 从磁盘按块读取包含序列化元数据的条目，并跳过独立的纹理和资源流。默认构建对 LZMA 使用与转换相同的流式解码，外部流再大也无需整包展开到内存。单个序列化条目仍有 128 MiB 上限。`--json` 输出单行 JSON。已用真实梨之盛宴 `info_pear` 验证 `bundle_path=pear/info_pear`、11 关、5 条外部引用和 1189 条字符串路径。
 
 
-## 原地转换：--convert <文件或文件夹>
+## UnityFS 双向转换：--convert2lz4hc3 / --convert2lzma
 
 ```powershell
-# 转换单个 info 或场景 Bundle
-oc2-info --convert "D:\maps\pear\info_pear"
-# 递归扫描这个文件夹里的所有文件，不依赖扩展名或 info 文件名
-oc2-info --convert "D:\maps"
-# 只执行转换；--info、--json、--print、--help 等其他操作都会被忽略
-oc2-info --info "不存在的文件" --json --convert "D:\maps" --print "不存在的说明.md"
+# LZMA → LZ4HC3，适合管理器安装后处理或游戏目录
+oc2-info --convert2lz4hc3 "D:\maps\pear\info_pear"
+
+# LZ4、LZ4HC 或未压缩块 → LZMA，适合地图作者压缩发布包
+oc2-info --convert2lzma "D:\maps\pear"
+
+# 只执行所选转换；其他参数、帮助和 OC2_MAP_* 环境变量都会被忽略
+oc2-info --info "不存在的文件" --json --convert2lzma "D:\maps" --print "不存在的说明.md"
 ```
 
-`--convert` 必须紧跟一个文件或文件夹路径，只能给一次。它在解析其他参数、关系、环境变量之前执行，因此其他操作的缺参/无效值或无效 `OC2_MAP_*` 不影响转换；不会生成 JSON 或 Release 声明块。旧的无值写法 `--info ... --convert` 不再接受。路径以 `-` 开头时请使用 `./文件名` 或绝对路径。
+两个转换参数互斥，参数后紧跟一个文件或文件夹路径。旧参数 `--convert` 现报改名提示，需改用 `--convert2lz4hc3`。转换先于其他参数、关系和环境变量解析；不会生成 JSON 或 Release 声明块。缺路径、空路径、重复参数或两个模式并用都退出 `2`。路径以 `-` 开头时请使用 `./文件名` 或绝对路径。
 
-这是显式写操作。文件输入只处理自身；文件夹输入递归检查全部普通文件，包括无扩展名和隐藏文件。复用应用的头部/块表读取器判断是否为 UnityFS Bundle、数据块是否包含 LZMA；不跟随符号链接或目录联接。普通文件、已有 LZ4/LZ4HC（含 LZ4HC3）以及未压缩 Bundle 跳过，不重新编码、不写盘。场景 Bundle 无须包含地图集 info 对象。
+这是显式写操作。文件输入只处理自身；文件夹输入递归检查全部普通文件，包括无扩展名和隐藏文件。复用管理器的 UnityFS 头部、块表和解码实现；不跟随符号链接或目录联接，也不直接处理 ZIP。普通文件和不含目标压缩块的 Bundle 跳过，不重新编码、不写盘。反向转换会读取 LZ4、任意等级 LZ4HC 和未压缩数据块。场景 Bundle 无须包含地图集 info 对象。管理器下载/安装路径继续只在安装成功后把游戏目录内的 LZMA 转成 LZ4HC3；地图上传的本地重压本轮不变。
 
-管理器和小工具共用流式转换器。它每次解码 128 KiB，立刻压缩并写入临时文件，随后分块回读校验全部解码字节的 SHA-256 和内部目录，再替换源文件。编码使用 LZ4HC 级别 3，压缩不划算时保留未压缩块。支持 UnityFS v6 单 LZMA 数据块，最大解压大小取决于格式的 32 位块长字段。LZMA 解码器内存上限为 128 MiB。损坏或不支持的文件会报出路径，保留源文件并继续处理目录中的其他文件。
+两端共用流式转换器。LZMA → LZ4HC3 按 128 KiB 解码并压成 HC3，若压缩后变大则保留原始块。LZ4/LZ4HC → LZMA 按块解码，流式编码成 UnityFS v6 的单 LZMA 数据块。输出会重新读取并检查内部目录、块范围和完整载荷 SHA-256；只有检查成功才允许替换。LZMA 数据块长度由 UnityFS 的 32 位字段限制，解码器内存上限为 128 MiB；单个 LZ4 输入块仍须完整驻留内存。反向转换通常会缩小发布文件，但实际比例取决于地图内容。
 
-临时输出和备份创建在源文件同目录，写入并 sync 后重新确认源未变化，再同目录原子替换并回读比较；回读失败尝试恢复备份，恢复失败保留备份并报告路径。成功清理本次临时文件。转换期间不要让其他程序编辑同一文件；源目录需要写权限与足够的临时空间。
+小工具在源文件同目录创建临时输出和备份，写入并 sync 后重新确认源未变化，再同目录原子替换并回读比较；回读失败尝试恢复备份，恢复失败保留备份并报告路径。损坏或不支持的文件保留原件，并继续处理目录中的其他文件。成功清理本次临时文件。转换期间不要让其他程序编辑同一文件；源目录需要写权限与足够的临时空间。
 
-进度、跳过提示和最终汇总写 stderr，stdout 为空。汇总给出扫描文件数、转换数、非 UnityFS 跳过数、非 LZMA 跳过数、链接跳过数和失败数。全部转换/跳过成功退出 `0`；任一处理失败退出 `1`；`--convert` 缺路径、空路径或重复给出退出 `2`。只读构建（`--no-default-features`）拒绝转换并退出 `1`。首次执行需承担 LZMA 解码、HC 编码和内容校验成本。
+进度、跳过提示和最终汇总写 stderr，stdout 为空。汇总给出扫描文件数、转换数、普通文件跳过数、无需转换数、链接跳过数和失败数。全部转换/跳过成功退出 `0`；任一处理失败退出 `1`。只读构建（`--no-default-features`）拒绝转换并退出 `1`。首次执行需承担解码、编码和内容校验成本。
 
 ### 2026-11-12 独立转换验收
 
-- 源职责：`src/convert.rs` 负责参数优先级、递归扫描和汇总，`src/convert/replace.rs` 负责已有安全替换；`tests/convert_cli.rs` 调真实二进制验收。未改共享 `src-tauri` 源码。
+- 历史验收（2026-11-12）：`src/convert.rs` 负责参数优先级、递归扫描和汇总，`src/convert/replace.rs` 负责安全替换；`tests/convert_cli.rs` 调真实二进制验收。当时未改共享 `src-tauri` 源码。
 - 工具目录执行 `cargo fmt -- --check`、`cargo check --locked`、`cargo build --release --locked` 通过；默认 `cargo test --locked` 为 64 单测 + 7 CLI 测试通过、3 个共享真实夹具测试默认忽略；`--no-default-features` 为 59 单测 + 2 CLI 测试通过、2 个默认忽略。CLI 覆盖混合递归、前/后块表、LZ4/HC/未压缩跳过且 mtime 不变、无扩展名/中文空格路径、无效其他操作/环境变量、缺参/重复、损坏/不支持布局后继续、只读文件、Windows 联接循环及只读构建拒绝转换。
 - Release 实跑：原始梨地图 v11.0 ZIP 内的 LZMA `s_pear_1` 副本转换成功；真实 blni v2.1 info 原始为 LZ4，先保留原解码内容和目录重打包成单 LZMA 块再验证。独立 Python `lzma`/`lz4.block` 解码确认容器目录、元数据哈希、每个内部文件及完整数据的 SHA-256 前后一致；info JSON、正常声明块 TOML/`--print` 回读一致。原始 ZIP 和源 info SHA-256 未变。
-- 目录实跑扫描 4 个文件、转换 1、跳过普通文件 2、跳过已转换 Bundle 1、失败 0；再次扫描转换 0，所有内容和 mtime 一致，无临时文件残留。单文件转换约 0.125 秒、目录转换约 0.033 秒、再次扫描约 0.022 秒，仅单次本地观察，不是性能基准。纯 ASCII BAT 转发 `--convert <路径>` 退出 0。
+- 历史目录实跑扫描 4 个文件、转换 1、跳过普通文件 2、跳过已转换 Bundle 1、失败 0；再次扫描转换 0，所有内容和 mtime 一致，无临时文件残留。单文件转换约 0.125 秒、目录转换约 0.033 秒、再次扫描约 0.022 秒，仅单次本地观察，不是性能基准。旧版纯 ASCII BAT 转发 `--convert <路径>` 退出 0。
 - 证据：`.tmp/oc2-info-convert-20261112-087d0d57/results.json` 及同目录 stdout/stderr；较早验收失败源于旧样本已经是 LZ4/HC，没有把它计作 LZMA 转换通过。首次原生构建 MSVC 创建临时文件失败，本次用仓库 `.tmp/oc2-info-native-temp` 作为进程 `TEMP`/`TMP` 后通过；未修改系统环境变量。
 - 未验 Unity 游戏加载、macOS、CI、强杀/断电恢复；不支持的转换布局保持报错并保留原文件。

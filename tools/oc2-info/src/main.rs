@@ -107,9 +107,10 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
 用法：
   oc2-info --info <info 文件路径> [选项]   读 info 生成声明块
   oc2-info --print <note 文件>             回读已有声明块，校验后重新输出
-  oc2-info --convert <文件或文件夹>        只转换 LZMA Bundle，忽略其他操作
+  oc2-info --convert2lz4hc3 <文件或文件夹>  LZMA → LZ4HC3
+  oc2-info --convert2lzma <文件或文件夹>    LZ4 / LZ4HC → LZMA
 
-读取 info 时必填（--convert / --print 模式不需要）：
+读取 info 时必填（转换和 --print 模式不需要）：
   --info <路径>        本地 info 文件路径（ZIP 里 BepInEx/plugins/OC2DIYLevel/levels/<集>/info）
 
 展示名（不写就用 info 里的中英名）：
@@ -196,11 +197,12 @@ const USAGE: &str = r#"oc2-info —— 读取 OC2 地图集 info，生成 Releas
   见 README「关系」一节。
 
 其它：
-  --convert <路径>     独立转换模式，优先于所有其他参数与 OC2_MAP_* 环境变量；
-                       文件只处理自身，文件夹递归检查全部文件（不跟随链接）；
-                       按内容识别 UnityFS，LZMA 转为 LZ4HC3 并安全替换源文件，
-                       跳过非 Bundle、LZ4、LZ4HC 与未压缩文件；不再读取 info
-                       或输出 JSON / 声明块。进度和汇总写 stderr，失败退出 1
+  --convert2lz4hc3     把 LZMA Bundle 转为 LZ4HC3；原 --convert 已改名
+  --convert2lzma       把 LZ4 或任意等级的 LZ4HC Bundle 转为 LZMA
+                       两个参数互斥，后接一个文件或文件夹路径，忽略其他操作和环境变量；
+                       文件夹递归按内容识别 UnityFS，不跟随链接或直接处理 ZIP；
+                       转换校验后替换原文件。跳过无需转换的 Bundle 和普通文件。
+                       不输出 JSON / 声明块，汇总写 stderr，失败退出 1
   --json               输出地图身份、关卡、路径与外部引用，仅显式指定时含 mapid
   --print <note 文件>  校验并输出 <!-- oc2-map --> 块，保留版本表顺序及关系覆盖组，
                        版本表使用 asset_versions，关系只接受 relations.default / relations.by_version。
@@ -487,8 +489,8 @@ mod relations_wire;
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    match convert::target(&arguments) {
-        Ok(Some(path)) => return convert::run(path),
+    match convert::request(&arguments) {
+        Ok(Some((target, path))) => return convert::run(target, path),
         Err(message) => return usage_error(message),
         Ok(None) => {}
     }

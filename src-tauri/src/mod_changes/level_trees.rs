@@ -11,6 +11,7 @@ use super::{
 use std::{
     collections::BTreeSet,
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -25,6 +26,48 @@ pub(crate) struct Replacement {
     pub target_dir: String,
     pub previous: Option<(String, Fingerprint)>,
     pub member_prefix: String,
+}
+
+pub(crate) fn convert_staged_map_tree(root: &Path) -> Result<(), String> {
+    use crate::asset_bundle::{Recompression, recompress};
+
+    for entry in walkdir::WalkDir::new(root).follow_links(false) {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+        let mut magic = [0; 8];
+        if file.read_exact(&mut magic).is_err() || &magic != b"UnityFS\0" {
+            continue;
+        }
+        let target = Recompression::Lz4Hc3;
+        if !recompress::needs_conversion(path, target).map_err(|error| error.to_string())? {
+            continue;
+        }
+        let parent = path.parent().ok_or("map bundle has no parent directory")?;
+        let permissions = file
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .permissions();
+        drop(file);
+        let mut output =
+            tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+        if !recompress::convert_file(path, output.as_file_mut(), target, &|_, _| {}, &|| true)
+            .map_err(|error| error.to_string())?
+        {
+            return Err("staged map conversion did not complete".into());
+        }
+        output
+            .as_file()
+            .set_permissions(permissions)
+            .and_then(|()| output.as_file().sync_all())
+            .map_err(|error| error.to_string())?;
+        let staged = output.into_temp_path();
+        crate::mod_changes::transaction::durable_rename(&staged, path, true)?;
+    }
+    Ok(())
 }
 
 pub(super) struct Composition {

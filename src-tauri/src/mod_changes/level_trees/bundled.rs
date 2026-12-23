@@ -205,7 +205,9 @@ pub(super) fn merge_missing_maps(
     destination: &str,
 ) -> Result<(), String> {
     for (name, source, _) in missing_maps(session, roots, stage, destination, &[])? {
-        stage_tree(&source, &stage.join(name), &Fingerprint::capture(&source)?)?;
+        let staged = stage.join(name);
+        stage_tree(&source, &staged, &Fingerprint::capture(&source)?)?;
+        super::convert_staged_map_tree(&staged)?;
     }
     Ok(())
 }
@@ -235,7 +237,9 @@ pub(super) fn compose_missing_maps(
         let staged = session
             .staging
             .join(format!("bundled-map-{}", uuid::Uuid::new_v4()));
-        let fingerprint = stage_tree(&source, &staged, &Fingerprint::capture(&source)?)?;
+        stage_tree(&source, &staged, &Fingerprint::capture(&source)?)?;
+        super::convert_staged_map_tree(&staged)?;
+        let fingerprint = Fingerprint::capture(&staged)?;
         push_tree(
             &mut result.mutations,
             &mut targets,
@@ -269,5 +273,47 @@ mod tests {
         );
         assert!(map_directory("Package/levels/info", "package/levels").is_none());
         assert!(map_directory("Package/levels", "package/levels").is_none());
+    }
+
+    #[test]
+    fn staged_map_conversion_is_lossless_and_skips_already_converted_bundles() {
+        let directory = tempfile::tempdir().unwrap();
+        let bundle_path = directory.path().join("info");
+        let data = (0..400_000)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        let original = crate::asset_bundle::recompress::tests::fixture(&data, false);
+        let expected = crate::asset_bundle::recompress::content_digest(&original).unwrap();
+        std::fs::write(&bundle_path, &original).unwrap();
+
+        super::super::convert_staged_map_tree(directory.path()).unwrap();
+        let converted = std::fs::read(&bundle_path).unwrap();
+        assert_ne!(converted, original);
+        assert_eq!(
+            crate::asset_bundle::recompress::content_digest(&converted).unwrap(),
+            expected
+        );
+        assert!(
+            !crate::asset_bundle::recompress::needs_conversion(
+                &bundle_path,
+                crate::asset_bundle::Recompression::Lz4Hc3
+            )
+            .unwrap()
+        );
+
+        super::super::convert_staged_map_tree(directory.path()).unwrap();
+        assert_eq!(std::fs::read(&bundle_path).unwrap(), converted);
+    }
+
+    #[test]
+    fn failed_staged_map_conversion_keeps_the_unconverted_file_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let bundle_path = directory.path().join("info");
+        let mut broken = crate::asset_bundle::recompress::tests::fixture(b"map data", false);
+        broken.pop();
+        std::fs::write(&bundle_path, &broken).unwrap();
+
+        assert!(super::super::convert_staged_map_tree(directory.path()).is_err());
+        assert_eq!(std::fs::read(bundle_path).unwrap(), broken);
     }
 }

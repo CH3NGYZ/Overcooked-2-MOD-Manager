@@ -1,4 +1,6 @@
-use super::replacement::{digest, is_current, open_existing, overwrite, verified_backup};
+use super::replacement::{
+    atomic_replace, digest, is_current, open_existing, stage_copy, verified_backup,
+};
 use crate::{file_metadata::FileIdentity, models::LevelCompressionRecovery};
 use std::{
     collections::HashSet,
@@ -255,24 +257,32 @@ fn restore_unchanged(
             }
             _ => error.to_string(),
         })?;
-    if identity != item.identity {
-        return Err(SOURCE_CHANGED.into());
-    }
-    let original =
-        verified_backup(&item.backup, &item.backup_hash).map_err(|error| error.to_string())?;
-    ensure_stopped(&item.game_root)?;
-    if digest(&mut file).map_err(|error| error.to_string())? != *expected
+    if identity != item.identity
+        || digest(&mut file).map_err(|error| error.to_string())? != *expected
         || !is_current(&item.source, &file, &item.identity)
     {
         return Err(SOURCE_CHANGED.into());
     }
-    if let Err(error) = overwrite(&mut file, original, &item.backup_hash) {
-        item.source_hash = digest(&mut file).ok();
-        return Err(error.to_string());
-    }
-    is_current(&item.source, &file, &item.identity)
-        .then_some(())
-        .ok_or_else(|| SOURCE_CHANGED.into())
+    drop(file);
+    ensure_stopped(&item.game_root)?;
+    let original =
+        verified_backup(&item.backup, &item.backup_hash).map_err(|error| error.to_string())?;
+    let parent = item
+        .source
+        .parent()
+        .ok_or_else(|| SOURCE_CHANGED.to_string())?;
+    let staged = stage_copy(parent, original, &item.backup_hash)?;
+    ensure_stopped(&item.game_root)?;
+    let mut current_hash = expected.clone();
+    let result = atomic_replace(
+        &item.source,
+        &mut item.identity,
+        &mut current_hash,
+        &staged,
+        &item.backup_hash,
+    );
+    item.source_hash = Some(current_hash);
+    result
 }
 
 #[cfg(test)]

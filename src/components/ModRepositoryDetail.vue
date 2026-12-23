@@ -199,7 +199,7 @@ const selectedReleaseIsPrerelease = computed(() => {
     :readme-loading="loading" :readme-error="error"
     :dependencies="dependencyRows"
     :versions="releaseOptions" :version="selectedTag" :version-fallback="version"
-    :binding-value="`${repo.username}/${repo.repository}`"
+    :binding-repository="repo"
     :release-tag="selectedRelease?.tag_name || selectedRelease?.name || '—'"
     :published-at="selectedRelease?.published_at ?? null" :prerelease="selectedReleaseIsPrerelease"
     :release-notes="releaseNotes"

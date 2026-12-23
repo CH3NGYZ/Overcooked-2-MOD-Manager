@@ -12,6 +12,8 @@ import { locale, t } from '../i18n'
 import { selectLocalizedMarkdown } from '../localizedMarkdown'
 import { packageReleaseBody } from '../packageReleaseNotes'
 import { formatFileSize, formatLocalDateTime } from '../repositoryAssets'
+import { repositoryHomepage } from '../providers'
+import type { Provider } from '../types'
 import DependencyTable, { type DependencyRow } from './DependencyTable.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import { useReleasePanelFit } from '../composables/useReleasePanelFit'
@@ -51,8 +53,8 @@ const props = withDefaults(
     version?: string | null
     /** 没有下拉选项时显示的版本文本。 */
     versionFallback?: string
-    /** 「版本绑定」的值；留空则整列不渲染。 */
-    bindingValue?: string
+    /** 「版本绑定」的仓库；没有有效坐标时整列不渲染。 */
+    bindingRepository?: { provider: Provider; username: string; repository: string }
     /** 当前版本的依赖声明，为空不渲染表格。 */
     dependencies?: DependencyRow[]
 
@@ -107,7 +109,6 @@ const props = withDefaults(
     versions: () => [],
     version: null,
     versionFallback: '',
-    bindingValue: '',
     releaseTag: '',
     publishedAt: null,
     prerelease: false,
@@ -183,6 +184,15 @@ const emptyNoteText = computed(() => props.noteEmptyText || t('tools.thisReposit
 
 /* ===== 下载安装 tab ===== */
 const versionText = computed(() => props.versionFallback || props.version || '—')
+const versionBinding = computed(() => {
+  const binding = props.bindingRepository
+  if (!binding) return null
+  const username = binding.username?.trim()
+  const repository = binding.repository?.trim()
+  // 与后端仓库坐标一致：必须是两个独立的非空路径段，不能被 URL 折叠。
+  if (!username || !repository || [username, repository].some(part => /^\.{1,2}$|[\s\\/:?#\p{Cc}]/u.test(part))) return null
+  return { label: `${username}/${repository}`, href: repositoryHomepage(binding.provider, username, repository) }
+})
 /** 资产区用本地时间的时分秒；UTC 的 `published_at` 直接截日期会跨时区错位。 */
 const publishedDateTime = computed(() => formatLocalDateTime(props.publishedAt))
 const logText = computed(() => {
@@ -377,9 +387,9 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
                 @update:value="(value: string) => emit('update:version', value)" />
               <b v-else class="mono">{{ versionText }}</b>
             </div>
-            <div v-if="bindingValue" class="metric metric-id">
+            <div v-if="versionBinding" class="metric metric-id">
               <span class="muted">{{ t('tools.versionBinding') }}</span>
-              <b class="mono">{{ bindingValue }}</b>
+              <a class="mono binding-link" :href="versionBinding.href">{{ versionBinding.label }}</a>
             </div>
           </div>
 
@@ -660,7 +670,19 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
   text-overflow: clip;
   white-space: nowrap;
 }
-.metric-id b { font-size: 11.5px; }
+.binding-link {
+  align-self: flex-start;
+  max-width: 100%;
+  color: var(--oc2-accent);
+  font-size: 11.5px;
+  font-weight: bold;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.binding-link:focus-visible { outline: 2px solid var(--oc2-accent); outline-offset: 2px; }
 .summary-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 /* 安装行：资产下拉 / 大小与下载次数 / 安装按钮 */
 .install-row {

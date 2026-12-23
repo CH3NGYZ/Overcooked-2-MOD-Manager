@@ -5,6 +5,7 @@ import test from 'node:test'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import { createRenderer, h, nextTick, shallowRef } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { resolveWebLink } from '../src/webLinks.ts'
 import { evaluationSnapshot, clearEvaluation } from './helpers/mod-change-evaluations.mjs'
 
 // Run production setup, watchers, route transitions and computed selections.
@@ -612,6 +613,56 @@ test('details panel accepts an initial install tab without starting work and upd
   props.value = { ...props.value, releaseNotes: ' \r\n ' }
   await settle()
   assert.equal(state.logText, '')
+})
+
+test('MOD and map version bindings use the selected repository homepage on all three providers', async t => {
+  const callerBindings = [
+    ['../src/components/ModRepositoryDetail.vue', 'repo'],
+    ['../src/views/MapsOnlineView.vue', 'detailMap'],
+  ].map(([path, model]) => {
+    const source = readFileSync(new URL(path, import.meta.url), 'utf8')
+    const expression = source.match(/<ReleaseDetailPanel\b[^>]*:binding-repository="([^"]+)"/)?.[1]
+    assert.ok(expression, `${path} must pass its repository to the shared panel`)
+    // Evaluate just the real template's prop, without loading the online page or calling IPC.
+    return new Function(model, `return (${expression})`)
+  })
+  const { props, state } = mountedComponent(t, ReleaseDetailPanel, { title: 'Version binding' })
+  const page = new URL('http://tauri.localhost/#/mods-online')
+  for (const bindingFor of callerBindings) {
+    for (const [provider, href] of [
+      ['github', 'https://github.com/ReleaseOwner/AddOn.2'],
+      ['gitee', 'https://gitee.com/ReleaseOwner/AddOn.2'],
+      ['gitcode', 'https://gitcode.com/ReleaseOwner/AddOn.2'],
+    ]) {
+      props.value = { ...props.value, bindingRepository: bindingFor({ provider, username: 'ReleaseOwner', repository: 'AddOn.2' }) }
+      await nextTick()
+      assert.deepEqual(state.versionBinding, { label: 'ReleaseOwner/AddOn.2', href })
+      assert.deepEqual(resolveWebLink(state.versionBinding.href, page), { kind: 'external', url: href })
+    }
+  }
+  const local = { source_id: 'dev-local-fixture', provider: 'github', username: 'synthetic', repository: 'map' }
+  props.value = { ...props.value, bindingRepository: callerBindings[1](local) }
+  await nextTick()
+  assert.equal(state.versionBinding, null)
+})
+
+test('version binding omits invalid coordinates and leaves native anchors to the document dispatcher', async t => {
+  const { props, state } = mountedComponent(t, ReleaseDetailPanel, { title: 'Version binding' })
+  assert.equal(state.versionBinding, null)
+  for (const [username, repository] of [[undefined, 'AddOn'], ['', 'AddOn'], ['Owner', ' '], ['Owner/other', 'AddOn'], ['Owner', '..']]) {
+    props.value = { ...props.value, bindingRepository: { provider: 'github', username, repository } }
+    await nextTick()
+    assert.equal(state.versionBinding, null, JSON.stringify([username, repository]))
+  }
+  props.value = { ...props.value, bindingRepository: { provider: 'gitee', username: ' Owner ', repository: ' 地图 ' } }
+  await nextTick()
+  assert.deepEqual(state.versionBinding, { label: 'Owner/地图', href: 'https://gitee.com/Owner/%E5%9C%B0%E5%9B%BE' })
+
+  const source = readFileSync(new URL('../src/components/ReleaseDetailPanel.vue', import.meta.url), 'utf8')
+  const metric = source.match(/<div\b[^>]*v-if="versionBinding"[^>]*>([\s\S]*?)<\/div>/)?.[1]
+  const anchor = metric?.match(/<a\b([^>]*:href="versionBinding\.href"[^>]*)>\{\{ versionBinding\.label \}\}<\/a>/)
+  assert.ok(anchor, 'a native href provides keyboard activation and bubbles to AppWebLinks')
+  assert.doesNotMatch(anchor[1], /@|v-on\b|tabindex=/)
 })
 
 test('details panel shows only the current README language and keeps legacy content intact', async t => {

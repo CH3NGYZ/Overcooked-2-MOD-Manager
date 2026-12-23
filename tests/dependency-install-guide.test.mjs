@@ -530,6 +530,43 @@ test('panel guards missing assets, blocked game, in-flight action and unavailabl
   }
 })
 
+test('MOD detail emits the chosen asset during source or queued refresh, but not during its own Release request', async t => {
+  const installs = []
+  const { props, state } = mountedComponent(t, ModRepositoryDetail, { repo: repository(), refreshing: true },
+    { onInstall: (...args) => installs.push(args) })
+  state.installSelected('v3.10.2', 'v3.10.2.zip')
+  assert.deepEqual(installs, [['v3.10.2', 'v3.10.2.zip']])
+  props.value = { ...props.value, releaseRefreshing: true }
+  await nextTick()
+  state.installSelected('v3.10.2', 'v3.10.2.zip')
+  assert.equal(installs.length, 1)
+})
+
+test('shared detail blocks installation only for its own active Release refresh and keeps the refresh action busy', async t => {
+  const installs = [], refreshes = []
+  const { props, state } = mountedComponent(t, ReleaseDetailPanel, {
+    title: 'Runtime', version: 'v3.10.2', assets: [{ name: 'runtime.zip' }], refreshing: true, releaseRefreshing: true,
+  }, { onInstall: (...args) => installs.push(args), onRefresh: () => refreshes.push('refresh') })
+  assert.equal(state.actionDisabled, true)
+  state.runPrimaryAction()
+  assert.deepEqual(installs, [])
+
+  props.value = { ...props.value, releaseRefreshing: false }
+  await nextTick()
+  assert.equal(state.actionDisabled, false)
+  state.runPrimaryAction()
+  assert.deepEqual(installs, [['v3.10.2', 'runtime.zip']])
+
+  props.value = { ...props.value, primaryAction: 'refresh', assets: [] }
+  await nextTick()
+  state.runPrimaryAction()
+  assert.deepEqual(refreshes, [])
+  props.value = { ...props.value, refreshing: false }
+  await nextTick()
+  state.runPrimaryAction()
+  assert.deepEqual(refreshes, ['refresh'])
+})
+
 test('cancelling a prepared panel clears its highlight and ordinary details keep the information tab', async t => {
   const { props, state } = mountedComponent(t, ReleaseDetailPanel, {
     title: 'Runtime',

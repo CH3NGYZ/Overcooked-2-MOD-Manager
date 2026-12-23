@@ -67,6 +67,13 @@ test('both online pages use the shared release panel through their domain adapte
   assert.doesNotMatch(mapsOnline, /mapDependencyRows\(|matchedReleaseAssets\(|isPrereleaseVersion\(/)
 })
 
+test('both drawers keep refresh-retry activity separate from the selected entry’s active Release request', () => {
+  assert.match(modsOnline, /:refreshing="isRefreshing\(detailRepo\)"\s+:release-refreshing="isReleaseRefreshing\(detailRepo\)"/)
+  assert.match(repositoryDetail, /:installing="installing"/)
+  assert.match(repositoryDetail, /:refreshing="refreshing" :release-refreshing="releaseRefreshing"/)
+  assert.match(mapsOnline, /:refreshing="isRefreshing\(detailMap\)"\s+:release-refreshing="isReleaseRefreshing\(detailMap\)"/)
+})
+
 test('shared release panel has one header and puts dependencies between version selection and notes', () => {
   const infoPane = panel.match(/<n-tab-pane name="info"[\s\S]*?<\/n-tab-pane>/)?.[0] ?? ''
   const installPane = panel.match(/<n-tab-pane name="install"[\s\S]*?<\/n-tab-pane>/)?.[0] ?? ''

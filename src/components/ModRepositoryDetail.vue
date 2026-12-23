@@ -30,6 +30,7 @@ const props = withDefaults(defineProps<{
   switchingSource?: boolean
   needsReleases?: boolean
   refreshing?: boolean
+  releaseRefreshing?: boolean
   installing?: boolean
   gameBlocked?: boolean
   /**
@@ -158,7 +159,7 @@ function selectVersion(value: string) {
 const exactTagMissing = computed(() => !props.needsReleases && props.repo?.download_mode === 'release' && !selectedRelease.value
   && (selectedTagOverride.value !== null || props.repo.pinned_version != null))
 function installSelected(tag?: string, asset?: string) {
-  if (exactTagMissing.value || props.needsReleases || props.refreshing) return
+  if (exactTagMissing.value || props.needsReleases || props.releaseRefreshing) return
   emit('install', tag, asset)
 }
 
@@ -203,8 +204,9 @@ const selectedReleaseIsPrerelease = computed(() => {
     :published-at="selectedRelease?.published_at ?? null" :prerelease="selectedReleaseIsPrerelease"
     :release-notes="releaseNotes"
     :assets="matchedAssets" :asset-value="primaryAsset?.name ?? null" :file-label="fileLabel"
-    :disabled-label="disabledLabel" :installing="installing || refreshing" :game-blocked="gameBlocked"
-    :primary-action="needsReleases ? 'refresh' : 'install'" :refreshing="refreshing" @refresh="emit('refresh')"
+    :disabled-label="disabledLabel" :installing="installing" :game-blocked="gameBlocked"
+    :primary-action="needsReleases ? 'refresh' : 'install'" :refreshing="refreshing" :release-refreshing="releaseRefreshing"
+    @refresh="emit('refresh')"
     :install-label="switchingSource ? t('mapVersion.switchSource') : undefined"
     :install-guide="guided ? installGuide : undefined" :guide-ready="guideReady" :action-disabled="exactTagMissing"
     :action-hint="exactTagMissing ? t(guided ? 'tools.dependencyTargetUnavailable' : 'modsOnline.requestedReleaseUnavailable') : ''"

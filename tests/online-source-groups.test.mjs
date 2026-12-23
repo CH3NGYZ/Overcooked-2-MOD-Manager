@@ -7,7 +7,9 @@ import ts from 'typescript'
 import { computed, effectScope, nextTick, ref, shallowRef } from 'vue'
 import { onlineMapGroups, onlineModGroups, selectedSource } from '../src/onlineSourceGroups.ts'
 import { matchesOnlineMap } from '../src/mapSearch.ts'
-import { mapCardActionLabel, mapCardStatus, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
+import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
+import { cachedInstallRelease } from '../src/repositoryAssets.ts'
+import { createRefreshState } from '../src/refreshState.ts'
 import { useListVisibility } from '../src/composables/useListVisibility.ts'
 import { onlineModRelease, sortOnlineModsByTime } from '../src/onlineReleaseTime.ts'
 import { modRepositoryIsAvailable } from '../src/repositoryAvailability.ts'
@@ -248,7 +250,8 @@ test('ordinary MOD refresh targets only the selected repository; switching bypas
   const [group] = modGroups(configFor([cn, foreign]), mods.value)
   const refreshes = [], details = [], previews = []
   const env = { groupOf: () => group, mods, repositoryStatus, repositoryInstallAction, t: key => key,
-    isRefreshing: () => false, installing: { value: {} }, engine: { refreshOne: async (...args) => { refreshes.push(args) } },
+    isRefreshing: () => false, isReleaseRefreshing: () => false, installing: { value: {} },
+    engine: { refreshOne: async (...args) => { refreshes.push(args) } },
     openDetail: (...args) => details.push(args), previewModRepository: (...args) => previews.push(args), closeDetail() {},
     detailRepo: { value: foreign }, INSTALL_LABELS: { refresh: 'common.action.refresh' }, statusOf: item => actions.repoStatus(item) }
   const actions = handlers('Mods', ['repoStatus', 'switchingSource', 'needsReleases', 'installLabel', 'installActionOf',
@@ -265,6 +268,75 @@ test('ordinary MOD refresh targets only the selected repository; switching bypas
   actions.runCardAction(uncached)
   assert.deepEqual(refreshes, [[uncached]])
 })
+
+for (const domain of ['Mods', 'Maps']) {
+  test(`${domain} card and drawer install use the selected item's active Release request, not the whole refresh`, async t => {
+    const item = domain === 'Mods' ? repo('cached') : map('cached', {
+      latest_tag: 'v2.0', cached_releases: [release('v2.0', '2026-01-01')],
+    })
+    const state = createRefreshState(1), installing = ref({}), installs = []
+    const { refreshing, queued, preparingSources, refreshingSources } = state
+    state.beginBatch('full')
+    t.after(() => {
+      state.setItemFlag('other', false)
+      state.setItemFlag(item.id, false)
+      state.setQueuedFlag(item.id, false)
+      state.setSourceFlag(item.source_id, false)
+      preparingSources.value = false
+      state.endBatch('full')
+    })
+    const env = { refreshing, queued, preparingSources, sourceRefreshing: refreshingSources, refreshingSources, installing,
+      t: key => key, message: { error: text => assert.fail(text) } }
+    let card, install
+    if (domain === 'Mods') {
+      const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'cardAction', 'installActionOf', 'installLabel',
+        'switchingSource', 'needsReleases', 'installFromDetail'], {
+        ...env, groupOf: () => ({ members: [item], installed: [] }), statusOf: entry => repositoryStatus(entry, []),
+        repositoryInstallAction, INSTALL_LABELS: { install: 'install', refresh: 'refresh' },
+        detailRepo: ref(item), closeDetail() {}, previewModRepository: (...args) => installs.push(args),
+      })
+      card = actions.cardAction
+      install = () => actions.installFromDetail('v2.0', 'chosen.zip')
+    } else {
+      const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'isInstalling', 'actionOf', 'install', 'installFromDetail'], {
+        ...env, sets: ref([]), maps: ref([item]), detailMap: ref(item), mapCardAction, mapCardActionLabel, mapCardSwitchTarget,
+        cachedInstallRelease, mapName: map => map.name, setFlag: (flags, id, value) => { flags.value[id] = value },
+        installRelease: (...args) => installs.push(args.slice(0, 3)),
+      })
+      card = actions.actionOf
+      install = () => actions.installFromDetail('v2.0', 'chosen.zip')
+    }
+    const expected = domain === 'Mods' ? [item, 'v2.0', 'chosen.zip'] : [item.id, 'v2.0', 'chosen.zip']
+    const ready = () => !card(item).disabled && !card(item).loading
+
+    state.setItemFlag('other', true)
+    state.setQueuedFlag(item.id, true)
+    assert.equal(card(item).kind, 'install')
+    assert.equal(ready(), true, 'queued with another item in flight can install the cached tag')
+    assert.equal(card({ ...item, last_error: 'offline' }).disabled, true, 'refresh retry still respects the queue')
+    await install()
+    assert.deepEqual(installs, [expected])
+
+    state.setQueuedFlag(item.id, false)
+    state.setItemFlag(item.id, true)
+    assert.equal(ready(), false, 'the selected entry is fetching its own Release')
+    await install()
+    assert.equal(installs.length, 1)
+
+    state.setItemFlag(item.id, false)
+    assert.equal(ready(), true, 'completed entry is available while the batch is still busy')
+    await install()
+    assert.deepEqual(installs, [expected, expected])
+
+    state.preparingSources.value = true
+    state.setSourceFlag(item.source_id, true)
+    assert.equal(ready(), true, 'source refresh alone does not block an available install')
+    installing.value[item.id] = true
+    assert.equal(ready(), false, 'an actual install still blocks duplicate actions')
+    await install()
+    assert.equal(installs.length, 2)
+  })
+}
 
 test('map group refresh excludes cross-region choices but explicit single refresh takes exactly the selected item', async () => {
   const here = map('here'), foreign = map('foreign', { region_alternative: true })

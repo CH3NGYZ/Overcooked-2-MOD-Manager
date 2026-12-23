@@ -88,6 +88,8 @@ const props = withDefaults(
     disabledLabel?: string
     installing?: boolean
     refreshing?: boolean
+    /** Only an active request for this entry blocks installing from its cache, not a queue or source refresh. */
+    releaseRefreshing?: boolean
     gameBlocked?: boolean
     /** 依赖跳转的精确版本；抽屉展开后引导到安装按钮。 */
     installGuide?: DependencyInstallTarget
@@ -266,6 +268,7 @@ const actionDisabled = computed(() => {
   if (props.gameBlocked) return true
   if (props.actionDisabled) return true
   if (actionIsRefresh.value) return false
+  if (props.releaseRefreshing) return true
   // 没有任何可安装资产 → 安装必然失败；仓库文件模式有 `fileLabel`，不受影响
   if (!props.fileLabel && !props.assets.length) return true
   return false

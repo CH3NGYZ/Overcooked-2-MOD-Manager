@@ -190,7 +190,7 @@ function cardAction(repo: ModRepository): CardAction {
     kind,
     label: installLabel(repo),
     loading: !!installing.value[repo.id],
-    disabled: isRefreshing(repo) || (kind !== 'refresh' && !!replacement && !replacement.updateTag),
+    disabled: kind === 'refresh' ? isRefreshing(repo) : isReleaseRefreshing(repo) || (!!replacement && !replacement.updateTag),
   }
 }
 
@@ -542,8 +542,12 @@ function groupRefreshing(group: SourceGroupLeaf<ModRepository>) {
   return itemsForRefresh(group).some(isRefreshing)
 }
 
+function isReleaseRefreshing(repo: ModRepository): boolean {
+  return !!refreshing.value[repo.id]
+}
+
 function isRefreshing(repo: ModRepository): boolean {
-  return preparingSources.value || !!refreshing.value[repo.id] || !!queued.value[repo.id]
+  return preparingSources.value || isReleaseRefreshing(repo) || !!queued.value[repo.id]
     || !!repo.source_id && !!sourceRefreshing.value[repo.source_id]
 }
 
@@ -551,7 +555,7 @@ function isRefreshing(repo: ModRepository): boolean {
 /** 收起详情后展示包含根版本与全部影响的共享方案。 */
 function installFromDetail(tag?: string, asset?: string) {
   const repo = detailRepo.value
-  if (!repo) return
+  if (!repo || installing.value[repo.id] || isReleaseRefreshing(repo)) return
   closeDetail()
   return previewModRepository(repo, tag, asset)
 }
@@ -733,6 +737,7 @@ defineExpose({ refreshAll, visibleCount })
         :mods="mods" :repositories="repositories" :install-guide="installGuide" :guide-ready="detailReady"
         :initial-tab="detailRequest?.tab" :initial-tag="detailRequest?.tag"
         :switching-source="switchingSource(detailRepo)" :refreshing="isRefreshing(detailRepo)"
+        :release-refreshing="isReleaseRefreshing(detailRepo)"
         :needs-releases="needsReleases(detailRepo)" @refresh="refreshModRepository(detailRepo)"
         @close="closeDetail" @install="(tag?: string, asset?: string) => installFromDetail(tag, asset)" />
     </n-drawer-content>

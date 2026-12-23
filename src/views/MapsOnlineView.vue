@@ -347,8 +347,12 @@ function mapNote(map: MapInfo): string {
   )
 }
 
+function isReleaseRefreshing(map: MapInfo): boolean {
+  return !!refreshing.value[map.id]
+}
+
 function isRefreshing(map: MapInfo): boolean {
-  return preparingSources.value || !!refreshing.value[map.id] || !!queued.value[map.id]
+  return preparingSources.value || isReleaseRefreshing(map) || !!queued.value[map.id]
     || !!map.source_id && !!refreshingSources.value[map.source_id]
 }
 
@@ -477,7 +481,7 @@ function actionOf(map: MapInfo): CardAction {
     kind,
     label: t(mapCardActionLabel(map, sets.value, maps.value)),
     loading: kind === 'refresh' ? isRefreshing(map) : isInstalling(map),
-    disabled: isRefreshing(map) || isInstalling(map),
+    disabled: isInstalling(map) || (kind === 'refresh' ? isRefreshing(map) : isReleaseRefreshing(map)),
   }
 }
 
@@ -500,7 +504,7 @@ async function refresh(map: MapInfo) {
  * 落盘后卡片从共享快照得到最新安装状态。
  */
 async function install(map: MapInfo, tag?: string, asset?: string) {
-  if (isInstalling(map) || isRefreshing(map)) return
+  if (isInstalling(map) || isReleaseRefreshing(map)) return
   const release = cachedInstallRelease(map.cached_releases, tag ?? map.latest_tag ?? undefined)
   if (!release) {
     message.error(t('mapSource.releaseMissing'))
@@ -699,6 +703,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         :primary-action="detailPrimaryAction"
         :install-label="mapCardSwitchTarget(detailMap, sets) ? t('mapVersion.switchSource') : undefined"
         :installing="isInstalling(detailMap)" :refreshing="isRefreshing(detailMap)"
+        :release-refreshing="isReleaseRefreshing(detailMap)"
         @update:version="(value: string) => { detailSelectedTag = value }"
         @update:asset="(value: string) => { detailSelectedAsset = value }"
         @dependency-jump="openDependencyJump"

@@ -1,11 +1,10 @@
 /**
- * MOD 管理 / 地图管理共用的「列表可见性」状态机。
+ * MOD 和地图安装 / 管理页共用的列表可见性状态。
  *
- * 规则全部在 `listVisibility.ts`（纯函数，Node 直接测）；这里只把它们接上
- * 响应式状态。页面负责回答「我这个展示单元属于哪些状态」，选中态、切换、
- * 计数、空态、折叠与批量开关的反应两页完全一致。
+ * 页面提供展示单元的状态；切换、计数、空态、折叠与批量操作共用同一份规则。
  */
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import type { StatusSummary, StatusTag } from '../statusTags.ts'
 import {
   nextStatusKey,
   statusKeyMatches,
@@ -31,11 +30,34 @@ export function useListVisibility(
   function toggleStatus(key: string) {
     activeStatus.value = nextStatusKey(activeStatus.value, key)
   }
-  function isStatusActive(key: string) {
-    return activeStatus.value === key
-  }
   function statusMatches(keys: readonly string[]) {
     return statusKeyMatches(activeStatus.value, keys)
+  }
+
+  /** 按卡片实际显示的文案 key 分桶：同为「未安装」的 Release/RAW 状态只显示一个筛选项。 */
+  function fromCardTags<T>(cards: ComputedRef<readonly T[]>, tagsOf: (card: T) => readonly StatusTag[]) {
+    const projection = computed(() => {
+      const keysByCard = new Map<T, string[]>()
+      const counts = new Map<string, StatusSummary>()
+      for (const card of cards.value) {
+        const keys = new Set<string>()
+        for (const { text, tone } of tagsOf(card)) {
+          if (keys.has(text)) continue
+          keys.add(text)
+          const entry = counts.get(text)
+          if (entry) entry.count++
+          else counts.set(text, { key: text, text, tone, count: 1 })
+        }
+        keysByCard.set(card, [...keys])
+      }
+      // Keep the same chip order as counts change or the user switches language.
+      const summary = [...counts.values()].sort((a, b) => a.key.localeCompare(b.key))
+      return { keysByCard, summary }
+    })
+    const summary = computed(() => projection.value.summary)
+    reconcileStatuses(computed(() => summary.value.map(entry => entry.key)))
+    const matches = (card: T) => activeStatus.value === null || statusMatches(projection.value.keysByCard.get(card) ?? [])
+    return { summary, matches }
   }
   function countLabel(visible: number, total: number) {
     return visibilityCountLabel(filtering.value, visible, total)
@@ -68,8 +90,8 @@ export function useListVisibility(
     filtering,
     forceExpand,
     toggleStatus,
-    isStatusActive,
     statusMatches,
+    fromCardTags,
     countLabel,
     emptyText,
     showBulkSwitch,

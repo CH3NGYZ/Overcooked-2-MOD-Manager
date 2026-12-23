@@ -32,7 +32,7 @@ registerHooks({
     if (url.endsWith('/src/i18n.ts')) return fake(
       'export const locale=globalThis.__dependencyGuideLocale; export const t=key=>key; export const pickI18n=(_values,fallback)=>fallback')
     if (url.endsWith('/src/services/tauri.ts')) return fake(
-      'export const api=new Proxy({}, { get(_target,key) { return () => { throw new Error("Unexpected IPC: "+String(key)) } } })')
+      'export const api=new Proxy({}, { get(_target,key) { return (...args) => { if (key === "evaluateModChanges") globalThis.__mapDetailChecks?.push(args[0]); throw new Error("Unexpected IPC: "+String(key)) } } })')
     if (url.endsWith('/src/composables/useModRepositoryReadme.ts')) return fake(
       'import { shallowRef } from "vue"; export const useModRepositoryReadme=()=>({ readme:shallowRef(null), loading:shallowRef(false), error:shallowRef("") })')
     if (url.endsWith('/src/composables/useReleasePanelFit.ts')) return fake(
@@ -438,7 +438,7 @@ test('map detail switches between exact Release assessments and does not use the
   t.after(clearEvaluation)
   const maps = shallowRef([repo])
   const { state } = mountedComponent(t, { setup: () => useMapReleaseDetail({
-    maps, detailId: repo.id, mods: [], repositories: [], mapName: entry => entry.id,
+    maps, detailId: repo.id, mods: [], repositories: [], mapName: entry => entry.id, isInstalled: () => true,
   }) }, {})
   assert.equal(state.detailDependencies[0]?.status, 'tools.relationPassed')
   state.detailSelectedTag = 'v3.10.2'
@@ -452,6 +452,49 @@ test('map detail switches between exact Release assessments and does not use the
   assert.equal(state.detailDependencies[0]?.requirement, '>=2')
   assert.equal(state.detailDependencies[0]?.status, undefined)
   assert.equal(state.detailDependencies[0]?.jump, undefined)
+})
+
+test('uninstalled map previews selected rules without evaluating or reusing stale verdicts', async t => {
+  const framework = { kind: 'requires', guid: 'dev.loader', version: '>=2' }
+  const sibling = { ...framework, version: '>=1' }
+  const previousConflict = { filename: 'old.dll', filepath: 'BepInEx/plugins/old.dll' }
+  const repo = { ...repository('uninstalled-map'), latest_tag: 'v4.0.0', relations: [framework],
+    release_relations: [{ version: '<4', relations: [sibling], file_conflicts: [previousConflict] }] }
+  evaluationSnapshot([
+    { id: 'subject:uninstalled:v4', kind: 'map', map: repo.id, tag: 'v4.0.0', enabled: false,
+      rows: [{ relation: framework, state: 'missing' }] },
+    { id: 'subject:uninstalled:v3', kind: 'map', map: repo.id, tag: 'v3.10.2', enabled: false,
+      rows: [{ relation: sibling, state: 'missing' }] },
+  ])
+  const checks = []
+  globalThis.__mapDetailChecks = checks
+  t.after(() => { delete globalThis.__mapDetailChecks; clearEvaluation() })
+  const installed = shallowRef(false)
+  const { state } = mountedComponent(t, { setup: () => useMapReleaseDetail({
+    maps: [repo], detailId: repo.id, mods: [], repositories: [], mapName: entry => entry.id,
+    isInstalled: () => installed.value,
+  }) }, {})
+  assert.deepEqual(state.detailDependencies.map(row => [row.name, row.requirement, row.status]), [
+    ['dev.loader', '>=2', 'tools.relationPendingCheck'],
+  ])
+  state.detailSelectedTag = 'v3.10.2'
+  await settle()
+  assert.deepEqual(state.detailDependencies.map(row => [row.name, row.requirement, row.status]), [
+    ['dev.loader', '>=1', 'tools.relationPendingCheck'],
+    ['old.dll', 'BepInEx/plugins/old.dll', 'tools.relationPendingCheck'],
+  ])
+  assert.ok(state.detailDependencies.every(row => row.tone === 'muted' && !row.jump && !row.reason))
+  assert.deepEqual(checks, [])
+
+  installed.value = true
+  await settle()
+  assert.deepEqual(checks, [[{ map_id: repo.id, tag: 'v3.10.2' }]])
+  assert.equal(state.detailDependencies[0]?.status, 'tools.relationNeedsAction')
+
+  installed.value = false
+  await settle()
+  assert.equal(state.detailDependencies[0]?.status, 'tools.relationPendingCheck')
+  assert.equal(checks.length, 1)
 })
 
 test('panel waits for drawer readiness, opens the install tab and focuses the primary action without installation', async t => {

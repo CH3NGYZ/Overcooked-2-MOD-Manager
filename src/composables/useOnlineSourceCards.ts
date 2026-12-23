@@ -20,8 +20,9 @@ export function useOnlineSourceCards<T extends { id: string; provider: Provider;
     for (const group of groups.value) for (const item of group.members) index.set(item.id, group)
     return index
   })
-  const visible = computed(() => groups.value.filter(group => group.members.some(matches)).map(group =>
-    selectedSource(group, choices.value.get(group.key))))
+  const selected = computed(() => groups.value.map(group => selectedSource(group, choices.value.get(group.key))))
+  // Search still matches any member, but cards and status filters describe the selected source.
+  const visible = computed(() => selected.value.filter(item => groupOf(item).members.some(matches)))
   function groupOf(item: T) { return byId.value.get(item.id)! }
   function selectSource(id: string) {
     const group = byId.value.get(id)
@@ -50,5 +51,5 @@ export function useOnlineSourceCards<T extends { id: string; provider: Provider;
       if (item) { consumed = id; reveal(item) }
     }, { immediate: true })
   }
-  return { visible, groupOf, selectSource, sourceChoice, followFocus }
+  return { selected, visible, groupOf, selectSource, sourceChoice, followFocus }
 }

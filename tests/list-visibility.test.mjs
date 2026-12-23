@@ -79,3 +79,28 @@ test('selected status clears when its last item changes state', async () => {
   assert.equal(view.activeStatus.value, null)
   assert.equal(view.statusMatches(['latest']), true)
 })
+
+test('online card filter groups identical Release and RAW labels and counts rendered tags once per card', async () => {
+  const { computed, ref } = await import('vue')
+  const { useListVisibility } = await import('../src/composables/useListVisibility.ts')
+  const { repositoryStatus } = await import('../src/statusTags.ts')
+  const release = { id: 'release', enabled: true, download_mode: 'release', cached_releases: [{}] }
+  const raw = { id: 'raw', enabled: true, download_mode: 'repository_file', cached_releases: [] }
+  const failed = { ...release, id: 'failed', last_error: 'offline' }
+  const issue = { key: 'issue', text: 'tools.needsAction', tone: 'critical' }
+  const cards = computed(() => [release, raw, failed])
+  const visibility = useListVisibility(ref(''), texts)
+  const { summary, matches } = visibility.fromCardTags(cards, repo => [
+    repositoryStatus(repo, []), ...(repo === failed ? [issue, issue] : []),
+  ])
+  const counts = () => Object.fromEntries(summary.value.map(({ key, count }) => [key, count]))
+  const expected = { 'overview.notInstalled': 2, 'modsOnline.repositoryRefreshFailed': 1, 'tools.needsAction': 1 }
+  assert.deepEqual(counts(), expected)
+  visibility.toggleStatus('overview.notInstalled')
+  assert.deepEqual(cards.value.filter(matches), [release, raw])
+  visibility.toggleStatus(issue.text)
+  assert.deepEqual(cards.value.filter(matches), [failed])
+  assert.deepEqual(counts(), expected)
+  visibility.toggleStatus(issue.text)
+  assert.deepEqual(cards.value.filter(matches), cards.value)
+})

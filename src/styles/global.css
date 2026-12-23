@@ -422,11 +422,10 @@ body {
 }
 
 /*
- * 状态标签只保留「外观形状」：颜色一律由 Naive n-tag 的原生 :color 属性
- * 下发（配色表在 theme.ts 的 statusToneColors），这里不再定义任何色值，
- * 避免主题色切换时标签留在旧颜色上。
+ * 卡片标签与页头筛选按钮共用形状；两者都从 theme.ts 的 statusToneColors 取色。
  */
-.state-tag.n-tag {
+.state-tag.n-tag,
+.state-tag.status-filter {
   border: 0;
   border-radius: 999px;
   padding: 0 9px;
@@ -445,11 +444,13 @@ body {
  * scoped 作用域，所以这条规则只能放全局（各页各抄一份时亮度已经在 1.15/1.25
  * 之间飘过）。描边用 `currentColor`，自动跟随 Naive `:color` 下发的状态色。
  */
-.state-tag--link.n-tag {
+.state-tag--link.n-tag,
+.state-tag--link.status-filter {
   cursor: pointer;
   transition: filter .12s ease, box-shadow .12s ease;
 }
-.state-tag--link.n-tag:hover {
+.state-tag--link.n-tag:hover,
+.state-tag--link.status-filter:hover {
   filter: brightness(1.28);
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, currentColor 62%, transparent),
@@ -457,9 +458,10 @@ body {
 }
 /*
  * 页头状态标签的筛选选中态：与悬停描边同源但常驻，让「现在只显示这个
- * 状态」一眼可见。MOD 管理页与地图管理页共用这一条规则。
+ * 状态」一眼可见。
  */
-.state-tag--active.n-tag {
+.state-tag--active.n-tag,
+.state-tag--active.status-filter {
   filter: brightness(1.18);
   box-shadow:
     inset 0 0 0 1px currentColor,

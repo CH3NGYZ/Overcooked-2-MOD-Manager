@@ -7,7 +7,8 @@ import ts from 'typescript'
 import { computed, effectScope, nextTick, ref, shallowRef } from 'vue'
 import { onlineMapGroups, onlineModGroups, selectedSource } from '../src/onlineSourceGroups.ts'
 import { matchesOnlineMap } from '../src/mapSearch.ts'
-import { mapCardActionLabel, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
+import { mapCardActionLabel, mapCardStatus, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
+import { useListVisibility } from '../src/composables/useListVisibility.ts'
 import { onlineModRelease, sortOnlineModsByTime } from '../src/onlineReleaseTime.ts'
 import { modRepositoryIsAvailable } from '../src/repositoryAvailability.ts'
 import { repositoryInstallAction, repositoryStatus } from '../src/statusTags.ts'
@@ -181,6 +182,57 @@ test('searches any member once, resolves late focus in collapsed directories and
   assert.equal(cards.sourceChoice(current), undefined)
 })
 
+test('online status uses one selected-source card, composes with member search and keeps group refresh scope', async t => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const here = map('here')
+  const foreign = map('foreign', { region_alternative: true, last_error: 'offline', level_names: [{ name: 'Needle' }] })
+  const other = map('other', { author: 'Other', level_names: [{ name: 'Needle' }] })
+  const catalog = [here, foreign, other]
+  const query = ref('')
+  const { cards, filters, visibility, tree } = scope.run(() => {
+    const cards = useOnlineSourceCards(computed(() => onlineMapGroups(catalog, [])),
+      item => matchesOnlineMap(item, query.value, item.name), item => item.name, item => item.latest_tag)
+    const visibility = useListVisibility(query, { noData: () => 'empty', noQueryMatch: () => 'search', noStatusMatch: () => 'status' })
+    const filters = visibility.fromCardTags(cards.selected, item => [mapCardStatus(item, [], catalog)])
+    const tree = useSourceGroupTree(() => cards.visible.value.map(item => ({ item, sourceId: 'maps', sourceLabel: 'Maps', group: 'A', groupLabel: 'A' })),
+      () => ({ ungrouped: { id: 'none', label: 'None' } }), () => visibility.forceExpand.value, filters.matches)
+    tree.setOpenSources([])
+    tree.setOpenGroups([])
+    return { cards, filters, visibility, tree }
+  })
+  const group = () => tree.tree.value[0].groups[0]
+  const notInstalled = 'overview.notInstalled'
+  const cannotCheck = 'levelSet.cannotCheckUpdate'
+  assert.deepEqual(filters.summary.value.map(({ key, count }) => [key, count]), [[notInstalled, 2]])
+  assert.deepEqual(tree.groupsExpanded.value, [])
+
+  cards.selectSource('foreign')
+  assert.deepEqual(filters.summary.value.map(({ key, count }) => [key, count]), [[cannotCheck, 1], [notInstalled, 1]])
+  query.value = 'needle'
+  visibility.toggleStatus(notInstalled)
+  assert.deepEqual(ids(group().items), ['other'])
+  assert.deepEqual(ids(tree.itemsForRefresh(group())), ['foreign', 'other'])
+  assert.deepEqual(tree.groupsExpanded.value, ['maps::group:a'])
+  tree.setOpenGroups(['maps::group:a'])
+
+  query.value = 'here'
+  assert.deepEqual(tree.tree.value, [])
+  assert.equal(visibility.emptyText(true, 0), 'search')
+  assert.equal(filters.summary.value.length, 2)
+  visibility.toggleStatus(cannotCheck)
+  assert.deepEqual(ids(group().items), ['foreign'])
+  assert.deepEqual(ids(tree.itemsForRefresh(group())), ['foreign'])
+
+  cards.selectSource('here')
+  await nextTick()
+  assert.equal(visibility.activeStatus.value, null)
+  assert.deepEqual(ids(group().items), ['here'])
+  query.value = ''
+  assert.deepEqual(tree.groupsExpanded.value, [])
+  assert.deepEqual(tree.sourcesExpanded.value, [])
+})
+
 // Read production handlers rather than duplicating the switch/refresh decision in a fixture.
 function handlers(view, names, environment) {
   const source = readFileSync(new URL(`../src/views/${view}OnlineView.vue`, import.meta.url), 'utf8')
@@ -219,6 +271,7 @@ test('map group refresh excludes cross-region choices but explicit single refres
   const calls = []
   const actions = handlers('Maps', ['refresh', 'refreshGroup'], {
     refreshingAll: { value: false }, groupRefreshing: () => false, isRefreshing: () => false, isInstalling: () => false,
+    itemsForRefresh: group => group.items,
     refreshReleases: async (...args) => { calls.push(args); return { errors: [] } },
   })
   await actions.refreshGroup({ items: [here, foreign] })

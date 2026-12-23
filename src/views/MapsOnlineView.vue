@@ -17,11 +17,12 @@ import DeveloperSourceDialog from '../components/DeveloperSourceDialog.vue'
 import { t, pickI18n } from '../i18n'
 import { api } from '../services/tauri'
 import { backendMessageOf } from '../locale/backend'
-import type { TagTone } from '../theme'
 import { useNotify } from '../useNotify'
 import PageLoading from '../components/PageLoading.vue'
 import HeaderIconAction from '../components/HeaderIconAction.vue'
 import HeaderSearch from '../components/HeaderSearch.vue'
+import HeaderStatusFilters from '../components/HeaderStatusFilters.vue'
+import { useListVisibility } from '../composables/useListVisibility'
 import InstallSourceTags from '../components/InstallSourceTags.vue'
 import { prefetchAvatars } from '../avatars'
 import { useDashboard } from '../composables/useDashboardStore'
@@ -35,7 +36,7 @@ import {
   levelSetForMap,
   levelSetRelationStatuses,
 } from '../levelSetStatus'
-import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardVersion, mapCardSwitchTarget, type MapCardState } from '../mapCardStatus'
+import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardVersion, mapCardSwitchTarget } from '../mapCardStatus'
 import { matchesOnlineMap } from '../mapSearch'
 import OnlineCard, { type CardAction, type CardDependencyTag } from '../components/OnlineCard.vue'
 import SourceGroupSlot from '../components/SourceGroupSlot.vue'
@@ -221,7 +222,7 @@ const mapSortOptions = computed(() => [
   { label: t('levelSet.sortByTime'), value: 'time' },
 ])
 const sourceGroups = computed(() => onlineMapGroups(maps.value, sets.value))
-const { visible: filteredMaps, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
+const { selected, visible: searchedMaps, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
   sourceGroups,
   map => !query.value || matchesOnlineMap(map, query.value, mapName(map))
     || mapSourceName(map).toLowerCase().includes(query.value.toLowerCase()),
@@ -231,18 +232,20 @@ function mapSourceName(map: MapInfo) {
   return pickI18n(map.source_name_i18n, map.source_name ?? '') || mapName(map)
 }
 
-/** 页头计数：有搜索词时是过滤后的数量（与 MOD 安装页同一口径）。 */
+const statusByMap = computed(() => new Map(selected.value.map(map => [map.id, mapCardStatus(map, sets.value, maps.value)])))
+const visibility = useListVisibility(query, {
+  noData: () => t('levelSet.noMapSources'),
+  noQueryMatch: () => t('levelSet.noMatchMaps'),
+  noStatusMatch: () => t('common.noStatusMatch'),
+})
+const { activeStatus } = visibility
+const { summary: statusSummary, matches: matchesStatus } = visibility.fromCardTags(selected, map => {
+  const dependency = mapRelationTag(map)
+  return dependency ? [statusOf(map), dependency] : [statusOf(map)]
+})
+const filteredMaps = computed(() => searchedMaps.value.filter(matchesStatus))
 const visibleCount = computed(() => filteredMaps.value.length)
-
-/**
- * 空状态文案。
- *
- * 两种「空」要分开说：没有地图源是配置问题（去设置里看源），搜不到是本次
- * 输入没命中（改搜索词），把后者说成前者会把用户引到错误的地方去。
- */
-const emptyDescription = computed(() =>
-  maps.value.length && query.value ? t('levelSet.noMatchMaps') : t('levelSet.noMapSources'),
-)
+const emptyDescription = computed(() => visibility.emptyText(selected.value.length > 0, visibleCount.value))
 
 /* ===== 源 → 分类 → 地图 =====
  *
@@ -257,7 +260,7 @@ const emptyDescription = computed(() =>
  * - 没有「社区源」这一层特例，所有源都正常显示分类标题。
  */
 const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() => {
-  const entries = filteredMaps.value.map(map => {
+  const entries = searchedMaps.value.map(map => {
     const { anchor } = groupOf(map)
     return {
       sourceId: anchor.source_id ?? '',
@@ -270,7 +273,7 @@ const treeEntries = computed<SourceGroupEntry<MapInfo>[]>(() => {
   return mapSortMode.value === 'name' ? sortMapTreeEntries(entries, map => mapName(groupOf(map).anchor)) : entries
 })
 
-const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, revealItem } = useSourceGroupTree(
+const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, revealItem, itemsForRefresh } = useSourceGroupTree(
   () => treeEntries.value,
   () => ({
     order: sourceNodes.value.map(node => ({ id: node.id, parentId: node.parent_id,
@@ -278,11 +281,13 @@ const { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, re
     // Document declarations include pending and failed sources.
     ungrouped: { id: '__none__', label: t('levelSet.uncategorizedMapSource') },
   }),
-  () => !!query.value,
+  () => visibility.forceExpand.value,
+  matchesStatus,
 )
 
 followFocus(highlightId, map => {
   search.value = ''
+  activeStatus.value = null
   if (mapSortMode.value === 'name') revealItem(item => item.id === map.id)
 })
 const timeCards = computed(() => filteredMaps.value.map(map => ({
@@ -357,9 +362,8 @@ function isInstalling(map: MapInfo): boolean {
  * 判定细节在 `mapCardStatus.ts` 的纯函数里（Node 测试直接覆盖），这里只做
  * 翻译与着色 —— 页面不再自己拼状态字符串，避免两处规则漂移。
  */
-function statusOf(map: MapInfo): { key: MapCardState; text: string; tone: TagTone } {
-  const status = mapCardStatus(map, sets.value, maps.value)
-  return { key: status.key, text: t(status.text), tone: status.tone }
+function statusOf(map: MapInfo) {
+  return statusByMap.value.get(map.id) ?? mapCardStatus(map, sets.value, maps.value)
 }
 
 /**
@@ -406,6 +410,7 @@ const {
   mods,
   repositories,
   mapName,
+  isInstalled: hasLocalMap,
 })
 
 /** 地图版本按 Release 标签原样展示；更新顺序由地图仓库历史提供。 */
@@ -547,13 +552,13 @@ function runAction(map: MapInfo) {
 
 /** 分类里是否有卡片正在刷新/安装（决定分类刷新按钮的转圈与禁用）。 */
 function groupRefreshing(group: SourceGroupLeaf<MapInfo>): boolean {
-  return group.items.some((map) => isRefreshing(map) || isInstalling(map))
+  return itemsForRefresh(group).some((map) => isRefreshing(map) || isInstalling(map))
 }
 
 /** 源里是否有卡片正在忙（决定源刷新按钮的转圈）。 */
 function sourceRefreshing(node: SourceGroupSource<MapInfo>): boolean {
   if (refreshingSources.value[node.id]) return true
-  return node.groups.some((group) => group.items.some((map) => isRefreshing(map) || isInstalling(map)))
+  return node.groups.some(groupRefreshing)
 }
 
 
@@ -565,7 +570,7 @@ function sourceRefreshing(node: SourceGroupSource<MapInfo>): boolean {
  */
 async function refreshGroup(group: SourceGroupLeaf<MapInfo>) {
   if (refreshingAll.value || groupRefreshing(group)) return
-  const targets = group.items.filter(map => !map.region_alternative)
+  const targets = itemsForRefresh(group).filter(map => !map.region_alternative)
   if (!targets.length) return
   const result = await refreshReleases(targets)
   if (result.errors.length) message.error(result.errors[0])
@@ -583,6 +588,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
 <template>
   <Teleport to="#page-header-title-extra" defer>
     <InstallSourceTags />
+    <HeaderStatusFilters :entries="statusSummary" :active="activeStatus" @toggle="visibility.toggleStatus" />
   </Teleport>
 
   <!--
@@ -590,7 +596,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     整源刷新由右下角浮动按钮承担，页头不再重复放一个按钮。
   -->
   <Teleport to="#page-header-actions" defer>
-    <span class="header-count muted">{{ visibleCount }} {{ t('levelSet.mapCount') }}</span>
+    <span class="header-count muted">{{ visibility.countLabel(visibleCount, selected.length) ?? `${visibleCount} ${t('levelSet.mapCount')}` }}</span>
     <NSelect v-model:value="mapSortMode" size="small" :options="mapSortOptions"
       :input-props="{ 'aria-label': t('levelSet.sortBy') }" style="width: 116px" />
     <HeaderSearch v-model:value="search" />
@@ -606,9 +612,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   <DeveloperSourceDialog v-if="developerMode" v-model:show="developerSourcesOpen" page="maps" />
   <PageLoading :show="pageLoading">
     <template #status>{{ t('levelSet.readingMapSources') }}</template>
-    <ContentState v-if="!pageLoading && !tree.length" :description="emptyDescription" data-tutorial="maps-online-page" />
-
-    <div v-else-if="mapSortMode === 'time'" class="online-time-list" data-tutorial="maps-online-page">
+    <div v-if="tree.length && mapSortMode === 'time'" class="online-time-list" data-tutorial="maps-online-page">
       <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
       <div class="online-card-grid">
         <OnlineCard v-for="{ map, time } in timeCards" :key="groupOf(map).key" :data-focus-id="map.id"
@@ -616,7 +620,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
           :can-discover="!demoActive && !!map.source_id && !map.source_id.startsWith('dev-')"
           :discovery-busy="anyRefreshing" @discover="discoverSources(map)"
           :provider="map.provider" :owner="map.username" :title="mapName(map)" :custom-source="map.source_id?.startsWith('dev-')" :note="mapNote(map)"
-          :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
+          :status-text="t(statusOf(map).text)" :status-tone="statusOf(map).tone"
           :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
           :dependency="dependencyOf(map)" :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')"
           :refreshing="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
@@ -626,7 +630,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
           @dependency-click="jumpToDependency(map)" @action="runAction(map)" />
       </div>
     </div>
-    <SourceDirectory v-else data-tutorial="maps-online-page" transparent-root="official-map-index" :nodes="tree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
+    <SourceDirectory v-else-if="tree.length" data-tutorial="maps-online-page" transparent-root="official-map-index" :nodes="tree" :expanded="sourcesExpanded" :disabled="anyRefreshing"
       :busy="sourceRefreshing" @refresh="refreshSource" @update:expanded="setOpenSources" v-slot="{ node }">
         <SourceGroupSlot :get-tree="() => tree" :source-id="node.id" v-slot="{ node }">
           <n-collapse :expanded-names="groupsExpanded" class="group-collapse"
@@ -639,7 +643,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     <n-tag size="tiny" :bordered="false">{{ group.items.length }}</n-tag>
                     <!-- 分类刷新：只刷新本分类内的地图，不影响其它分类 -->
                     <n-button size="tiny" quaternary class="group-refresh"
-                      :loading="groupRefreshing(group)" :disabled="anyRefreshing || group.items.every(map => map.region_alternative)"
+                      :loading="groupRefreshing(group)" :disabled="anyRefreshing || itemsForRefresh(group).every(map => map.region_alternative)"
                       :title="t('common.action.refresh')" @click.stop="refreshGroup(group)">
                       <template #icon><RefreshOutline width="12" height="12" /></template>
                     </n-button>
@@ -655,7 +659,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     :discovery-busy="anyRefreshing" @discover="discoverSources(map)"
                     :provider="map.provider" :owner="map.username" :title="mapName(map)" :custom-source="map.source_id?.startsWith('dev-')"
                     :note="mapNote(map)"
-                    :status-text="statusOf(map).text" :status-tone="statusOf(map).tone"
+                    :status-text="t(statusOf(map).text)" :status-tone="statusOf(map).tone"
                     :status-clickable="hasLocalMap(map)"
                     :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
                     :dependency="dependencyOf(map)"
@@ -676,6 +680,8 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
           </n-collapse>
         </SourceGroupSlot>
     </SourceDirectory>
+    <ContentState v-if="!pageLoading && !visibleCount && (visibility.filtering.value || !tree.length)"
+      :description="emptyDescription" :data-tutorial="tree.length ? undefined : 'maps-online-page'" />
   </PageLoading>
 
   <n-drawer :show="!!detailMap" width="min(720px, 100%)" placement="right"

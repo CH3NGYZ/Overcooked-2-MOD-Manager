@@ -243,19 +243,20 @@ export function levelSetRelationStatuses(
 }
 
 /**
- * 在线详情按选中 Release 评估；`null` 表示没有选中，不能借本地库存结论。
- * 省略版本的调用方按最新 Release；仅有地图集版本时只用于展示声明。
+ * 已安装地图的在线详情读所选 Release 评估；`null` 表示没有选中，不能借库存结论。
+ * 未安装详情可跳过评估，但仍按所选版本取声明。省略版本时按最新 Release。
  */
 export function mapRelationStatuses(
   map: MapInfo | null | undefined,
   mods: readonly InstalledMod[],
   _repositories: readonly ModRepository[] = [],
   version?: string | null,
-  options?: RelationStatusOptions,
+  options?: RelationStatusOptions & { deferAssessment?: boolean },
 ): RelationStatus[] {
   if (!map) return []
   const tag = version === undefined ? map.latest_tag || map.latest_release?.tag_name : version
-  return relationStatusesForSubject(tag ? { map_id: map.id, tag } : undefined, mods, () => mapRelations(map, version), () => {
+  const subject = tag && !options?.deferAssessment ? { map_id: map.id, tag } : undefined
+  return relationStatusesForSubject(subject, mods, () => mapRelations(map, version), () => {
     const override = pickReleaseRelationOverride(map.release_relations, version === undefined ? mapReleaseVersion(map) : version)
     return (override ? override.file_conflicts : map.file_conflicts) ?? []
   }, options)

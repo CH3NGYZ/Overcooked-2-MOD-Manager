@@ -16,8 +16,7 @@ import { computed, ref } from 'vue'
  *    分组全乱了」。键只由原文决定（`groupKeyOf`），语言只影响 label。
  * 2. **顺序按声明顺序，不排序**。源顺序来自源文档/持久化配置的声明顺序；
  *    分类顺序来自条目首次出现的顺序。按名字排序同样会在切语言后跳。
- * 3. **默认全展开，搜索时强制全展开**。命中的卡片被折在别的分类里，
- *    等于搜索没生效。
+ * 3. **默认全展开，筛选时强制全展开**。命中的卡片不应藏在折叠的分类里。
  */
 export interface SourceGroupEntry<T> {
   /** 源归属 ID；空字符串表示没有源归属（归入未归类桶）。 */
@@ -231,9 +230,19 @@ export function expandedNames(
 export function useSourceGroupTree<T>(
   entries: () => SourceGroupEntry<T>[],
   options: () => SourceGroupTreeOptions,
-  searching: () => boolean,
+  filtering: () => boolean,
+  matchesStatus?: (item: T) => boolean,
 ) {
-  const tree = computed(() => buildSourceGroupTree(entries(), options()))
+  const searchTree = computed(() => buildSourceGroupTree(entries(), options()))
+  const tree = computed(() => {
+    if (!matchesStatus) return searchTree.value
+    const searched = entries()
+    const matched = searched.filter(({ item }) => matchesStatus(item))
+    return matched.length === searched.length ? searchTree.value : buildSourceGroupTree(matched, options())
+  })
+  // Status filtering only changes presentation; group refresh keeps its previous (search-only) scope.
+  const searchGroups = computed(() => new Map(searchTree.value.flatMap(node => node.groups.map(group => [group.key, group.items]))))
+  const itemsForRefresh = (group: SourceGroupLeaf<T>) => searchGroups.value.get(group.key) ?? group.items
   /** 用户手动收起/展开的记录；`null` 表示还没交互过（用默认值：全展开）。 */
   const openSources = ref<string[] | null>(null)
   const openGroups = ref<string[] | null>(null)
@@ -245,16 +254,16 @@ export function useSourceGroupTree<T>(
    * 赋值语义更稳，两个页面的写法也一致。
    */
   const setOpenSources = (names: string[]) => {
-    openSources.value = names
+    if (!filtering()) openSources.value = names
   }
   const setOpenGroups = (names: string[]) => {
-    openGroups.value = names
+    if (!filtering()) openGroups.value = names
   }
   const sourcesExpanded = computed(() =>
-    expandedNames(sourceKeysOf(tree.value), openSources.value, searching()),
+    expandedNames(sourceKeysOf(tree.value), openSources.value, filtering()),
   )
   const groupsExpanded = computed(() =>
-    expandedNames(groupKeysOf(tree.value), openGroups.value, searching()),
+    expandedNames(groupKeysOf(tree.value), openGroups.value, filtering()),
   )
   /** 定位合卡内的非默认来源时，同时展开实际展示该卡的目录。 */
   function revealItem(matches: (item: T) => boolean) {
@@ -273,5 +282,5 @@ export function useSourceGroupTree<T>(
     const group = node.groups.find(group => group.items.some(matches))
     if (group && openGroups.value !== null) setOpenGroups([...new Set([...openGroups.value, group.key])])
   }
-  return { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, revealItem }
+  return { tree, setOpenSources, setOpenGroups, sourcesExpanded, groupsExpanded, revealItem, itemsForRefresh }
 }

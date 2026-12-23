@@ -394,11 +394,20 @@ export function mergedModDependencyRows(
 
 export function mapDependencyRows(
   map: MapInfo | null | undefined,
-  options: Omit<DependencyRowOptions, 'ownerRepository' | 'subject'> & { version?: string | null } = {},
+  options: Omit<DependencyRowOptions, 'ownerRepository' | 'subject'> & { version?: string | null; deferAssessment?: boolean } = {},
 ): DependencyRow[] {
-  const { mods = [], repositories, version, jumpToRepository = true } = options
-  const statuses = mapRelationStatuses(map, mods, repositories, version, detailStatusOptions)
-  return rowsFromStatuses(statuses, { ...options, jumpToRepository })
+  const { mods = [], repositories, version, jumpToRepository = true, deferAssessment } = options
+  const statuses = mapRelationStatuses(map, mods, repositories, version, { ...detailStatusOptions, deferAssessment })
+  const rows = rowsFromStatuses(statuses, { ...options, jumpToRepository })
+  if (deferAssessment) {
+    const pending = (options.translate ?? identityTranslate)('tools.relationPendingCheck')
+    for (const row of rows) {
+      if (row.group?.optional) continue
+      row.status = pending
+      row.tone = 'muted'
+    }
+  }
+  return rows
 }
 
 /** 本地关卡集的依赖表行（地图管理页详情用；与地图下载页同一口径）。 */

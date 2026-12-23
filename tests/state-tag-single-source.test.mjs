@@ -30,8 +30,11 @@ const files = walk('').filter((rel) => rel.endsWith('.vue') || rel.endsWith('.cs
 
 test('global.css 是可点状态标签的唯一定义处', () => {
   const css = read('styles/global.css')
-  assert.equal((css.match(/^\.state-tag--link\.n-tag\s*\{/gm) ?? []).length, 1)
-  assert.equal((css.match(/^\.state-tag--link\.n-tag:hover\s*\{/gm) ?? []).length, 1)
+  for (const state of ['', ':hover']) {
+    const selectors = new RegExp(`^\\.state-tag--link\\.n-tag${state},\\s*\\.state-tag--link\\.status-filter${state}\\s*\\{`, 'gm')
+    assert.equal((css.match(selectors) ?? []).length, 1)
+  }
+  assert.equal((css.match(/^\.state-tag--link(?![\w-])/gm) ?? []).length, 4)
 })
 
 test('页面与组件里不再保留 .state-tag--link 的样式副本', () => {
@@ -39,7 +42,7 @@ test('页面与组件里不再保留 .state-tag--link 的样式副本', () => {
   for (const rel of files) {
     if (rel === 'styles/global.css') continue
     read(rel).split('\n').forEach((line, index) => {
-      if (/^\s*\.state-tag--link[\s{,:]/.test(line)) copies.push(`${rel}:${index + 1} ${line.trim()}`)
+      if (/^\s*\.state-tag--link(?![\w-])/.test(line)) copies.push(`${rel}:${index + 1} ${line.trim()}`)
     })
   }
   assert.deepEqual(copies, [])

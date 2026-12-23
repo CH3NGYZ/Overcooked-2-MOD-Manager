@@ -2,13 +2,12 @@
 import { requestToggleChanges, requestAllToggleChanges } from '../modChanges/requests'
 import { useGameOperationGate } from '../composables/useGameOperationGate'
 import { pickI18n, t } from '../i18n'
-import { tagColorForAny } from '../theme'
 import { PULSE_DURATION } from '../motion'
 import { computed, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useDialog } from 'naive-ui'
 import { useNotify } from '../useNotify'
 import {
-  NCollapse, NCollapseItem, NTag,
+  NCollapse, NCollapseItem,
 } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import {
@@ -42,6 +41,7 @@ import { useModRepositoryRefresh } from '../composables/useModRepositoryRefresh'
 import { demoActive, withDemoConfig, withDemoGame, withDemoMods } from '../tutorial/demo'
 import HeaderIconAction from '../components/HeaderIconAction.vue'
 import HeaderSearch from '../components/HeaderSearch.vue'
+import HeaderStatusFilters from '../components/HeaderStatusFilters.vue'
 import HeaderBulkSwitch from '../components/HeaderBulkSwitch.vue'
 import ModGroupBody from '../components/ModGroupBody.vue'
 import ModGroupHeader from '../components/ModGroupHeader.vue'
@@ -1032,6 +1032,7 @@ provide(
 )
 // Register eager watchers only after all computed dependencies are initialized.
 visibility.reconcileStatuses(computed(() => [...statusTagsPrimary.value, ...statusTagsToggle.value].map(entry => entry.key)))
+const { activeStatus } = visibility
 </script>
 
 <template>
@@ -1041,28 +1042,10 @@ visibility.reconcileStatuses(computed(() => [...statusTagsPrimary.value, ...stat
     两组共用同一套 tone 与配色表，颜色永远一致；数量为 0 的状态不显示。
   -->
   <Teleport to="#page-header-title-extra" defer>
-    <!-- 教程只认这一组：带数字的状态标签是「整页统计 + 点击定位」的入口 -->
-    <span class="header-tag-group" data-tutorial="mods-local-tags">
-      <n-tag v-for="entry in statusTagsPrimary" :key="entry.key" size="small" :bordered="false"
-        class="state-tag state-tag--link" :class="{ 'state-tag--active': visibility.isStatusActive(entry.key) }"
-        :color="tagColorForAny(entry.tone)" role="button" tabindex="0"
-        :title="t('common.filterByStatus')" @click="visibility.toggleStatus(entry.key)"
-        @keydown.enter.prevent="visibility.toggleStatus(entry.key)"
-        @keydown.space.prevent="visibility.toggleStatus(entry.key)">
-        {{ entry.count }} {{ t(entry.text) }}
-      </n-tag>
-    </span>
+    <HeaderStatusFilters :entries="statusTagsPrimary" :active="activeStatus"
+      data-tutorial="mods-local-tags" @toggle="visibility.toggleStatus" />
     <span v-if="statusTagsPrimary.length && statusTagsToggle.length" class="header-tag-divider" />
-    <span class="header-tag-group">
-      <n-tag v-for="entry in statusTagsToggle" :key="entry.key" size="small" :bordered="false"
-        class="state-tag state-tag--link" :class="{ 'state-tag--active': visibility.isStatusActive(entry.key) }"
-        :color="tagColorForAny(entry.tone)" role="button" tabindex="0"
-        :title="t('common.filterByStatus')" @click="visibility.toggleStatus(entry.key)"
-        @keydown.enter.prevent="visibility.toggleStatus(entry.key)"
-        @keydown.space.prevent="visibility.toggleStatus(entry.key)">
-        {{ entry.count }} {{ t(entry.text) }}
-      </n-tag>
-    </span>
+    <HeaderStatusFilters :entries="statusTagsToggle" :active="activeStatus" @toggle="visibility.toggleStatus" />
   </Teleport>
 
   <!--

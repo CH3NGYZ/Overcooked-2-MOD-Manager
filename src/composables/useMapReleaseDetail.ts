@@ -12,6 +12,7 @@ interface UseMapReleaseDetailOptions {
   mods: MaybeRefOrGetter<readonly InstalledMod[]>
   repositories: MaybeRefOrGetter<readonly ModRepository[]>
   mapName: (map: MapInfo) => string
+  isInstalled: (map: MapInfo) => boolean
 }
 
 /** Map-specific projection and selection state for the shared Release detail panel. */
@@ -28,7 +29,8 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     const selected = selectedTag.value
     return releases.value.find((entry) => entry.tag_name === selected) ?? releases.value[0] ?? null
   })
-  useEvaluationSubject(() => map.value && release.value?.tag_name
+  const deferAssessment = computed(() => !!map.value && !options.isInstalled(map.value))
+  useEvaluationSubject(() => map.value && !deferAssessment.value && release.value?.tag_name
     ? { map_id: map.value.id, tag: release.value.tag_name } : undefined)
   const versions = computed(() => releases.value.map((entry) => ({
     label: formatVersion(entry.tag_name || entry.version || ''),
@@ -41,6 +43,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     translate: t,
     pickName: pickI18n,
     version: release.value?.tag_name ?? null,
+    deferAssessment: deferAssessment.value,
   }))
   const assets = computed(() => {
     const current = release.value

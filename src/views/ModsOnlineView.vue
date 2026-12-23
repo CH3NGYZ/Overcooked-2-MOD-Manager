@@ -24,6 +24,8 @@ import ModRepositoryDetail from '../components/ModRepositoryDetail.vue'
 import PageLoading from '../components/PageLoading.vue'
 import HeaderIconAction from '../components/HeaderIconAction.vue'
 import HeaderSearch from '../components/HeaderSearch.vue'
+import HeaderStatusFilters from '../components/HeaderStatusFilters.vue'
+import { useListVisibility } from '../composables/useListVisibility'
 import InstallSourceTags from '../components/InstallSourceTags.vue'
 import InstallSourceCard from '../components/InstallSourceCard.vue'
 import { useModInstallFlow } from '../composables/useModInstallFlow'
@@ -343,10 +345,23 @@ function matches(repo: ModRepository) {
   return haystack.includes(query.value)
 }
 
-const { visible: visibleRepositories, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
+const { selected, visible: searchedRepos, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
   sourceGroups, matches, repoName, repo => onlineModRelease(repo)?.tag_name,
 )
+const statusByRepo = computed(() => new Map(selected.value.map(repo => [repo.id, repoStatus(repo)])))
+const visibility = useListVisibility(query, {
+  noData: () => t('tools.noMatchingRepositories'),
+  noQueryMatch: () => t('tools.noMatchingRepositories'),
+  noStatusMatch: () => t('common.noStatusMatch'),
+})
+const { activeStatus } = visibility
+const { summary: statusSummary, matches: matchesStatus } = visibility.fromCardTags(selected, repo => {
+  const dependency = repoRelationTag(repo)
+  return dependency ? [statusOf(repo), dependency] : [statusOf(repo)]
+})
+const visibleRepositories = computed(() => searchedRepos.value.filter(matchesStatus))
 const visibleCount = computed(() => visibleRepositories.value.length)
+const emptyDescription = computed(() => visibility.emptyText(selected.value.length > 0, visibleCount.value))
 const timeCards = computed(() => modSortMode.value === 'time' ? sortOnlineModsByTime(visibleRepositories.value, groupOf) : [])
 
 /* ===== 分组树 ===== */
@@ -362,7 +377,7 @@ const timeCards = computed(() => modSortMode.value === 'time' ? sortOnlineModsBy
  * （地图页的源名挂在条目上），社区源不分类。
  */
 const treeEntries = computed<SourceGroupEntry<ModRepository>[]>(() =>
-  visibleRepositories.value.map((repo) => ({
+  searchedRepos.value.map((repo) => ({
     sourceId: repo.source_id ?? '',
     // 源名在源列表上，交给下面的 order；条目这一级不重复翻译
     sourceLabel: '',
@@ -392,6 +407,7 @@ const {
   sourcesExpanded,
   groupsExpanded,
   revealItem,
+  itemsForRefresh,
 } = useSourceGroupTree(
   () => treeEntries.value,
   () => ({
@@ -400,7 +416,8 @@ const {
     /* 社区仓库统一视为未分组：单组、无分类标题，直接平铺卡片。 */
     flat: (sourceId: string) => COMMUNITY_IDS.has(sourceId),
   }),
-  () => !!query.value,
+  () => visibility.forceExpand.value,
+  matchesStatus,
 )
 
 /*
@@ -413,6 +430,7 @@ const hasCommunity = computed(() => communityTree.value.length > 0)
 
 function revealRepository(repo: ModRepository) {
   search.value = ''
+  activeStatus.value = null
   if (modSortMode.value === 'name') revealItem(item => item.id === repo.id)
 }
 followFocus(highlightId, revealRepository)
@@ -477,20 +495,13 @@ function downloadCount(repo: ModRepository) {
 interface RepoStatus { key: string; tone: StatusTone; text: string; updateTag?: string; replacement?: { updateTag?: string } }
 function repoStatus(repo: ModRepository): RepoStatus {
   if (switchingSource(repo) && !repo.last_error) {
-    return { key: 'installed', tone: 'accent', text: t('modsLocal.installed') }
+    return { key: 'installed', tone: 'accent', text: 'modsLocal.installed' }
   }
-  const status = repositoryStatus(repo, mods.value)
-  return { ...status, text: t(status.text) }
+  return repositoryStatus(repo, mods.value)
 }
 
-/** 每个仓库只算一次状态，模板与筛选共用。 */
-const statusByRepo = computed(() => {
-  const map = new Map<string, RepoStatus>()
-  for (const repo of visibleRepositories.value) map.set(repo.id, repoStatus(repo))
-  return map
-})
 function statusOf(repo: ModRepository): RepoStatus {
-  return statusByRepo.value.get(repo.id) ?? { key: 'not_refreshed', tone: 'idle', text: t('modsOnline.notRefreshed') }
+  return statusByRepo.value.get(repo.id) ?? repoStatus(repo)
 }
 
 /**
@@ -519,8 +530,8 @@ async function refreshAll() {
  * 源文档（分组 / 仓库列表的来源）不在这里动，避免只点一个分组就把整棵源树清空重载。
  */
 async function refreshGroup(group: SourceGroupLeaf<ModRepository>) {
-  // 组内不可用的仓库同样跳过刷新（分组由已筛选列表派生，这里再校验一次）
-  const errors = await engine.refreshMany(group.items.filter(
+  // 跳过组内不可用的仓库；状态筛选不会缩小刷新范围。
+  const errors = await engine.refreshMany(itemsForRefresh(group).filter(
     (repo) => modRepositoryIsAvailable(repo, config.value?.repository_sources, currentRegion.value, config.value?.platform),
   ))
   errors.forEach((error) => message.error(error))
@@ -528,7 +539,7 @@ async function refreshGroup(group: SourceGroupLeaf<ModRepository>) {
 
 /** 该组是否有仓库正在刷新（决定分组按钮的转圈）。 */
 function groupRefreshing(group: SourceGroupLeaf<ModRepository>) {
-  return group.items.some(isRefreshing)
+  return itemsForRefresh(group).some(isRefreshing)
 }
 
 function isRefreshing(repo: ModRepository): boolean {
@@ -552,6 +563,7 @@ defineExpose({ refreshAll, visibleCount })
     <!-- 页头 h1 右侧：地区、当前实际数据来源 -->
     <Teleport to="#page-header-title-extra" defer>
       <InstallSourceTags />
+      <HeaderStatusFilters :entries="statusSummary" :active="activeStatus" @toggle="visibility.toggleStatus" />
     </Teleport>
 
     <!--
@@ -560,7 +572,7 @@ defineExpose({ refreshAll, visibleCount })
       整源刷新由右下角浮动按钮承担，页头不再重复放一个按钮。
     -->
     <Teleport to="#page-header-actions" defer>
-      <span class="header-count muted">{{ t('modsOnline.repositories', { count: visibleCount }) }}</span>
+      <span class="header-count muted">{{ visibility.countLabel(visibleCount, selected.length) ?? t('modsOnline.repositories', { count: visibleCount }) }}</span>
       <NSelect v-model:value="modSortMode" size="small" :options="modSortOptions"
         :input-props="{ 'aria-label': t('modsOnline.sortBy') }" style="width: 116px" />
       <HeaderSearch v-model:value="search" data-tutorial="mods-online-search" />
@@ -575,9 +587,7 @@ defineExpose({ refreshAll, visibleCount })
   <DeveloperSourceDialog v-if="developerMode" v-model:show="developerSourcesOpen" page="mods" />
   <PageLoading :show="pageLoading">
     <template #status>{{ t('modsOnline.readingRepositorySources') }}</template>
-    <ContentState v-if="!pageLoading && !tree.length" :description="t('tools.noMatchingRepositories')" />
-
-    <template v-else>
+    <template v-if="tree.length">
       <div v-if="modSortMode === 'time'" class="online-time-list">
         <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
         <div class="online-card-grid">
@@ -585,7 +595,7 @@ defineExpose({ refreshAll, visibleCount })
             :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
             :source-choice="sourceChoice(repo)" @select-source="selectSource" @refresh-source="refreshModRepository(repo)"
             :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')" :unverified-source="isCommunityRepo(repo)"
-            :note="repoNote(repo) || repo.repository" :status-text="statusOf(repo).text"
+            :note="repoNote(repo) || repo.repository" :status-text="t(statusOf(repo).text)"
             :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
             :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
             :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isRefreshing(repo)"
@@ -624,7 +634,7 @@ defineExpose({ refreshAll, visibleCount })
                       :source-choice="sourceChoice(repo)" @select-source="selectSource" @refresh-source="refreshModRepository(repo)"
                       :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')"
                       :note="repoNote(repo) || repo.repository"
-                      :status-text="statusOf(repo).text" :status-tone="statusOf(repo).tone"
+                      :status-text="t(statusOf(repo).text)" :status-tone="statusOf(repo).tone"
                       :status-clickable="hasLocalInstall(repo)"
                       :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
                       :dependency="cardDependency(repo)"
@@ -673,7 +683,7 @@ defineExpose({ refreshAll, visibleCount })
                   :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"
                   :provider="repo.provider" :owner="repo.username" :title="repoName(repo)" :custom-source="repo.source_id?.startsWith('dev-mod-')"
                   :note="repoNote(repo) || repo.repository"
-                  :status-text="statusOf(repo).text" :status-tone="statusOf(repo).tone"
+                  :status-text="t(statusOf(repo).text)" :status-tone="statusOf(repo).tone"
                   :status-clickable="hasLocalInstall(repo)"
                   :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
                   :dependency="cardDependency(repo)"
@@ -694,6 +704,7 @@ defineExpose({ refreshAll, visibleCount })
         </n-collapse>
       </template>
     </template>
+    <ContentState v-if="!pageLoading && !visibleCount && (visibility.filtering.value || !tree.length)" :description="emptyDescription" />
 
   <!--
     整源刷新入口。

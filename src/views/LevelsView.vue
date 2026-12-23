@@ -2,7 +2,7 @@
 import { requestToggleChanges, requestAllToggleChanges } from '../modChanges/requests'
 import { useGameOperationGate } from '../composables/useGameOperationGate'
 import { computed, onMounted, provide, reactive, ref, watch } from 'vue'
-import { NCollapse, NCollapseItem, NTag, useDialog } from 'naive-ui'
+import { NCollapse, NCollapseItem, useDialog } from 'naive-ui'
 import ContentState from '../components/ContentState.vue'
 import ChangeEvidenceList from '../modChanges/ChangeEvidenceList.vue'
 import { changeErrorEvidence, providerEvidenceAdvice } from '../modChanges/evidence'
@@ -12,7 +12,6 @@ import { matchesLocalSearch, levelSetSearchText } from '../localItemSearch'
 import { t, locale, pickI18n } from '../i18n'
 import { api } from '../services/tauri'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
-import { tagColorFor } from '../theme'
 import { useNotify } from '../useNotify'
 import { useDashboard } from '../composables/useDashboardStore'
 import { useMapSources } from '../composables/useMapSources'
@@ -38,6 +37,7 @@ import { markDialogBusy } from '../dialogBusy'
 import PageLoading from '../components/PageLoading.vue'
 import HeaderIconAction from '../components/HeaderIconAction.vue'
 import HeaderSearch from '../components/HeaderSearch.vue'
+import HeaderStatusFilters from '../components/HeaderStatusFilters.vue'
 import HeaderBulkSwitch from '../components/HeaderBulkSwitch.vue'
 import type { DependencyRow } from '../components/DependencyTable.vue'
 import InstallSourceCard from '../components/InstallSourceCard.vue'
@@ -798,37 +798,15 @@ provide(
 )
 // Register eager watchers only after all computed dependencies are initialized.
 visibility.reconcileStatuses(computed(() => [...statusSummary.value, ...toggleSummary.value].map(entry => entry.key)))
+const { activeStatus } = visibility
 </script>
 
 <template>
-  <!-- 页头标题右侧：状态聚合，与 MOD 管理页同一套标签外观 -->
-  <!--
-    页头状态区与 MOD 管理页同一套交互（点一下定位并高亮，再点同一标签在命中
-    卡片之间循环），同一套分组：左「结论」（缺依赖 / 可更新 / 最新版…），
-    右「开关状态」（N 已启用 / N 已禁用），中间一条竖线断开。
-  -->
+  <!-- 左侧为状态结论，右侧为开关状态。 -->
   <Teleport to="#page-header-title-extra" defer>
-    <span class="header-tag-group">
-      <n-tag v-for="entry in statusSummary" :key="entry.key" size="small" :bordered="false"
-        class="state-tag state-tag--link" :class="{ 'state-tag--active': visibility.isStatusActive(entry.key) }"
-        :color="tagColorFor(entry.tone)" role="button" tabindex="0"
-        :title="t('common.filterByStatus')" @click="visibility.toggleStatus(entry.key)"
-        @keydown.enter.prevent="visibility.toggleStatus(entry.key)"
-        @keydown.space.prevent="visibility.toggleStatus(entry.key)">
-        {{ entry.count }} {{ t(entry.text) }}
-      </n-tag>
-    </span>
+    <HeaderStatusFilters :entries="statusSummary" :active="activeStatus" @toggle="visibility.toggleStatus" />
     <span v-if="statusSummary.length && toggleSummary.length" class="header-tag-divider" />
-    <span class="header-tag-group">
-      <n-tag v-for="entry in toggleSummary" :key="entry.key" size="small" :bordered="false"
-        class="state-tag state-tag--link" :class="{ 'state-tag--active': visibility.isStatusActive(entry.key) }"
-        :color="tagColorFor(entry.tone)" role="button" tabindex="0"
-        :title="t('common.filterByStatus')" @click="visibility.toggleStatus(entry.key)"
-        @keydown.enter.prevent="visibility.toggleStatus(entry.key)"
-        @keydown.space.prevent="visibility.toggleStatus(entry.key)">
-        {{ entry.count }} {{ t(entry.text) }}
-      </n-tag>
-    </span>
+    <HeaderStatusFilters :entries="toggleSummary" :active="activeStatus" @toggle="visibility.toggleStatus" />
   </Teleport>
 
   <!--

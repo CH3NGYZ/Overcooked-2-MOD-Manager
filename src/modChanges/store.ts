@@ -34,6 +34,7 @@ const cancellingDownload = shallowRef(false)
 const evaluation = shallowRef<EvaluationSnapshot | null>(null)
 const evaluating = shallowRef(false)
 const appliedRevision = shallowRef(0)
+const applyFailureRevision = shallowRef(0)
 const readNotes = shallowRef<ReadonlySet<string>>(new Set())
 function unreadNotes(plan: Pick<ChangePlan, 'install_notes'>) {
   return localizedInstallNotes(plan.install_notes).filter(note => !readNotes.value.has(installNoteKey(note)))
@@ -118,13 +119,14 @@ const workflow = createChangeWorkflow({
       return result
     } finally {
       active = false
-      // A write verified before commit can be rolled back. Never leave a stale
-      // checkmark if the command fails before the final Channel message arrives.
+      // A verified write is not a committed batch. Never leave a stale checkmark
+      // if the command fails before the final Channel message arrives.
       if (!committed) for (const [key, stage] of execution) {
         if (stage === 'applying' || stage === 'processed') execution.set(key, 'not_applied')
       }
     }
   },
+  reportApplyFailure: () => { applyFailureRevision.value += 1 },
   cancel: planId => api.cancelModChanges(planId),
 }, value => {
   state.value = value
@@ -273,6 +275,7 @@ export function useModChanges() {
     canCancelDownload: computed(canCancelPreparation), cancelPreparationDownload,
     installNotes, acceptInstallNotes,
     evaluation: readonly(evaluation), evaluating: readonly(evaluating), appliedRevision: readonly(appliedRevision),
+    applyFailureRevision: readonly(applyFailureRevision),
     busy: computed(() => state.value !== null),
     run, refresh, invalidate, clearEvaluation, setEvaluationPaused, confirm, cancel: workflow.cancel, retry: workflow.retry,
     forceOverwriteManifest: workflow.forceOverwriteManifest, confirmRecovery, invalidateRecoveryApproval: workflow.invalidateRecoveryApproval,

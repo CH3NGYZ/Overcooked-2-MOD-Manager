@@ -1,6 +1,6 @@
 use super::*;
-use crate::mod_changes::execution;
 use crate::mod_changes::transaction::has_pending;
+use crate::mod_changes::{application_progress::Stage, execution, guard};
 use std::path::PathBuf;
 
 #[path = "missing_dll/cross_id.rs"]
@@ -272,8 +272,19 @@ async fn reinstall_does_not_reclaim_a_new_member_claimed_by_another_package() {
     }
 }
 
+// Snapshot live paths, not their private transaction siblings which are discarded.
+fn live_fingerprints<const N: usize>(paths: [&Path; N]) -> [Fingerprint; N] {
+    paths.map(|path| Fingerprint::capture(path).unwrap())
+}
+
+fn assert_no_recovery(fixture: &Fixture) {
+    assert!(!has_retained_material(&fixture.state.config.mod_change_transactions_dir()).unwrap());
+    let _operation = fixture.state.operation.lock().unwrap();
+    guard::check_unscoped_write(&fixture.state).unwrap();
+}
+
 #[tokio::test]
-async fn reinstall_rolls_back_when_disabled_dll_reappears_during_application() {
+async fn reinstall_keeps_live_writes_when_disabled_dll_reappears_during_application() {
     for (test, old, target) in [
         (setup(true), TARGET, TARGET),
         (
@@ -285,34 +296,46 @@ async fn reinstall_rolls_back_when_disabled_dll_reappears_during_application() {
         let mut record = test.old_record();
         record.files = vec![old.into()];
         test.write_record(&record);
-        assert_apply_rolls_back_on_disabled_restore(&test, target).await;
+        assert_live_writes_kept_on_disabled_restore(&test, old, target).await;
     }
 }
 
-async fn assert_apply_rolls_back_on_disabled_restore(test: &ReinstallFixture, destination: &str) {
+async fn assert_live_writes_kept_on_disabled_restore(
+    test: &ReinstallFixture,
+    old: &str,
+    destination: &str,
+) {
     let ready = prepared_plan(test.prepare().await, TAG);
     let mut session = take(&test.fixture, &ready);
     let target = test.fixture.game.join(destination);
+    let previous = test.fixture.game.join(old);
     let disabled = mods::disabled_dll_file(destination);
     let restored = test.fixture.game.join(&disabled);
     let manifest = test.manifests_dir().join(format!("{REPO}.toml"));
     let old_record = fs::read(&manifest).unwrap();
-    let mut restored_during_apply = false;
-    let mut rolled_back = false;
+    let snapshot = || live_fingerprints([&previous, &target, &restored, &manifest]);
+    let mut observed = None;
 
     let result = execution::commit(&test.fixture.state, &mut session, |progress| {
-        let event = serde_json::to_value(progress).unwrap();
-        let items = event["items"].as_array().unwrap();
-        rolled_back |= items.iter().any(|item| item["stage"] == "rolled_back");
-        if !restored_during_apply && items.iter().any(|item| item["stage"] == "processed") {
+        assert!(
+            progress
+                .items
+                .iter()
+                .all(|item| item.stage != Stage::RolledBack)
+        );
+        if observed.is_none()
+            && progress
+                .items
+                .iter()
+                .any(|item| item.stage == Stage::Processed)
+        {
             assert_eq!(fs::read(&target).unwrap(), mod_dll());
             assert_ne!(fs::read(&manifest).unwrap(), old_record);
             write(&restored, b"externally restored disabled DLL");
-            restored_during_apply = true;
+            observed = Some(snapshot());
         }
     });
 
-    assert!(restored_during_apply);
     assert_eq!(
         result.unwrap_err(),
         crate::locale_tag::with_params(
@@ -320,19 +343,9 @@ async fn assert_apply_rolls_back_on_disabled_restore(test: &ReinstallFixture, de
             &[("path", &disabled)]
         )
     );
-    assert!(rolled_back);
-    assert!(
-        !has_pending(
-            &test
-                .manifests_dir()
-                .with_file_name("mod-change-transactions")
-        )
-        .unwrap()
-    );
-    assert!(!target.exists());
-    assert_eq!(fs::read(&manifest).unwrap(), old_record);
     assert_eq!(
-        fs::read(restored).unwrap(),
-        b"externally restored disabled DLL"
+        snapshot(),
+        observed.expect("expected completed live writes")
     );
+    assert_no_recovery(&test.fixture);
 }

@@ -231,6 +231,36 @@ impl PreparedTransaction {
         Ok(())
     }
 
+    /// Remove only private work, without changing any live endpoint or attempting replay.
+    pub(super) fn discard(&self) {
+        for (index, record) in self.journal.records.iter().enumerate() {
+            if record.phase == RecordPhase::Pending {
+                continue;
+            }
+            let operation = &record.operation;
+            let result = if operation.direct_file() {
+                self.cleanup_direct_file(operation)
+            } else if matches!(operation, RecordedMutation::Tree { .. }) {
+                super::tree::validate_cleanup(&self.directory, operation, &self.journal.roots)
+                    .and_then(|()| super::tree::cleanup(operation, &self.journal.roots))
+            } else {
+                Ok(())
+            };
+            if let Err(error) = result {
+                diagnostics::record(
+                    &self.journal,
+                    &self.directory,
+                    index,
+                    "discard_scratch",
+                    &error,
+                );
+            }
+        }
+        if let Err(error) = remove_private_tree(&self.directory) {
+            diagnostics::transaction(&self.journal, &self.directory, "discard_work", &error);
+        }
+    }
+
     pub(super) fn cleanup(&mut self) -> Result<(), String> {
         if !matches!(
             self.journal.state,

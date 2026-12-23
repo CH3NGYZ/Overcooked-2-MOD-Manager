@@ -16,6 +16,7 @@ registerHooks({
       '/src/composables/useMapSources.ts': 'export const useMapSources=()=>globalThis.__changeLifecycle.maps',
       '/src/composables/useLevelSetScan.ts': 'export const useLevelSetScan=()=>globalThis.__changeLifecycle.levels',
       '/src/modChanges/store.ts': 'export const useModChanges=()=>globalThis.__changeLifecycle.changes',
+      '/src/useNotify.ts': 'export const useNotify=()=>globalThis.__changeLifecycle.notify',
       '/src/services/tauri.ts': `export const watchLocalModsChanged=callback=>globalThis.__changeLifecycle.listen('mods',callback)
         export const watchLevelSetsChanged=callback=>globalThis.__changeLifecycle.listen('levels',callback)`,
       '/src/tutorial/demo.ts': 'import{shallowRef}from"vue";export const demoActive=shallowRef(false)',
@@ -55,7 +56,8 @@ async function setup(t, { registration, game = { path: 'game', kitchen_running: 
         if (fixture.levels.hasCurrentResult.value) return
         calls.push('levels'); await scan(); fixture.levels.levelSets.value = [{}]; fixture.levels.hasCurrentResult.value = true
       } },
-    changes: { state: shallowRef(null), appliedRevision: shallowRef(0), setEvaluationPaused(paused) {
+    notify: { error: (...args) => calls.push(['error', ...args]) },
+    changes: { state: shallowRef(null), appliedRevision: shallowRef(0), applyFailureRevision: shallowRef(0), setEvaluationPaused(paused) {
       if (paused !== (pauses.at(-1) ?? false)) pauses.push(paused)
     }, clearEvaluation: () => calls.push('clear'), invalidate: async () => {
       assert.notEqual(pauses.at(-1), true); calls.push('evaluate')
@@ -98,6 +100,16 @@ test('a successful command refreshes without waiting for the legacy broadcast', 
   const f = await setup(t)
   f.execute(); f.settled(true); await tick()
   assert.deepEqual(f.calls, ['mods', 'levels', 'evaluate'])
+})
+
+test('a failed transaction with no watcher echoes shows one notice and rereads partial changes', async t => {
+  const f = await setup(t)
+  f.execute()
+  f.changes.state.value = null
+  f.changes.applyFailureRevision.value++
+  await tick()
+  assert.deepEqual(f.calls, [['error', 'modChanges.transactionApplyFailed', {}], 'mods', 'levels', 'evaluate'])
+  assert.equal(f.changes.appliedRevision.value, 0, 'must not announce a successful commit')
 })
 
 test('an external repair commit refreshes once without a change plan or watcher echoes', async t => {

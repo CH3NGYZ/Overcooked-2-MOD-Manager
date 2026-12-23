@@ -4,6 +4,128 @@ use crate::mod_changes::application_progress::{ChangeApplicationProgress, ItemKe
 use serde_json::{Value, json};
 use std::cell::Cell;
 
+#[test]
+fn a_failed_chain_keeps_first_write_stops_later_writes_and_discards_private_work() {
+    use super::{RecordProgress, has_pending, prepare_with_owned_staging};
+
+    let w = Workspace::new();
+    for path in ["first.dll", "second.dll", "last.dll"] {
+        w.write(path, b"old");
+    }
+    let pending = prepare_with_owned_staging(
+        &w.journal_root,
+        &w.roots,
+        ["first.dll", "second.dll", "last.dll"]
+            .map(|path| w.file(path, Some(b"new")))
+            .into(),
+        None,
+        Vec::new(),
+        Some(&w.stage),
+    )
+    .unwrap();
+    let directory = pending.directory.clone();
+    let held = super::tests::held_path(&directory, 0);
+    let bad_payload = directory.join("after/1");
+    let mut processed = Vec::new();
+    let error = pending
+        .apply_checked(
+            || false,
+            || Ok(()),
+            || panic!("must stop before finalization"),
+            |event| {
+                if let RecordProgress::Processed(index) = event {
+                    processed.push(index);
+                    if index == 0 {
+                        std::fs::write(&bad_payload, b"corrupt").unwrap();
+                    }
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        file_check::report(check::STAGED, &bad_payload, file_check::CONTENT)
+    );
+    assert_eq!(processed, [0]);
+    assert_eq!(w.read("first.dll"), b"new");
+    assert!(
+        !w.roots.game_root.join("second.dll").exists(),
+        "the failing record had already moved the original aside"
+    );
+    assert_eq!(w.read("last.dll"), b"old");
+    assert!(!held.exists());
+    assert!(!directory.exists());
+    assert!(!has_pending(&w.journal_root).unwrap());
+    assert!(!super::has_retained_material(&w.journal_root).unwrap());
+
+    prepare_with_owned_staging(
+        &w.journal_root,
+        &w.roots,
+        vec![w.file("second.dll", Some(b"fresh"))],
+        None,
+        Vec::new(),
+        Some(&w.stage),
+    )
+    .unwrap()
+    .apply()
+    .unwrap();
+    assert_eq!(w.read("second.dll"), b"fresh");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_chain_with_locked_scratch_never_enters_recovery() {
+    use super::{has_retained_material, list_recoveries, prepare_with_owned_staging, recover_all};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let w = Workspace::new();
+    w.write("first.dll", b"old");
+    let pending = prepare_with_owned_staging(
+        &w.journal_root,
+        &w.roots,
+        vec![w.file("first.dll", Some(b"new"))],
+        None,
+        Vec::new(),
+        Some(&w.stage),
+    )
+    .unwrap();
+    let directory = pending.directory.clone();
+    let journal = directory.join(durable::JOURNAL_FILE);
+    let mut lock = None;
+    let error = pending
+        .apply_checked(
+            || false,
+            || Ok(()),
+            || {
+                // Allow reads but deny replacing or deleting the journal.
+                lock = Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(1)
+                        .open(&journal)
+                        .unwrap(),
+                );
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(crate::locale_tag::diagnostic_tag(&error), check::WRITE);
+    assert!(!check::needs_recovery(&error));
+    assert!(journal.exists(), "cleanup must really fail for the fixture");
+    assert!(!has_retained_material(&w.journal_root).unwrap());
+    assert!(
+        list_recoveries(&w.journal_root, Some(&w.roots))
+            .unwrap()
+            .is_empty()
+    );
+    let restart = recover_all(&w.journal_root, &w.roots).unwrap();
+    assert!(restart.recovered.is_empty() && restart.blocked.is_empty());
+    assert_eq!(w.read("first.dll"), b"new");
+    drop(lock);
+    super::remove_private_tree(&directory).unwrap();
+}
+
 fn event(node_id: &str, member_key: Option<&str>, stage: &str) -> Value {
     json!({ "plan_id": "fixture", "items": [{ "node_id": node_id, "member_key": member_key, "stage": stage }] })
 }

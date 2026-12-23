@@ -107,7 +107,7 @@ async fn same_id_reinstall_keeps_files_and_record_when_cancelled_or_changed() {
 }
 
 #[tokio::test]
-async fn same_id_reinstall_rolls_back_resources_if_the_missing_dll_reappears_during_apply() {
+async fn same_id_reinstall_stops_without_reverting_if_the_missing_dll_reappears_during_apply() {
     let test = residual_package();
     write(
         &test.fixture.game.join(IDENTICAL),
@@ -123,11 +123,11 @@ async fn same_id_reinstall_rolls_back_resources_if_the_missing_dll_reappears_dur
     let mut session = take(&test.fixture, &ready);
     let game = &test.fixture.game;
     let disabled = mods::disabled_dll_file(DLL_PATH);
-    let old_manifest = Fingerprint::capture(&test.manifests_dir()).unwrap();
-    let mut restored = false;
+    let manifest = test.manifests_dir().join(format!("{REPO}.toml"));
+    let mut interrupted = None;
     let error = execution::commit(&test.fixture.state, &mut session, |progress| {
         let event = serde_json::to_value(progress).unwrap();
-        if !restored
+        if interrupted.is_none()
             && event["items"]
                 .as_array()
                 .unwrap()
@@ -139,11 +139,10 @@ async fn same_id_reinstall_rolls_back_resources_if_the_missing_dll_reappears_dur
                 b"new release resource"
             );
             write(&game.join(&disabled), b"external DLL");
-            restored = true;
+            interrupted = Some(fs::read(&manifest).unwrap());
         }
     })
     .unwrap_err();
-    assert!(restored);
     assert_eq!(
         error,
         crate::locale_tag::with_params(
@@ -152,20 +151,21 @@ async fn same_id_reinstall_rolls_back_resources_if_the_missing_dll_reappears_dur
         )
     );
     assert_eq!(
-        Fingerprint::capture(&test.manifests_dir()).unwrap(),
-        old_manifest
+        fs::read(manifest).unwrap(),
+        interrupted.expect("late change injected")
     );
-    assert_eq!(
-        fs::read(game.join(CHANGED)).unwrap(),
-        b"older local resource"
-    );
-    assert_eq!(
-        fs::read(game.join(IDENTICAL)).unwrap(),
-        b"modified without record"
-    );
-    assert_eq!(fs::read(game.join(&disabled)).unwrap(), b"external DLL");
-    assert!(!game.join(DLL_PATH).exists());
-    assert!(!game.join(MISSING).exists());
+    for (path, expected) in [
+        (DLL_PATH, mod_dll().as_slice()),
+        (CHANGED, &b"new release resource"[..]),
+        (IDENTICAL, &b"example"[..]),
+        (MISSING, &b"release list"[..]),
+        (OLD_ONLY, &b"previous release resource"[..]),
+        (USER_FILE, &b"user customizations"[..]),
+        (disabled.as_str(), &b"external DLL"[..]),
+    ] {
+        assert_eq!(fs::read(game.join(path)).unwrap(), expected, "{path}");
+    }
+    crate::mod_changes::guard::check_unscoped_write(&test.fixture.state).unwrap();
 }
 
 #[tokio::test]

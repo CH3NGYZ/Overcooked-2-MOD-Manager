@@ -232,9 +232,8 @@ async fn declared_orphan_rechecks_dll_vacancy_after_preparation() {
 }
 
 #[tokio::test]
-async fn withdrawing_declared_orphan_during_apply_rolls_back_files_and_records() {
+async fn withdrawing_declared_orphan_during_apply_leaves_written_files_and_records() {
     let test = verified_orphan();
-    let before = test.fingerprints();
     let ready = prepared_plan(test.prepare(None).await.unwrap(), TAG);
     let mut session = take(&test.fixture, &ready);
     let state = &test.fixture.state;
@@ -247,6 +246,7 @@ async fn withdrawing_declared_orphan_during_apply_rolls_back_files_and_records()
     });
     assert!(withdrew, "the transaction entered its live-write phase");
     assert_eq!(result.unwrap_err(), "modChanges.targetChanged");
-    assert_eq!(test.fingerprints(), before);
+    test.assert_new_install();
     assert!(!has_pending(&state.config.mod_change_transactions_dir()).unwrap());
+    crate::mod_changes::guard::check_unscoped_write(state).unwrap();
 }

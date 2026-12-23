@@ -19,7 +19,7 @@ fn staged(w: &Workspace, root: &str, relative: &str, bytes: &[u8]) {
 }
 
 #[test]
-fn adopted_recycle_snapshot_is_recovered_after_publication() {
+fn an_interrupted_chain_is_not_replayed_after_publishing_a_recycle_snapshot() {
     let w = Workspace::new();
     staged(&w, "snapshot", "files/info", b"old map");
     let source = w.stage.join("snapshot");
@@ -47,11 +47,16 @@ fn adopted_recycle_snapshot_is_recovered_after_publication() {
     tx.apply_record(0, || {}).unwrap();
     assert!(!tx.directory.join("after/0").exists());
     assert_eq!(fs::read(target.join("files/info")).unwrap(), b"old map");
+    let private_work = tx.directory.clone();
     drop(tx);
+    assert!(
+        private_work.is_dir(),
+        "simulate interruption before cleanup"
+    );
     let report = recover_all(&w.journal_root, &w.roots).unwrap();
-    assert_eq!(report.recovered.len(), 1);
-    assert!(report.blocked.is_empty());
-    assert!(!target.exists());
+    assert!(report.recovered.is_empty() && report.blocked.is_empty());
+    assert!(!has_retained_material(&w.journal_root).unwrap());
+    assert_eq!(fs::read(target.join("files/info")).unwrap(), b"old map");
 }
 
 #[test]

@@ -164,7 +164,13 @@ async fn force_overwrite_retries_read_only_and_never_spends_old_game_file_claims
 }
 
 #[tokio::test]
-async fn stale_record_replacement_requires_each_competing_manifest_and_rolls_back_on_failure() {
+async fn stale_record_replacement_requires_each_competing_manifest_and_keeps_completed_writes() {
+    for late_change in [false, true] {
+        verify_competing_manifest_replacement(late_change).await;
+    }
+}
+
+async fn verify_competing_manifest_replacement(late_change: bool) {
     let test = setup_installed();
     let stale = stale_record(&test);
     test.write_record(&stale);
@@ -233,51 +239,76 @@ async fn stale_record_replacement_requires_each_competing_manifest_and_rolls_bac
     assert_eq!(test.fingerprints(), changed_snapshot);
     fs::write(&old_path, original).unwrap();
 
-    let plan = prepared_plan(
-        prepare_selection(&test, selection.clone()).await.unwrap(),
-        TAG,
-    );
-    let mut session = take(&test.fixture, &plan);
-    let external = test.fixture.game.join(mods::disabled_dll_file(EXTRA));
-    let mut applied = false;
-    let failure = execution::commit(&test.fixture.state, &mut session, |progress| {
-        let items = serde_json::to_value(progress).unwrap();
-        if !applied
-            && !old_path.exists()
-            && !other_path.exists()
-            && test.fixture.game.join(relocated::DESTINATION).is_file()
-            && items["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["stage"] == "processed")
-        {
-            write(&external, b"externally restored");
-            applied = true;
-        }
-    });
-    assert!(applied && failure.is_err());
-    assert_eq!(fs::read(&external).unwrap(), b"externally restored");
-    fs::remove_file(&external).unwrap();
-    fs::remove_dir(external.parent().unwrap()).unwrap();
-    assert_eq!(test.fingerprints(), before);
-
     let plan = prepared_plan(prepare_selection(&test, selection).await.unwrap(), TAG);
-    execution::commit(&test.fixture.state, &mut take(&test.fixture, &plan), |_| {}).unwrap();
-    for id in old_ids {
-        assert!(!test.manifests_dir().join(format!("{id}.toml")).exists());
+    let mut session = take(&test.fixture, &plan);
+    let game = &test.fixture.game;
+    let destination = game.join(relocated::DESTINATION);
+    let unrelated = test.manifests_dir().join("Unrelated.toml");
+    if late_change {
+        let disabled = mods::disabled_dll_file(EXTRA);
+        let external = game.join(&disabled);
+        let current = game.join(CURRENT);
+        let previous = game.join(relocated::PREVIOUS);
+        let manifest = manifest_path(&test);
+        let recycle = test.fixture.state.config.mod_recycle_bin_dir();
+        let snapshot = || {
+            live_fingerprints([
+                &old_path,
+                &other_path,
+                &unrelated,
+                &manifest,
+                &destination,
+                &current,
+                &previous,
+                &external,
+                &recycle,
+            ])
+        };
+        let mut observed = None;
+        let failure = execution::commit(&test.fixture.state, &mut session, |progress| {
+            assert!(
+                progress
+                    .items
+                    .iter()
+                    .all(|item| item.stage != Stage::RolledBack)
+            );
+            if observed.is_none()
+                && !old_path.exists()
+                && !other_path.exists()
+                && destination.is_file()
+                && progress
+                    .items
+                    .iter()
+                    .any(|item| item.stage == Stage::Processed)
+            {
+                write(&external, b"externally restored");
+                observed = Some(snapshot());
+            }
+        });
+        assert_eq!(
+            failure.unwrap_err(),
+            crate::locale_tag::with_params(
+                "modChanges.installTargetVerificationChanged",
+                &[("path", &disabled)],
+            )
+        );
+        assert_eq!(
+            snapshot(),
+            observed.expect("expected completed live writes")
+        );
+        assert_no_recovery(&test.fixture);
+    } else {
+        execution::commit(&test.fixture.state, &mut session, |_| {}).unwrap();
     }
-    assert!(test.manifests_dir().join("Unrelated.toml").is_file());
+    assert!(!old_path.exists() && !other_path.exists());
+    assert!(unrelated.is_file());
     assert_eq!(
         archive::read_manifest(&test.manifests_dir(), REPO)
             .unwrap()
             .release_tag,
         TAG
     );
-    assert_eq!(
-        fs::read(test.fixture.game.join(relocated::DESTINATION)).unwrap(),
-        mod_dll()
-    );
+    assert_eq!(fs::read(destination).unwrap(), mod_dll());
 }
 
 #[tokio::test]
@@ -403,47 +434,73 @@ async fn approved_stale_record_update_aborts_without_partial_writes_when_endpoin
 }
 
 #[tokio::test]
-async fn stale_record_update_rolls_back_when_old_dll_returns_after_live_writes() {
+async fn stale_record_update_keeps_live_writes_when_old_dll_returns() {
     let test = setup_installed();
     test.write_record(&stale_record(&test));
-    assert_rollback_on_variant_restore(&test, relocated::PREVIOUS, relocated::DESTINATION).await;
+    assert_live_writes_kept_on_variant_restore(&test, relocated::PREVIOUS, relocated::DESTINATION)
+        .await;
 }
 
-async fn assert_rollback_on_variant_restore(test: &ReinstallFixture, old: &str, target: &str) {
+async fn assert_live_writes_kept_on_variant_restore(
+    test: &ReinstallFixture,
+    old: &str,
+    target: &str,
+) {
     let manifest = manifest_path(test);
     let previous_record = fs::read(&manifest).unwrap();
     let current = test.fixture.game.join(CURRENT);
-    let current_bytes = fs::read(&current).unwrap();
+    let previous = test.fixture.game.join(old);
     let destination = test.fixture.game.join(target);
-    let external = test.fixture.game.join(mods::disabled_dll_file(old));
+    let disabled = mods::disabled_dll_file(old);
+    let external = test.fixture.game.join(&disabled);
+    let recycle = test.fixture.state.config.mod_recycle_bin_dir();
     let ready = prepared_plan(test.prepare().await, TAG);
     let mut session = take(&test.fixture, &ready);
-    let mut restored = false;
-    let mut rolled_back = false;
+    let snapshot = || {
+        live_fingerprints([
+            &current,
+            &previous,
+            &destination,
+            &external,
+            &manifest,
+            &recycle,
+        ])
+    };
+    let mut observed = None;
 
     let commit = execution::commit(&test.fixture.state, &mut session, |progress| {
-        let event = serde_json::to_value(progress).unwrap();
-        let items = event["items"].as_array().unwrap();
-        rolled_back |= items.iter().any(|item| item["stage"] == "rolled_back");
-        if !restored
-            && items
+        assert!(
+            progress
+                .items
                 .iter()
-                .any(|item| item["stage"] == "processed" && item["member_key"].is_null())
+                .all(|item| item.stage != Stage::RolledBack)
+        );
+        if observed.is_none()
+            && progress
+                .items
+                .iter()
+                .any(|item| item.stage == Stage::Processed && item.key.member_key.is_none())
         {
             assert!(!current.exists());
             assert_eq!(fs::read(&destination).unwrap(), mod_dll());
             assert_ne!(fs::read(&manifest).unwrap(), previous_record);
             write(&external, b"externally restored old DLL");
-            restored = true;
+            observed = Some(snapshot());
         }
     });
 
-    assert!(commit.is_err());
-    assert!(restored && rolled_back);
-    assert_eq!(fs::read(&current).unwrap(), current_bytes);
-    assert_eq!(fs::read(&manifest).unwrap(), previous_record);
-    assert_eq!(fs::read(external).unwrap(), b"externally restored old DLL");
-    assert!(!destination.exists());
+    assert_eq!(
+        commit.unwrap_err(),
+        crate::locale_tag::with_params(
+            "modChanges.installTargetVerificationChanged",
+            &[("path", &disabled)],
+        )
+    );
+    assert_eq!(
+        snapshot(),
+        observed.expect("expected completed live writes")
+    );
+    assert_no_recovery(&test.fixture);
 }
 
 #[tokio::test]

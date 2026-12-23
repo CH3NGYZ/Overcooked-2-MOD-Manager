@@ -1,4 +1,4 @@
-import { ChangePreparationError, isPackageAction, type ChangeAction, type ChangeBackend, type ChangePlan, type ChangeRequest, type ChangeExecutionResult, type ManifestOverwriteOffer } from './types.ts'
+import { ChangePreparationError, isPackageAction, TRANSACTION_APPLY_FAILED, type ChangeAction, type ChangeBackend, type ChangePlan, type ChangeRequest, type ChangeExecutionResult, type ManifestOverwriteOffer } from './types.ts'
 import { isTransactionRecoveryError } from './transactionRecoveryTypes.ts'
 
 export type ChangePhase = 'planning' | 'confirming' | 'preparing' | 'prepared' | 'reconfirming' | 'executing' | 'failed'
@@ -242,6 +242,11 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
       const result = await backend.execute(...executionArgs)
       if (mine !== generation) return
       if (!result.ok) {
+        if (result.message === TRANSACTION_APPLY_FAILED) {
+          finish(null)
+          backend.reportApplyFailure?.()
+          return
+        }
         replanAvailable = result.replan_available === true
         throw result.message
       }

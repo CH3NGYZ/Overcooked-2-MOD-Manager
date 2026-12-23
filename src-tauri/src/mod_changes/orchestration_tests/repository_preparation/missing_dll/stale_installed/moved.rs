@@ -106,10 +106,10 @@ async fn moved_guid_cannot_authorize_an_unrelated_dll_or_resource() {
 }
 
 #[tokio::test]
-async fn moved_guid_rolls_back_if_the_opposite_variant_appears_during_commit() {
+async fn moved_guid_keeps_live_writes_if_the_opposite_variant_appears_during_commit() {
     let test = with_installed(setup(true));
     test.write_record(&test.old_record());
-    assert_rollback_on_variant_restore(&test, TARGET, TARGET).await;
+    assert_live_writes_kept_on_variant_restore(&test, TARGET, TARGET).await;
 }
 
 #[tokio::test]

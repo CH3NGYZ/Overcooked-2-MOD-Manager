@@ -430,24 +430,48 @@ async fn regional_mirror_rechecks_old_dll_and_manifest_while_switching_directori
         let ready = prepared_plan(test.prepare(Some(intent)).await.unwrap(), TAG);
         assert_eq!(test.fingerprints(), before);
         let mut session = take(&test.fixture, &ready);
+        let old_target = test.fixture.game.join(DESTINATION);
+        let new_target = test.fixture.game.join(RELOCATED);
+        let old_manifest = test.manifest(GLOBAL_ID);
+        let original_record = Fingerprint::capture(&old_manifest).unwrap();
+        let new_manifest = test.manifest(CN_ID);
+        let new_relative = format!("manifests/{CN_ID}.toml");
+        let staged_record = session
+            .mutations
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find_map(|owned| match &owned.mutation {
+                Mutation::File(change) if change.target.relative == new_relative => change
+                    .source
+                    .as_ref()
+                    .map(|source| source.fingerprint.clone()),
+                _ => None,
+            })
+            .unwrap();
         let mut intervened = None;
         let replacement_at = race.map(|path| {
             if path == "manifest" {
-                test.manifest(GLOBAL_ID)
+                &old_manifest
             } else {
-                test.fixture.game.join(path)
+                &old_target
             }
         });
         let result = execution::commit(&test.fixture.state, &mut session, |progress| {
-            let Some(path) = &replacement_at else { return };
-            let state = serde_json::to_value(progress).unwrap();
-            if intervened.is_none()
-                && state["items"]
-                    .as_array()
-                    .unwrap()
+            assert!(
+                progress
+                    .items
                     .iter()
-                    .any(|item| item["stage"] == "applying")
+                    .all(|item| item.stage != Stage::RolledBack)
+            );
+            let Some(path) = replacement_at else { return };
+            if intervened.is_none()
+                && progress
+                    .items
+                    .iter()
+                    .any(|item| item.stage == Stage::Applying)
             {
+                assert_eq!(test.fingerprints(), before);
                 let old = test
                     .fixture
                     .game
@@ -462,19 +486,33 @@ async fn regional_mirror_rechecks_old_dll_and_manifest_while_switching_directori
         });
         if let Some(path) = replacement_at {
             assert!(intervened.is_some(), "race was not reached: {race:?}");
-            result.unwrap_err();
             assert_eq!(
-                crate::file_metadata::FileIdentity::capture(&path).unwrap(),
+                result.unwrap_err(),
+                crate::file_check::report(
+                    "modChanges.verifyInstallTarget",
+                    path,
+                    crate::file_check::CONTENT,
+                )
+            );
+            assert_eq!(
+                crate::file_metadata::FileIdentity::capture(path).unwrap(),
                 intervened
             );
-            assert_eq!(
-                fs::read(test.fixture.game.join(DESTINATION)).unwrap(),
-                old_dll
-            );
-            assert!(test.manifest(GLOBAL_ID).is_file());
-            assert!(!test.manifest(CN_ID).exists());
-            assert!(!test.fixture.game.join(RELOCATED).exists());
-            assert_eq!(test.fingerprints(), before);
+            if race == Some("manifest") {
+                // The old manifest is removed last, so its identity failure leaves the new install.
+                assert!(!old_target.exists());
+                assert_eq!(fs::read(&new_target).unwrap(), mod_dll());
+                assert_eq!(Fingerprint::capture(&new_manifest).unwrap(), staged_record);
+                assert_eq!(
+                    Fingerprint::capture(&old_manifest).unwrap(),
+                    original_record
+                );
+            } else {
+                assert_eq!(fs::read(&old_target).unwrap(), old_dll);
+                assert!(!new_target.exists() && !new_manifest.exists());
+                assert_eq!(test.fingerprints(), before);
+            }
+            assert_no_recovery(&test.fixture);
         } else {
             result.unwrap();
             test.assert_new_install();
@@ -570,32 +608,36 @@ async fn regional_mirror_confirmation_rechecks_the_old_manifest_and_vacant_paths
 }
 
 #[tokio::test]
-async fn regional_mirror_rolls_back_if_a_disabled_dll_reappears_after_live_writes() {
+async fn regional_mirror_keeps_live_writes_if_a_disabled_dll_reappears_afterward() {
     let test = setup_mirrors();
     let ready = test.ready_mirror().await;
     let mut session = take(&test.fixture, &ready);
     let old = test.manifest(GLOBAL_ID);
-    let old_bytes = fs::read(&old).unwrap();
     let new = test.manifest(CN_ID);
     let target = test.fixture.game.join(DESTINATION);
     let restored = test.disabled_dll();
-    let mut raced = false;
-    let mut rolled_back = false;
+    let snapshot = || live_fingerprints([&old, &new, &target, &restored]);
+    let mut observed = None;
 
     let result = execution::commit(&test.fixture.state, &mut session, |progress| {
-        let event = serde_json::to_value(progress).unwrap();
-        let items = event["items"].as_array().unwrap();
-        rolled_back |= items.iter().any(|item| item["stage"] == "rolled_back");
-        if !raced && items.iter().any(|item| item["stage"] == "processed") {
-            assert!(!old.exists());
-            assert!(new.is_file());
-            assert_eq!(fs::read(&target).unwrap(), mod_dll());
+        assert!(
+            progress
+                .items
+                .iter()
+                .all(|item| item.stage != Stage::RolledBack)
+        );
+        if observed.is_none()
+            && progress
+                .items
+                .iter()
+                .any(|item| item.stage == Stage::Processed)
+        {
+            test.assert_new_install();
             write(&restored, b"external disabled DLL");
-            raced = true;
+            observed = Some(snapshot());
         }
     });
 
-    assert!(raced && rolled_back);
     assert_eq!(
         result.unwrap_err(),
         crate::locale_tag::with_params(
@@ -603,8 +645,9 @@ async fn regional_mirror_rolls_back_if_a_disabled_dll_reappears_after_live_write
             &[("path", &mods::disabled_dll_file(DESTINATION))],
         ),
     );
-    assert_eq!(fs::read(&old).unwrap(), old_bytes);
-    assert!(!new.exists() && !target.exists());
-    assert_eq!(fs::read(restored).unwrap(), b"external disabled DLL");
-    assert!(!has_pending(&test.fixture.state.config.mod_change_transactions_dir()).unwrap());
+    assert_eq!(
+        snapshot(),
+        observed.expect("expected completed live writes")
+    );
+    assert_no_recovery(&test.fixture);
 }

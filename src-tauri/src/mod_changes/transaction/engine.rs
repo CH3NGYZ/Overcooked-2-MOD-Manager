@@ -157,7 +157,7 @@ impl PreparedTransaction {
     }
 
     /// Run domain checks around live writes before publishing a durable commit.
-    /// Cancellation is observed between atomic filesystem operations and rolls back the batch.
+    /// Cancellation is observed between records; a whole-chain plan keeps prior writes.
     pub(crate) fn apply_checked(
         mut self,
         cancelled: impl Fn() -> bool,
@@ -176,6 +176,16 @@ impl PreparedTransaction {
         let mut committed = match result {
             Ok(committed) => committed,
             Err(error) => {
+                if self.discard_on_failure {
+                    diagnostics::transaction(
+                        &self.journal,
+                        &self.directory,
+                        "apply_failed",
+                        &error,
+                    );
+                    self.discard();
+                    return Err(error);
+                }
                 if self.journal.state == JournalState::Committed {
                     // A failed durable commit write can have reached disk. Only restart
                     // recovery may decide from the published journal whether to undo it.
@@ -220,7 +230,9 @@ impl PreparedTransaction {
         observe(RecordProgress::Committed);
         let _cleanup_time = diagnostics::phase("cleanup");
         // A durable commit is final. Cleanup failure must never turn into a rollback.
-        if let Err(error) = self.cleanup() {
+        if self.discard_on_failure {
+            self.discard();
+        } else if let Err(error) = self.cleanup() {
             self.record_recovery_error(&error);
             diagnostics::transaction(
                 &self.journal,

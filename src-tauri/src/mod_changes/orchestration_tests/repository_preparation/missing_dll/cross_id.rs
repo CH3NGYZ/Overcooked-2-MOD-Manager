@@ -241,32 +241,39 @@ async fn cross_id_reinstall_rechecks_config_and_both_manifest_paths_after_approv
 }
 
 #[tokio::test]
-async fn cross_id_reinstall_restores_old_record_if_a_disabled_dll_reappears_after_retirement() {
+async fn cross_id_reinstall_keeps_the_new_manifest_if_a_disabled_dll_reappears_after_retirement() {
     let test = setup(true);
     test.write_record(&previous_record(&test));
     let ready = prepared_plan(test.prepare().await, TAG);
     let mut session = take(&test.fixture, &ready);
     let old = test.manifests_dir().join(format!("{OLD_ID}.toml"));
     let new = test.manifests_dir().join(format!("{REPO}.toml"));
-    let old_bytes = fs::read(&old).unwrap();
     let target = test.fixture.game.join(TARGET);
     let disabled = mods::disabled_dll_file(TARGET);
     let restored = test.fixture.game.join(&disabled);
-    let mut raced = false;
-    let mut rolled_back = false;
+    let snapshot = || live_fingerprints([&old, &new, &target, &restored]);
+    let mut observed = None;
+
     let result = execution::commit(&test.fixture.state, &mut session, |progress| {
-        let event = serde_json::to_value(progress).unwrap();
-        let items = event["items"].as_array().unwrap();
-        rolled_back |= items.iter().any(|item| item["stage"] == "rolled_back");
-        if !raced && items.iter().any(|item| item["stage"] == "processed") {
+        assert!(
+            progress
+                .items
+                .iter()
+                .all(|item| item.stage != Stage::RolledBack)
+        );
+        if observed.is_none()
+            && progress
+                .items
+                .iter()
+                .any(|item| item.stage == Stage::Processed)
+        {
             assert!(!old.exists());
             assert!(new.is_file());
             assert_eq!(fs::read(&target).unwrap(), mod_dll());
             write(&restored, b"external disabled DLL");
-            raced = true;
+            observed = Some(snapshot());
         }
     });
-    assert!(raced && rolled_back);
     assert_eq!(
         result.unwrap_err(),
         crate::locale_tag::with_params(
@@ -274,15 +281,9 @@ async fn cross_id_reinstall_restores_old_record_if_a_disabled_dll_reappears_afte
             &[("path", &disabled)],
         )
     );
-    assert_eq!(fs::read(&old).unwrap(), old_bytes);
-    assert!(!new.exists() && !target.exists());
-    assert_eq!(fs::read(restored).unwrap(), b"external disabled DLL");
-    assert!(
-        !has_pending(
-            &test
-                .manifests_dir()
-                .with_file_name("mod-change-transactions")
-        )
-        .unwrap()
+    assert_eq!(
+        snapshot(),
+        observed.expect("expected completed live writes")
     );
+    assert_no_recovery(&test.fixture);
 }

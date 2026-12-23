@@ -6,12 +6,15 @@ import { watchLevelSetsChanged, watchLocalModsChanged } from '../services/tauri'
 import { demoActive } from '../tutorial/demo'
 import { isTauri } from '../runtime'
 import { onlineRefreshPending } from '../refreshState'
+import { useNotify } from '../useNotify'
 import { useModChanges } from './store'
+import { TRANSACTION_APPLY_FAILED } from './types'
 
 /** Owned by the App's only plan dialog, below the notification provider. */
 export function useModChangesLifecycle() {
   const changes = useModChanges(), dashboard = useDashboard()
   const maps = useMapSources(), levels = useLevelSetScan()
+  const notify = useNotify()
   const executing = computed(() => changes.state.value?.phase === 'executing')
   const gameKnown = computed(() => dashboard.game.value != null)
   const path = computed(() => dashboard.game.value?.path)
@@ -83,10 +86,13 @@ export function useModChangesLifecycle() {
     committed = true
     requestRefresh('mods')
   }, { flush: 'sync' })
+  watch(changes.applyFailureRevision, () => {
+    notify.error(TRANSACTION_APPLY_FAILED, {})
+    requestRefresh('mods')
+  }, { flush: 'sync' })
   watch(executing, active => {
     if (active) committed = false
-    // A failed write can revoke the backend generation even if rollback is
-    // clean and no successful-commit event is emitted.
+    // Failed application never emits a successful-commit event.
     if (!active && !committed && changes.state.value?.phase === 'failed') requestRefresh('mods')
     else startRefresh()
     if (!active && !refreshing && !queued && canRead() && onlineDirty && !onlineRefreshPending.value) evaluate()

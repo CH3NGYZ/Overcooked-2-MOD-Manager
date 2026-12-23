@@ -236,6 +236,8 @@ export class ChangePreparationError extends Error {
     this.manifestOverwrite = manifestOverwrite
   }
 }
+export const TRANSACTION_APPLY_FAILED = 'modChanges.transactionApplyFailed'
+
 export interface ChangeBackend {
   plan(request: ChangeRequest): Promise<ChangePlan>
   operationsBlocked?(): boolean
@@ -243,5 +245,6 @@ export interface ChangeBackend {
   /** Let a visible preparation surface show its terminal state before replacing it. */
   presentPrepared?(): Promise<void> | void
   execute(planId: string, recoveryApproval?: string): Promise<ChangeExecutionResult>
+  reportApplyFailure?(): void
   cancel(planId: string): Promise<void>
 }

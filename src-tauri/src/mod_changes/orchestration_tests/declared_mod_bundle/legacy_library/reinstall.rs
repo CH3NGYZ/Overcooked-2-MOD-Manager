@@ -1,6 +1,6 @@
 use super::*;
 use crate::archive::release_download::tests::{Server, reuse_tests::served};
-use crate::mod_changes::{execution, mutations, transaction};
+use crate::mod_changes::{application_progress::Stage, execution, guard, mutations, transaction};
 use std::{
     cell::Cell,
     io::{Cursor, Read, Write},
@@ -239,14 +239,17 @@ async fn reinstall_refuses_to_replace_an_existing_backup() {
 }
 
 #[tokio::test]
-async fn a_late_disabled_counterpart_rolls_back_the_reinstall() {
+async fn a_late_disabled_counterpart_does_not_undo_the_reinstall_writes() {
     for relative in [CORE_PATH, STUB_PATH] {
         let bytes = fixture_zip();
         let server = Server::new(vec![bytes.clone()], false);
         let fixture = online_fixture(&server, &bytes);
         let stub = fixture.game.join(STUB_PATH);
         let core = fixture.game.join(CORE_PATH);
-        let counterpart = fixture.game.join(mods::disabled_dll_file(relative));
+        let disabled = mods::disabled_dll_file(relative);
+        let counterpart = fixture.game.join(&disabled);
+        let manifests = fixture.state.config.manifests_dir();
+        let manifest = manifests.join(format!("{FRAMEWORK}.toml"));
         write(&stub, b"old stub");
         let prepared = prepare_reinstall(&fixture).await;
         let mut session = take(&fixture, &prepared);
@@ -257,28 +260,50 @@ async fn a_late_disabled_counterpart_rolls_back_the_reinstall() {
                 .as_deref()
                 .unwrap(),
         );
-        let mut appeared = false;
-        let error = execution::commit(&fixture.state, &mut session, |_| {
-            if !appeared
+        let snapshot = || {
+            [&stub, &core, &backup, &manifest, &counterpart]
+                .map(|path| Fingerprint::capture(path).unwrap())
+        };
+        let mut observed = None;
+        let error = execution::commit(&fixture.state, &mut session, |progress| {
+            assert!(
+                progress
+                    .items
+                    .iter()
+                    .all(|item| item.stage != Stage::RolledBack)
+            );
+            if observed.is_none()
                 && core.is_file()
                 && fs::read(&stub).is_ok_and(|bytes| bytes == b"new stub")
+                && manifest.is_file()
             {
                 assert_eq!(fs::read(&backup).unwrap(), b"old stub");
+                let installed = archive::read_manifest(&manifests, FRAMEWORK).unwrap();
+                assert_eq!(installed.release_tag, "v0.11.1");
                 write(&counterpart, b"external disabled DLL");
-                appeared = true;
+                observed = Some(snapshot());
             }
         })
         .unwrap_err();
-        assert!(appeared);
         assert_eq!(
-            crate::locale_tag::diagnostic_tag(&error),
-            "modChanges.installTargetHasBothStates"
+            error,
+            crate::locale_tag::with_params(
+                "modChanges.installTargetHasBothStates",
+                &[("paths", &format!("{relative}\n{disabled}"))],
+            )
         );
-        assert_eq!(fs::read(counterpart).unwrap(), b"external disabled DLL");
-        assert_eq!(fs::read(stub).unwrap(), b"old stub");
-        assert!(!core.exists());
-        assert!(!backup.exists());
-        assert!(archive::read_manifests(&fixture.state.config.manifests_dir()).is_empty());
+        assert_eq!(
+            snapshot(),
+            observed.expect("expected completed live writes")
+        );
+        assert!(
+            !transaction::has_retained_material(
+                &fixture.state.config.mod_change_transactions_dir()
+            )
+            .unwrap()
+        );
+        let _operation = fixture.state.operation.lock().unwrap();
+        guard::check_unscoped_write(&fixture.state).unwrap();
     }
 }
 

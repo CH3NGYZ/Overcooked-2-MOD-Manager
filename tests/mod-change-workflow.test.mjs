@@ -246,20 +246,28 @@ for (const [stalePhase, message] of [
   assert.deepEqual(f.calls, [['cancel', 'original']])
 })
 
-test('execution errors after entering the transaction are never automatically replayed', async () => {
+test('a failed transaction closes the review, reports once, and allows a fresh install without replay', async () => {
+  let attempts = 0
   const f = fixture({
-    plan: async () => plan('original', { replan_scope: 'same' }),
+    plan: async () => plan(`plan-${++attempts}`, { replan_scope: 'same' }),
     prepare: async id => plan(id, { prepared: true, replan_scope: 'same', actions: [rootInstall] }),
     execute: async id => {
       f.calls.push(['execute', id])
-      return { ok: false, message: 'modChanges.targetChanged' }
+      return id === 'plan-1'
+        ? { ok: false, message: 'modChanges.transactionApplyFailed' }
+        : { ok: true, message: 'modChanges.completed' }
+    },
+    reportApplyFailure: () => {
+      assert.equal(f.state, null, 'the workflow cannot keep the failed confirmation open')
+      f.calls.push(['notify'])
     },
   })
-  const pending = f.run(request)
-  await tick()
-  assert.equal(f.state.phase, 'failed')
-  assert.deepEqual(f.calls, [['execute', 'original']])
-  await f.cancel(); assert.equal(await pending, null)
+  assert.equal(await f.run(request), null)
+  assert.ok(f.states.every(state => state?.phase !== 'failed'))
+  assert.deepEqual(f.calls, [['execute', 'plan-1'], ['notify']])
+  await f.retry()
+  assert.equal((await f.run(request)).ok, true)
+  assert.deepEqual(f.calls, [['execute', 'plan-1'], ['notify'], ['execute', 'plan-2']])
 })
 
 test('a changed map destination is staged again only on explicit retry and confirmed before writing', async () => {

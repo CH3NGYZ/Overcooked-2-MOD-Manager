@@ -396,6 +396,7 @@ fn recover(record: RecoveryRecord, report: &mut RecoveryReport) {
             let mut pending = PreparedTransaction {
                 directory: directory.clone(),
                 journal,
+                discard_on_failure: false,
             };
             let cleanup = matches!(
                 pending.journal.state,

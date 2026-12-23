@@ -50,7 +50,12 @@ fn execute_inner(
 ) -> Result<OperationResult, String> {
     let mut lease = SessionLease::take(state, id)?;
     let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
+    let was_prepared = session.plan.prepared;
     if let Err(error) = commit_with_recovery(state, session, recovery_approval, report) {
+        if was_prepared && !session.plan.prepared {
+            finish_session(state, &mut lease);
+            return Err("modChanges.transactionApplyFailed".into());
+        }
         *replan_available = can_replan_failure(session, &error);
         return Err(error);
     }
@@ -69,25 +74,7 @@ fn execute_inner(
                         .any(|node| node.id == action.node_id && node.kind == NodeKind::Map)
             })
         });
-    let staging = session.staging.clone();
-    let op = session.operation_id().to_owned();
-    lease.session = None;
-    let cleanup_started = Instant::now();
-    let cleanup = {
-        let _phase = time_phase(&op, "chain_cleanup_staging");
-        cleanup(state, &staging)
-    };
-    log::info!(
-        "整链暂存清理 op={op} cleanup_ms={} complete={}",
-        cleanup_started.elapsed().as_millis(),
-        cleanup.is_ok(),
-    );
-    if let Err(error) = cleanup {
-        log::warn!(
-            "整链已完成，暂存清理延后 op={op} reason={}",
-            crate::locale_tag::diagnostic_tag(&error)
-        );
-    }
+    finish_session(state, &mut lease);
     let _ = app.emit(
         "mod-changes-applied",
         serde_json::json!({ "map_toggle_only": map_toggle_only }),
@@ -96,6 +83,30 @@ fn execute_inner(
         ok: true,
         message: "modChanges.completed".into(),
     })
+}
+
+fn finish_session(state: &AppState, lease: &mut SessionLease) {
+    let Some(session) = lease.session.take() else {
+        return;
+    };
+    let staging = &session.staging;
+    let op = session.operation_id();
+    let cleanup_started = Instant::now();
+    let cleanup = {
+        let _phase = time_phase(&op, "chain_cleanup_staging");
+        cleanup(state, staging)
+    };
+    log::info!(
+        "整链暂存清理 op={op} cleanup_ms={} complete={}",
+        cleanup_started.elapsed().as_millis(),
+        cleanup.is_ok(),
+    );
+    if let Err(error) = cleanup {
+        log::warn!(
+            "整链暂存清理未完成 op={op} reason={}",
+            crate::locale_tag::diagnostic_tag(&error)
+        );
+    }
 }
 
 pub(super) fn can_replan_failure(session: &PlanSession, error: &str) -> bool {
@@ -252,7 +263,7 @@ fn commit_inner(
         // worker may write into a directory whose ownership is about to change.
         *step = "revoke_snapshot";
         state.invalidate_local_mod_snapshot()?;
-        // A failure or rollback cannot inherit evidence from an older commit.
+        // A failure cannot inherit evidence from an older commit.
         state.committed_watch_paths.publish(Default::default());
         let (mutations, records) = changes
             .iter()
@@ -315,8 +326,7 @@ fn commit_inner(
                     )
                     .collect(),
                 Some(&session.staging),
-            )
-            .inspect_err(|_| guard::notify(state, false))?
+            )?
         };
         let transaction_id = transaction.id().to_owned();
         log::info!(
@@ -407,7 +417,6 @@ fn commit_inner(
         );
         drop(apply_phase);
         let apply_ms = apply_started.elapsed().as_millis();
-        guard::notify(state, false);
         match applied {
             Ok(watch_paths) => {
                 log::info!(
@@ -417,14 +426,13 @@ fn commit_inner(
                 state.committed_watch_paths.publish(watch_paths);
             }
             Err(error) => {
-                let recovery_required = needs_recovery(&error);
                 *step = transaction_stage.get();
                 log::info!(
-                    "整链事务未返回提交成功 op={op} txn={transaction_id} last_step={} recovery_required={recovery_required} elapsed_ms={} apply_ms={apply_ms}",
+                    "整链事务未返回提交成功 op={op} txn={transaction_id} last_step={} elapsed_ms={} apply_ms={apply_ms}",
                     *step,
                     transaction_started.elapsed().as_millis()
                 );
-                progress.failed(!recovery_required);
+                progress.failed(false);
                 return Err(error);
             }
         }

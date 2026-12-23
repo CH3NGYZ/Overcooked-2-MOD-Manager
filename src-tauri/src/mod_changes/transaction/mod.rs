@@ -55,6 +55,7 @@ pub(super) use volume::check_write_roots;
 pub(crate) struct PreparedTransaction {
     directory: std::path::PathBuf,
     journal: types::Journal,
+    discard_on_failure: bool,
 }
 
 pub(crate) const DIRECTORY_NAME: &str = "mod-change-transactions";

@@ -73,7 +73,11 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
 ) -> Result<PreparedTransaction, String> {
     let id = Uuid::new_v4().to_string();
     let _scope = diagnostics::enter(&id);
-    let directory = transaction_root.join(&id);
+    // Whole-chain work is private to this plan, never discoverable by recovery.
+    // Even if the filesystem refuses cleanup, these files cannot become a gate.
+    let work_root = owned_staging.map(|staging| staging.join("transaction"));
+    let work_root = work_root.as_deref().unwrap_or(transaction_root);
+    let directory = work_root.join(&id);
     if let Some(operation) = operation {
         log::info!(
             target: diagnostics::TARGET,
@@ -90,10 +94,14 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
         );
     };
     validate_roots(transaction_root, roots).inspect_err(|error| failed("validate_roots", error))?;
+    if work_root != transaction_root {
+        validate_roots(work_root, roots)
+            .inspect_err(|error| failed("validate_work_root", error))?;
+    }
     #[cfg(windows)]
-    super::volume::check_write_roots(&roots.game_root, &roots.data_root, transaction_root)
+    super::volume::check_write_roots(&roots.game_root, &roots.data_root, work_root)
         .inspect_err(|error| failed("verify_write_volumes", error))?;
-    validate_mutations(&mutations, transaction_root, roots)
+    validate_mutations(&mutations, transaction_root, owned_staging, roots)
         .inspect_err(|error| failed("validate_mutations", error))?;
     #[cfg(windows)]
     super::volume::check_targets(
@@ -108,8 +116,8 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
     if mutations.is_empty() {
         return Err("recycle.noMovableFiles".into());
     }
-    fs::create_dir_all(transaction_root).map_err(|error| {
-        super::durable::diagnostic_io(check::WRITE, transaction_root, error, file_check::WRITE)
+    fs::create_dir_all(work_root).map_err(|error| {
+        super::durable::diagnostic_io(check::WRITE, work_root, error, file_check::WRITE)
     })?;
     create_dir(&directory, check::WRITE)?;
     let result = (|| {
@@ -344,6 +352,7 @@ pub(in crate::mod_changes) fn prepare_with_owned_staging(
         Ok(PreparedTransaction {
             directory: directory.clone(),
             journal,
+            discard_on_failure: owned_staging.is_some(),
         })
     })();
     if let Err(error) = &result {

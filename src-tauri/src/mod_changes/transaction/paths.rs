@@ -218,6 +218,7 @@ pub(super) fn validate_roots(
 pub(super) fn validate_mutations(
     mutations: &[Mutation],
     transaction_root: &Path,
+    owned_staging: Option<&Path>,
     roots: &TransactionRoots,
 ) -> Result<(), String> {
     let resolve = |target| super::check::resolve(target, roots, super::check::TARGET);
@@ -235,7 +236,7 @@ pub(super) fn validate_mutations(
             }
         }
     }
-    validate_endpoints(&paths, transaction_root)
+    validate_endpoints(&paths, transaction_root, owned_staging)
 }
 
 pub(super) fn validate_records(
@@ -327,12 +328,17 @@ pub(super) fn validate_records(
             }
         }
     }
-    validate_endpoints(&paths, transaction_root)
+    validate_endpoints(&paths, transaction_root, None)
 }
 
-fn validate_endpoints(paths: &[PathBuf], transaction_root: &Path) -> Result<(), String> {
+fn validate_endpoints(
+    paths: &[PathBuf],
+    transaction_root: &Path,
+    owned_staging: Option<&Path>,
+) -> Result<(), String> {
     for (index, path) in paths.iter().enumerate() {
         if overlaps(path, transaction_root)
+            || owned_staging.is_some_and(|staging| overlaps(path, staging))
             || paths[..index]
                 .iter()
                 .any(|previous| overlaps(path, previous))

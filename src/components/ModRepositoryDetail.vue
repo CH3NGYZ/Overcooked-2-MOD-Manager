@@ -13,7 +13,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { pickI18n, t } from '../i18n'
 import { useEvaluationSubject } from '../modChanges/useEvaluationSubject'
 import type { DependencyInstallTarget } from '../composables/useDependencyInstallGuide'
-import { formatVersion, isPrereleaseVersion } from '../modStatus'
+import { formatVersion, isPrereleaseVersion, modsForRepository } from '../modStatus'
 import { cachedInstallRelease, matchedReleaseAssets } from '../repositoryAssets'
 import { relationsForRelease } from '../modRelations'
 import { dependencyRowsFor } from '../dependencyRows'
@@ -129,8 +129,10 @@ watch([() => props.repo?.id, selectedTag], () => { selectedAssetName.value = nul
 const dependencyRows = computed<DependencyRow[]>(() => {
   const repo = props.repo
   if (!repo) return []
+  const installed = modsForRepository(props.mods ?? [], repo).length > 0
   return dependencyRowsFor(relationsForRelease(repo, selectedRelease.value?.tag_name), {
     mods: props.mods,
+    deferAssessment: !installed && !!selectedRelease.value?.tag_name,
     repositories: props.repositories,
     ownerRepository: repo,
     subject: relationSubject.value,

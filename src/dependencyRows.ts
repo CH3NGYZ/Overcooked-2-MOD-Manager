@@ -27,6 +27,7 @@ import {
   DEPENDENCY_ISSUE_TEXT,
   installedForGuid,
   relationJumpTarget,
+  relationStatusFromEvaluation,
   relationStatusView,
   relationTargetRepository,
   resolveRelation,
@@ -68,8 +69,6 @@ export interface DependencyRow {
   key: string
   /** 依赖目标名：仓库名、本地 MOD 包名，或解析不出名字时的 GUID。 */
   name: string
-  /** 声明的组 ID，只用于列出候选归属，不生成组标题行。 */
-  group?: string
   optional?: boolean
   installByDefault?: boolean
   /** 关系种类；省略时按 `requires` 处理。 */
@@ -129,6 +128,8 @@ export interface DependencyRowOptions {
   pickName?: DependencyPickName
   /** 是否允许状态标签发起整链修复或定位安装来源。 */
   jumpToRepository?: boolean
+  /** 主体尚未安装时，只展示关系并等待后端安装后评估。 */
+  deferAssessment?: boolean
   subject?: EvaluationSubject
 }
 
@@ -254,7 +255,6 @@ export function dependencyRowFromStatus(status: RelationStatus, options: Depende
     line,
     requirement: [version, paths].filter(Boolean).join(' · '),
   }
-  if (relation.group) row.group = relation.group
   if (relation.optional) row.optional = true
   if (relation.install_by_default) row.installByDefault = true
   if (view) {
@@ -304,8 +304,9 @@ export function dependencyRowsFor(
   relations: readonly RepositoryRelation[],
   options: DependencyRowOptions = {},
 ): DependencyRow[] {
+  const pending = options.deferAssessment ? (options.translate ?? identityTranslate)('tools.relationPendingCheck') : undefined
   return rowsFromStatuses(relationStatusesForSubject(options.subject, options.mods ?? [], () => relations,
-    undefined, detailStatusOptions), options)
+    undefined, { ...detailStatusOptions, deferAssessment: options.deferAssessment }), options, pending)
 }
 
 function rowsFromStatuses(statuses: readonly RelationStatus[], options: DependencyRowOptions, pending?: string) {
@@ -318,22 +319,50 @@ function rowsFromStatuses(statuses: readonly RelationStatus[], options: Dependen
       representative.tone = 'muted'
     }
     if (!members?.length) return [representative]
-    const installed = members.filter(member => member.installed_enabled !== undefined)
+    const enabled = new Map(members.map(member => {
+      const copies = installedForGuid(options.mods ?? [], member.relation.guid ?? '')
+      return [member, member.installed_enabled ?? (copies.length ? copies.some(mod => mod.enabled) : undefined)]
+    }))
+    const installed = members.filter(member => enabled.get(member) === true)
+    const available = members.filter(member => enabled.get(member) !== false)
     const fallback = members.find(member => member.relation.install_by_default)
-    const visible = installed.length ? installed : fallback ? [fallback] : members
+    let visible = installed
+    if (!visible.length) {
+      visible = fallback
+        ? enabled.get(fallback) === false ? [] : [fallback]
+        : available
+    }
     return visible.map(member => {
-      // Only the representative carries the group's verdict and repair action.
-      const row = sameRelation(member.relation, status.relation) ? representative
-        : dependencyRowFromStatus({
+      const memberStatus = member.state ? relationStatusFromEvaluation({
+        owner_id: status.groupOwnerId ?? '',
+        relation: member.relation,
+        scope: 'runtime',
+        state: member.state,
+        targets: member.targets ?? [],
+        reason: member.reason ?? '',
+      }, options.mods ?? []) : undefined
+      const selected = sameRelation(member.relation, status.relation)
+      const row = memberStatus
+        ? dependencyRowFromStatus(memberStatus, { ...options, jumpToRepository: false })
+        : selected ? representative : dependencyRowFromStatus({
             relation: member.relation, state: 'unassessed', installedVersion: null,
             groupMembers: members, groupOwnerId: status.groupOwnerId,
           }, options)
-      if (!row.status && member.installed_enabled !== undefined) {
-        row.status = translate(member.installed_enabled ? 'modsLocal.installed' : 'modsLocal.disabled')
+      if (selected && representative.jump) row.jump = representative.jump
+      if (member.relation.optional && enabled.get(member) !== true) {
+        row.status = undefined
+        row.tone = undefined
+        row.reason = undefined
+        row.jump = undefined
+      } else if (!row.status && enabled.get(member) === true) {
+        row.status = translate('modsLocal.installed')
         row.tone = 'muted'
-      } else if (!row.status && pending && visible.length === 1 && (!row.optional || row.installByDefault)) {
+      }
+      if (pending && installed.length === 0) {
         row.status = pending
         row.tone = 'muted'
+        row.reason = undefined
+        row.jump = undefined
       }
       const peers = visible.filter(peer => {
         const target = peer.relation.guid

@@ -17,8 +17,8 @@ const options = { mods: [owner], jumpToRepository: true, repositories: [
   { id: 'a', plugin_guid: first.guid, name: 'Alpha' },
   { id: 'b', plugin_guid: second.guid, name: 'Beta', channel: 'stable' },
 ] }
-const fields = ({ name, group, requirement, line, installByDefault }) =>
-  [name, group, requirement, line, !!installByDefault]
+const fields = ({ name, requirement, line, installByDefault }) =>
+  [name, requirement, line, !!installByDefault]
 
 test.afterEach(clearEvaluation)
 
@@ -26,8 +26,8 @@ test('同组名仍按声明方保留独立的默认行', () => {
   const other = { dll_file: 'Other.dll', enabled: true, relations: [first, { ...second, guid: 'dev.c' }] }
   const rows = mergedModDependencyRows([owner, other], options)
   assert.deepEqual(rows.map(fields), [
-    ['Alpha', 'runtime', '>=2', undefined, true],
-    ['Alpha', 'runtime', '>=2', undefined, true],
+    ['Alpha', '>=2', undefined, true],
+    ['Alpha', '>=2', undefined, true],
   ])
   assert.equal(new Set(rows.map(row => row.key)).size, rows.length)
   assert.ok(rows.every(row => !row.status && !row.jump))
@@ -38,12 +38,12 @@ test('同组名仍按声明方保留独立的默认行', () => {
 
 test('整组未安装时只显示默认项，无默认项才保留全部候选', () => {
   assert.deepEqual(dependencyRowsFor([second, first], options).map(fields), [
-    ['Alpha', 'runtime', '>=2', undefined, true],
+    ['Alpha', '>=2', undefined, true],
   ])
-  assert.deepEqual(dependencyRowsFor([second, { ...first, install_by_default: false }], options).map(row => row.name), ['Beta', 'Alpha'])
+  assert.deepEqual(dependencyRowsFor([second, { ...first, install_by_default: false }], { ...options, mods: [] }).map(row => row.name), ['Beta', 'Alpha'])
 })
 
-test('停用或不符的候选仍展示，诊断只放在后端代表项而非默认项', () => {
+test('只显示启用候选，并保留该候选自己的版本诊断', () => {
   const manualRule = { group: 'runtime', guid: 'dev.manual', version: '>=5', prerelease: true }
   const declarations = [...rules, manualRule]
   const mods = [owner,
@@ -51,15 +51,30 @@ test('停用或不符的候选仍展示，诊断只放在后端代表项而非�
     { dll_file: 'Beta.dll', guid: 'DEV.B', enabled: true, version: '5.0' },
   ]
   evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [
-    { relation: second, state: 'version_mismatch' },
+    { relation: second, state: 'version_mismatch', group_members: [
+      { relation: first, installed_enabled: false, state: 'disabled' },
+      { relation: second, installed_enabled: true, state: 'version_mismatch', targets: ['mod:beta'],
+        reason: 'required_version_mismatch' },
+      { relation: manualRule, installed_enabled: false, state: 'disabled' },
+    ] },
   ] }])
   const rows = dependencyRowsFor(declarations, { ...options, mods, subject })
   assert.deepEqual(rows.map(fields), [
-    ['Beta', 'runtime', '<4', 'stable', false],
-    ['Manual plugin', 'runtime', '>=5', 'prerelease', false],
+    ['Beta', '<4', 'stable', false],
   ])
-  assert.deepEqual(rows.map(row => row.status), ['tools.relationNeedsAction', 'modsLocal.disabled'])
-  assert.deepEqual(rows.map(row => row.jump?.repair), [{ node_id: 'mod:owner' }, undefined])
+  assert.deepEqual(rows.map(row => row.status), ['tools.relationNeedsAction'])
+  assert.deepEqual(rows.map(row => row.jump?.repair), [{ node_id: 'mod:owner' }])
+})
+
+test('禁用组成员按未安装处理并隐藏，仍显示可用的默认项', () => {
+  const mods = [owner, { guid: second.guid, dll_file: 'Beta.dll', enabled: false }]
+  evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [
+    { relation: second, state: 'satisfied', group_members: [
+      { relation: first }, { relation: second, installed_enabled: false, state: 'disabled' },
+    ] },
+  ] }])
+  const rows = dependencyRowsFor(rules, { ...options, mods, subject })
+  assert.deepEqual(rows.map(row => row.name), ['Alpha'])
 })
 
 test('后端选用非默认项时只在该行标通过，独立冲突仍然显示', () => {
@@ -108,14 +123,14 @@ test('可选组只有默认项或已装候选，普通可选项不占行，也�
   const declarations = [...optional, { guid: 'dev.extra', optional: true }]
   const before = dependencyRowsFor(declarations, { ...options, subject })
   assert.deepEqual(before.map(row => [row.name, row.optional, !!row.installByDefault]), [['Alpha', true, true]])
-  const mods = [owner, { guid: second.guid, dll_file: 'Beta.dll', enabled: false }]
+  const mods = [owner, { guid: second.guid, dll_file: 'Beta.dll', enabled: true }]
   evaluationSnapshot([{ id: 'mod:owner', dlls: [owner.dll_file], rows: [
     { relation: optional[1], state: 'optional', group_members: [
-      { relation: optional[0] }, { relation: optional[1], installed_enabled: false },
+      { relation: optional[0] }, { relation: optional[1], installed_enabled: true, state: 'satisfied' },
     ] }, { relation: declarations[2], state: 'optional' },
   ] }])
   const after = dependencyRowsFor(declarations, { ...options, mods, subject })
-  assert.deepEqual(after.map(row => [row.name, row.status, row.jump]), [['Beta', 'modsLocal.disabled', undefined]])
+  assert.deepEqual(after.map(row => [row.name, row.status, row.jump]), [['Beta', 'tools.relationPassed', undefined]])
   assert.equal(dependencyTagFor(relationStatusesForSubject(subject, mods), true), undefined)
 })
 
@@ -134,7 +149,7 @@ test('地图详情按选中版本显示候选，已安装地图可用声明快�
   ])
   for (const rows of [mapDependencyRows(map, mapOptions), levelSetDependencyRows(local, { ...options, maps: [] })]) {
     assert.deepEqual(rows.map(fields), [
-      ['Beta', 'runtime', '<4', 'stable', true],
+      ['Beta', '<4', 'stable', true],
     ])
     assert.ok(rows.every(row => row.optional && !row.status && !row.jump))
   }
@@ -159,7 +174,7 @@ test('未装地图的可选组都没装时，默认候选也标为待检测', ()
   assertPending()
 })
 
-test('未装地图只展示所选版本的已装候选，不引入旧的单项评估', () => {
+test('未装地图忽略禁用目标，并按所选版本标记默认目标待检测', () => {
   const optional = rules.map(rule => ({ ...rule, group: 'extra', optional: true }))
   const map = { id: 'fixture-map', latest_tag: 'v3', relations: [first],
     release_relations: [{ version: '<3', relations: [...rules, ...optional] }] }
@@ -168,8 +183,8 @@ test('未装地图只展示所选版本的已装候选，不引入旧的单项�
   ] }])
   const mods = [{ guid: 'DEV.B', dll_file: 'manual.dll', title: 'Manually installed', enabled: false }]
   const rows = mapDependencyRows(map, { mods, version: 'v2', deferAssessment: true })
-  assert.deepEqual(rows.map(row => [row.name, row.group, row.status]), [
-    ['Manually installed', 'runtime', 'modsLocal.disabled'], ['Manually installed', 'extra', 'modsLocal.disabled'],
+  assert.deepEqual(rows.map(row => [row.name, row.status]), [
+    ['dev.a', 'tools.relationPendingCheck'], ['dev.a', 'tools.relationPendingCheck'],
   ])
   assert.ok(rows.every(row => !row.reason && !row.jump))
 })
@@ -201,7 +216,8 @@ test('两项都已装时每项一行，只有后端给出实际排斥时才标�
   ]
   for (const conflict of [false, true]) {
     const rows = [{ relation: relations[0], state: 'optional', group_members: relations.map((relation, i) => ({
-      relation, installed_enabled: true, conflicts_with: conflict ? [relations[1 - i].guid.toUpperCase()] : [],
+      relation, installed_enabled: true, state: 'satisfied', targets: [`mod:${relation.guid}`], reason: 'relation_satisfied',
+      conflicts_with: conflict ? [relations[1 - i].guid.toUpperCase()] : [],
     })) }]
     evaluationSnapshot([
       { id: 'mod:group', dlls: [installed.dll_file], rows },
@@ -215,7 +231,9 @@ test('两项都已装时每项一行，只有后端给出实际排斥时才标�
         ['Alpha', 'requires', conflict ? 'tools.relationConflictsWith:Beta' : undefined, undefined],
         ['Beta', 'requires', conflict ? 'tools.relationConflictsWith:Alpha' : undefined, undefined],
       ])
-      assert.deepEqual(detail.map(row => row.status), Array(2).fill(conflict ? 'tools.relationConflicts' : 'modsLocal.installed'))
+      assert.deepEqual(detail.map(row => row.status), conflict
+        ? Array(2).fill('tools.relationConflicts')
+        : Array(2).fill('tools.relationPassed'))
       assert.equal(detail[0].installByDefault, true)
     }
     // Even same-tag stale group facts must not be copied to changed predicates.
@@ -226,27 +244,29 @@ test('两项都已装时每项一行，只有后端给出实际排斥时才标�
 
 const source = path => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
 
-test('关系类型仍是依赖、排斥或兼容，可选是附加标记', () => {
-  assert.deepEqual(['relationGroupColumn', 'relationRequires', 'relationConflicts', 'relationCompatible'].map(key =>
-    toolsUiRelations[key]['zh-CN']), ['关系组', '依赖', '排斥', '兼容'])
+test('关系类型只显示依赖、排斥或兼容，可选关系不显示红星', () => {
+  assert.deepEqual(['relationRequires', 'relationConflicts', 'relationCompatible'].map(key =>
+    toolsUiRelations[key]['zh-CN']), ['依赖', '排斥', '兼容'])
+  assert.equal('relationGroupColumn' in toolsUiRelations, false)
+  assert.equal('relationOptional' in toolsUiRelations, false)
+  assert.equal('relationDefault' in toolsUiRelations, false)
   const table = source('components/DependencyTable.vue')
   const kindLabel = table.match(/function kindLabel\([^]*?\n\}/)?.[0] ?? ''
   assert.match(kindLabel, /row\.kind === 'conflicts'.*relationConflicts/)
   assert.match(kindLabel, /row\.kind === 'compatible'.*relationCompatible/)
   assert.match(kindLabel, /relationRequires/)
-  assert.doesNotMatch(kindLabel, /row\.optional/)
-  assert.match(table, /v-if="row.optional"[^>]*>{{ t\('tools.relationOptional'\) }}/)
+  assert.match(table, /v-if="row\.kind === 'requires' && !row\.optional"[\s\S]*?dep-required-mark/)
+  assert.doesNotMatch(table, /relationOptional|relationDefault/)
 })
 
-test('详情表只渲染平铺的五列表体，没有组标题、合并单元格或展开按钮', () => {
+test('详情表只渲染目标、关系、要求、状态四列', () => {
   const table = source('components/DependencyTable.vue')
   const columns = [...table.matchAll(/<th scope="col"[^>]*>{{ t\('tools\.(\w+)'\) }}<\/th>/g)].map(match => match[1])
-  assert.deepEqual(columns, ['relationTarget', 'relationGroupColumn', 'relation', 'requirement', 'status'])
+  assert.deepEqual(columns, ['relationTarget', 'relation', 'requirement', 'status'])
   const row = table.match(/<tr v-for="row in rows"[^>]*>[\s\S]*?<\/tr>/)?.[0] ?? ''
   assert.match(row, /<th scope="row"[^>]*>[\s\S]*?{{ row\.name \|\| '-' }}[\s\S]*?<\/th>/)
-  assert.doesNotMatch(row.match(/<th scope="row"[^>]*>[\s\S]*?<\/th>/)?.[0], /installByDefault/)
-  assert.match(row, /<td class="dep-group"[^>]*>{{ row\.group }}<\/td>/)
-  assert.match(row, /<td class="dep-kind">[\s\S]*?kindLabel\(row\)[\s\S]*?row\.installByDefault[\s\S]*?tools\.relationDefault[\s\S]*?<\/td>/)
+  assert.doesNotMatch(row, /relationGroupColumn|row\.group|installByDefault|relationOptional|relationDefault/)
+  assert.match(row, /<td class="dep-kind">[\s\S]*?kindLabel\(row\)[\s\S]*?dep-required-mark[\s\S]*?<\/td>/)
   assert.match(row, /<td class="dep-req"[^>]*>[\s\S]*?row\.requirement[\s\S]*?lineLabel\(row\.line\)[\s\S]*?<\/td>/)
   assert.match(row, /@click="clickStatus\(row, \$event\)"/)
   assert.doesNotMatch(table, /rowgroup|rowspan|expandedGroups|toggleGroup|dep-member/)

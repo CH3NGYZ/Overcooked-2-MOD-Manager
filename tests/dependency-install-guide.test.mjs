@@ -402,6 +402,13 @@ test('explicit version changes cancel the old guide and select the chosen versio
   assert.deepEqual(installs, [['v3.10.2', 'v3.10.2.zip']])
 })
 
+test('uninstalled MOD detail marks required relations pending for the selected Release', t => {
+  const relations = [{ kind: 'requires', guid: 'dev.loader', version: '>=2' }]
+  const { state } = mountedComponent(t, ModRepositoryDetail, { repo: { ...repository(), relations } })
+  assert.equal(state.dependencyRows[0]?.status, 'tools.relationPendingCheck')
+  assert.equal(state.dependencyRows[0]?.jump, undefined)
+})
+
 test('MOD detail shows the selected Release verdict and leaves declarations unassessed with no selection', async t => {
   const relations = [{ kind: 'requires', guid: 'dev.loader', version: '>=2' }]
   evaluationSnapshot([
@@ -411,7 +418,10 @@ test('MOD detail shows the selected Release verdict and leaves declarations unas
       candidates: [{ id: 'release:runtime:v3.10.2', tag: 'v3.10.2' }], rows: [{ relation: relations[0], state: 'missing' }] },
   ])
   t.after(clearEvaluation)
-  const { props, state } = mountedComponent(t, ModRepositoryDetail, { repo: { ...repository(), relations } })
+  const { props, state } = mountedComponent(t, ModRepositoryDetail, {
+    repo: { ...repository(), relations },
+    mods: [{ repository_id: 'runtime', dll_file: 'Runtime.dll', enabled: true }],
+  })
   assert.equal(state.dependencyRows[0]?.status, 'tools.relationPassed')
   assert.equal(state.dependencyRows[0]?.jump, undefined)
   state.selectVersion('v3.10.2')

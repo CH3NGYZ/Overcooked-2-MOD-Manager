@@ -153,6 +153,13 @@ pub struct GroupMemberEvaluation {
     /// Physical presence and switch state, regardless of the group requirement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_enabled: Option<bool>,
+    /// This target's own check, independent of the group's OR result and optional flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<EvaluationState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// GUIDs of incompatible enabled peers in this group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts_with: Vec<String>,

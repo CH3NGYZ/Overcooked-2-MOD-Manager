@@ -26,6 +26,16 @@ fn assert_members(row: &RelationEvaluation, expected: &[(&str, Option<bool>, &[&
     }
 }
 
+fn assert_member_states(row: &RelationEvaluation, expected: &[(&str, EvaluationState)]) {
+    assert_eq!(row.group_members.len(), expected.len());
+    for (member, (guid, state)) in row.group_members.iter().zip(expected) {
+        assert_eq!(member.relation.guid.as_str(), *guid);
+        assert_eq!(member.state.as_ref(), Some(state), "{guid}");
+        assert!(member.targets.is_some(), "{guid}");
+        assert!(member.reason.is_some(), "{guid}");
+    }
+}
+
 #[test]
 fn snapshot_preserves_the_baseline_and_projects_installed_facts_in_declaration_order() {
     let mut rules = choices(&["fixture-a", "fixture-b"]);
@@ -106,6 +116,35 @@ fn snapshot_preserves_the_baseline_and_projects_installed_facts_in_declaration_o
         &[
             ("fixture-a", Some(true), &[]),
             ("fixture-b", Some(true), &[]),
+        ],
+    );
+}
+
+#[test]
+fn each_group_member_projects_its_own_requirement_verdict() {
+    let rules = choices(&["fixture-a", "fixture-b"]);
+    let inventory = Inventory {
+        nodes: vec![
+            installed("owner", rules),
+            node(
+                "fixture-a-node",
+                Some(candidate("fixture-a", "1.0", vec![])),
+                vec![],
+            ),
+            node(
+                "fixture-b-node",
+                Some(candidate("fixture-b", "3.0", vec![])),
+                vec![],
+            ),
+        ],
+    };
+
+    let row = &evaluate_snapshot(&inventory)[0].runtime[0];
+    assert_member_states(
+        row,
+        &[
+            ("fixture-a", EvaluationState::VersionMismatch),
+            ("fixture-b", EvaluationState::Satisfied),
         ],
     );
 }

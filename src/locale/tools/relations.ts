@@ -10,10 +10,7 @@ export const toolsUiRelations: DomainMessages = {
   relation: { 'zh-CN': '关系', 'zh-TW': '關係', en: 'Relation', ko: '관계', ja: '関係', de: "Beziehung", fr: "Relations", it: "Relazione", 'es-ES': "Relación", ru: "Связь", pl: "Związek", 'pt-BR': "Relação" },
   // 依赖表：关系值 requires
   relationRequires: { 'zh-CN': '依赖', 'zh-TW': '相依', en: 'Requires', ko: '의존', ja: '依存', de: "Erforderlich", fr: "Nécessaire", it: "Richiede", 'es-ES': "Requisitos", ru: "Требование", pl: "Wymaga", 'pt-BR': "Requer" },
-  relationGroupColumn: { 'zh-CN': '关系组', 'zh-TW': '關係群組', en: 'Relation group', ko: '관계 그룹', ja: '関係グループ', de: 'Beziehungsgruppe', fr: 'Groupe de relations', it: 'Gruppo di relazioni', 'es-ES': 'Grupo de relaciones', ru: 'Группа связей', pl: 'Grupa relacji', 'pt-BR': 'Grupo de relações' },
-  relationOptional: { 'zh-CN': '可选', 'zh-TW': '選用', en: 'Optional', ko: '선택', ja: '任意', de: 'Optional', fr: 'Facultatif', it: 'Facoltativo', 'es-ES': 'Opcional', ru: 'Необязательно', pl: 'Opcjonalne', 'pt-BR': 'Opcional' },
   installByDefault: { 'zh-CN': '默认安装', 'zh-TW': '預設安裝', en: 'Install by default', ko: '기본으로 설치', ja: '既定でインストール', de: 'Standardmäßig installieren', fr: 'Installer par défaut', it: 'Installa per impostazione predefinita', 'es-ES': 'Instalar por defecto', ru: 'Устанавливать по умолчанию', pl: 'Instaluj domyślnie', 'pt-BR': 'Instalar por padrão' },
-  relationDefault: { 'zh-CN': '默认', 'zh-TW': '預設', en: 'Default', ko: '기본', ja: '既定', de: 'Standard', fr: 'Par défaut', it: 'Predefinito', 'es-ES': 'Predeterminado', ru: 'По умолчанию', pl: 'Domyślnie', 'pt-BR': 'Padrão' },
   optionalDependencyGroup: { 'zh-CN': '整组可选', 'zh-TW': '整組選用', en: 'Optional group', ko: '선택 그룹', ja: '任意のグループ', de: 'Optionale Gruppe', fr: 'Groupe facultatif', it: 'Gruppo facoltativo', 'es-ES': 'Grupo opcional', ru: 'Необязательная группа', pl: 'Grupa opcjonalna', 'pt-BR': 'Grupo opcional' },
   // 依赖表：关系值 conflicts（与指定版本区间互斥）
   relationConflicts: { 'zh-CN': '排斥', 'zh-TW': '排斥', en: 'Conflicts', ko: '충돌', ja: '競合', de: "Konflikte", fr: "Les conflits", it: "Conflitti", 'es-ES': "Conflictos", ru: "конфликты", pl: "Konflikty", 'pt-BR': "Conflitos" },

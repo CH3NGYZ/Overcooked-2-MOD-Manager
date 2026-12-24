@@ -100,9 +100,29 @@ pub(super) fn project(inventory: &Inventory, evaluations: &mut [NodeEvaluation])
                     .iter()
                     .map(|(relation, guid)| {
                         let member = facts.get(guid);
+                        let member_owned = alternatives(node, owned)
+                            .find(|entry| entry.relation == **relation)
+                            .expect("group member must be declared by the same owner");
+                        let mut member_owned = member_owned.clone();
+                        if member.map(|fact| fact.enabled).unwrap_or(false) {
+                            member_owned.relation.optional = false;
+                        }
+                        let member_evaluation = evaluate_relation_member(
+                            inventory,
+                            node,
+                            &member_owned,
+                            if readiness {
+                                RelationScope::Readiness
+                            } else {
+                                RelationScope::Runtime
+                            },
+                        );
                         GroupMemberEvaluation {
                             relation: (*relation).clone(),
                             installed_enabled: member.map(|fact| fact.enabled),
+                            state: Some(member_evaluation.state),
+                            targets: Some(member_evaluation.targets),
+                            reason: Some(member_evaluation.reason),
                             conflicts_with: member.map_or_else(Vec::new, |fact| {
                                 group
                                     .iter()

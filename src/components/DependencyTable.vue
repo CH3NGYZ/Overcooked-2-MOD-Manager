@@ -5,7 +5,8 @@
  * `dependencyRows.ts` 从同一份评估结果投影状态、原因和跳转入口；表格只展示。
  *
  * `kind` / `line` 是两个例外：它们是关系声明里的原始枚举，不是判定结果，
- * 表格统一翻译成文案，调用方不必各写一套映射。
+ * 表格统一翻译成文案，调用方不必各写一套映射。必装 requires 只在关系后加红色星号，
+ * optional 不再单独占一个文字标签。
  */
 import type { DependencyRow } from '../dependencyRows'
 
@@ -29,7 +30,7 @@ export type { DependencyJump, DependencyRow } from '../dependencyRows'
  * 只做版式：`rows` 为空时整块不渲染 —— 没有依赖声明的条目不该留一行
  * 「无依赖」，那会让详情面板多出一条没有信息量的分隔线。
  *
- * 表头就是标题（「目标 / 关系组 / 关系 / 要求 / 状态」），不再在表格上方重复一行
+ * 表头就是标题（「目标 / 关系 / 要求 / 状态」），不再在表格上方重复一行
  * 「依赖」：用户看的是表格内容，标题只占高度。
  *
  * 状态列那枚标签与卡片上的状态标签是**同一档**（`.state-tag`，同一套
@@ -88,7 +89,6 @@ function lineLabel(line: DependencyRow['line']): string {
         <thead>
           <tr>
             <th scope="col">{{ t('tools.relationTarget') }}</th>
-            <th scope="col" class="oc2-table-fit">{{ t('tools.relationGroupColumn') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.relation') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.requirement') }}</th>
             <th scope="col" class="oc2-table-fit">{{ t('tools.status') }}</th>
@@ -99,11 +99,10 @@ function lineLabel(line: DependencyRow['line']): string {
             <th scope="row" class="dep-name" :class="{ mono: monoName }" :title="row.name">
               <span class="dep-name-text">{{ row.name || '-' }}</span>
             </th>
-            <td class="dep-group" :title="row.group">{{ row.group }}</td>
             <td class="dep-kind">
               <span class="dep-kind-label">{{ kindLabel(row) }}</span>
-              <span v-if="row.optional" class="dep-line">{{ t('tools.relationOptional') }}</span>
-              <span v-if="row.installByDefault" class="dep-line" :title="t('tools.installByDefault')">{{ t('tools.relationDefault') }}</span>
+              <span v-if="row.kind === 'requires' && !row.optional"
+                class="dep-required-mark" aria-hidden="true">*</span>
             </td>
             <td class="dep-req" :title="row.requirement">
               <span class="mono">{{ row.requirement || '-' }}</span>
@@ -121,7 +120,7 @@ function lineLabel(line: DependencyRow['line']): string {
                 </n-tag>
                 <span v-if="row.reason" class="dep-reason">{{ row.reason }}</span>
               </div>
-              <span v-else-if="!row.group">—</span>
+              <span v-else>—</span>
             </td>
           </tr>
         </tbody>
@@ -159,15 +158,12 @@ function lineLabel(line: DependencyRow['line']): string {
   border-inline-start: 1px solid var(--oc2-table-line);
 }
 
-.dep-group,
 .dep-kind,
 .dep-req {
   color: var(--oc2-text-3);
 }
 
-.dep-group,
 .dep-kind { text-align: center; }
-.dep-group,
 .dep-kind-label,
 .dep-kind .dep-line { white-space: nowrap; }
 
@@ -183,7 +179,13 @@ function lineLabel(line: DependencyRow['line']): string {
 
 .dep-state .state-tag { white-space: nowrap; }
 
-/* 关系列的默认标记，以及要求列的测试版／正式版标记。 */
+.dep-required-mark {
+  margin-inline-start: 3px;
+  color: var(--oc2-danger, #e5484d);
+  font-weight: 700;
+}
+
+/* 要求列的测试版／正式版标记。 */
 .dep-line {
   display: inline-block;
   margin-inline-start: 6px;

@@ -66,6 +66,10 @@ export interface GroupMemberEvaluation {
   relation: RepositoryRelation
   /** Missing = not installed; false = installed but disabled. */
   installed_enabled?: boolean
+  /** This member's own authoritative relation check, not the group's selected result. */
+  state?: RelationEvaluation['state'] | null
+  targets?: string[] | null
+  reason?: string | null
   /** Group peers in active conflict, by GUID; matching is done only in Rust. */
   conflicts_with?: string[]
 }

@@ -124,6 +124,60 @@ fn unknown_web_status_or_unbound_asset_fails_closed() {
 }
 
 #[tokio::test]
+async fn progressive_pages_publish_before_retrying_the_next_page() {
+    let page = |number, tags: std::ops::Range<u32>| {
+        json!({
+            "page_num": number, "page_size": 10, "total": 11, "page_count": 2,
+            "content": tags.map(|tag| item(&format!("v1.0.{tag}"), 2)).collect::<Vec<_>>(),
+        })
+        .to_string()
+    };
+    let first: &'static str = page(1, 1..11).leak();
+    let last: &'static str = page(2, 11..12).leak();
+    for completed in [true, false] {
+        let mut replies = vec![
+            ("200 OK", &*first),
+            ("502 Bad Gateway", ""),
+            ("200 OK", "{}"),
+            ("503 Service Unavailable", ""),
+        ];
+        replies.push(if completed {
+            ("200 OK", &*last)
+        } else {
+            ("502 Bad Gateway", "")
+        });
+        let server = ApiTestServer::new(replies);
+        let web = GitcodeWebApi::for_test(&server.url, api_test_client());
+        let mut repo = api_test_repository();
+        repo.provider = Provider::Gitcode;
+        repo.kind = crate::models::RepositoryKind::Map;
+        let snapshots = std::sync::Mutex::new(Vec::new());
+        let publish = |releases: &[ReleaseInfo]| {
+            snapshots
+                .lock()
+                .unwrap()
+                .push((releases.len(), server.requests().len()));
+        };
+        let result = web.releases_with_pages(&repo, 60, Some(&publish)).await;
+        if completed {
+            assert_eq!(result.unwrap().0.len(), 11);
+            assert_eq!(*snapshots.lock().unwrap(), [(10, 1), (11, 5)]);
+        } else {
+            assert!(matches!(result, Err(ReleaseError::Status(code)) if code.as_u16() == 502));
+            assert_eq!(*snapshots.lock().unwrap(), [(10, 1)]);
+        }
+        assert_eq!(server.requests().len(), 5);
+        for (i, request) in server.requests().iter().enumerate() {
+            let page = if i == 0 { 1 } else { 2 };
+            assert!(
+                request.contains(&format!("?page={page}&per_page=10 ")),
+                "{request}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn web_returns_403_and_429_without_retry_or_cooldown() {
     let server = ApiTestServer::with_headers(
         vec![

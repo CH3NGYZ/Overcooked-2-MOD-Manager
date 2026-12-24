@@ -331,6 +331,14 @@ for (const domain of ['Mods', 'Maps']) {
     state.preparingSources.value = true
     state.setSourceFlag(item.source_id, true)
     assert.equal(ready(), true, 'source refresh alone does not block an available install')
+    if (domain === 'Maps') {
+      item.pending_catalog_commit = true
+      assert.equal(ready(), false, 'even a versioned Channel card must wait for catalog commit')
+      await install()
+      assert.equal(installs.length, 2)
+      delete item.pending_catalog_commit
+      assert.equal(ready(), true)
+    }
     installing.value[item.id] = true
     assert.equal(ready(), false, 'an actual install still blocks duplicate actions')
     await install()

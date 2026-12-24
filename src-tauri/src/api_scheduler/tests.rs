@@ -159,6 +159,37 @@ async fn assert_pending(mut future: std::pin::Pin<&mut impl std::future::Future>
 }
 
 #[tokio::test(start_paused = true)]
+async fn front_page_reorders_waiting_reads_without_preempting_in_flight() {
+    let scheduler = local_scheduler(Duration::from_secs(1));
+    let scope = RequestScope::RepositoryRead;
+    for (switch_to_mods, expected) in [(false, RepositoryKind::Map), (true, RepositoryKind::Mod)] {
+        let (_, active) = scheduler.acquire(String::new(), scope).await;
+        let mut mods =
+            Box::pin(scheduler.acquire_with_kind("mod".into(), scope, Some(RepositoryKind::Mod)));
+        let mut maps =
+            Box::pin(scheduler.acquire_with_kind("map".into(), scope, Some(RepositoryKind::Map)));
+        assert_pending(mods.as_mut()).await;
+        assert_pending(maps.as_mut()).await;
+        scheduler.shared.set_prefer_mods(switch_to_mods);
+        assert_pending(mods.as_mut()).await;
+        assert_pending(maps.as_mut()).await;
+        drop(active);
+        let (preferred, waiting) = if expected == RepositoryKind::Mod {
+            (mods.as_mut(), maps.as_mut())
+        } else {
+            (maps.as_mut(), mods.as_mut())
+        };
+        // Poll the background task first: it must yield to the foreground ticket.
+        let mut waiting = waiting;
+        assert_pending(waiting.as_mut()).await;
+        let (_, slot) = preferred.await;
+        assert_pending(waiting.as_mut()).await;
+        drop(slot);
+        drop(waiting.await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn direct_cloudflare_read_slot_is_shared_across_providers_and_cancel_safe() {
     let github = local_scheduler(Duration::from_secs(1));
     let gitee = Scheduler {

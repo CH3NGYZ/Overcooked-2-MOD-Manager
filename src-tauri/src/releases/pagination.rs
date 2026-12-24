@@ -1,6 +1,17 @@
 use std::future::Future;
 
 pub(crate) const RELEASE_PAGE_SIZE: u32 = 100;
+const MAP_PAGE_SIZE: u32 = 10;
+
+pub(super) type PageObserver<'a> = Option<&'a (dyn Fn(&[crate::models::ReleaseInfo]) + Sync)>;
+
+pub(super) fn listing_page_size(observer: PageObserver<'_>) -> u32 {
+    if observer.is_some() {
+        MAP_PAGE_SIZE
+    } else {
+        RELEASE_PAGE_SIZE
+    }
+}
 
 /// The raw response count controls pagination, before invalid releases or source
 /// assets are filtered. Errors never turn an incomplete snapshot into success.
@@ -22,7 +33,9 @@ where
 }
 
 pub(crate) async fn collect_release_pages_with_expiry<T, E, F, Fut>(
+    page_size: u32,
     mut fetch: F,
+    mut publish: impl FnMut(&[T]),
 ) -> Result<(Vec<T>, i64), E>
 where
     F: FnMut(u32) -> Fut,
@@ -33,9 +46,13 @@ where
     let mut expires_at = i64::MAX;
     loop {
         let (items, received, page_expires_at) = fetch(page).await?;
+        let has_items = !items.is_empty();
         all.extend(items);
         expires_at = expires_at.min(page_expires_at);
-        if received < RELEASE_PAGE_SIZE as usize {
+        if has_items {
+            publish(&all);
+        }
+        if received < page_size as usize {
             return Ok((all, expires_at));
         }
         page += 1;
@@ -100,19 +117,21 @@ mod tests {
 
     #[tokio::test]
     async fn complete_list_expires_when_its_earliest_page_expires() {
-        let result = collect_release_pages_with_expiry(|page| {
-            std::future::ready(Ok::<_, ()>((
-                vec![page],
-                if page == 1 {
-                    RELEASE_PAGE_SIZE as usize
-                } else {
-                    0
-                },
-                if page == 1 { 500 } else { 250 },
-            )))
-        })
+        let mut snapshots = Vec::new();
+        let result = collect_release_pages_with_expiry(
+            MAP_PAGE_SIZE,
+            |page| {
+                std::future::ready(Ok::<_, ()>((
+                    vec![page],
+                    if page == 1 { 10 } else { 1 },
+                    if page == 1 { 500 } else { 250 },
+                )))
+            },
+            |items| snapshots.push(items.to_vec()),
+        )
         .await
         .unwrap();
         assert_eq!(result, (vec![1, 2], 250));
+        assert_eq!(snapshots, [vec![1], vec![1, 2]]);
     }
 }

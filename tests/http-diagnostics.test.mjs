@@ -151,7 +151,7 @@ test('only the direct HTTP sender and updater set the application User-Agent', (
 test('API scheduler retains rate-limit admission before delegating to shared diagnostics', () => {
   const scheduler = rust.get('api_scheduler.rs')
   assert.match(scheduler, /impl\s+ApiRequestExt\s+for\s+reqwest::RequestBuilder/)
-  const admission = scheduler.indexOf('.acquire(')
+  const admission = scheduler.indexOf('.acquire_with_kind(')
   const dispatch = scheduler.search(/http_diagnostics::execute\s*\(/)
   assert.ok(admission >= 0 && dispatch > admission, 'send_api must admit the request before the shared execute call')
 })

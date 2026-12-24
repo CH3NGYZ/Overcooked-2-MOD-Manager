@@ -49,6 +49,7 @@ async fn read_fixture(
         (url.clone(), vec![(url, token)]),
         token,
         route.prefers_web(true).then_some(&web_api),
+        None,
     )
     .await
     .unwrap();
@@ -133,6 +134,68 @@ async fn gitcode_web_second_page_errors_restart_at_v5_page_one() {
 }
 
 #[tokio::test]
+async fn failed_progressive_route_clears_preview_and_only_caches_completed_fallback() {
+    let mut first: Value = serde_json::from_str(WEB_FIRST_OF_TWO).unwrap();
+    first["page_size"] = 10.into();
+    first["total"] = 11.into();
+    let item = first["content"][0].clone();
+    first["content"] = Value::Array(
+        (0..10)
+            .map(|index| {
+                let mut release = item.clone();
+                release["tag_name"] = format!("web-{index}").into();
+                release
+            })
+            .collect(),
+    );
+    let first: &'static str = first.to_string().leak();
+    for fail in [true, false] {
+        let web = ApiTestServer::new(vec![("200 OK", first), ("429 Too Many Requests", "")]);
+        let v5 = ApiTestServer::new(if fail {
+            vec![("403 Forbidden", "")]
+        } else {
+            vec![("200 OK", r#"[{"tag_name":"fallback"}]"#)]
+        });
+        let repo = gitcode_repository();
+        let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
+        let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
+        let client = api_test_client();
+        let cache = RepoReleaseCache::default();
+        let snapshots = std::sync::Mutex::new(Vec::new());
+        let publish = |releases: &[ReleaseInfo]| snapshots.lock().unwrap().push(releases.len());
+        let result = cache
+            .list_with_expiry("fixture".into(), None, false, || async {
+                fetch_release_snapshot(
+                    &client,
+                    &repo,
+                    &route,
+                    (v5.url.clone(), vec![(v5.url.clone(), None)]),
+                    None,
+                    Some(&web_api),
+                    Some(&publish),
+                )
+                .await
+                .map_err(|error| error.to_string())
+            })
+            .await;
+        let hit = cache
+            .list_with_expiry("fixture".into(), None, false, || async {
+                Err("miss".into())
+            })
+            .await;
+        if fail {
+            assert!(result.is_err());
+            assert_eq!(hit.unwrap_err(), "miss");
+            assert_eq!(*snapshots.lock().unwrap(), [10, 0]);
+        } else {
+            assert!(Arc::ptr_eq(&result.unwrap().0, &hit.unwrap().0));
+            assert_eq!(*snapshots.lock().unwrap(), [10, 0, 1]);
+        }
+        assert_eq!(v5.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodies() {
     use std::time::Duration;
 
@@ -156,6 +219,7 @@ async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodi
             ),
             None,
             Some(&web_api),
+            None,
         ),
     )
     .await
@@ -181,6 +245,7 @@ async fn gitcode_reports_the_last_http_status_when_all_paths_fail() {
         (v5.url.clone(), vec![(v5.url.clone(), None)]),
         None,
         Some(&web_api),
+        None,
     )
     .await;
     assert!(matches!(
@@ -209,14 +274,14 @@ async fn gitcode_default_public_listing_prefers_anonymous_web_even_with_a_token(
 #[test]
 fn gitcode_default_branch_and_integrity_only_requests_stay_with_v5() {
     let repo = gitcode_repository();
-    let route = resolve_release_route(&repo, "global", None).unwrap();
+    let route = resolve_release_route(&repo, "global", None, RELEASE_PAGE_SIZE).unwrap();
     assert!(route.route.prefers_web(true));
     assert!(!route.route.prefers_web(false));
     let mut explicit_v5 = repo.clone();
     explicit_v5.network_plan =
         toml::from_str("international = { api = { route = [{ kind = 'official' }] } }").unwrap();
     assert!(
-        !resolve_release_route(&explicit_v5, "global", None)
+        !resolve_release_route(&explicit_v5, "global", None, RELEASE_PAGE_SIZE)
             .unwrap()
             .route
             .prefers_web(true)

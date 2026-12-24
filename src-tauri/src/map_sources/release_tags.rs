@@ -39,6 +39,17 @@ pub(super) async fn load_release_tag_maps(
     origin: &SourceLocation,
     ctx: &MapSourceContext<'_>,
 ) -> Result<Vec<MapRepositoryConfig>, String> {
+    load_release_tag_maps_with_preview(declaration, label, builtin, origin, ctx, None).await
+}
+
+pub(super) async fn load_release_tag_maps_with_preview(
+    declaration: &MapSourceDeclaration,
+    label: &SourceLabel,
+    builtin: bool,
+    origin: &SourceLocation,
+    ctx: &MapSourceContext<'_>,
+    preview: Option<&(dyn Fn(Vec<MapRepositoryConfig>) + Sync)>,
+) -> Result<Vec<MapRepositoryConfig>, String> {
     let probe = declaration_request(declaration);
     let mut previous_tag_times = BTreeMap::new();
     for previous in ctx.previous.iter().filter(|map| {
@@ -60,7 +71,21 @@ pub(super) async fn load_release_tag_maps(
                 .or_insert(time);
         }
     }
-    let (releases, expires_at) = crate::releases::cached_releases_with_expiry(
+    let publish_page = |releases: &[crate::models::ReleaseInfo]| {
+        if let Some(preview) = preview {
+            // A page supplies visible cards, not an installable or persisted snapshot.
+            preview(project_maps(
+                declaration,
+                label,
+                builtin,
+                origin,
+                releases,
+                None,
+                None,
+            ));
+        }
+    };
+    let (releases, expires_at) = crate::releases::cached_releases_with_pages(
         ctx.cache,
         ctx.client,
         &probe,
@@ -69,6 +94,7 @@ pub(super) async fn load_release_tag_maps(
         ctx.pass_id,
         ctx.force,
         Some(&previous_tag_times),
+        Some(&publish_page),
     )
     .await
     .inspect_err(|error| {
@@ -98,6 +124,26 @@ pub(super) fn project_release_tag_maps(
     origin: &SourceLocation,
     releases: &[crate::models::ReleaseInfo],
     expires_at: i64,
+    observer: Option<&SourceObserver>,
+) -> Vec<MapRepositoryConfig> {
+    project_maps(
+        declaration,
+        label,
+        builtin,
+        origin,
+        releases,
+        Some(expires_at),
+        observer,
+    )
+}
+
+fn project_maps(
+    declaration: &MapSourceDeclaration,
+    label: &SourceLabel,
+    builtin: bool,
+    origin: &SourceLocation,
+    releases: &[crate::models::ReleaseInfo],
+    expires_at: Option<i64>,
     observer: Option<&SourceObserver>,
 ) -> Vec<MapRepositoryConfig> {
     let mut maps = Vec::new();
@@ -150,14 +196,16 @@ pub(super) fn project_release_tag_maps(
                 }
                 // The complete API snapshot is already available. Replace old
                 // per-map projections now instead of reviving a previous cache.
-                match super::releases::project_map_releases(&map, releases) {
-                    Ok(projected) => {
-                        map.cached_releases = projected;
-                        map.releases_cached_at =
-                            Some(crate::release_cache::freshness::now_millis());
-                        map.releases_cache_expires_at = Some(expires_at);
+                if let Some(expires_at) = expires_at {
+                    match super::releases::project_map_releases(&map, releases) {
+                        Ok(projected) => {
+                            map.cached_releases = projected;
+                            map.releases_cached_at =
+                                Some(crate::release_cache::freshness::now_millis());
+                            map.releases_cache_expires_at = Some(expires_at);
+                        }
+                        Err(error) => map.last_error = Some(error),
                     }
-                    Err(error) => map.last_error = Some(error),
                 }
                 maps.push(map);
             }

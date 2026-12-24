@@ -2,7 +2,7 @@
 //! Repository reads also need a provider slot and, for direct Cloudflare API
 //! requests, the shared Cloudflare slot. Waiting is outside request timeouts.
 use crate::http_diagnostics::BodyPreview;
-use crate::models::Provider;
+use crate::models::{Provider, RepositoryKind};
 use reqwest::StatusCode;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -43,7 +43,7 @@ impl RequestScope {
 #[derive(Default)]
 struct Queue {
     next: u64,
-    waiting: Vec<(u64, String, RequestScope)>,
+    waiting: Vec<(u64, String, RequestScope, Option<RepositoryKind>)>,
     started: VecDeque<Instant>,
     read_in_flight: bool,
 }
@@ -51,7 +51,29 @@ struct Queue {
 #[derive(Default)]
 struct SharedAdmission {
     cloudflare_in_flight: Mutex<bool>,
+    prefer_mods: std::sync::atomic::AtomicBool,
     changed: Notify,
+}
+
+impl SharedAdmission {
+    fn set_prefer_mods(&self, prefer_mods: bool) {
+        self.prefer_mods
+            .store(prefer_mods, std::sync::atomic::Ordering::Relaxed);
+        self.changed.notify_waiters();
+    }
+
+    fn preferred_kind(&self) -> RepositoryKind {
+        if self.prefer_mods.load(std::sync::atomic::Ordering::Relaxed) {
+            RepositoryKind::Mod
+        } else {
+            RepositoryKind::Map
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_repository_api_focus(prefer_mods: bool) {
+    shared_admission().set_prefer_mods(prefer_mods);
 }
 
 fn shared_admission() -> &'static Arc<SharedAdmission> {
@@ -148,7 +170,7 @@ impl Drop for Ticket<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .waiting
-            .retain(|(id, _, _)| *id != self.id);
+            .retain(|(id, _, _, _)| *id != self.id);
         self.scheduler.shared.changed.notify_waiters();
     }
 }
@@ -183,12 +205,22 @@ impl Drop for ApiInFlight<'_> {
 }
 
 impl Scheduler {
+    #[cfg(test)]
     async fn acquire(&self, key: String, scope: RequestScope) -> (Instant, ApiInFlight<'_>) {
+        self.acquire_with_kind(key, scope, None).await
+    }
+
+    async fn acquire_with_kind(
+        &self,
+        key: String,
+        scope: RequestScope,
+        kind: Option<RepositoryKind>,
+    ) -> (Instant, ApiInFlight<'_>) {
         let ticket = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             q.next += 1;
             let id = q.next;
-            q.waiting.push((id, key, scope));
+            q.waiting.push((id, key, scope, kind));
             Ticket {
                 scheduler: self,
                 id,
@@ -217,18 +249,25 @@ impl Scheduler {
                     .cloudflare_in_flight
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
+                let preferred = self.shared.preferred_kind();
                 let first = q
                     .waiting
                     .iter()
-                    .filter(|(_, _, scope)| match scope {
+                    .filter(|(_, _, scope, _)| match scope {
                         RequestScope::Other => true,
                         RequestScope::RepositoryRead => !q.read_in_flight,
                         RequestScope::CloudflareRead => !q.read_in_flight && !*cloudflare,
                     })
-                    .min_by_key(|(id, key, _)| (!keys.values().any(|set| set.contains(key)), *id))
-                    .map(|(id, _, _)| *id);
+                    .min_by_key(|(id, key, _, kind)| {
+                        (
+                            kind.is_some_and(|kind| kind != preferred),
+                            !keys.values().any(|set| set.contains(key)),
+                            *id,
+                        )
+                    })
+                    .map(|(id, _, _, _)| *id);
                 if first == Some(ticket.id) && q.started.len() < MAX_STARTS_PER_WINDOW {
-                    q.waiting.retain(|(id, _, _)| *id != ticket.id);
+                    q.waiting.retain(|(id, _, _, _)| *id != ticket.id);
                     q.started.push_back(now);
                     if scope != RequestScope::Other {
                         q.read_in_flight = true;
@@ -257,17 +296,17 @@ impl Scheduler {
         &self,
         provider: &Provider,
         builder: reqwest::RequestBuilder,
-        repository_read: bool,
+        repository_kind: Option<RepositoryKind>,
     ) -> Result<(ApiInFlight<'_>, reqwest::Response), reqwest::Error> {
         let (client, request) = builder.build_split();
         let request = request?;
-        let scope = if repository_read {
+        let scope = if repository_kind.is_some() {
             RequestScope::repository_read(request.url())
         } else {
             RequestScope::Other
         };
         let (_, in_flight) = self
-            .acquire(request_key(provider, request.url()), scope)
+            .acquire_with_kind(request_key(provider, request.url()), scope, repository_kind)
             .await;
         // Reads can switch routes or fail without waiting for an error body.
         let preview = if request.method() == reqwest::Method::GET {
@@ -286,13 +325,14 @@ pub(crate) trait ApiRequestExt {
     async fn send_api_read(
         self,
         provider: Provider,
+        kind: RepositoryKind,
     ) -> Result<(ApiInFlight<'static>, reqwest::Response), reqwest::Error>;
 }
 
 impl ApiRequestExt for reqwest::RequestBuilder {
     async fn send_api(self, provider: Provider) -> Result<reqwest::Response, reqwest::Error> {
         scheduler(&provider)
-            .dispatch(&provider, self, false)
+            .dispatch(&provider, self, None)
             .await
             .map(|(_, response)| response)
     }
@@ -300,8 +340,11 @@ impl ApiRequestExt for reqwest::RequestBuilder {
     async fn send_api_read(
         self,
         provider: Provider,
+        kind: RepositoryKind,
     ) -> Result<(ApiInFlight<'static>, reqwest::Response), reqwest::Error> {
-        scheduler(&provider).dispatch(&provider, self, true).await
+        scheduler(&provider)
+            .dispatch(&provider, self, Some(kind))
+            .await
     }
 }
 

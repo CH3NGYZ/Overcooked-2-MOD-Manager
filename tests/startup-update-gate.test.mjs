@@ -10,7 +10,7 @@ const appSource = read('src/App.vue')
 const services = read('src/services/tauri.ts')
 const updates = read('src/composables/useAppUpdates.ts')
 const commands = read('src-tauri/src/app_update/cache.rs')
-const boundary = globalThis.__startupGate = { calls: [], language: false, locale: ref('en'), blocked: ref(true) }
+const boundary = globalThis.__startupGate = { calls: [], language: false, locale: ref('en'), blocked: ref(true), route: ref('overview') }
 
 // Exercise the actual root setup, including its lifecycle and watchers. No business IPC is allowed
 // before the updater grants access, even if the user's first check or first retry is offline.
@@ -34,7 +34,7 @@ registerHooks({
     return fake({
       'naive-ui': 'export const NConfigProvider={},NDialogProvider={},NMessageProvider={},NScrollbar={}',
       '@tauri-apps/api/app': 'export const getVersion=async()=>"1.0.0"',
-      'vue-router': 'export const useRoute=()=>({name:"overview",meta:{}})',
+      'vue-router': 'export const useRoute=()=>({get name(){return b.route.value},query:{},meta:{}})',
       '@vicons/ionicons5': 'export const CloudUploadOutline={}',
       './runtime': 'export const isTauri=()=>true',
       './locale/state': 'export const hasStoredLocale=()=>b.language',
@@ -45,7 +45,7 @@ registerHooks({
       './composables/useMapSources': 'export const requestMapSourcesStartupRefresh=()=>call("maps")',
       './composables/useModRepositoryRefresh': 'export const useModRepositoryRefresh=()=>({requestStartupRefresh:()=>call("mods")})',
       './composables/useUiZoom': 'export const restoreUiZoom=()=>call("zoom")',
-      './services/tauri': 'export const api={config:async()=>{call("config");return b.config ?? {}},announcements:()=>{}},watchDataProvider=async()=>{call("watch");return ()=>{}}',
+      './services/tauri': 'export const api={config:async()=>{call("config");return b.config ?? {}},announcements:()=>{},setRepositoryApiFocus:async prefer=>b.focus?.push(prefer)},watchDataProvider=async()=>{call("watch");return ()=>{}}',
       './announcements/state': 'export const loadAnnouncements=language=>call("news:"+language)',
       './tutorial/engine': 'export const setTutorialProgressSink=()=>{},onTutorialSettled=fn=>fn(),startTutorialIfFirstRun=()=>call("tutorial")',
       './i18n': 'export const locale=b.locale,naiveDateLocale={},naiveLocale={},t=String',
@@ -93,6 +93,24 @@ for (const stored of [false, true]) test(`startup waits for language and access,
   await tick()
   assert.equal(boundary.calls.at(-1), 'news:ko')
   for (const op of ['update', 'config', 'game', 'tutorial', 'probe']) assert.equal(boundary.calls.filter(v => v === op).length, 1, op)
+})
+
+test('repository API focus follows MOD pages and defaults to maps after access is granted', async t => {
+  boundary.language = true
+  boundary.blocked.value = true
+  boundary.route.value = 'overview'
+  boundary.focus = []
+  const app = renderer.createApp({ ...App, render: () => null })
+  app.mount({})
+  t.after(() => { app.unmount(); delete boundary.focus })
+  await tick()
+  assert.deepEqual(boundary.focus, [])
+  boundary.blocked.value = false
+  for (const page of ['mods-online', 'mods-local', 'maps-online', 'levels', 'mods-local', 'settings']) {
+    boundary.route.value = page
+    await tick()
+  }
+  assert.deepEqual(boundary.focus, [false, true, false, true, false])
 })
 
 test('a recheck during the first config read postpones tutorial and preflight until access returns', async t => {

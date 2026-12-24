@@ -3,7 +3,7 @@ use super::error::release_error_kind;
 use super::projection::parse_release_json;
 use crate::api_scheduler::{ApiInFlight, ApiRequestExt};
 use crate::models::Provider;
-use crate::models::ReleaseInfo;
+use crate::models::{ReleaseInfo, RepositoryKind};
 use crate::network_policy::{NetworkPolicy, Step};
 use reqwest::Client;
 use reqwest::StatusCode;
@@ -114,6 +114,9 @@ pub(super) struct RepositoryApiTarget<'a> {
     provider: &'a Provider,
     token: Option<&'a str>,
     cache_seconds: u32,
+    kind: RepositoryKind,
+    attempts: usize,
+    progressive_page_size: Option<u32>,
     web: bool,
 }
 
@@ -124,6 +127,9 @@ impl<'a> RepositoryApiTarget<'a> {
             provider,
             token,
             cache_seconds: DEFAULT_API_CACHE_SECONDS,
+            kind: RepositoryKind::Mod,
+            attempts: REPOSITORY_API_ATTEMPTS,
+            progressive_page_size: None,
             web: false,
         }
     }
@@ -131,8 +137,22 @@ impl<'a> RepositoryApiTarget<'a> {
     pub(super) fn gitcode_web(url: &'a str) -> Self {
         Self {
             web: true,
+            attempts: 1,
             ..Self::new(url, &Provider::Gitcode, None)
         }
+    }
+
+    pub(super) fn with_kind(mut self, kind: RepositoryKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub(super) fn with_progressive_page(mut self, page_size: Option<u32>) -> Self {
+        self.progressive_page_size = page_size;
+        if page_size.is_some() {
+            self.attempts = 4; // Initial request plus three retries of this page.
+        }
+        self
     }
 
     pub(super) fn with_cache_seconds(mut self, cache_seconds: u32) -> Self {
@@ -146,11 +166,15 @@ pub(super) async fn fetch_release_api_with_retries(
     target: RepositoryApiTarget<'_>,
 ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let provider = target.provider;
+    let page_size = target.progressive_page_size;
     fetch_api_with_retries(client, target, |value| {
         let count = value
             .as_array()
             .ok_or_else(|| ReleaseError::Json("source.releaseResponseInvalid".into()))?
             .len();
+        if page_size.is_some_and(|size| count > size as usize) {
+            return Err(ReleaseError::Json("source.releaseResponseInvalid".into()));
+        }
         Ok((parse_release_json(&value, provider)?, count))
     })
     .await
@@ -163,11 +187,7 @@ pub(super) async fn fetch_api_with_retries<T>(
     parse: impl Fn(Value) -> Result<T, ReleaseError>,
 ) -> Result<(T, i64), ReleaseError> {
     let provider = target.provider;
-    let attempts = if target.web {
-        1
-    } else {
-        REPOSITORY_API_ATTEMPTS
-    };
+    let attempts = target.attempts;
     let mut last_error = None;
     for attempt in 0..attempts {
         log::debug!(
@@ -259,7 +279,7 @@ async fn send_repository_api(
             "no-cache, no-store, max-age=0",
         )
         .header(reqwest::header::PRAGMA, "no-cache");
-    Ok(request.send_api_read(provider.clone()).await?)
+    Ok(request.send_api_read(provider.clone(), target.kind).await?)
 }
 
 async fn fetch_api_json(

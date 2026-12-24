@@ -59,6 +59,22 @@ pub fn repository_release_api_url_page(
     repository: &str,
     page: Option<u32>,
 ) -> Result<String, ReleaseError> {
+    repository_release_page_with_size(
+        provider,
+        username,
+        repository,
+        page.unwrap_or(1),
+        crate::releases::pagination::RELEASE_PAGE_SIZE,
+    )
+}
+
+pub(crate) fn repository_release_page_with_size(
+    provider: &Provider,
+    username: &str,
+    repository: &str,
+    page: u32,
+    page_size: u32,
+) -> Result<String, ReleaseError> {
     let (username, repository) = repository_coordinates(username, repository)?;
     let base = super::infrastructure(provider).repository_api;
     let mut url = Url::parse(base).expect("fixed Release API host is a valid URL");
@@ -69,11 +85,8 @@ pub fn repository_release_api_url_page(
         .push(&repository)
         .push("releases");
     url.query_pairs_mut()
-        .append_pair(
-            "per_page",
-            &crate::releases::pagination::RELEASE_PAGE_SIZE.to_string(),
-        )
-        .append_pair("page", &page.unwrap_or(1).max(1).to_string());
+        .append_pair("per_page", &page_size.to_string())
+        .append_pair("page", &page.max(1).to_string());
     url.query_pairs_mut()
         .append_pair("direction", "desc")
         .append_pair("sort", "created");

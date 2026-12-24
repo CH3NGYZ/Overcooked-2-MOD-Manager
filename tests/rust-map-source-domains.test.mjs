@@ -43,10 +43,12 @@ test('map loading shares transport and cache while retaining tag assets and runt
   assert.match(transport, /crate::repository_sources::load_text_document\(/)
   assert.match(transport, /plan_source_document\(\s*&provider,\s*RepositoryKind::Map,\s*inherited,/)
   assert.doesNotMatch(transport, /plan_remote_download_candidates|legacy_entry/)
-  for (const file of ['transport.rs', 'release_tags.rs', 'releases.rs']) {
+  for (const file of ['transport.rs', 'releases.rs']) {
     assert.match(read(file), /crate::releases::cached_releases_with_expiry\([\s\S]*?ctx\.pass_id,/)
     assert.doesNotMatch(read(file), /\.cache\s*\.list\(/)
   }
+  assert.match(read('release_tags.rs'), /crate::releases::cached_releases_with_pages\([\s\S]*?ctx\.pass_id,/)
+  assert.doesNotMatch(read('release_tags.rs'), /\.cache\s*\.list\(/)
   const tags = read('release_tags.rs')
   assert.doesNotMatch(tags, /"\{\}::all"/)
   assert.match(tags, /load_release_tag_maps\([\s\S]*?Result<Vec<MapRepositoryConfig>, String>/)

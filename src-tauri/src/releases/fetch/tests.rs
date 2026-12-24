@@ -55,9 +55,15 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
     repo.repository = "Mixed-Repository".into();
     repo.network_plan = toml::from_str("mainland = 'github-mainland'").unwrap();
 
-    let resolved = resolve_release_route(&repo, "cn", None).unwrap();
+    let resolved = resolve_release_route(&repo, "cn", None, 10).unwrap();
+    assert_eq!(
+        resolved.key,
+        resolve_release_route(&repo, "cn", None, RELEASE_PAGE_SIZE)
+            .unwrap()
+            .key
+    );
     let (first, targets) = resolved.first;
-    let second = release_page_url(&repo, 2).unwrap();
+    let second = release_page_url(&repo, 2, 10).unwrap();
     for (page, official, targets) in [
         ("1", first, targets),
         (
@@ -76,6 +82,11 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
         for (target, _) in targets {
             let target = Url::parse(&target).unwrap();
             assert_eq!(target.path(), "/repos/MixedOwner/Mixed-Repository/releases");
+            assert!(
+                target
+                    .query_pairs()
+                    .any(|(name, value)| name == "per_page" && value == "10")
+            );
             assert!(
                 target
                     .query_pairs()

@@ -4,7 +4,7 @@ use super::document::build_declaration_map;
 use super::document::parse_document;
 use super::identity::map_repository_id;
 use super::progress::{SourceNode, SourceObserver, SourceTarget};
-use super::release_tags::load_release_tag_maps;
+use super::release_tags::load_release_tag_maps_with_preview;
 use super::state::SourceLabel;
 use super::transport::load_document;
 use crate::config::ConfigError;
@@ -566,12 +566,22 @@ pub(super) async fn load_deferred(
         if let Some(observer) = ctx.observer {
             observer.publish(&target.label.id, "loading", None, collected);
         }
-        match load_release_tag_maps(
+        let preview = |maps: Vec<MapRepositoryConfig>| {
+            if let Some(observer) = ctx.observer {
+                observer.publish_preview(&target.label.id, collected, &maps);
+            }
+        };
+        match load_release_tag_maps_with_preview(
             &declaration,
             &target.label,
             target.builtin,
             &target.origin,
             ctx,
+            if ctx.observer.is_some() {
+                Some(&preview)
+            } else {
+                None
+            },
         )
         .await
         {

@@ -271,6 +271,25 @@ impl SourceObserver {
         error: Option<String>,
         maps: &[MapRepositoryConfig],
     ) {
+        self.publish_maps(id, status, error, maps.iter());
+    }
+
+    pub(super) fn publish_preview(
+        &self,
+        id: &str,
+        committed: &[MapRepositoryConfig],
+        preview: &[MapRepositoryConfig],
+    ) {
+        self.publish_maps(id, "loading", None, committed.iter().chain(preview));
+    }
+
+    fn publish_maps<'a>(
+        &self,
+        id: &str,
+        status: &str,
+        error: Option<String>,
+        maps: impl Iterator<Item = &'a MapRepositoryConfig>,
+    ) {
         let nodes = {
             let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(node) = nodes.iter_mut().find(|n| n.id == id) {
@@ -293,13 +312,19 @@ impl SourceObserver {
             snapshot
         };
         let mut maps: Vec<_> = maps
-            .iter()
             .filter(|map| super::state::map_is_available(map, &self.region))
             .collect();
         self.sort_by_source(&mut maps, |map| map.source_id.as_deref());
         (self.send)(MapTreeProgress {
             nodes,
-            maps: maps.into_iter().map(super::view::map_to_info).collect(),
+            maps: maps
+                .into_iter()
+                .map(|map| {
+                    let mut info = super::view::map_to_info(map);
+                    info.pending_catalog_commit = map.release_derived;
+                    info
+                })
+                .collect(),
             excluded_map_identities: Vec::new(),
         });
     }

@@ -136,6 +136,11 @@ function finishLanguageSelection() {
 const applicationStarted = ref(false)
 const accessGranted = computed(() => !choosingLanguage.value && !appUpdateBlocksOperations())
 const startupConfig = shallowRef<Awaited<ReturnType<typeof api.config>> | null>()
+// Only MOD pages override the backend's default map-first policy.
+const preferModApi = computed(() => route.name === 'mods-online' || route.name === 'mods-local')
+if (isTauri()) watch([accessGranted, preferModApi], ([granted, prefer]) => {
+  if (granted) void api.setRepositoryApiFocus(prefer).catch(() => undefined)
+}, { immediate: true, flush: 'sync' })
 watch(accessGranted, async allowed => {
   if (!allowed || applicationStarted.value) return
   applicationStarted.value = true

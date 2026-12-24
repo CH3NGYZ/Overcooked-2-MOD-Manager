@@ -60,7 +60,7 @@ export function mapSourcesForInstalledMap(set: LevelSetInfo, maps: readonly MapI
 }
 
 export function mapSourceCanDownload(map: MapInfo, tag = map.latest_tag): boolean {
-  if (map.enabled === false || map.last_error || !tag) return false
+  if (map.pending_catalog_commit || map.enabled === false || map.last_error || !tag) return false
   const release = cachedInstallRelease(map.cached_releases ?? [], tag)
   if (!release || release.draft) return false
   return map.shared_release_notes ? !!release.assets[0]?.download_url
@@ -206,7 +206,7 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
   const ordered = [...matching].sort((left, right) =>
     (sourceOrder.get(left.source_id ?? '') ?? Number.MAX_SAFE_INTEGER) - (sourceOrder.get(right.source_id ?? '') ?? Number.MAX_SAFE_INTEGER)
     || left.id.localeCompare(right.id))
-  const isPending = (map: MapInfo) => !!refreshing && (refreshing.maps.has(map.id)
+  const isPending = (map: MapInfo) => !!map.pending_catalog_commit || !!refreshing && (refreshing.maps.has(map.id)
     || !!refreshing.queued?.has(map.id) || !!map.source_id && !!refreshing.sources?.has(map.source_id))
   const normalizedChineseNames = new Set(matching.map(map => map.level_set_name_zh?.trim().toLowerCase()).filter(Boolean))
   const ambiguousIdentity = !set.name_zh?.trim() && normalizedChineseNames.size > 1

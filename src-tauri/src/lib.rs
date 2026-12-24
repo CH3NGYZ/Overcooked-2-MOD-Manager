@@ -445,6 +445,7 @@ pub fn run() {
             commands::developer::refresh_developer_source,
             commands::maps::get_maps,
             commands::maps::discover_map_sources,
+            api_scheduler::set_repository_api_focus,
             commands::maps::refresh_map_sources,
             commands::maps::refresh_map_releases,
             commands::map_install::stage_map_release,

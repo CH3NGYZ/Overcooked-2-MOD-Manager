@@ -358,6 +358,7 @@ async function prepareMapSources(passId: string, options: {
   const ticket = state.generation.value
   mapsRevision += 1
   const branch = sourceId && sourceId !== 'official-map-index' ? sourceId : undefined
+  const previous = maps.value
   let rootReady = !!branch
   let acceptProgress = true
   const scope = branch ? previousScope ?? sourceTree.descendants(branch) : undefined
@@ -430,7 +431,10 @@ async function prepareMapSources(passId: string, options: {
     commitCatalog(result.excluded_map_identities)
     return sourceTree.nodes.value.flatMap(node => node.error && (!scope || scope.has(node.id)) ? [backendMessageOf(node.error)] : [])
   } catch (reason) {
-    if (ticket !== state.generation.value) return []
+    acceptProgress = false
+    if (!isCurrent()) return []
+    // An IPC/save failure cannot leave the last uncommitted Channel cards actionable.
+    if (rootReady) apply(previous)
     return [backendMessageOf(reason)]
   } finally {
     acceptProgress = false

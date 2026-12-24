@@ -874,6 +874,8 @@ export interface LevelName {
  * 不是 `plugin_guid`。共用的是卡片外观与下载流水线。
  */
 export interface MapInfo {
+  /** Release-derived catalog preview, not yet accepted by the backend. */
+  pending_catalog_commit?: boolean
   /** Explicitly discovered mirror outside the active region; never auto-refresh. */
   region_alternative?: boolean
   file_conflicts?: MapFileConflict[]

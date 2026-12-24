@@ -365,6 +365,7 @@ export const api = {
    * `passId` 是「同一次用户点击」的批次号，与随后的 `refreshMapReleases`
    * 共用：tag 模式下同一次加载要为同一个仓库的多个版本取资产，后端按它去重。
    */
+  setRepositoryApiFocus: (preferMods: boolean) => invoke<void>('set_repository_api_focus', { preferMods }),
   refreshMapSources: (passId?: string, force = false, onProgress?: (progress: MapTreeProgress) => void, sourceId?: string) => {
     const onUpdate = new Channel<MapTreeProgress>()
     onUpdate.onmessage = progress => onProgress?.(progress)

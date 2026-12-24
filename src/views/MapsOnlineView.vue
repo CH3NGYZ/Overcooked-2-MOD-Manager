@@ -348,7 +348,7 @@ function mapNote(map: MapInfo): string {
 }
 
 function isReleaseRefreshing(map: MapInfo): boolean {
-  return !!refreshing.value[map.id]
+  return !!map.pending_catalog_commit || !!refreshing.value[map.id]
 }
 
 function isRefreshing(map: MapInfo): boolean {

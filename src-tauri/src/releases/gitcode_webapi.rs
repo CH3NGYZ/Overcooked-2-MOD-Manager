@@ -1,6 +1,6 @@
 //! Anonymous GitCode website Release lists, adapted to the existing Release projection.
 use super::error::ReleaseError;
-use super::pagination::RELEASE_PAGE_SIZE;
+use super::pagination::{PageObserver, RELEASE_PAGE_SIZE, listing_page_size};
 use super::projection::parse_release_json;
 use super::transport::{RepositoryApiTarget, fetch_api_with_retries};
 use crate::archive::normalize_sha256;
@@ -15,7 +15,7 @@ use url::Url;
 
 const PROJECTS_URL: &str = "https://web-api.gitcode.com/api/v2/projects";
 // shortcut: web API reads at most 10,000 releases; larger repositories fall back to v5.
-const PAGE_LIMIT: u32 = 100;
+const RELEASE_LIMIT: u32 = 10_000;
 
 pub(super) struct GitcodeWebApi {
     projects: Url,
@@ -35,12 +35,24 @@ impl GitcodeWebApi {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn releases(
         &self,
         repo: &RepositoryRequest,
         cache_seconds: u32,
     ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
+        self.releases_with_pages(repo, cache_seconds, None).await
+    }
+
+    pub(super) async fn releases_with_pages(
+        &self,
+        repo: &RepositoryRequest,
+        cache_seconds: u32,
+        observer: PageObserver<'_>,
+    ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
+        let kind = repo.kind;
         let (owner, repo) = repository_coordinates(&repo.username, &repo.repository)?;
+        let page_size = listing_page_size(observer);
         let mut endpoint = self.projects.clone();
         endpoint
             .path_segments_mut()
@@ -52,32 +64,48 @@ impl GitcodeWebApi {
         let mut releases = Vec::new();
         let mut tags = HashSet::new();
         let mut expires_at = i64::MAX;
-        for number in 1..=PAGE_LIMIT {
+        let page_limit = RELEASE_LIMIT / page_size;
+        for number in 1..=page_limit {
             let mut url = endpoint.clone();
             url.query_pairs_mut()
                 .append_pair("page", &number.to_string())
-                .append_pair("per_page", &RELEASE_PAGE_SIZE.to_string());
-            let target =
-                RepositoryApiTarget::gitcode_web(url.as_str()).with_cache_seconds(cache_seconds);
-            let (page, page_expires_at) = fetch_api_with_retries(&self.client, target, |value| {
-                serde_json::from_value::<Page>(value).map_err(|_| invalid())
-            })
-            .await?;
-            let pagination = page.validate(number, previous)?;
+                .append_pair("per_page", &page_size.to_string());
+            let target = RepositoryApiTarget::gitcode_web(url.as_str())
+                .with_kind(kind)
+                .with_cache_seconds(cache_seconds)
+                .with_progressive_page(observer.map(|_| page_size));
+            let ((pagination, page_tags, projected), page_expires_at) =
+                fetch_api_with_retries(&self.client, target, |value| {
+                    let page = serde_json::from_value::<Page>(value).map_err(|_| invalid())?;
+                    let pagination = page.validate(number, previous, page_limit)?;
+                    if observer.is_some() && page.page_size != page_size {
+                        return Err(invalid());
+                    }
+                    let mut page_tags = HashSet::new();
+                    let mut projected = Vec::with_capacity(page.content.len());
+                    for release in page.content {
+                        if tags.contains(&release.tag_name)
+                            || !page_tags.insert(release.tag_name.clone())
+                        {
+                            return Err(invalid());
+                        }
+                        projected.push(release.into_release_json(&owner, &repo)?);
+                    }
+                    Ok((
+                        pagination,
+                        page_tags,
+                        parse_release_json(&Value::Array(projected), &Provider::Gitcode)?,
+                    ))
+                })
+                .await?;
             expires_at = expires_at.min(page_expires_at);
-
-            let mut projected = Vec::with_capacity(page.content.len());
-            for release in page.content {
-                if !tags.insert(release.tag_name.clone()) {
-                    return Err(invalid());
-                }
-                projected.push(release.into_release_json(&owner, &repo)?);
+            tags.extend(page_tags);
+            let has_items = !projected.is_empty();
+            releases.extend(projected);
+            if has_items && let Some(publish) = observer {
+                publish(&releases);
             }
-            releases.extend(parse_release_json(
-                &Value::Array(projected),
-                &Provider::Gitcode,
-            )?);
-            if number >= page.page_count {
+            if number >= pagination.2 {
                 return Ok((releases, expires_at));
             }
             previous = Some(pagination);
@@ -108,11 +136,12 @@ impl Page {
         &self,
         number: u32,
         previous: Option<(u32, u32, u32)>,
+        page_limit: u32,
     ) -> Result<(u32, u32, u32), ReleaseError> {
         let shape = (self.total, self.page_size, self.page_count);
         if self.page_num != number
             || !(1..=RELEASE_PAGE_SIZE).contains(&self.page_size)
-            || self.page_count > PAGE_LIMIT
+            || self.page_count > page_limit
             || previous.is_some_and(|first| first != shape)
         {
             return Err(invalid());

@@ -42,7 +42,7 @@ fn network_settings_survive_save_cache_public_projection_and_restart() {
     assert_eq!(disk.network, config.network);
     let restarted = ConfigService::open(root.path().into()).unwrap();
     assert_eq!(restarted.load().unwrap().network, config.network);
-    assert_eq!(running_operation.api_timeout().as_secs(), 20);
+    assert_eq!(running_operation.api_timeout().as_secs(), 10);
     assert_eq!(running_operation.first_byte_timeout().as_secs(), 20);
 }
 

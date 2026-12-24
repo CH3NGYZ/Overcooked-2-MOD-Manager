@@ -392,31 +392,53 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
 
 #[test]
 fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
-    let mut repo = crate::releases::test_support::api_test_repository();
-    repo.provider = Provider::Github;
-    repo.kind = crate::models::RepositoryKind::Map;
-    let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
-    let edgeone = (
-        "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
-        None,
-        Some("oc2ghapi-edgeone"),
-    );
-    let cloudflare = (
-        "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
-        None,
-        Some("oc2ghapi-cloudflare"),
-    );
-    repo.network_plan = toml::from_str(
-        "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
+    let mut proxies = String::from("schema_version = 1\n");
+    for (id, host) in [("oc2ghapi-eo", "edgeone"), ("oc2ghapi-cf", "cloudflare")] {
+        proxies.push_str(&format!(
+            "[[proxies]]\nid = '{id}'\nname = '{id}'\nprovider = 'github'\nintent = 'api'\naccess = 'public'\ntemplate = 'https://{host}.example/{{url_path}}'\ntoken_transport = 'matching_platform_token'\n"
+        ));
+    }
+    let policy = NetworkPolicy::parse(
+        "schema_version = 1\n[[proxy_sources]]\nid = 'fixture'\nurl = 'proxies/api.toml'",
+        &std::collections::BTreeMap::from([("proxies/api.toml".into(), proxies)]),
+        r#"schema_version = 1
+[[request_plans]]
+id = 'fixture'
+type = 'map'
+provider = 'github'
+access = 'public'
+api = { route = [{ kind = 'official' }], max_parallelism = 1 }
+release = { route = [{ kind = 'direct' }], max_parallelism = 1 }
+raw = { route = [{ kind = 'direct' }], max_parallelism = 1 }"#,
     )
     .unwrap();
-    let targets =
-        repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap();
+    let mut repo = crate::releases::test_support::api_test_repository();
+    repo.provider = Provider::Github;
+    repo.kind = RepositoryKind::Map;
+    let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
+    repo.network_plan = toml::from_str(
+        "international = { id = 'fixture', api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
+    )
+    .unwrap();
+    let targets = NetworkPolicy::with_snapshot(std::sync::Arc::new(policy), || {
+        repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap()
+    });
     assert_eq!(
         targets
             .iter()
             .map(|(url, token, proxy_id)| (url.as_str(), *token, proxy_id.as_deref()))
             .collect::<Vec<_>>(),
-        [edgeone, cloudflare],
+        [
+            (
+                "https://edgeone.example/repos/user/repo/releases?per_page=100&page=2",
+                None,
+                Some("oc2ghapi-eo"),
+            ),
+            (
+                "https://cloudflare.example/repos/user/repo/releases?per_page=100&page=2",
+                None,
+                Some("oc2ghapi-cf"),
+            ),
+        ],
     );
 }

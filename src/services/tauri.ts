@@ -45,6 +45,7 @@ import type {
   RustLog,
   DeveloperSource,
   SettingsPatch,
+  UserRegion,
   TokenPatch,
   UninstallLocalModResult,
   LevelSetFlattenReport,
@@ -469,9 +470,9 @@ export const api = {
     invoke<PublicConfig>('refresh_community_repositories', { provider }),
   getAppDistribution: () => invoke<AppDistribution>('get_app_distribution'),
   /** 仅同一进程已通过在线检测的重复自动请求可复用结果。手动检查和失败重试始终传 true。 */
-  checkAppUpdate: async (force = false, onAttempt: UpdateManifestHandler) => {
+  checkAppUpdate: async (force = false, onAttempt: UpdateManifestHandler, region?: UserRegion) => {
     const onManifest = new Channel<string>(onAttempt)
-    try { return await invoke<AppUpdateCheckResult>('check_app_update', { force, onManifest }) }
+    try { return await invoke<AppUpdateCheckResult>('check_app_update', { force, onManifest, region }) }
     finally { onManifest.onmessage = () => undefined }
   },
   announcements: (language: Locale, fresh: boolean) => invoke<AnnouncementSnapshot | null>('get_announcements', { language, fresh }),

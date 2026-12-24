@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::AppHandle;
+use tokio::sync::Notify;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_quit;
@@ -44,7 +45,7 @@ struct Session {
 enum Decision {
     #[default]
     Locked,
-    Checking,
+    Checking(Arc<Notify>),
     Current(Box<CachedCurrent>),
     Required {
         offer: Box<AppUpdateInfo>,
@@ -71,23 +72,30 @@ impl AppUpdates {
         Err("update.requiredToContinue".into())
     }
 
-    pub(crate) fn begin_check(&self) -> Result<Check<'_>, String> {
+    pub(crate) fn begin_check(&self, restart: bool) -> Result<Check<'_>, String> {
         let mut session = self.lock()?;
         if session.closing
             || session.download.is_some()
-            || matches!(session.decision, Decision::Checking)
+            || (!restart && matches!(session.decision, Decision::Checking(_)))
         {
             return Err(IN_PROGRESS.into());
         }
-        let previous = std::mem::replace(&mut session.decision, Decision::Checking);
+        let replaced = Arc::new(Notify::new());
+        let previous =
+            std::mem::replace(&mut session.decision, Decision::Checking(replaced.clone()));
         let minimum_version = session.highest.clone();
         drop(session);
         let cache = match previous {
-            Decision::Current(cache) => Some(cache),
+            Decision::Current(cache) if !restart => Some(cache),
+            Decision::Checking(previous) => {
+                previous.notify_one();
+                None
+            }
             _ => None,
         };
         Ok(Check {
             updates: self,
+            replaced,
             cache,
             minimum_version,
             hit: false,
@@ -176,6 +184,7 @@ pub(crate) fn requires_current(command: &str) -> bool {
 
 pub(crate) struct Check<'a> {
     updates: &'a AppUpdates,
+    replaced: Arc<Notify>,
     cache: Option<Box<CachedCurrent>>,
     minimum_version: Option<Version>,
     hit: bool,
@@ -183,6 +192,14 @@ pub(crate) struct Check<'a> {
 }
 
 impl Check<'_> {
+    pub(crate) async fn replaced(&self) {
+        self.replaced.notified().await;
+    }
+
+    fn owns(&self, decision: &Decision) -> bool {
+        matches!(decision, Decision::Checking(owner) if Arc::ptr_eq(owner, &self.replaced))
+    }
+
     pub(crate) fn minimum_version(&self) -> Option<&Version> {
         self.minimum_version.as_ref()
     }
@@ -200,6 +217,9 @@ impl Check<'_> {
         let mut session = self.updates.lock()?;
         if session.closing {
             return Err(IN_PROGRESS.into());
+        }
+        if !self.owns(&session.decision) {
+            return Err("download.cancelled".into());
         }
         let candidate = result
             .update
@@ -249,7 +269,7 @@ impl Drop for Check<'_> {
     fn drop(&mut self) {
         if !self.completed
             && let Ok(mut session) = self.updates.lock()
-            && matches!(session.decision, Decision::Checking)
+            && self.owns(&session.decision)
         {
             session.decision = Decision::Locked;
         }

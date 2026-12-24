@@ -47,10 +47,12 @@ export function canCheckAppUpdate(): boolean {
 
 // An unreachable server does not prove that the previous installer finished.
 let previousInstaller: InstallerStatus | undefined
-export function beginAppUpdateCheck(): boolean {
-  if (!canCheckAppUpdate()) return false
+export function beginAppUpdateCheck(restart = false): boolean {
   const stage = state.stage
-  previousInstaller = stage === 'systemApplying' || stage === 'systemReboot' || stage === 'restartFailed' ? stage : undefined
+  if (!(restart && stage === 'checking') && !canCheckAppUpdate()) return false
+  if (stage !== 'checking') {
+    previousInstaller = stage === 'systemApplying' || stage === 'systemReboot' || stage === 'restartFailed' ? stage : undefined
+  }
   state.stage = 'checking'
   state.update = null
   state.manifestSource = null

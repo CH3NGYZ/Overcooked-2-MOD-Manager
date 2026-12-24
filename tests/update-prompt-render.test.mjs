@@ -36,7 +36,8 @@ registerHooks({
     }
     if (url.endsWith('/components/MarkdownBody.vue')) return fake('export default p=>p.source')
     if (url.endsWith('/src/services/tauri.ts')) return fake(`const b=globalThis.__prompt; export const api={
-      checkAppUpdate:async(force,manifest)=>{b.calls.push(force);b.checkManifest=manifest;return b.result},
+      refreshUserRegion:async()=>b.region ?? 'global',
+      checkAppUpdate:async(force,manifest,region)=>{b.calls.push(force);b.checkManifest=manifest;return b.onCheck?b.onCheck(force,manifest,region):b.result},
       stageAppUpdate:async(channel,progress,manifest)=>{b.calls.push(channel);b.progress=progress;b.stageManifest=manifest;return b.staged},
       levelCompressionRecoveries:async()=>[{id:'map',source_path:'fixture.map',backup_path:'fixture.bak'}],
       retryLevelCompressionRecovery:async id=>{b.calls.push(['recover',id]);return []},
@@ -64,7 +65,7 @@ const renderer = createRenderer({
 const text = node => node.text ?? node.children?.map(text).join('') ?? ''
 const root = { children: [] }
 const nodes = (tag, node = root) => [...(node.tag === tag ? [node] : []), ...(node.children?.flatMap(n => nodes(tag, n)) ?? [])]
-const actions = () => nodes('button').map(text)
+const actions = () => nodes('button').filter(node => !node.props['data-testid']?.startsWith('app-update-region-')).map(text)
 const press = label => nodes('button').find(node => text(node) === label).props.onClick()
 
 test('locked prompt renders live progress, translated failures, retry, plan completion and the verified offer', async t => {
@@ -176,6 +177,41 @@ test('locked prompt renders live progress, translated failures, retry, plan comp
   assert.deepEqual(actions(), ['Quit', 'Retry online'])
   fixture.result = { distribution: 'standalone', update: null, all_failed: false }
   await press('Retry online')
+  await nextTick()
+  assert.equal(nodes('modal').length, 0)
+  assert.equal(updates.appUpdateBlocksOperations(), false)
+})
+
+test('changing region during a pending check starts over and ignores late attempts and success', async t => {
+  locale.value = 'zh-CN'
+  updates.beginAppUpdateCheck()
+  updates.finishAppUpdateCheck(undefined, 'update.checkTimeout')
+  const app = renderer.createApp({ render: () => h(Prompt, { confirmingClose: false }) })
+  const pending = []
+  fixture.onCheck = (force, attempt, region) => new Promise(resolve => pending.push({ force, attempt, region, resolve }))
+  t.after(() => { app.unmount(); delete fixture.onCheck })
+  app.mount(root)
+  await new Promise(resolve => setImmediate(resolve))
+  const button = region => nodes('button').find(node => node.props['data-testid'] === `app-update-region-${region}`)
+  assert.equal(button('global')?.props['aria-pressed'], true)
+  const original = press('联网重试')
+  assert.equal(pending[0].region, undefined)
+  pending[0].attempt('GitHub')
+  await nextTick()
+  const replacement = button('cn').props.onClick()
+  assert.equal(pending[1].region, 'cn')
+  assert.equal(pending[1].force, true)
+  assert.equal(updates.appUpdateState.manifestSource, null)
+  pending[1].attempt('Gitee')
+  pending[0].attempt('Cloudflare')
+  pending[0].resolve({ distribution: 'standalone', update: null, all_failed: false })
+  await original
+  assert.equal(updates.appUpdateState.manifestSource, 'Gitee')
+  assert.equal(updates.appUpdateState.stage, 'checking')
+  assert.equal(updates.appUpdateBlocksOperations(), true)
+  fixture.region = 'cn'
+  pending[1].resolve({ distribution: 'standalone', update: null, all_failed: false, region: 'cn' })
+  await replacement
   await nextTick()
   assert.equal(nodes('modal').length, 0)
   assert.equal(updates.appUpdateBlocksOperations(), false)

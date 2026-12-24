@@ -6,7 +6,7 @@ fn fixture(root: &Path) -> AppState {
     let state = AppState::with_config(ConfigService::for_test(root.join("data")));
     state
         .app_updates
-        .begin_check()
+        .begin_check(false)
         .unwrap()
         .finish(crate::models::AppUpdateCheckResult {
             update: None,

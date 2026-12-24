@@ -147,12 +147,12 @@ test('gate prevents initial route mounts and keeps mounted drafts inert on subse
 })
 
 test('automatic startup keeps the process cache contract; manual checking and failure retries force online validation', () => {
-  assert.match(services, /checkAppUpdate: async \(force = false, onAttempt: UpdateManifestHandler\)/)
+  assert.match(services, /checkAppUpdate: async \(force = false, onAttempt: UpdateManifestHandler, region\?: UserRegion\)/)
   assert.match(services, /new Channel<string>\(onAttempt\)/)
-  assert.match(services, /invoke<AppUpdateCheckResult>\('check_app_update', \{ force, onManifest \}\)/)
+  assert.match(services, /invoke<AppUpdateCheckResult>\('check_app_update', \{ force, onManifest, region \}\)/)
   assert.match(read('src/views/SettingsView.vue'), /await checkForAppUpdate\(\)/)
   assert.match(updates, /void checkForAppUpdate\(false\)/)
-  assert.match(updates, /function checkForAppUpdate\(force = true\)/)
+  assert.match(updates, /function checkForAppUpdate\(force = true, region\?: UserRegion\)/)
   assert.match(commands, /const APP_UPDATE_CACHE_TTL_MS: u64 = 5 \* 60 \* 1000;/)
   assert.match(commands, /!result\.all_failed && result\.update\.is_none\(\) && result\.installation_status\.is_none\(\)/)
   assert.match(commands, /fn app_update_cache_get\(/)

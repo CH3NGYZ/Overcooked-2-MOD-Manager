@@ -26,7 +26,7 @@ fn response(update: Option<AppUpdateInfo>) -> AppUpdateCheckResult {
 
 fn check(updates: &AppUpdates, update: Option<AppUpdateInfo>) -> AppUpdateCheckResult {
     updates
-        .begin_check()
+        .begin_check(false)
         .unwrap()
         .finish(response(update))
         .unwrap()
@@ -86,18 +86,18 @@ fn locked_ipc_allows_update_recovery_and_quit_but_not_new_work_or_unknown_comman
 fn only_a_successful_live_check_opens_the_gate_and_failures_revoke_the_cache() {
     let updates = AppUpdates::default();
     assert!(!updates.is_current().unwrap());
-    let mut first = updates.begin_check().unwrap();
+    let mut first = updates.begin_check(false).unwrap();
     assert!(first.cached("cn").is_none());
-    assert!(updates.begin_check().is_err());
+    assert!(updates.begin_check(false).is_err());
     assert!(!updates.is_current().unwrap());
     first.finish(response(None)).unwrap();
     assert!(updates.is_current().unwrap());
-    let mut retry = updates.begin_check().unwrap();
+    let mut retry = updates.begin_check(false).unwrap();
     assert!(retry.cached("cn").is_some());
     assert!(retry.cached("global").is_none());
     assert!(!updates.is_current().unwrap());
     drop(retry); // timeout, cancellation or an early ?
-    let mut next = updates.begin_check().unwrap();
+    let mut next = updates.begin_check(false).unwrap();
     assert!(next.cached("cn").is_none());
     next.finish(AppUpdateCheckResult {
         all_failed: true,
@@ -109,6 +109,27 @@ fn only_a_successful_live_check_opens_the_gate_and_failures_revoke_the_cache() {
     assert!(updates.is_current().unwrap());
 }
 
+#[tokio::test]
+async fn region_restart_cancels_discovery_without_allowing_the_old_check_to_unlock() {
+    let updates = AppUpdates::default();
+    let old = updates.begin_check(false).unwrap();
+    let mut replacement = updates.begin_check(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), old.replaced())
+        .await
+        .expect("old request must wake even before it begins waiting");
+    assert!(old.finish(response(Some(offer("99.2.0")))).is_err());
+    assert!(!updates.is_current().unwrap());
+    assert!(
+        updates.begin_check(false).is_err(),
+        "dropping the old check must not revoke the replacement"
+    );
+    assert!(replacement.cached("cn").is_none());
+    replacement.finish(response(None)).unwrap();
+    assert!(updates.is_current().unwrap());
+    let live_retry = updates.begin_check(true).unwrap();
+    assert!(live_retry.cache.is_none(), "a region switch must go online");
+}
+
 #[test]
 fn in_progress_reboot_and_restart_are_never_a_version_confirmation() {
     let updates = AppUpdates::default();
@@ -118,7 +139,7 @@ fn in_progress_reboot_and_restart_are_never_a_version_confirmation() {
         AppUpdateInstallationStatus::RestartFailed,
     ] {
         updates
-            .begin_check()
+            .begin_check(false)
             .unwrap()
             .finish(AppUpdateCheckResult {
                 installation_status: Some(status),
@@ -134,7 +155,7 @@ fn in_progress_reboot_and_restart_are_never_a_version_confirmation() {
 fn a_failed_check_or_stale_mirror_cannot_unlock_or_downgrade_a_known_newer_version() {
     let updates = AppUpdates::default();
     check(&updates, Some(offer("99.2.0")));
-    drop(updates.begin_check().unwrap());
+    drop(updates.begin_check(false).unwrap());
     assert!(check(&updates, None).all_failed);
     assert!(check(&updates, Some(offer("99.1.0"))).all_failed);
     assert!(!updates.is_current().unwrap());
@@ -192,7 +213,7 @@ fn only_one_transfer_can_run_and_failure_releases_the_slot_for_online_retry() {
             .is_err()
     );
     let first = start(&updates);
-    assert!(updates.begin_check().is_err());
+    assert!(updates.begin_check(false).is_err());
     assert!(
         matches!(updates.start_download("primary", AppUpdateInstallMode::Deferred), Err(error) if error == IN_PROGRESS)
     );
@@ -205,12 +226,12 @@ fn only_one_transfer_can_run_and_failure_releases_the_slot_for_online_retry() {
 #[test]
 fn quit_during_check_cannot_publish_after_the_exit_guard_is_taken() {
     let updates = AppUpdates::default();
-    let check = updates.begin_check().unwrap();
+    let check = updates.begin_check(false).unwrap();
     let closing = updates.closing().unwrap();
     assert!(check.finish(response(None)).is_err());
     drop(closing);
     assert!(!updates.is_current().unwrap());
-    assert!(updates.begin_check().is_ok());
+    assert!(updates.begin_check(false).is_ok());
 }
 
 #[test]

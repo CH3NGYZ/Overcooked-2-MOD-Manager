@@ -29,15 +29,36 @@ pub async fn check_app_update(
     state: State<'_, AppState>,
     force: Option<bool>,
     on_manifest: tauri::ipc::Channel<String>,
+    region: Option<String>,
 ) -> Result<AppUpdateCheckResult, String> {
-    let config = state.config.load_or_default();
-    let region = installer_region(&config.region);
     if distribution::current()? == AppDistribution::MicrosoftStore {
-        return Ok(distribution::store_check(region.as_str()));
+        let config = state.config.load_or_default();
+        return Ok(distribution::store_check(
+            installer_region(&config.region).as_str(),
+        ));
     }
-    let mut check = state.app_updates.begin_check()?;
     let target = UpdateTarget::current()?;
-    let force = force.unwrap_or(false);
+    if region.as_deref().is_some_and(|region| {
+        !matches!(
+            region,
+            crate::config::REGION_CHINESE_MAINLAND | crate::config::REGION_INTERNATIONAL
+        )
+    }) {
+        return Err("config.invalidRegion".into());
+    }
+    let force = force.unwrap_or(false) || region.is_some();
+    let (mut check, region) = {
+        let _guard = state.operation.lock().map_err(|_| "lock.poisoned")?;
+        let mut config = state.config.load_or_default();
+        let check = state.app_updates.begin_check(region.is_some())?;
+        if region.is_some() {
+            state
+                .config
+                .save_with_selection(&mut config, region.as_deref(), None)
+                .map_err(|error| error.to_string())?;
+        }
+        (check, installer_region(&config.region))
+    };
     let (record, mode) = tauri::async_runtime::spawn_blocking(move || {
         (receipt::status(target), target.install_mode())
     })
@@ -59,12 +80,13 @@ pub async fn check_app_update(
         .max();
     let discovery = match cached {
         Some(result) => Ok(result),
-        None => {
-            discover_installer_update(&app, region, target, minimum_version, |attempt| {
+        None => tokio::select! {
+            biased;
+            () = check.replaced() => return Err("download.cancelled".into()),
+            result = discover_installer_update(&app, region, target, minimum_version, |attempt| {
                 let _ = on_manifest.send(attempt.into());
-            })
-            .await
-        }
+            }) => result,
+        },
     };
     let mut result = apply_receipt(discovery, record)?;
     if let Some(info) = &mut result.update {

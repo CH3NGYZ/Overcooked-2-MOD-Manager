@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { NButton, NProgress } from 'naive-ui'
 import { appUpdateExitInProgress, appUpdateState, canCheckAppUpdate, canExitForAppUpdate, clearExitRecovery, type UpdateExitAction } from '../appUpdateState'
 import { checkForAppUpdate, useAppUpdatePromptOpen } from '../composables/useAppUpdates'
@@ -8,6 +8,9 @@ import { t } from '../i18n'
 import { backendMessageOf, backendPayloadOf } from '../locale/backend'
 import ChangeRecoveryPanel from '../modChanges/ChangeRecoveryPanel.vue'
 import { openTransactionRecovery } from '../modChanges/transactionRecovery'
+import { normalizeRepositoryRegion } from '../repositoryAvailability'
+import { api } from '../services/tauri'
+import type { UserRegion } from '../types'
 import { useNotify } from '../useNotify'
 import AppModal from './AppModal.vue'
 import AppUpdateNotes from './AppUpdateNotes.vue'
@@ -51,9 +54,32 @@ const detail = computed(() => {
   const text = backendMessageOf(appUpdateState.error).trim()
   return text === heading.value || text === status.value ? '' : text
 })
+const canChangeRegion = computed(() => ['idle', 'checking', 'checkFailed'].includes(stage.value))
+const region = shallowRef<UserRegion>()
+const regionOptions = { cn: 'tools.mainlandChina', global: 'tools.international' } as const
+let selection = 0
+
+async function readRegion() {
+  const revision = selection
+  const current = await api.refreshUserRegion().catch(() => undefined)
+  if (current !== undefined && revision === selection) region.value = normalizeRepositoryRegion(current) === 'cn' ? 'cn' : 'global'
+}
+
+watch(() => appUpdatePromptOpen.value && canChangeRegion.value, visible => {
+  if (visible) void readRegion()
+}, { immediate: true })
+
 async function retry() {
   try { await checkForAppUpdate() }
   catch (reason) { notify.error(backendMessageOf(reason)) }
+}
+
+async function changeRegion(value: UserRegion) {
+  if (!canChangeRegion.value || value === region.value) return
+  const revision = ++selection
+  region.value = value
+  await checkForAppUpdate(true, value)
+  if (revision === selection && appUpdatePromptOpen.value && canChangeRegion.value) await readRegion()
 }
 </script>
 
@@ -70,6 +96,12 @@ async function retry() {
         <div v-if="progress" class="update-progress muted"><span>{{ downloadAmount(progress) }}</span><span>{{ downloadRate(progress) }}</span></div>
       </template>
       <div v-if="transferring && source" class="update-route muted" data-testid="app-update-manifest-attempt" aria-live="polite">{{ source }}</div>
+      <div v-if="canChangeRegion" class="update-region" role="group" :aria-label="t('settings.region')">
+        <span class="muted" aria-hidden="true">{{ t('settings.region') }}</span>
+        <NButton v-for="(label, value) in regionOptions" :key="value" size="small" secondary
+          :type="region === value ? 'primary' : 'default'" :aria-pressed="region === value"
+          :data-testid="`app-update-region-${value}`" @click="changeRegion(value)">{{ t(label) }}</NButton>
+      </div>
       <template v-if="ready && update && !appUpdateState.recoveryPending">
         <span class="version-line muted">v{{ update.current_version }} → v{{ update.version }}</span>
         <p v-if="update.install_mode === 'administrator'" data-testid="app-update-permission-info">{{ t('update.adminInstallHelp') }}</p>
@@ -99,6 +131,7 @@ async function retry() {
 .update-body p { margin: 0; }
 .version-line, .update-progress, .update-route { font-size: 13px; font-variant-numeric: tabular-nums; }
 .update-progress { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.update-region { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
 .update-error, .update-status { white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
 .update-error { color: var(--oc2-status-error); }
 .update-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

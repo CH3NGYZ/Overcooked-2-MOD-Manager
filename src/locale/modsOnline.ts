@@ -21,7 +21,6 @@ export const modsOnline: DomainMessages = {
   // 正在读取仓库源（整页加载遮罩文案）
   readingRepositorySources: { 'zh-CN': '正在读取仓库源…', 'zh-TW': '正在讀取倉庫來源…', en: 'Reading repository sources…', ko: '저장소 소스를 읽는 중…', ja: 'リポジトリソースを読み込み中…', de: "Repository-Quellen lesen…", fr: "Lecture des sources du dépôt…", it: "Fonti di repository di lettura…", 'es-ES': "Leyendo fuentes de repositorio…", ru: "Чтение репозиторий источников…", pl: "Odczytywanie źródeł repozytorium…", 'pt-BR': "Lendo fontes do repositório…" },
   // 全部刷新
-  refreshAll: { 'zh-CN': '全部刷新', 'zh-TW': '全部重新整理', en: 'Refresh all', ko: '모두 새로 고침', ja: 'すべて更新', de: "Erfrischen Sie alle", fr: "Tout rafraîchir", it: "Rifiuti tutti", 'es-ES': "Refresca todo", ru: "Обновить все", pl: "Odśwież wszystkie", 'pt-BR': "Actualizar tudo" },
   // 暂无仓库配置
   noRepositoriesConfigured: { 'zh-CN': '暂无仓库配置', 'zh-TW': '暫無倉庫設定', en: 'No repositories configured', ko: '저장소 설정 없음', ja: 'リポジトリ設定がありません', de: "Keine Repositories konfiguriert", fr: "Aucun dépôt configuré", it: "Nessun repository configurato", 'es-ES': "No hay repositorios configurados", ru: "Репозитории не настроены", pl: "Brak skonfigurowanych repozytoriów", 'pt-BR': "Sem repositórios configurados" },
   // 仓库文件

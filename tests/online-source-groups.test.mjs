@@ -366,11 +366,11 @@ for (const domain of ['Mods', 'Maps']) {
   })
 }
 
-test('online refresh animates active cards, not sources, groups or the batch button', () => {
+test('Release refresh animates active cards, not grouped source headers or the batch button', () => {
   const component = path => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
   const card = component('components/OnlineCard.vue')
   assert.match(card, /:loading="refreshing && !action.loading" :disabled="refreshDisabled \|\| refreshing \|\| action.loading"/)
-  assert.match(card, /v-if="refreshing && !sourceChoice && !action.loading" class="spin-icon"/)
+  assert.match(card, /v-if="refreshing && !sourceChoice && !action.loading" class="online-refresh-spin"/)
   for (const [domain, item] of [['Mods', 'repo'], ['Maps', 'map']]) {
     const view = component(`views/${domain}OnlineView.vue`)
     const cards = [...view.matchAll(/<OnlineCard\b([\s\S]*?)\/>/g)]
@@ -378,11 +378,32 @@ test('online refresh animates active cards, not sources, groups or the batch but
     for (const [, template] of cards) {
       assert.ok(template.includes(`:refreshing="isReleaseRefreshing(${item})" :refresh-disabled="isRefreshing(${item})"`))
     }
-    assert.doesNotMatch(view, /:loading="groupRefreshing|spin-icon/)
+    assert.doesNotMatch(view, /:loading="groupRefreshing|online-refresh-spin/)
   }
-  for (const name of ['SourceDirectory', 'OnlineSourceFeedback']) {
-    assert.doesNotMatch(component(`components/${name}.vue`), /<n-spin|:loading=/)
+  assert.doesNotMatch(component('components/SourceDirectory.vue'), /<n-spin|:loading=|online-refresh-spin/)
+})
+
+test('both timeline title rows consolidate source progress and delegate retry to the existing refresh actions', () => {
+  const component = path => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
+  for (const [domain, sort, refreshAll] of [
+    ['Mods', 'modSortMode', 'refreshAll'], ['Maps', 'mapSortMode', 'refreshAll({ force: true })'],
+  ]) {
+    const view = component(`views/${domain}OnlineView.vue`)
+    const title = view.match(/<Teleport to="#page-header-title-extra" defer>([\s\S]*?)<\/Teleport>/)[1]
+    assert.match(title, /<HeaderStatusFilters[^>]*\/>\s*<OnlineSourceFeedback/)
+    assert.ok(title.includes(`v-if="${sort} === 'time'" :nodes="tree"`))
+    assert.ok(title.includes('@refresh="refreshSource"'))
+    assert.ok(title.includes(`@refresh-all="${refreshAll}"`))
+    assert.equal(view.match(/<OnlineSourceFeedback/g).length, 1)
+    assert.ok(view.includes(`<PageLoading :show="${sort} !== 'time' && pageLoading">`))
   }
+  const feedback = component('components/OnlineSourceFeedback.vue')
+  assert.equal(feedback.match(/class="online-refresh-spin"/g).length, 1)
+  assert.match(feedback, /v-if="failures.length \|\| show"/)
+  assert.match(feedback, /v-for="node in failures"/)
+  assert.match(feedback, /@click="emit\('refresh', node\)"/)
+  assert.match(feedback, /@click="emit\('refreshAll'\)"/)
+  assert.doesNotMatch(feedback, /source-loading|<n-alert/)
 })
 
 test('map group refresh excludes cross-region choices but explicit single refresh takes exactly the selected item', async () => {

@@ -346,6 +346,15 @@ body {
   gap: 10px;
   min-width: 0;
 }
+.online-refresh-spin {
+  flex: 0 0 auto;
+  color: var(--oc2-accent);
+  animation: oc2-online-spin .8s linear infinite;
+}
+@keyframes oc2-online-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .online-refresh-spin { animation: none; }
+}
 .page-header h1 {
   margin: 0;
   font-size: 23px;

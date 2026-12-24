@@ -590,6 +590,9 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   <Teleport to="#page-header-title-extra" defer>
     <InstallSourceTags />
     <HeaderStatusFilters :entries="statusSummary" :active="activeStatus" @toggle="visibility.toggleStatus" />
+    <OnlineSourceFeedback v-if="mapSortMode === 'time'" :nodes="tree"
+      :loading="pageLoading || preparingSources || Object.values(refreshingSources).some(Boolean)"
+      :disabled="anyRefreshing" @refresh="refreshSource" @refresh-all="refreshAll({ force: true })" />
   </Teleport>
 
   <!--
@@ -611,10 +614,9 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
   </Teleport>
 
   <DeveloperSourceDialog v-if="developerMode" v-model:show="developerSourcesOpen" page="maps" />
-  <PageLoading :show="pageLoading">
+  <PageLoading :show="mapSortMode !== 'time' && pageLoading">
     <template #status>{{ t('levelSet.readingMapSources') }}</template>
     <div v-if="tree.length && mapSortMode === 'time'" class="online-time-list" data-tutorial="maps-online-page">
-      <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
       <div class="online-card-grid">
         <OnlineCard v-for="{ map, time } in timeCards" :key="groupOf(map).key" :data-focus-id="map.id"
           :source-choice="sourceChoice(map)" @select-source="selectSource" @refresh-source="refresh(map)"

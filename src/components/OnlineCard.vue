@@ -199,7 +199,7 @@ function runAction() {
             type="warning">{{ version.marker }}</n-tag>
           <n-tag v-if="version.showPrereleaseBadge" size="tiny" :bordered="false" class="version-marker"
             type="warning">{{ t('modsOnline.preRelease') }}</n-tag>
-          <RefreshOutline v-if="refreshing && !sourceChoice && !action.loading" class="spin-icon" width="12" height="12"
+          <RefreshOutline v-if="refreshing && !sourceChoice && !action.loading" class="online-refresh-spin" width="12" height="12"
             role="img" :aria-label="t('common.loading')" />
         </span>
       </span>
@@ -383,15 +383,6 @@ function runAction() {
 .version-marker {
   --n-height: 18px;
   font-variant-numeric: tabular-nums;
-}
-.spin-icon {
-  flex: 0 0 auto;
-  color: var(--oc2-accent);
-  animation: oc2-online-spin .8s linear infinite;
-}
-@keyframes oc2-online-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) {
-  .spin-icon { animation: none; }
 }
 .stat b {
   font-size: 12.5px;

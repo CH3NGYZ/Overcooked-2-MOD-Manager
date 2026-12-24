@@ -519,7 +519,7 @@ async function refreshSource(node: { id: string }) {
  */
 const pageLoading = computed(() => loading.value && tree.value.length === 0)
 
-/** 整源刷新入口（仅浮动按钮调用；页头按钮已移除）。 */
+/** 浮动按钮和源刷新详情共用同一个整源刷新入口。 */
 async function refreshAll() {
   const errors = await engine.refreshEverything({ force: true })
   errors.forEach((error) => message.error(error))
@@ -568,6 +568,9 @@ defineExpose({ refreshAll, visibleCount })
     <Teleport to="#page-header-title-extra" defer>
       <InstallSourceTags />
       <HeaderStatusFilters :entries="statusSummary" :active="activeStatus" @toggle="visibility.toggleStatus" />
+      <OnlineSourceFeedback v-if="modSortMode === 'time'" :nodes="tree"
+        :loading="pageLoading || preparingSources || Object.values(sourceRefreshing).some(Boolean)"
+        :disabled="anyRefreshing" @refresh="refreshSource" @refresh-all="refreshAll" />
     </Teleport>
 
     <!--
@@ -589,11 +592,10 @@ defineExpose({ refreshAll, visibleCount })
     </Teleport>
 
   <DeveloperSourceDialog v-if="developerMode" v-model:show="developerSourcesOpen" page="mods" />
-  <PageLoading :show="pageLoading">
+  <PageLoading :show="modSortMode !== 'time' && pageLoading">
     <template #status>{{ t('modsOnline.readingRepositorySources') }}</template>
     <template v-if="tree.length">
       <div v-if="modSortMode === 'time'" class="online-time-list">
-        <OnlineSourceFeedback :nodes="tree" :disabled="anyRefreshing" @refresh="refreshSource" />
         <div class="online-card-grid">
           <OnlineCard v-for="{ repo, time } in timeCards" :key="groupOf(repo).key" :data-focus-id="repo.id"
             :data-tutorial="repo.id === tutorialCardId ? 'mods-online-card' : undefined"

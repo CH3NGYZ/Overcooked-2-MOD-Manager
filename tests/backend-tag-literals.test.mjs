@@ -90,6 +90,8 @@ const NON_TAG = new Set([
   // 地图源测试里的示例值
   'oc2.pre', 'oc2.legacy', 'oc2.grouped', 'oc2.oc2diylevelruntimewloader',
   'oc2.oc2diylevel.debuglog', 'package.z01', 'another.z01', 'tar.gz',
+  // 原生分片回归的镜像主机名，不是用户错误 tag。
+  'gh.ch3ng.top', 'fixture.workers.dev',
   // 社区源的域名
   'oc2gh.ch3ng.top',
   'git.yylx.win',

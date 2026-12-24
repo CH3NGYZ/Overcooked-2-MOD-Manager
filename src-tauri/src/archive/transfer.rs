@@ -8,7 +8,7 @@ use reqwest::{Client, Response, StatusCode, header};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -34,7 +34,13 @@ pub(crate) async fn send_before_first_byte_deadline(
     } else {
         request.send_logged().await
     };
-    let response = sent.map_err(|error| error.without_url().to_string())?;
+    let response = sent.map_err(|error| {
+        if error.is_timeout() {
+            FIRST_BYTE_TIMEOUT_ERROR.to_string()
+        } else {
+            error.without_url().to_string()
+        }
+    })?;
     preferred_ip::observe_response(&response)?;
     Ok(response)
 }
@@ -80,6 +86,37 @@ impl Drop for TemporaryDownload {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct TransferState {
+    range_started: AtomicBool,
+    takeover_used: AtomicBool,
+}
+
+impl TransferState {
+    fn check_single_stream(&self) -> Result<(), String> {
+        if self.range_started.load(Ordering::Relaxed) {
+            return Err("download.badRangeResponse".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verified_candidate(
+        &self,
+        path: PathBuf,
+        reporter: &DownloadReporter,
+    ) -> Result<PathBuf, String> {
+        // Another candidate can accept Range while a single stream is being verified.
+        if let Err(error) = self.check_single_stream() {
+            if reporter.snapshot().segments.is_empty() {
+                let _ = fs::remove_file(path);
+                return Err(error);
+            }
+        }
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
 pub async fn download_to_temp_with_threads_and_first_byte_timeout(
     client: &Client,
     url: &str,
@@ -98,13 +135,13 @@ pub async fn download_to_temp_with_threads_and_first_byte_timeout(
         threads,
         first_byte_timeout,
         None,
-        &AtomicBool::new(false),
+        &TransferState::default(),
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn download_with_budget(
+pub(crate) async fn download_with_budget(
     client: &Client,
     url: &str,
     temp_dir: &Path,
@@ -113,7 +150,7 @@ pub(super) async fn download_with_budget(
     threads: u32,
     first_byte_timeout: Option<Duration>,
     budget: Option<&Semaphore>,
-    takeover_used: &AtomicBool,
+    transfer: &TransferState,
 ) -> Result<PathBuf, String> {
     check_cancelled()?;
     reporter.update(DownloadProgress::connecting(label));
@@ -136,7 +173,7 @@ pub(super) async fn download_with_budget(
         match probe {
             Ok(response) if response.status() == StatusCode::OK => {
                 // The server ignored Range: consume this GET, not a second copy.
-                download_stream(response, target, label, reporter, deadline).await?;
+                download_stream(response, target, label, reporter, deadline, transfer).await?;
                 temporary.keep = true;
                 return Ok(temporary.path.clone());
             }
@@ -153,8 +190,9 @@ pub(super) async fn download_with_budget(
                 let supported = validate_probe(response, deadline).await;
                 drop(permit);
                 if let Some(probe) = supported? {
+                    transfer.range_started.store(true, Ordering::Relaxed);
                     preferred_ip::accept_initial();
-                    match Box::pin(ranges::download_ranges(
+                    Box::pin(ranges::download_ranges(
                         client,
                         url,
                         target,
@@ -164,39 +202,11 @@ pub(super) async fn download_with_budget(
                         first_byte_timeout,
                         probe,
                         budget,
-                        takeover_used,
+                        &transfer.takeover_used,
                     ))
-                    .await
-                    {
-                        Ok(()) => {
-                            temporary.keep = true;
-                            return Ok(temporary.path.clone());
-                        }
-                        Err(error)
-                            if error == FIRST_BYTE_TIMEOUT_ERROR
-                                || error == "download.cancelled" =>
-                        {
-                            return Err(error);
-                        }
-                        Err(error) => {
-                            check_cancelled()?;
-                            log::warn!(
-                                "分片下载未通过，改用单流：任务={}，原因={}",
-                                label,
-                                crate::locale_tag::diagnostic_tag(&error)
-                            );
-                            fs::remove_file(target)
-                                .or_else(|error| {
-                                    if error.kind() == std::io::ErrorKind::NotFound {
-                                        Ok(())
-                                    } else {
-                                        Err(error)
-                                    }
-                                })
-                                .map_err(|error| error.to_string())?;
-                            reporter.reset_stream(label);
-                        }
-                    }
+                    .await?;
+                    temporary.keep = true;
+                    return Ok(temporary.path.clone());
                 }
             }
             Err(error)
@@ -210,9 +220,10 @@ pub(super) async fn download_with_budget(
 
     let _permit = acquire_slot(budget).await;
     check_cancelled()?;
+    transfer.check_single_stream()?;
     let deadline = preferred_ip::initial_deadline(first_byte_timeout);
     let response = send_before_first_byte_deadline(identity_get(client, url), deadline).await?;
-    download_stream(response, target, label, reporter, deadline).await?;
+    download_stream(response, target, label, reporter, deadline, transfer).await?;
     temporary.keep = true;
     Ok(temporary.path.clone())
 }
@@ -330,8 +341,10 @@ async fn download_stream(
     label: &str,
     reporter: &DownloadReporter,
     deadline: Option<Instant>,
+    transfer: &TransferState,
 ) -> Result<(), String> {
     check_cancelled()?;
+    transfer.check_single_stream()?;
     if !response.status().is_success() || response.status() == StatusCode::PARTIAL_CONTENT {
         return Err(http_status(response.status()));
     }
@@ -341,12 +354,14 @@ async fn download_stream(
     let started = std::time::Instant::now();
     let mut downloaded = 0_u64;
     let first_chunk = first_nonempty_chunk(&mut body, deadline).await?;
+    transfer.check_single_stream()?;
     if first_chunk.is_some() {
         preferred_ip::accept_initial();
     }
     let mut next_chunk = first_chunk.map(Ok::<_, reqwest::Error>);
     while let Some(chunk) = next_chunk {
         check_cancelled()?;
+        transfer.check_single_stream()?;
         let chunk = chunk.map_err(|error| error.without_url().to_string())?;
         file.write_all(&chunk).map_err(|error| error.to_string())?;
         reporter.received(chunk.len() as u64);
@@ -354,6 +369,7 @@ async fn download_stream(
         emit_progress(reporter, label, downloaded, total, started.elapsed(), false);
         next_chunk = body.next().await;
     }
+    transfer.check_single_stream()?;
     validate_download_size(downloaded, total)?;
     file.flush().map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())?;

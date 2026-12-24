@@ -176,7 +176,6 @@ impl DownloadProgress {
 pub struct DownloadReporter {
     progress: Mutex<DownloadProgress>,
     transferred: AtomicU64,
-    stream_revision: AtomicU64,
     first_byte: OnceLock<Instant>,
     transfer_end: OnceLock<Instant>,
 }
@@ -186,7 +185,6 @@ impl DownloadReporter {
         Self {
             progress: Mutex::new(DownloadProgress::connecting(label)),
             transferred: AtomicU64::new(0),
-            stream_revision: AtomicU64::new(0),
             first_byte: OnceLock::new(),
             transfer_end: OnceLock::new(),
         }
@@ -214,16 +212,6 @@ impl DownloadReporter {
 
     pub fn transferred(&self) -> u64 {
         self.transferred.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn stream_revision(&self) -> u64 {
-        self.stream_revision.load(Ordering::Relaxed)
-    }
-
-    pub(super) fn reset_stream(&self, label: &str) {
-        self.transferred.store(0, Ordering::Relaxed);
-        self.stream_revision.fetch_add(1, Ordering::Relaxed);
-        self.update(DownloadProgress::connecting(label));
     }
 
     pub(super) fn ranges(

@@ -51,7 +51,7 @@ test('Download race invariants and shared callers remain on the existing seam', 
   assert.match(download, /parallelism: 3/)
   assert.match(download, /soft_start: Duration::from_secs\(10\)\.min\(network\.first_byte_timeout\(\) \/ 2\)/)
   assert.match(race, /if session\.is_some\(\) \|\| !policy\.race \{\s*Duration::from_secs\(2\)\s*\} else \{\s*policy\.window/)
-  assert.match(race, /sample_transfer\(\s*source\.reporter\.stream_revision\(\)/)
+  assert.match(race, /\.sample\(now, source\.reporter\.transferred\(\), window\)/)
   assert.match(race, /session\.verified_speed\(route\)/)
   assert.match(download, /if !execution\.race \{\s*self\.reference_speed = 0;/)
   assert.match(race, /self\.sources\.len\(\) \+ self\.retiring\.len\(\) < self\.limit/)

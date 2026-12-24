@@ -524,6 +524,8 @@ test('下载与归档的 tag 在五语下都有翻译', () => {
     'download.checksumMismatch',
     'download.chunkTooLong',
     'download.chunkLengthMismatch',
+    'download.rangeFirstByteTimeout',
+    'download.rangeStalled',
     'archive.invalidZipName',
     'archive.unsafePath',
     'archive.pathEscape',

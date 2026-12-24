@@ -13,7 +13,6 @@ pub(super) struct SourceSpeed {
     has_full_window: bool,
     pub(super) bytes_per_second: u64,
     last_advance: Option<Instant>,
-    revision: u64,
 }
 
 pub(super) fn leading_source(
@@ -33,22 +32,6 @@ pub(super) fn leading_source(
 }
 
 impl SourceSpeed {
-    pub(super) fn sample_transfer(
-        &mut self,
-        revision: u64,
-        now: Instant,
-        bytes: u64,
-        window: Duration,
-    ) {
-        if self.revision != revision {
-            *self = Self {
-                revision,
-                ..Self::default()
-            };
-        }
-        self.sample(now, bytes, window);
-    }
-
     pub(super) fn sample(&mut self, now: Instant, transferred: u64, window: Duration) {
         // The first tick with real data is the baseline. Connection and first-byte
         // waits are handled by the existing deadlines, not by a low speed estimate.
@@ -71,12 +54,6 @@ impl SourceSpeed {
         self.has_full_window = elapsed >= window;
         self.bytes_per_second =
             (transferred.saturating_sub(previous) as f64 / elapsed.as_secs_f64().max(0.001)) as u64;
-    }
-
-    pub(super) fn display_transfer_speed(&self, revision: u64) -> Option<u64> {
-        (self.revision == revision)
-            .then(|| self.display_speed())
-            .flatten()
     }
 
     pub(super) fn comparable_speed(&self) -> Option<u64> {

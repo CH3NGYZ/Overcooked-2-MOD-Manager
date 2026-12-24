@@ -1,7 +1,7 @@
 //! Release assets share discovery, route execution, integrity and temporary
 //! ownership across MOD and map staging. No installation writes happen here.
 use super::progress::{DownloadSegmentProgress, VolumeProgress};
-use super::transfer::{MAX_SEGMENTS, download_with_budget};
+use super::transfer::{MAX_SEGMENTS, TransferState, download_with_budget};
 use super::{DownloadPhase, DownloadProgress};
 use crate::download::history::DownloadHistory;
 use crate::download::planning::RepositoryDownloadPlan;
@@ -270,9 +270,8 @@ where
                 } else {
                     planned.download_threads
                 };
-                // Candidate races and retries share one early stalled-connection takeover.
-                let takeover_used = std::sync::atomic::AtomicBool::new(false);
-                let takeover_used = &takeover_used;
+                let transfer = TransferState::default();
+                let transfer = &transfer;
                 for retry in 0..=if split { 3 } else { 0 } {
                     if super::is_download_cancelled() {
                         return Err("download.cancelled".into());
@@ -300,7 +299,7 @@ where
                                             threads,
                                             Some(network.first_byte_timeout()),
                                             budget,
-                                            takeover_used,
+                                            transfer,
                                         )
                                         .await
                                     },
@@ -322,7 +321,7 @@ where
                                     },
                                 )
                                 .await?;
-                                Ok(path)
+                                transfer.verified_candidate(path, &reporter)
                             }
                         },
                         network,

@@ -19,7 +19,7 @@ pub(super) const MIN_BLOCK_SIZE: u64 = 4 * MIB;
 const MIN_SPLIT_HALF: u64 = MIB;
 const STALLED: Duration = Duration::from_secs(2);
 const ZERO_PROGRESS_RETRY: Duration = Duration::from_secs(5);
-const MAX_PART_RETRIES: u8 = 3;
+const MAX_PART_RETRIES: u8 = 10;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 const RATE_MAX_AGE: Duration = Duration::from_secs(5);
 const HELPER_STARTUP_SECONDS: f64 = 0.5;
@@ -176,19 +176,20 @@ impl<'a> Schedule<'a> {
         for (&donor, part) in &self.active {
             let Some(rate) = part.rate(now) else { continue };
             let remaining = part.end - part.cursor;
-            let (keep, eta) = if rate == 0 && remaining > 0 && can_take_over {
-                let quiet = now.duration_since(part.last_write.unwrap());
-                // Without a takeover, the ordinary retry will pick up this suffix.
-                let retry_wait = ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64();
-                (
-                    0,
-                    retry_wait + HELPER_STARTUP_SECONDS + remaining as f64 / helper_rate,
-                )
-            } else if rate > 0 && remaining >= 2 * MIN_SPLIT_HALF {
-                (remaining / 2, remaining as f64 / rate as f64)
-            } else {
-                continue;
-            };
+            let (keep, eta) =
+                if rate == 0 && remaining > 0 && can_take_over && part.retries < MAX_PART_RETRIES {
+                    let quiet = now.duration_since(part.last_write.unwrap());
+                    // Without a takeover, the ordinary retry will pick up this suffix.
+                    let retry_wait = ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64();
+                    (
+                        0,
+                        retry_wait + HELPER_STARTUP_SECONDS + remaining as f64 / helper_rate,
+                    )
+                } else if rate > 0 && remaining >= 2 * MIN_SPLIT_HALF {
+                    (remaining / 2, remaining as f64 / rate as f64)
+                } else {
+                    continue;
+                };
             let helper_eta = HELPER_STARTUP_SECONDS + (remaining - keep) as f64 / helper_rate;
             let donor_eta = keep as f64 / rate.max(1) as f64;
             // Several tails can be equally slow; judge each before filling the idle slots.
@@ -226,7 +227,7 @@ impl<'a> Schedule<'a> {
         let mut part = Part::new(work.start, work.end, now);
         if let Some(retries) = takeover_retries {
             part.single_owner = true;
-            part.retries = retries;
+            part.retries = retries + 1;
         }
         Some(self.active.entry(work.start).or_insert(part))
     }
@@ -415,18 +416,28 @@ pub(super) async fn download_ranges(
                 });
                 let chunk = match result {
                     Ok(chunk) => chunk,
-                    Err(ReadError::TimedOut | ReadError::Interrupted(_)) if part.retry(now) => {
-                        // Keep the slot and the progress; only the unfinished suffix needs a new GET.
-                        let deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
-                        request.restart(part.cursor, part.end, deadline);
-                        active.push(next_range_chunk(request, stopped, client, url, &probe));
-                        continue;
-                    }
                     Err(error) => {
+                        let reason = error.reason(part.cursor > request.start);
+                        let tag = crate::locale_tag::diagnostic_tag(reason);
+                        if matches!(error, ReadError::TimedOut | ReadError::Interrupted(_)) && part.retry(now) {
+                            log::debug!(
+                                "分片续传：任务={label}，片起点={}，续传区间={}..{}，重试={}/{MAX_PART_RETRIES}，原因={tag}",
+                                request.part_start, part.cursor, part.end, part.retries,
+                            );
+                            // Keep the slot and the progress; only the unfinished suffix needs a new GET.
+                            let deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
+                            request.restart(part.cursor, part.end, deadline);
+                            active.push(next_range_chunk(request, stopped, client, url, &probe));
+                            continue;
+                        }
+                        log::warn!(
+                            "分片失败：任务={label}，片起点={}，已写至={}，片终点={}，重试={}/{MAX_PART_RETRIES}，原因={tag}",
+                            request.part_start, part.cursor, part.end, part.retries,
+                        );
                         if matches!(error, ReadError::Invalid(_)) {
                             output.discard();
                         }
-                        return Err(error.message());
+                        return Err(reason.into());
                     },
                 };
                 if let Some(chunk) = chunk {

@@ -1,9 +1,9 @@
 use super::super::{
-    FIRST_BYTE_TIMEOUT_ERROR, RangeProbe, checkpoint, send_before_first_byte_deadline,
-    validate_partial,
+    FIRST_BYTE_TIMEOUT_ERROR, RangeProbe, checkpoint, http_status, preferred_ip,
+    send_before_first_byte_deadline, validate_partial,
 };
 use bytes::Bytes;
-use reqwest::{Client, Response, header};
+use reqwest::{Client, Response, StatusCode, header};
 use tokio::sync::{SemaphorePermit, oneshot};
 use tokio::time::Instant;
 
@@ -11,13 +11,17 @@ pub(super) enum ReadError {
     TimedOut,
     Interrupted(String),
     Invalid(String),
+    Rejected(String),
 }
 
 impl ReadError {
-    pub(super) fn message(self) -> String {
+    pub(super) fn reason(&self, wrote_bytes: bool) -> &str {
         match self {
-            Self::TimedOut => FIRST_BYTE_TIMEOUT_ERROR.into(),
-            Self::Interrupted(message) | Self::Invalid(message) => message,
+            Self::TimedOut if wrote_bytes => "download.rangeStalled",
+            Self::TimedOut => "download.rangeFirstByteTimeout",
+            Self::Interrupted(message) | Self::Invalid(message) | Self::Rejected(message) => {
+                message
+            }
         }
     }
 }
@@ -74,13 +78,20 @@ impl<'a> RangeRequest<'a> {
             }
             let response = send_before_first_byte_deadline(request, Some(self.deadline))
                 .await
-                .map_err(|error| {
-                    if error == FIRST_BYTE_TIMEOUT_ERROR {
-                        ReadError::TimedOut
-                    } else {
-                        ReadError::Invalid(error)
-                    }
+                .map_err(|error| match error.as_str() {
+                    FIRST_BYTE_TIMEOUT_ERROR => ReadError::TimedOut,
+                    preferred_ip::UNMATCHED_PEER => ReadError::Rejected(error),
+                    _ => ReadError::Interrupted(error),
                 })?;
+            match response.status() {
+                StatusCode::PARTIAL_CONTENT
+                | StatusCode::OK
+                | StatusCode::RANGE_NOT_SATISFIABLE => {}
+                StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => {
+                    return Err(ReadError::TimedOut);
+                }
+                status => return Err(ReadError::Rejected(http_status(status))),
+            }
             validate_partial(
                 &response,
                 self.start,
@@ -101,7 +112,13 @@ impl<'a> RangeRequest<'a> {
             let chunk = tokio::time::timeout_at(self.deadline, response.chunk())
                 .await
                 .map_err(|_| ReadError::TimedOut)?
-                .map_err(|error| ReadError::Interrupted(error.without_url().to_string()))?;
+                .map_err(|error| {
+                    if error.is_timeout() {
+                        ReadError::TimedOut
+                    } else {
+                        ReadError::Interrupted(error.without_url().to_string())
+                    }
+                })?;
             if !chunk.as_ref().is_some_and(|chunk| chunk.is_empty()) {
                 return Ok(chunk);
             }

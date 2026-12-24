@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod retry;
+
 const MIB: usize = 1024 * 1024;
 const BLOCK: usize = 8 * MIB;
 const TOTAL: usize = 16 * MIB;
@@ -294,7 +296,6 @@ async fn slow_tail_requests_and_writes_suffix_without_draining_donor() {
     let progress = assert_output(&path, &data, &reporter);
     assert_partition(&progress);
     assert!(progress.segments.iter().all(|segment| !segment.active));
-    assert_eq!(reporter.stream_revision(), 0);
 }
 
 #[tokio::test]
@@ -359,7 +360,6 @@ async fn idle_slots_split_two_slow_tails_without_gaps_or_extra_requests() {
     let (listener, _front, _back, data) = server.join().unwrap();
     assert_no_request(&listener);
     assert_partition(&assert_output(&path, &data, &reporter));
-    assert_eq!(reporter.stream_revision(), 0);
 }
 
 #[tokio::test]
@@ -413,7 +413,6 @@ async fn short_tail_takes_over_once_then_retries_only_after_stalling() {
     let (listener, _donor, _takeover, data) = server.join().unwrap();
     assert_no_request(&listener);
     assert_partition(&assert_output(&path, &data, &reporter));
-    assert_eq!(reporter.stream_revision(), 0);
 }
 
 #[tokio::test]
@@ -449,15 +448,13 @@ async fn two_stalled_ranges_retry_in_place_without_losing_downloaded_bytes() {
     let (listener, data) = server.join().unwrap();
     assert_no_request(&listener);
     assert_partition(&assert_output(&path, &data, &reporter));
-    assert_eq!(reporter.stream_revision(), 0);
 }
 
 #[tokio::test]
 #[ignore = "timed comparison of the same two-request slow tail with and without a helper slot"]
 async fn profile_slow_tail_with_and_without_helper() {
-    use crate::archive::transfer::download_with_budget;
+    use crate::archive::transfer::{TransferState, download_with_budget};
     use std::future::{Future, poll_fn};
-    use std::sync::atomic::AtomicBool;
     use std::task::Poll;
     use tokio::sync::{Semaphore, oneshot};
 
@@ -496,7 +493,7 @@ async fn profile_slow_tail_with_and_without_helper() {
             (donor, data)
         });
         let client = Client::builder().no_proxy().build().unwrap();
-        let takeover_used = AtomicBool::new(false);
+        let transfer = TransferState::default();
         let started = Instant::now();
         let hold = async {
             opening.await.unwrap();
@@ -520,7 +517,7 @@ async fn profile_slow_tail_with_and_without_helper() {
         let path = tokio::select! {
             _ = hold => unreachable!(),
             result = tokio::time::timeout(WATCHDOG, download_with_budget(
-                &client, &url, dir.path(), "slow tail comparison", &reporter, 2, None, Some(&budget), &takeover_used,
+                &client, &url, dir.path(), "slow tail comparison", &reporter, 2, None, Some(&budget), &transfer,
             )) => result.unwrap().unwrap(),
         };
         let elapsed_ms = started.elapsed().as_millis();
@@ -821,77 +818,5 @@ async fn unsupported_probe_downloads_exactly_one_full_body_without_parallel_rang
         let (listener, data) = server.join().unwrap();
         assert_no_request(&listener);
         assert!(assert_output(&path, &data, &reporter).segments.is_empty());
-        assert_eq!(reporter.stream_revision(), 0, "{reply:?}");
     }
-}
-
-#[tokio::test]
-async fn invalid_resume_range_is_not_retried_or_mixed_with_the_full_download() {
-    let (listener, url) = loopback();
-    let dir = tempfile::tempdir().unwrap();
-    let reporter = Arc::new(DownloadReporter::new("range fixture"));
-    let observed = Arc::clone(&reporter);
-    let server = thread::spawn(move || {
-        let data = payload();
-        probe(&listener, &data);
-        let [mut truncated, pending] = blocks(&listener);
-        partial_headers(&mut truncated, 0, BLOCK, TOTAL);
-        truncated.write_all(&vec![0xff; PREFIX]).unwrap();
-        assert_partition(&progress_at(&observed, PREFIX));
-        drop(truncated);
-
-        let (mut retry, range) = accept(&listener);
-        assert_eq!(range, Some((PREFIX, BLOCK)));
-        partial_headers(&mut retry, PREFIX + 1, BLOCK, TOTAL);
-        drop(retry);
-
-        let (mut full, range) = accept(&listener);
-        assert_eq!(range, None);
-        assert_eq!(observed.stream_revision(), 1);
-        assert_eq!(observed.transferred(), 0);
-        full_response(&mut full, &listener, &data, &observed);
-        (listener, pending, data)
-    });
-    let path = download(&url, dir.path(), &reporter).await;
-    let (listener, _pending, data) = server.join().unwrap();
-    assert_no_request(&listener);
-    assert!(assert_output(&path, &data, &reporter).segments.is_empty());
-}
-
-#[tokio::test]
-async fn interrupted_body_resumes_twice_from_last_written_byte_without_full_get() {
-    let (listener, url) = loopback();
-    let dir = tempfile::tempdir().unwrap();
-    let reporter = Arc::new(DownloadReporter::new("range fixture"));
-    let observed = Arc::clone(&reporter);
-    let server = thread::spawn(move || {
-        let data = payload();
-        probe(&listener, &data);
-        let [mut truncated, mut pending] = blocks(&listener);
-        partial_headers(&mut truncated, 0, BLOCK, TOTAL);
-        truncated.write_all(&data[..PREFIX]).unwrap();
-        assert_partition(&progress_at(&observed, PREFIX));
-        drop(truncated);
-
-        let (mut retry, range) = accept(&listener);
-        assert_eq!(range, Some((PREFIX, BLOCK)));
-        // No Content-Length: a clean EOF is still premature for this Content-Range.
-        write!(retry, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {PREFIX}-{}/{TOTAL}\r\nConnection: close\r\n\r\n", BLOCK - 1).unwrap();
-        retry.write_all(&data[PREFIX..2 * PREFIX]).unwrap();
-        assert_partition(&progress_at(&observed, 2 * PREFIX));
-        drop(retry);
-
-        let (mut retry, range) = accept(&listener);
-        assert_eq!(range, Some((2 * PREFIX, BLOCK)));
-        send_part(&mut retry, &data, 2 * PREFIX, BLOCK);
-        drop(retry);
-        send_part(&mut pending, &data, BLOCK, TOTAL);
-        (listener, data)
-    });
-    let path = download(&url, dir.path(), &reporter).await;
-    let (listener, data) = server.join().unwrap();
-    assert_no_request(&listener);
-    assert_partition(&assert_output(&path, &data, &reporter));
-    assert_eq!(reporter.stream_revision(), 0);
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

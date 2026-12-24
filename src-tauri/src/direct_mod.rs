@@ -251,6 +251,8 @@ pub(crate) async fn download_remote_to_temp(
     let race_session = execution
         .is_some_and(|execution| execution.race && candidates.len() > 1)
         .then_some(&session);
+    let transfer = archive::TransferState::default();
+    let transfer = &transfer;
     let temp = try_download_candidates(
         candidates,
         archive::is_download_cancelled,
@@ -266,7 +268,7 @@ pub(crate) async fn download_remote_to_temp(
                     client,
                     prefer_ip,
                     move |client| async move {
-                        archive::download_to_temp_with_threads_and_first_byte_timeout(
+                        archive::download_with_budget(
                             &client,
                             url,
                             cache_dir,
@@ -274,6 +276,8 @@ pub(crate) async fn download_remote_to_temp(
                             transfer_reporter,
                             threads,
                             Some(first_byte_timeout),
+                            None,
+                            transfer,
                         )
                         .await
                     },
@@ -291,7 +295,7 @@ pub(crate) async fn download_remote_to_temp(
                         }
                     })
                     .await?;
-                Ok(path)
+                transfer.verified_candidate(path, &reporter)
             }
         },
         &config.network,

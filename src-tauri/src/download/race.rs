@@ -189,12 +189,9 @@ impl RaceState {
             policy.window
         };
         for source in self.sources.values_mut() {
-            source.speed.sample_transfer(
-                source.reporter.stream_revision(),
-                now,
-                source.reporter.transferred(),
-                window,
-            );
+            source
+                .speed
+                .sample(now, source.reporter.transferred(), window);
         }
         if self.locked.is_some() {
             return;

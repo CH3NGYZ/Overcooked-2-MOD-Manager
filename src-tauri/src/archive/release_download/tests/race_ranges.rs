@@ -80,6 +80,9 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
     // The opt-in race fixture uses two active routes and one reserve.
     assert!(plan.candidates.len() >= 3);
     plan.candidates.truncate(3);
+    if fail_first {
+        plan.candidates.push(plan.candidates[2].clone());
+    }
     plan.execution = DownloadExecution {
         max_parallelism: 2,
         race: true,
@@ -134,16 +137,26 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
             send_part(&mut socket, &first_data, start, start + BLOCK - 1);
         }
         if fail_first {
-            // The first route has the right size but a bad digest. The reserve
-            // ignores Range and its full response is consumed without another GET.
-            let (mut socket, request) = accept(&listener, deadline);
+            // After the bad digest, ignore a reserve's 200 without consuming its
+            // full body. The next candidate must still use validated ranges.
+            let (mut full, request) = accept(&listener, deadline);
             assert_eq!(request, (2, false, Some((0, 0))));
             write!(
-                socket,
+                full,
                 "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n"
             )
             .unwrap();
-            socket.write_all(&data).unwrap();
+            let (mut socket, request) = accept(&listener, deadline);
+            assert_eq!(request, (3, false, Some((0, 0))));
+            send_part(&mut socket, &data, 0, 0);
+            drop(socket);
+            for _ in 0..4 {
+                let (mut socket, (route, head, range)) = accept(&listener, deadline);
+                assert_eq!((route, head), (3, false));
+                let (start, end) = range.unwrap();
+                assert!(start < SIZE && start % BLOCK == 0 && end == start + BLOCK - 1);
+                send_part(&mut socket, &data, start, end);
+            }
         }
         // Retain the unanswered sockets in the thread result until the download returns.
         loser
@@ -380,7 +393,7 @@ async fn release_races_two_routes_of_four_ranges_and_keeps_only_the_winner() {
 }
 
 #[tokio::test]
-async fn raw_replaces_an_invalid_racing_route_and_falls_back_to_streaming() {
+async fn raw_replaces_an_invalid_racing_route_without_leaving_range_mode() {
     download_with_two_ranged_routes(
         "https://raw.githubusercontent.com/example/mod/main/test.dll",
         "cn", // The mainland Raw plan has a third route for the reserve slot.

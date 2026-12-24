@@ -44,8 +44,10 @@ pub(crate) use progress::{
     DownloadSourcePhase, DownloadSourceProgress, channel_download_progress, emit_progress,
     interactive_download_progress, observe_download_progress, publish_download_progress,
 };
+#[cfg(test)]
+pub(crate) use transfer::download_to_temp_with_threads_and_first_byte_timeout;
 pub(crate) use transfer::{
-    MAX_SEGMENTS, download_to_temp_with_threads_and_first_byte_timeout, first_nonempty_chunk,
+    MAX_SEGMENTS, TransferState, download_with_budget, first_nonempty_chunk,
     save_download_checkpoints_before_exit, send_before_first_byte_deadline,
 };
 pub(crate) use verify_download::verify_temp_download;

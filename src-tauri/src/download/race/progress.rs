@@ -27,8 +27,7 @@ impl ActiveSource {
             downloaded: snapshot.downloaded,
             total: expected.or(snapshot.total.filter(|size| *size > 0)),
             speed_bytes: if phase == DownloadSourcePhase::Downloading {
-                self.speed
-                    .display_transfer_speed(self.reporter.stream_revision())
+                self.speed.display_speed()
             } else {
                 None
             },

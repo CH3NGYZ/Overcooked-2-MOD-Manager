@@ -130,6 +130,7 @@ fn stalls_take_over_from_the_cursor_without_another_proactive_request() {
     assert_eq!((work.start, work.end), (BLOCK - QUARTER_MIB, BLOCK));
     let part = schedule.start(&work, later).unwrap();
     assert!(part.single_owner);
+    assert_eq!(part.retries, 1);
     assert!(matches!(
         stopped.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
@@ -161,5 +162,6 @@ fn retry_limit_is_per_part_even_when_each_attempt_makes_progress() {
     }
     assert!(!first.retry(now));
     assert!(schedule.active.get_mut(&BLOCK).unwrap().retry(now));
-    assert_eq!(schedule.segments(now)[0].downloaded, 3 * QUARTER_MIB);
+    assert_eq!(MAX_PART_RETRIES, 10);
+    assert_eq!(schedule.segments(now)[0].downloaded, 10 * QUARTER_MIB);
 }

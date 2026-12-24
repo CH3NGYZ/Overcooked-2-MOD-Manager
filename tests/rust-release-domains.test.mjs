@@ -46,8 +46,9 @@ test('Release root exports real domain owners without forwarding or replacement 
 
 test('Release domains keep credential isolation, shared fetch and distinct version projections', () => {
   const transport = read('transport.rs')
-  assert.match(transport, /Step::Official => targets\.push\(\(official\.to_string\(\), token\)\)/)
-  assert.match(transport, /proxy_urls\(\s*&\[proxy\.legacy_entry\(\)\],\s*official,\s*false,\s*None,?\s*\)[\s\S]*?\.map\(\|url\| \(url, None\)\)/)
+  assert.match(transport, /Step::Official => targets\.push\(\(official\.to_string\(\), token, None\)\)/)
+  assert.match(transport, /proxy_urls\(\s*&\[proxy\.legacy_entry\(\)\],\s*official,\s*false,\s*None,?\s*\)[\s\S]*?\.map\(\|url\| \(url, None, Some\(id\.clone\(\)\)\)\)/)
+  assert.match(transport, /api_clients\(&parsed, proxy_id\)\.await/)
   assert.doesNotMatch(transport, /\bapi_proxies\b|\bofficial_api_only\b/)
   assert.match(transport, /crate::providers::api_request\(client, url, provider, token\)/)
   assert.match(read('../providers/authentication.rs'), /is_official_gitee_api_url\(url\)/)

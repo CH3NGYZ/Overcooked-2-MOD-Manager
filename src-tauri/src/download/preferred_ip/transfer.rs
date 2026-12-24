@@ -98,7 +98,7 @@ where
         && let Ok(url) = Url::parse(&candidate.url)
         && let Some(port) = url.port_or_known_default()
     {
-        for ip in ranked_ips(&url, Some(proxy_id))
+        for ip in ranked_ips(&url, proxy_id, false)
             .await
             .into_iter()
             .take(MAX_ATTEMPTS)
@@ -124,11 +124,11 @@ where
     transfer(ordinary.clone()).await
 }
 
-pub(crate) async fn api_clients(url: &Url) -> Vec<(IpAddr, Client)> {
+pub(crate) async fn api_clients(url: &Url, proxy_id: &str) -> Vec<(IpAddr, Client)> {
     let Some(config) = CONFIG.get() else {
         return Vec::new();
     };
-    let ips = ranked_ips(url, None).await;
+    let ips = ranked_ips(url, proxy_id, true).await;
     if ips.is_empty() {
         return Vec::new();
     }

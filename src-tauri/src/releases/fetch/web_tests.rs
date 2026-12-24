@@ -46,7 +46,7 @@ async fn read_fixture(
         &api_test_client(),
         &repo,
         &route,
-        (url.clone(), vec![(url, token)]),
+        (url.clone(), vec![(url, token, None)]),
         token,
         route.prefers_web(true).then_some(&web_api),
         None,
@@ -169,7 +169,7 @@ async fn failed_progressive_route_clears_preview_and_only_caches_completed_fallb
                     &client,
                     &repo,
                     &route,
-                    (v5.url.clone(), vec![(v5.url.clone(), None)]),
+                    (v5.url.clone(), vec![(v5.url.clone(), None, None)]),
                     None,
                     Some(&web_api),
                     Some(&publish),
@@ -215,7 +215,10 @@ async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodi
             &route,
             (
                 official.url.clone(),
-                vec![(official.url.clone(), None), (proxy.url.clone(), None)],
+                vec![
+                    (official.url.clone(), None, None),
+                    (proxy.url.clone(), None, Some("fixture-proxy".into())),
+                ],
             ),
             None,
             Some(&web_api),
@@ -242,7 +245,7 @@ async fn gitcode_reports_the_last_http_status_when_all_paths_fail() {
         &api_test_client(),
         &repo,
         &route,
-        (v5.url.clone(), vec![(v5.url.clone(), None)]),
+        (v5.url.clone(), vec![(v5.url.clone(), None, None)]),
         None,
         Some(&web_api),
         None,
@@ -293,11 +296,11 @@ fn gitcode_default_branch_and_integrity_only_requests_stay_with_v5() {
         .targets(v5, Some("dummy-token-not-a-secret"))
         .unwrap();
     assert!(
-        targets.iter().any(|(url, _)| url != v5),
+        targets.iter().any(|(url, _, _)| url != v5),
         "v5 proxy fallback must remain available"
     );
-    assert!(targets.contains(&(v5.into(), Some("dummy-token-not-a-secret"))));
-    assert!(targets.iter().all(|(url, token)| {
+    assert!(targets.contains(&(v5.into(), Some("dummy-token-not-a-secret"), None)));
+    assert!(targets.iter().all(|(url, token, _)| {
         !url.contains("web-api.gitcode.com") && (url == v5 || token.is_none())
     }));
 }

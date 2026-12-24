@@ -79,7 +79,7 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
             "/repos/MixedOwner/Mixed-Repository/releases"
         );
         assert!(targets.len() > 1, "fixture needs proxy targets");
-        for (target, _) in targets {
+        for (target, _, _) in targets {
             let target = Url::parse(&target).unwrap();
             assert_eq!(target.path(), "/repos/MixedOwner/Mixed-Repository/releases");
             assert!(
@@ -257,7 +257,7 @@ async fn real_gitcode_proxy_reads_complete_release_pages() {
         .unwrap();
         let targets = crate::github_proxies::proxy_urls(proxies, &official, false, None)
             .into_iter()
-            .map(|url| (url, None))
+            .map(|url| (url, None, None))
             .collect();
         let client = &client;
         let repo = &repo;
@@ -294,9 +294,9 @@ async fn release_api_success_stops_retries_and_remaining_targets() {
     let official = ApiTestServer::new(vec![("200 OK", "[]")]);
     let proxy = ApiTestServer::new(vec![("200 OK", "[]")]);
     let targets = vec![
-        (official.url.clone(), None),
-        (official.url.clone(), Some("test-token")),
-        (proxy.url.clone(), None),
+        (official.url.clone(), None, None),
+        (official.url.clone(), Some("test-token"), None),
+        (proxy.url.clone(), None, Some("fixture-proxy".into())),
     ];
     assert!(
         fetch_releases_from_targets(
@@ -326,8 +326,8 @@ async fn release_api_fallback_keeps_token_on_official_request_even_with_a_slow_e
         Duration::from_millis(100),
     );
     let targets = vec![
-        (official.url.clone(), Some("local-test-credential")),
-        (proxy.url.clone(), None),
+        (official.url.clone(), Some("local-test-credential"), None),
+        (proxy.url.clone(), None, Some("fixture-proxy".into())),
     ];
     let client = crate::releases::build_client(timeout).unwrap();
     let mut repo = api_test_repository();
@@ -358,10 +358,14 @@ async fn gitee_official_403_skips_token_and_proxy_success_stops_fallback() {
     let proxy = ApiTestServer::new(vec![("500 Internal Server Error", ""), ("200 OK", "[]")]);
     let remaining = ApiTestServer::new(vec![("200 OK", "[]")]);
     let targets = vec![
-        (official.url.clone(), None),
-        (official.url.clone(), Some("test-token")),
-        (proxy.url.clone(), None),
-        (remaining.url.clone(), None),
+        (official.url.clone(), None, None),
+        (official.url.clone(), Some("test-token"), None),
+        (proxy.url.clone(), None, Some("fixture-proxy".into())),
+        (
+            remaining.url.clone(),
+            None,
+            Some("fixture-remaining".into()),
+        ),
     ];
     assert!(
         fetch_releases_from_targets(
@@ -387,9 +391,13 @@ async fn gitee_proxy_403_skips_that_proxy_and_tries_the_next_one() {
     let proxy = ApiTestServer::new(vec![("403 Forbidden", "")]);
     let remaining = ApiTestServer::new(vec![("200 OK", r#"[{"tag_name":"v1.0.0"}]"#)]);
     let targets = vec![
-        (official.url.clone(), None),
-        (proxy.url.clone(), None),
-        (remaining.url.clone(), None),
+        (official.url.clone(), None, None),
+        (proxy.url.clone(), None, Some("fixture-proxy".into())),
+        (
+            remaining.url.clone(),
+            None,
+            Some("fixture-remaining".into()),
+        ),
     ];
     let (releases, received) = fetch_releases_from_targets(
         &api_test_client(),
@@ -414,7 +422,10 @@ async fn gitee_proxy_403_skips_that_proxy_and_tries_the_next_one() {
 async fn gitee_official_and_proxy_other_errors_exhaust_three_attempts_each() {
     let official = ApiTestServer::new(vec![("500 Internal Server Error", ""); 3]);
     let proxy = ApiTestServer::new(vec![("502 Bad Gateway", ""); 3]);
-    let targets = vec![(official.url.clone(), None), (proxy.url.clone(), None)];
+    let targets = vec![
+        (official.url.clone(), None, None),
+        (proxy.url.clone(), None, Some("fixture-proxy".into())),
+    ];
     assert!(
         fetch_releases_from_targets(
             &api_test_client(),
@@ -445,7 +456,7 @@ fn gitee_community_source_tag_zip_is_removed_after_real_api_parsing() {
                 {"name":"Mod.dll","browser_download_url":"https://gitee.com/Owner/Mod/releases/download/v1.8.7.15/Mod.dll"}
             ]}]"#)]);
             let releases = fetch_releases_from_targets(&api_test_client(), &RepositoryRequest::from(&repo), &server.url,
-                vec![(server.url.clone(), None)]).await.unwrap().0;
+                vec![(server.url.clone(), None, None)]).await.unwrap().0;
             assert_eq!(releases[0].assets.iter().map(|asset| asset.name.as_str()).collect::<Vec<_>>(), ["Mod.zip", "Mod.dll"]);
             assert_eq!(server.requests().len(), 1);
         });
@@ -491,8 +502,13 @@ async fn all_providers_paginate_using_raw_response_counts_and_explicit_page_one(
             let client = &client;
             let repo = &repo;
             async move {
-                fetch_releases_from_targets(client, repo, &target, vec![(target.clone(), None)])
-                    .await
+                fetch_releases_from_targets(
+                    client,
+                    repo,
+                    &target,
+                    vec![(target.clone(), None, None)],
+                )
+                .await
             }
         })
         .await
@@ -545,10 +561,10 @@ async fn all_providers_advance_api_paths_after_403_or_429() {
                     ..api_test_repository()
                 };
                 let targets = vec![
-                    (official.url.clone(), None),
-                    (official.url.clone(), Some("test-token")),
-                    (first_proxy.url.clone(), None),
-                    (next_proxy.url.clone(), None),
+                    (official.url.clone(), None, None),
+                    (official.url.clone(), Some("test-token"), None),
+                    (first_proxy.url.clone(), None, Some("fixture-first".into())),
+                    (next_proxy.url.clone(), None, Some("fixture-next".into())),
                 ];
                 let client = api_test_client();
                 let result = match api {
@@ -627,7 +643,10 @@ async fn official_and_proxy_remain_eligible_on_the_next_read_after_403_or_429() 
                 ..api_test_repository()
             };
             let client = api_test_client();
-            let targets = vec![(official.url.clone(), None), (proxy.url.clone(), None)];
+            let targets = vec![
+                (official.url.clone(), None, None),
+                (proxy.url.clone(), None, Some("fixture-proxy".into())),
+            ];
             let error = fetch_releases_from_targets(&client, &repo, &official.url, targets.clone())
                 .await
                 .unwrap_err();

@@ -326,10 +326,18 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
         Step::Proxy {
             id: "oc2ghapi-eo".into(),
         },
+        Step::Proxy {
+            id: "fixture-preferred-api".into(),
+        },
         Step::Official,
     ];
-    policy.proxies.get_mut("oc2ghapi-eo").unwrap().template =
-        "https://alternate.example/{url_path}".into();
+    let proxy = policy.proxies.get_mut("oc2ghapi-eo").unwrap();
+    proxy.template = "https://alternate.example/{url_path}".into();
+    proxy.preferred_domains = None;
+    let mut sibling = proxy.clone();
+    sibling.id = "fixture-preferred-api".into();
+    sibling.preferred_domains = Some(vec!["speed.example".into()]);
+    policy.proxies.insert(sibling.id.clone(), sibling);
     NetworkPolicy::with_snapshot(std::sync::Arc::new(policy), || {
         for token in [Some("test-token"), None] {
             assert_eq!(
@@ -338,8 +346,9 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
                     (
                         "https://alternate.example/repos/a/b/releases?per_page=100&page=2".into(),
                         None,
+                        Some("oc2ghapi-eo".into()),
                     ),
-                    (official.into(), token),
+                    (official.into(), token, None),
                 ]
             );
         }
@@ -361,7 +370,7 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
             repository_api_targets(&repo, region, official, Some("never-forward-this")).unwrap();
         let urls = targets
             .iter()
-            .map(|(url, _)| url.as_str())
+            .map(|(url, _, _)| url.as_str())
             .collect::<Vec<_>>();
         if region == "cn" {
             assert_eq!(
@@ -371,8 +380,12 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
         } else {
             assert_eq!(urls, [official]);
         }
-        for (url, token) in &targets {
+        for (url, token, proxy_id) in &targets {
             assert_eq!(*token, (url == official).then_some("never-forward-this"));
+            assert_eq!(
+                proxy_id.as_deref(),
+                (url != official).then_some("oc2ghapi-eo")
+            );
         }
     }
 }
@@ -386,10 +399,12 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
     let edgeone = (
         "https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2",
         None,
+        Some("oc2ghapi-edgeone"),
     );
     let cloudflare = (
         "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
         None,
+        Some("oc2ghapi-cloudflare"),
     );
     repo.network_plan = toml::from_str(
         "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
@@ -400,7 +415,7 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
     assert_eq!(
         targets
             .iter()
-            .map(|(url, token)| (url.as_str(), *token))
+            .map(|(url, token, proxy_id)| (url.as_str(), *token, proxy_id.as_deref()))
             .collect::<Vec<_>>(),
         [edgeone, cloudflare],
     );

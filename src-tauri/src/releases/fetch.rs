@@ -214,7 +214,7 @@ fn release_route_cache_key(
         &repo.provider,
         repo.source_id.as_deref(),
     ))]);
-    for (url, token) in targets {
+    for (url, token, _) in targets {
         hash.update([u8::from(url == official), u8::from(token.is_some())]);
         hash.update((url.len() as u64).to_le_bytes());
         hash.update(url);
@@ -335,13 +335,13 @@ async fn fetch_tags_from_targets_with_expiry(
 ) -> Result<(Vec<(String, Option<String>)>, usize, i64), ReleaseError> {
     let mut last_error = None;
     let mut skip_official = false;
-    for (index, (url, request_token)) in request_targets.into_iter().enumerate() {
+    for (index, (url, request_token, proxy_id)) in request_targets.into_iter().enumerate() {
         if skip_official && url == official {
             continue;
         }
         let target_kind = api_target_kind(official, &url, request_token);
         let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
-            .with_proxy(url != official)
+            .with_proxy_id(proxy_id.as_deref())
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds);
         match fetch_api_with_retries(client, target, |value| parse_tag_json(&value)).await {
@@ -502,7 +502,7 @@ async fn fetch_releases_from_targets_with_expiry(
 ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let mut last_error = None;
     let mut skip_official = false;
-    for (index, (url, request_token)) in request_targets.into_iter().enumerate() {
+    for (index, (url, request_token, proxy_id)) in request_targets.into_iter().enumerate() {
         if skip_official && url == official {
             continue;
         }
@@ -516,7 +516,7 @@ async fn fetch_releases_from_targets_with_expiry(
             request_token.is_some()
         );
         let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
-            .with_proxy(url != official)
+            .with_proxy_id(proxy_id.as_deref())
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds)
             .with_progressive_page(progressive_page_size);
@@ -603,7 +603,7 @@ async fn fetch_default_branch_from_targets(
 ) -> Result<String, ReleaseError> {
     let mut last_error = None;
     let mut skip_official = false;
-    for (url, request_token) in targets {
+    for (url, request_token, proxy_id) in targets {
         if skip_official && url == official {
             continue;
         }
@@ -613,7 +613,7 @@ async fn fetch_default_branch_from_targets(
             api_target_kind(official, &url, request_token)
         );
         let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
-            .with_proxy(url != official)
+            .with_proxy_id(proxy_id.as_deref())
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds);
         let fetched = fetch_api_with_retries(client, target, |value| {

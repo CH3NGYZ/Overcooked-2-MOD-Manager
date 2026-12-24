@@ -153,6 +153,7 @@ pub(crate) async fn download_with_budget(
     transfer: &TransferState,
 ) -> Result<PathBuf, String> {
     check_cancelled()?;
+    let _priority = crate::download::preferred_ip::foreground_download();
     reporter.update(DownloadProgress::connecting(label));
     fs::create_dir_all(temp_dir).map_err(|error| error.to_string())?;
     let mut temporary = TemporaryDownload {

@@ -1,6 +1,8 @@
 //! Per-origin proxy benchmarks. A DNS override never changes the request URL.
 mod groups;
+mod priority;
 mod probe;
+pub(crate) use priority::foreground_download;
 mod scores;
 pub(crate) mod transfer;
 
@@ -23,6 +25,7 @@ const EVENT: &str = "preferred-ip-status";
 const PROBE_PARALLELISM: usize = 10;
 const READY_COUNT: usize = 5;
 const READY_SPEED: u64 = 50 * 1024;
+const API_READY_SPEED: u64 = 100 * 1024;
 static CONFIG: OnceLock<ConfigService> = OnceLock::new();
 static ACTIVE: LazyLock<Mutex<Active>> = LazyLock::new(|| Mutex::new(Active::default()));
 static STATUS: LazyLock<watch::Sender<Status>> =
@@ -57,17 +60,16 @@ fn active() -> std::sync::MutexGuard<'static, Active> {
 fn matching_key<'a>(
     groups: &'a Groups,
     origin: &groups::Origin,
-    proxy_id: Option<&str>,
+    proxy_id: &str,
+    api: bool,
 ) -> Option<&'a Key> {
     groups.iter().find_map(|(key, group)| {
-        (&key.1 == origin
-            && match proxy_id {
-                Some(id) => {
-                    matches!(key.0, Intent::Release | Intent::Raw) && group.ids.contains(id)
-                }
-                None => key.0 == Intent::Api,
-            })
-        .then_some(key)
+        let matches_intent = if api {
+            key.0 == Intent::Api
+        } else {
+            matches!(key.0, Intent::Release | Intent::Raw)
+        };
+        (&key.1 == origin && matches_intent && group.ids.contains(proxy_id)).then_some(key)
     })
 }
 
@@ -118,13 +120,16 @@ impl Active {
                 _ => None,
             })
             .collect();
-        if rated
-            .iter()
-            .filter(|(speed, _)| speed.0 > READY_SPEED)
-            .count()
-            < READY_COUNT
-            && samples.values().any(|sample| *sample == Sample::Pending)
-        {
+        let ready = if key.0 == Intent::Api {
+            rated.iter().any(|(speed, _)| speed.0 >= API_READY_SPEED)
+        } else {
+            rated
+                .iter()
+                .filter(|(speed, _)| speed.0 > READY_SPEED)
+                .count()
+                >= READY_COUNT
+        };
+        if !ready && samples.values().any(|sample| *sample == Sample::Pending) {
             return None;
         }
         rated.sort_unstable();
@@ -144,7 +149,7 @@ pub(crate) fn restart_preferred_ip_benchmark() {
     }
 }
 
-async fn ranked_ips(url: &Url, proxy_id: Option<&str>) -> Vec<IpAddr> {
+async fn ranked_ips(url: &Url, proxy_id: &str, api: bool) -> Vec<IpAddr> {
     let Some(config) = CONFIG.get() else {
         return Vec::new();
     };
@@ -163,7 +168,7 @@ async fn ranked_ips(url: &Url, proxy_id: Option<&str>) -> Vec<IpAddr> {
         let worker_caught_up = {
             let state = active();
             if state.revision == Some(revision) {
-                let Some(key) = matching_key(&state.groups, &origin, proxy_id) else {
+                let Some(key) = matching_key(&state.groups, &origin, proxy_id, api) else {
                     return Vec::new();
                 };
                 if dns::has_configured_proxy() {
@@ -185,7 +190,8 @@ async fn ranked_ips(url: &Url, proxy_id: Option<&str>) -> Vec<IpAddr> {
                 return Vec::new();
             };
             if published != revision
-                || matching_key(&groups::collect(&policy, &region), &origin, proxy_id).is_none()
+                || matching_key(&groups::collect(&policy, &region), &origin, proxy_id, api)
+                    .is_none()
             {
                 return Vec::new();
             }
@@ -328,47 +334,24 @@ async fn resolve(groups: &Groups) -> Results {
 
 async fn run_round(groups: &Groups) -> Results {
     let results = resolve(groups).await;
-    // Interleave origins so one large DNS answer does not delay a small API group.
-    let mut jobs: Vec<_> = results
-        .iter()
-        .flat_map(|(key, ips)| {
-            ips.keys()
-                .enumerate()
-                .map(move |(index, ip)| (index, key.clone(), *ip))
-        })
-        .collect();
-    jobs.sort_unstable();
     {
         let mut state = active();
         state.results = Some(results);
         state.publish();
     }
-    let mut probes = stream::iter(jobs)
-        .map(|(_, key, ip)| async move {
+    priority::measure_pending(
+        &ACTIVE,
+        priority::DOWNLOADS.subscribe(),
+        |key, ip| async move {
             let url = &groups[&key].sample;
-            let result = match pin(dns::client_builder(), url, ip)
+            let client = pin(dns::client_builder(), url, ip)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-            {
-                Ok(client) => probe::measure_for(&client, url, ip, key.0).await,
-                Err(_) => Err("client"),
-            };
-            (key, ip, result)
-        })
-        .buffer_unordered(PROBE_PARALLELISM);
-    while let Some((key, ip, result)) = probes.next().await {
-        log::info!(
-            "代理优选测速：用途={:?}，主机={}，IP={}，结果={:?}",
-            key.0,
-            key.1.0,
-            ip,
-            result
-        );
-        let mut state = active();
-        let samples = state.results.as_mut().unwrap().get_mut(&key).unwrap();
-        samples.insert(ip, result.map_or(Sample::Failed, Sample::Speed));
-        state.publish();
-    }
+                .map_err(|_| "client")?;
+            probe::measure_for(&client, url, ip, key.0).await
+        },
+    )
+    .await;
     active().results.clone().unwrap_or_default()
 }
 

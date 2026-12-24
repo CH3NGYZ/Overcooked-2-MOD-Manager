@@ -114,6 +114,7 @@ async fn fetch_readme(
     reporter: &DownloadReporter,
     network: &NetworkConfig,
 ) -> Result<Vec<u8>, String> {
+    let _priority = crate::download::preferred_ip::foreground_download();
     let deadline = crate::download::preferred_ip::transfer::initial_deadline(Some(
         network.first_byte_timeout(),
     ));

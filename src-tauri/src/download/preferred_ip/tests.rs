@@ -170,9 +170,9 @@ fn validates_domain_lists_but_only_release_entries_are_benchmarked() {
 }
 
 #[test]
-fn gate_opens_on_five_strictly_fast_ips_or_completion_without_blocking_other_groups() {
+fn file_gate_opens_on_five_strictly_fast_ips_or_completion_without_blocking_other_groups() {
     let origin = ("com.example.mirror".into(), 443);
-    let api = (Intent::Api, origin.clone());
+    let api = (Intent::Release, origin.clone());
     let raw = (Intent::Raw, origin);
     let ips: Vec<IpAddr> = (1..=7).map(|n| [8, 8, 4, n].into()).collect();
     let mut state = Active::default();
@@ -214,6 +214,55 @@ fn gate_opens_on_five_strictly_fast_ips_or_completion_without_blocking_other_gro
 }
 
 #[test]
+fn api_gate_uses_one_fast_result_then_reads_the_latest_winner() {
+    const THRESHOLD: u64 = 100 * 1024;
+    let origin = ("com.example.mirror".into(), 443);
+    let api = (Intent::Api, origin.clone());
+    let release = (Intent::Release, origin);
+    let first = "8.8.8.8".parse().unwrap();
+    let faster = "1.1.1.1".parse().unwrap();
+    let slow = "9.9.9.9".parse().unwrap();
+    let mut state = Active {
+        results: Some(Results::from([
+            (
+                api.clone(),
+                BTreeMap::from([
+                    (first, Sample::Pending),
+                    (faster, Sample::Pending),
+                    (slow, Sample::Speed(THRESHOLD - 1)),
+                ]),
+            ),
+            (
+                release.clone(),
+                BTreeMap::from([
+                    (first, Sample::Speed(THRESHOLD * 10)),
+                    (faster, Sample::Pending),
+                ]),
+            ),
+        ])),
+        ..Active::default()
+    };
+    assert_eq!(state.ranked(&api), None);
+    let put = |state: &mut Active, ip, sample| {
+        state
+            .results
+            .as_mut()
+            .unwrap()
+            .get_mut(&api)
+            .unwrap()
+            .insert(ip, sample)
+    };
+    put(&mut state, first, Sample::Speed(THRESHOLD));
+    assert_eq!(state.ranked(&api).unwrap()[0], first);
+    assert_eq!(state.ranked(&release), None);
+    put(&mut state, faster, Sample::Speed(THRESHOLD + 1));
+    assert_eq!(state.ranked(&api).unwrap()[0], faster);
+    put(&mut state, first, Sample::Failed);
+    put(&mut state, faster, Sample::Failed);
+    assert_eq!(state.ranked(&api), Some(vec![slow]));
+}
+
+#[test]
 fn shared_ip_counts_once_and_finishes_only_after_each_proxy_probe() {
     let origin = ("com.example.mirror".into(), 443);
     let ip = "1.1.1.1".parse().unwrap();
@@ -241,6 +290,82 @@ fn shared_ip_counts_once_and_finishes_only_after_each_proxy_probe() {
     assert_eq!((state.status().completed, state.status().total), (1, 1));
 }
 
+#[tokio::test]
+async fn foreground_downloads_abort_and_resume_only_unfinished_probes() {
+    use std::cell::Cell;
+
+    struct Cancelled<'a>(&'a Cell<usize>);
+    impl Drop for Cancelled<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    let key = (Intent::Release, ("com.example.mirror".into(), 443));
+    let done = "1.1.1.1".parse().unwrap();
+    let failed = "8.8.8.8".parse().unwrap();
+    let slow = "9.9.9.9".parse().unwrap();
+    let state = Mutex::new(Active {
+        results: Some(Results::from([(
+            key,
+            BTreeMap::from([
+                (done, Sample::Pending),
+                (failed, Sample::Pending),
+                (slow, Sample::Pending),
+            ]),
+        )])),
+        ..Active::default()
+    });
+    let (downloads, watch) = watch::channel(0);
+    let calls = Cell::new([0; 3]);
+    let cancelled = Cell::new(0);
+    let status = || state.lock().unwrap().status();
+    let mut round = std::pin::pin!(priority::measure_pending(&state, watch, |_, ip| {
+        let calls = &calls;
+        let cancelled = &cancelled;
+        async move {
+            let index = if ip == done {
+                0
+            } else if ip == failed {
+                1
+            } else {
+                2
+            };
+            let mut counts = calls.get();
+            counts[index] += 1;
+            calls.set(counts);
+            if ip == failed {
+                return Err("request");
+            }
+            if ip == slow && counts[index] == 1 {
+                let _cancelled = Cancelled(cancelled);
+                std::future::pending::<()>().await;
+            }
+            Ok(200_000)
+        }
+    }));
+    let initial = priority::ForegroundDownload::start(&downloads);
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(calls.get(), [0, 0, 0]);
+    drop(initial);
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(calls.get(), [1, 1, 1]);
+    assert_eq!(status().completed, 2);
+
+    let release = priority::ForegroundDownload::start(&downloads);
+    let raw = priority::ForegroundDownload::start(&downloads);
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(cancelled.get(), 1, "the active probe must be dropped");
+    drop(release);
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(calls.get(), [1, 1, 1]);
+    assert_eq!(status().completed, 2);
+    drop(raw);
+    assert!(futures_util::poll!(round.as_mut()).is_ready());
+    assert_eq!(calls.get(), [1, 1, 2]);
+    assert_eq!(status().completed, 3);
+}
+
 #[test]
 fn all_benchmark_intents_use_the_corresponding_proxy_templates() {
     let fields = format!(
@@ -262,7 +387,6 @@ fn all_benchmark_intents_use_the_corresponding_proxy_templates() {
     );
     let unlisted = api
         .replace("id = 'api'", "id = 'unlisted'")
-        .replace("com.example.mirror", "com.example.unlisted")
         .replace(domains, "");
     let release = entry("release", "com.example.mirror", domains);
     let documents = BTreeMap::from([(
@@ -272,10 +396,18 @@ fn all_benchmark_intents_use_the_corresponding_proxy_templates() {
     let policy = NetworkPolicy::parse(&format!("{fields}\n{INDEX}"), &documents, PLANS).unwrap();
     let groups = groups::collect(&policy, "");
     let origin = ("com.example.mirror".into(), 443);
-    let api = matching_key(&groups, &origin, None).unwrap();
-    let other_api = matching_key(&groups, &("com.example.other".into(), 443), None).unwrap();
-    let raw = matching_key(&groups, &origin, Some("raw")).unwrap();
-    let release = matching_key(&groups, &origin, Some("release")).unwrap();
+    let api = matching_key(&groups, &origin, "api", true).unwrap();
+    let other_api = matching_key(
+        &groups,
+        &("com.example.other".into(), 443),
+        "other-api",
+        true,
+    )
+    .unwrap();
+    let raw = matching_key(&groups, &origin, "raw", false).unwrap();
+    let release = matching_key(&groups, &origin, "release", false).unwrap();
+    assert_eq!(matching_key(&groups, &origin, "unlisted", true), None);
+    assert_eq!(matching_key(&groups, &origin, "raw", true), None);
     assert_eq!(groups.len(), 4);
     assert_eq!(api.0, Intent::Api);
     assert_eq!(
@@ -295,11 +427,6 @@ fn all_benchmark_intents_use_the_corresponding_proxy_templates() {
     assert_eq!(
         groups[release].sample.as_str(),
         "https://com.example.mirror/example/fixture/releases/download/v3.1.0/sample.zip"
-    );
-    assert_eq!(matching_key(&groups, &origin, Some("unlisted")), None);
-    assert_eq!(
-        matching_key(&groups, &("com.example.unlisted".into(), 443), None),
-        None
     );
     assert!(
         NetworkPolicy::parse(

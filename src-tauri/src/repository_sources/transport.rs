@@ -63,6 +63,7 @@ pub(super) async fn download_document(
     timeout: Duration,
     reporter: Option<&crate::archive::DownloadReporter>,
 ) -> Result<(Vec<u8>, url::Url), ConfigError> {
+    let _priority = crate::download::preferred_ip::foreground_download();
     let safe_url = safe_log_address(url);
     let started_at = std::time::Instant::now();
     let request = client

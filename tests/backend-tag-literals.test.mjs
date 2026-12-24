@@ -68,6 +68,8 @@ const NON_TAG = new Set([
   'bundled.example', 'disabled.example', 'fast.example', 'first.example',
   'invalid.example', 'raw.example', 'release.example', 'remote.example',
   'second.example', 'selected.example', 'slow.example', 'halfwritten.json.tmp', 'stage.tmp',
+  // API 代理同地址去重回归里的优选 DNS 域名，不是错误 tag。
+  'speed.example',
   // 暖暖目录监听应忽略的原子写盘临时文件名，不是用户错误 tag。
   'prefer.txt.tmp',
   'dll.disabled',

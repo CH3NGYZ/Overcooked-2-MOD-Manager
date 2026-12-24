@@ -36,7 +36,7 @@ pub(super) fn repository_api_targets<'a>(
     RepositoryApiRoute::resolve(repo, region)?.targets(official, token)
 }
 
-pub(super) type ApiTargets<'a> = Vec<(String, Option<&'a str>)>;
+pub(super) type ApiTargets<'a> = Vec<(String, Option<&'a str>, Option<String>)>;
 
 pub(super) struct RepositoryApiRoute {
     policy: std::sync::Arc<NetworkPolicy>,
@@ -78,7 +78,7 @@ impl RepositoryApiRoute {
             match step {
                 // The web route owns the complete Release list, not v5 pages or other API verbs.
                 Step::WebApi => continue,
-                Step::Official => targets.push((official.to_string(), token)),
+                Step::Official => targets.push((official.to_string(), token, None)),
                 Step::Proxy { id } => {
                     let proxy = self
                         .policy
@@ -94,14 +94,14 @@ impl RepositoryApiRoute {
                         )
                         .into_iter()
                         .filter(|url| url != official)
-                        .map(|url| (url, None)),
+                        .map(|url| (url, None, Some(id.clone()))),
                     );
                 }
                 _ => return Err(ReleaseError::Http("proxy.validationFailed".into())),
             }
         }
         let mut seen = std::collections::HashSet::new();
-        targets.retain(|(url, _)| seen.insert(url.clone()));
+        targets.retain(|(url, _, _)| seen.insert(url.clone()));
         if targets.is_empty() {
             return Err(ReleaseError::Http("proxy.validationFailed".into()));
         }
@@ -118,7 +118,7 @@ pub(super) struct RepositoryApiTarget<'a> {
     attempts: usize,
     progressive_page_size: Option<u32>,
     web: bool,
-    proxy: bool,
+    proxy_id: Option<&'a str>,
 }
 
 impl<'a> RepositoryApiTarget<'a> {
@@ -132,7 +132,7 @@ impl<'a> RepositoryApiTarget<'a> {
             attempts: REPOSITORY_API_ATTEMPTS,
             progressive_page_size: None,
             web: false,
-            proxy: false,
+            proxy_id: None,
         }
     }
 
@@ -144,8 +144,8 @@ impl<'a> RepositoryApiTarget<'a> {
         }
     }
 
-    pub(super) fn with_proxy(mut self, proxy: bool) -> Self {
-        self.proxy = proxy;
+    pub(super) fn with_proxy_id(mut self, proxy_id: Option<&'a str>) -> Self {
+        self.proxy_id = proxy_id;
         self
     }
 
@@ -291,12 +291,12 @@ async fn send_repository_api(
         )
     };
     // Wait before taking a scheduler slot; official/direct and other platforms never wait.
-    if target.proxy
-        && provider == &Provider::Github
+    if provider == &Provider::Github
+        && let Some(proxy_id) = target.proxy_id
         && let Ok(parsed) = url::Url::parse(url)
     {
         use crate::download::preferred_ip::transfer::{api_clients, api_peer_matches};
-        for (ip, pinned) in api_clients(&parsed).await {
+        for (ip, pinned) in api_clients(&parsed, proxy_id).await {
             match request(&pinned)?
                 .send_api_read(provider.clone(), target.kind)
                 .await

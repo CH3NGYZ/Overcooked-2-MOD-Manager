@@ -1,4 +1,4 @@
-//! Optional Release proxy endpoints. DNS overrides never change the HTTPS URL.
+//! Per-origin proxy benchmarks. A DNS override never changes the request URL.
 mod groups;
 mod probe;
 mod scores;
@@ -6,30 +6,28 @@ pub(crate) mod transfer;
 
 use crate::config::ConfigService;
 use crate::dns;
+use crate::network_policy::Intent;
 use futures_util::{StreamExt, stream};
-use groups::{Group, Origin};
-use scores::Scores;
+use groups::{Groups, Key};
+use scores::{Results, Sample, Store};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Notify, watch};
 use url::Url;
 
 const EVENT: &str = "preferred-ip-status";
-const REFRESH: Duration = Duration::from_secs(15 * 60);
-const PROBE_PARALLELISM: usize = 5;
+const PROBE_PARALLELISM: usize = 10;
+const READY_COUNT: usize = 5;
+const READY_SPEED: u64 = 50 * 1024;
+static CONFIG: OnceLock<ConfigService> = OnceLock::new();
 static ACTIVE: LazyLock<Mutex<Active>> = LazyLock::new(|| Mutex::new(Active::default()));
 static STATUS: LazyLock<watch::Sender<Status>> =
     LazyLock::new(|| watch::channel(Status::default()).0);
-static FOREGROUND: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::channel(0).0);
-static SAVE: Notify = Notify::const_new();
 static RESTART: Notify = Notify::const_new();
-
-type Groups = BTreeMap<Origin, Group>;
-type Addresses = BTreeMap<Origin, BTreeSet<IpAddr>>;
 
 #[derive(Clone, Default, Serialize)]
 pub(crate) struct Status {
@@ -45,10 +43,9 @@ pub(crate) struct Status {
 
 #[derive(Default)]
 struct Active {
-    region: String,
+    revision: Option<u64>,
     groups: Groups,
-    addresses: Addresses,
-    scores: Scores,
+    results: Option<Results>,
     running: bool,
     generation: u64,
 }
@@ -57,9 +54,30 @@ fn active() -> std::sync::MutexGuard<'static, Active> {
     ACTIVE.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+fn matching_key<'a>(
+    groups: &'a Groups,
+    origin: &groups::Origin,
+    proxy_id: Option<&str>,
+) -> Option<&'a Key> {
+    groups.iter().find_map(|(key, group)| {
+        (&key.1 == origin
+            && match proxy_id {
+                Some(id) => {
+                    matches!(key.0, Intent::Release | Intent::Raw) && group.ids.contains(id)
+                }
+                None => key.0 == Intent::Api,
+            })
+        .then_some(key)
+    })
+}
+
 impl Active {
     fn publish(&mut self) {
         self.generation += 1;
+        STATUS.send_replace(self.status());
+    }
+
+    fn status(&self) -> Status {
         let mut status = Status {
             generation: self.generation,
             configured: !self.groups.is_empty(),
@@ -67,51 +85,47 @@ impl Active {
             running: self.running,
             ..Status::default()
         };
-        for (origin, addresses) in &self.addresses {
-            status.total += addresses.len();
-            for ip in addresses {
-                if let Some(result) = self.scores.get(&self.region, origin, *ip) {
-                    status.completed += 1;
-                    status.speeds.extend(result);
+        for samples in self.results.iter().flat_map(BTreeMap::values) {
+            status.total += samples.len();
+            for sample in samples.values() {
+                match sample {
+                    Sample::Pending => {}
+                    Sample::Failed => status.completed += 1,
+                    Sample::Speed(speed) => {
+                        status.completed += 1;
+                        status.speeds.push(*speed);
+                    }
                 }
             }
         }
         status
             .speeds
             .sort_unstable_by(|left, right| right.cmp(left));
-        status.speeds.truncate(3);
-        STATUS.send_replace(status);
+        status.speeds.truncate(10);
+        status
     }
 
-    fn ranked(&self, origin: &Origin, proxy_id: &str) -> Vec<IpAddr> {
-        if !self
-            .groups
-            .get(origin)
-            .is_some_and(|group| group.ids.contains(proxy_id))
-        {
-            return Vec::new();
-        }
-        let mut rated: Vec<_> = self
-            .addresses
-            .get(origin)
-            .into_iter()
-            .flatten()
-            .filter_map(|ip| {
-                self.scores
-                    .get(&self.region, origin, *ip)
-                    .flatten()
-                    .map(|speed| (std::cmp::Reverse(speed), *ip))
+    // None means wait; a ready empty list deliberately falls back to ordinary DNS.
+    fn ranked(&self, key: &Key) -> Option<Vec<IpAddr>> {
+        let samples = self.results.as_ref()?.get(key)?;
+        let mut rated: Vec<_> = samples
+            .iter()
+            .filter_map(|(ip, sample)| match sample {
+                Sample::Speed(speed) => Some((std::cmp::Reverse(*speed), *ip)),
+                _ => None,
             })
             .collect();
+        if rated
+            .iter()
+            .filter(|(speed, _)| speed.0 > READY_SPEED)
+            .count()
+            < READY_COUNT
+            && samples.values().any(|sample| *sample == Sample::Pending)
+        {
+            return None;
+        }
         rated.sort_unstable();
-        rated.into_iter().map(|(_, ip)| ip).collect()
-    }
-
-    fn record(&mut self, origin: &Origin, ip: IpAddr, speed: Option<u64>, transfer: bool) {
-        self.scores
-            .record(&self.region, origin, ip, speed, transfer);
-        self.publish();
-        SAVE.notify_one();
+        Some(rated.into_iter().map(|(_, ip)| ip).collect())
     }
 }
 
@@ -127,58 +141,58 @@ pub(crate) fn restart_preferred_ip_benchmark() {
     }
 }
 
-pub(super) struct Foreground;
-
-pub(super) fn foreground() -> Foreground {
-    FOREGROUND.send_modify(|count| *count += 1);
-    Foreground
-}
-
-impl Drop for Foreground {
-    fn drop(&mut self) {
-        FOREGROUND.send_modify(|count| *count -= 1);
-    }
-}
-
-pub(super) fn ranked_ips(url: &Url, proxy_id: &str) -> Option<(String, Vec<IpAddr>)> {
-    if dns::has_configured_proxy() {
-        return None;
-    }
-    let origin = groups::origin(url)?;
-    let state = active();
-    let ranked = state.ranked(&origin, proxy_id);
-    (!ranked.is_empty()).then(|| (state.region.clone(), ranked))
-}
-
-pub(super) fn record_transfer(
-    url: &str,
-    proxy_id: &str,
-    region: &str,
-    ip: IpAddr,
-    bytes_per_second: u64,
-) {
-    let Some(origin) = Url::parse(url).ok().as_ref().and_then(groups::origin) else {
-        return;
+async fn ranked_ips(url: &Url, proxy_id: Option<&str>) -> Vec<IpAddr> {
+    let Some(config) = CONFIG.get() else {
+        return Vec::new();
     };
-    let mut state = active();
-    if state.region == region
-        && state
-            .groups
-            .get(&origin)
-            .is_some_and(|group| group.ids.contains(proxy_id))
-        && state
-            .addresses
-            .get(&origin)
-            .is_some_and(|addresses| addresses.contains(&ip))
-        && bytes_per_second > 0
-    {
-        log::info!(
-            "Release 代理传输测速：主机={}，IP={}，速度={} B/s",
-            origin.0,
-            ip,
-            bytes_per_second
-        );
-        state.record(&origin, ip, Some(bytes_per_second), true);
+    let Some(origin) = groups::origin(url) else {
+        return Vec::new();
+    };
+    let mut updates = STATUS.subscribe();
+    let mut selection = config.data_selection_changes();
+    let mut proxy = dns::network_proxy_changes();
+    let revision = *selection.borrow_and_update();
+    if dns::has_configured_proxy() {
+        return Vec::new();
+    }
+    loop {
+        // A request can see the new source policy before the benchmark worker sees its revision.
+        let worker_caught_up = {
+            let state = active();
+            if state.revision == Some(revision) {
+                let Some(key) = matching_key(&state.groups, &origin, proxy_id) else {
+                    return Vec::new();
+                };
+                if dns::has_configured_proxy() {
+                    return Vec::new();
+                }
+                if let Some(ips) = state.ranked(key) {
+                    return ips;
+                }
+                if !state.running {
+                    return Vec::new();
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if !worker_caught_up {
+            let Some((policy, region, published)) = config.published_proxy_policy() else {
+                return Vec::new();
+            };
+            if published != revision
+                || matching_key(&groups::collect(&policy, &region), &origin, proxy_id).is_none()
+            {
+                return Vec::new();
+            }
+        }
+        tokio::select! {
+            biased;
+            _ = selection.changed() => return Vec::new(),
+            _ = proxy.changed() => return Vec::new(),
+            change = updates.changed() => if change.is_err() { return Vec::new(); },
+        }
     }
 }
 
@@ -187,11 +201,14 @@ pub(super) fn pin(
     url: &Url,
     ip: IpAddr,
 ) -> reqwest::ClientBuilder {
-    let (host, port) = groups::origin(url).expect("preferred Release HTTPS origin");
+    let (host, port) = groups::origin(url).expect("preferred proxy HTTPS origin");
     builder.resolve(&host, SocketAddr::new(ip, port))
 }
 
 pub(crate) fn start(app: AppHandle, config: ConfigService) {
+    if CONFIG.set(config.clone()).is_err() {
+        return;
+    }
     let mut updates = STATUS.subscribe();
     tauri::async_runtime::spawn(async move {
         while updates.changed().await.is_ok() {
@@ -199,84 +216,78 @@ pub(crate) fn start(app: AppHandle, config: ConfigService) {
             let _ = app.emit(EVENT, status);
         }
     });
-    // Old 256 KiB snapshots are not comparable to the timed 10 MiB probes.
-    let cache = config.cache_dir().join("preferred-release-ips-v2.json");
     tauri::async_runtime::spawn(async move {
+        let cache = config
+            .config_path()
+            .with_file_name("preferred-proxy-ips.json");
         let path = cache.clone();
-        let saved = tokio::task::spawn_blocking(move || Scores::load(&path))
+        let mut store = tokio::task::spawn_blocking(move || Store::load(&path))
             .await
             .unwrap_or_default();
-        active().scores = saved;
-        tauri::async_runtime::spawn(async move {
-            loop {
-                SAVE.notified().await;
-                let scores = active().scores.clone();
-                let path = cache.clone();
-                let _ = tokio::task::spawn_blocking(move || scores.save(&path)).await;
-            }
-        });
         let mut selection = config.data_selection_changes();
         let mut proxy = dns::network_proxy_changes();
-        let mut restart = false;
-        let mut previous_revision = None;
+        let mut restart = None;
         loop {
             let revision = *selection.borrow_and_update();
-            proxy.borrow_and_update();
-            // Settings and startup already load the selected source through the shared gate.
-            // A switch temporarily has no published policy; never measure the baked fallback.
-            let (region, groups, benchmark_url) = match config.published_proxy_policy() {
+            let explicit_proxy = proxy.borrow_and_update().is_some();
+            let (groups, scope) = match config.published_proxy_policy() {
                 Some((policy, region, published)) if published == revision => {
+                    let (provider, current) = config.data_selection();
+                    if current != revision {
+                        continue;
+                    }
                     let groups = groups::collect(&policy, &region);
-                    let benchmark_url = policy
-                        .release_benchmark
-                        .as_ref()
-                        .map(|asset| asset.url.clone());
-                    (region, groups, benchmark_url)
+                    let scope = scores::scope(provider, &region, &groups);
+                    (groups, scope)
                 }
                 Some(_) => continue,
-                None => (String::new(), Groups::new(), None),
+                None => (Groups::new(), String::new()),
             };
-            let new_selection = previous_revision.replace(revision) != Some(revision);
-            let force = std::mem::take(&mut restart) && !new_selection;
-            let running = !groups.is_empty() && !dns::has_configured_proxy();
+            let can_run = !groups.is_empty() && !explicit_proxy;
+            if restart.take() == Some(revision) && can_run {
+                store.remove(&scope);
+                let _ = store.save(&cache);
+            }
+            let cached = can_run.then(|| store.get(&scope, &groups)).flatten();
+            let (results, delay) = cached.map_or((None, scores::LIFETIME), |(results, delay)| {
+                (Some(results), delay)
+            });
+            let needs_probe = can_run && results.is_none();
             {
                 let mut state = active();
-                state.region = region;
+                state.revision = Some(revision);
                 state.groups = groups.clone();
-                state.running = running;
-                let new_sample =
-                    benchmark_url.is_some_and(|url| state.scores.select_benchmark_url(url));
-                if new_sample {
-                    SAVE.notify_one();
-                }
-                if new_selection || new_sample || force || !running {
-                    state.addresses.clear();
-                }
+                state.results = results;
+                state.running = needs_probe;
                 state.publish();
             }
             let round = async {
-                if running {
-                    run_round(&groups, force).await;
+                if needs_probe {
+                    let results = run_round(&groups).await;
                     {
                         let mut state = active();
                         state.running = false;
                         state.publish();
                     }
+                    store.record(scope, results);
+                    if let Err(error) = store.save(&cache) {
+                        log::warn!("保存代理测速缓存失败：{}", error.kind());
+                    }
                 }
-                tokio::time::sleep(REFRESH).await;
+                tokio::time::sleep(delay).await;
             };
             tokio::select! {
                 biased;
                 changed = selection.changed() => if changed.is_err() { return; },
                 changed = proxy.changed() => if changed.is_err() { return; },
-                () = RESTART.notified() => restart = true,
+                () = RESTART.notified() => restart = Some(revision),
                 () = round => {},
             }
         }
     });
 }
 
-async fn resolve(groups: &Groups) -> Addresses {
+async fn resolve(groups: &Groups) -> Results {
     let domains: BTreeSet<_> = groups
         .values()
         .flat_map(|group| group.domains.iter().cloned())
@@ -293,85 +304,69 @@ async fn resolve(groups: &Groups) -> Addresses {
                     .collect(),
                 _ => Vec::new(),
             };
-            if ips.is_empty() {
-                log::info!("Release 代理优选域名无可用公网地址：{}", host);
-            }
             (host, ips)
         })
-        .buffer_unordered(4)
+        .buffer_unordered(PROBE_PARALLELISM)
         .collect()
         .await;
     groups
         .iter()
-        .map(|(origin, group)| {
+        .map(|(key, group)| {
             let ips = group
                 .domains
                 .iter()
                 .flat_map(|host| &resolved[host])
-                .copied()
+                .map(|ip| (*ip, Sample::Pending))
                 .collect();
-            (origin.clone(), ips)
+            (key.clone(), ips)
         })
         .collect()
 }
 
-async fn run_round(groups: &Groups, force: bool) {
-    let addresses = resolve(groups).await;
-    let jobs = {
+async fn run_round(groups: &Groups) -> Results {
+    let results = resolve(groups).await;
+    // Interleave origins so one large DNS answer does not delay a small API group.
+    let mut jobs: Vec<_> = results
+        .iter()
+        .flat_map(|(key, ips)| {
+            ips.keys()
+                .enumerate()
+                .map(move |(index, ip)| (index, key.clone(), *ip))
+        })
+        .collect();
+    jobs.sort_unstable();
+    {
         let mut state = active();
-        if force {
-            let region = state.region.clone();
-            state.scores.clear_samples(&region, &addresses);
-            SAVE.notify_one();
-        }
-        let mut jobs = Vec::new();
-        for (origin, ips) in &addresses {
-            for &ip in ips {
-                if state.scores.get(&state.region, origin, ip).is_none() {
-                    jobs.push((origin.clone(), groups[origin].sample.clone(), ip));
-                }
-            }
-        }
-        state.addresses = addresses;
+        state.results = Some(results);
         state.publish();
-        jobs
-    };
+    }
     let mut probes = stream::iter(jobs)
-        .map(|(origin, url, ip)| async move { (origin, ip, measure_when_idle(&url, ip).await) })
+        .map(|(_, key, ip)| async move {
+            let url = &groups[&key].sample;
+            let result = match pin(dns::client_builder(), url, ip)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+            {
+                Ok(client) => probe::measure_for(&client, url, ip, key.0).await,
+                Err(_) => Err("client"),
+            };
+            (key, ip, result)
+        })
         .buffer_unordered(PROBE_PARALLELISM);
-    while let Some((origin, ip, result)) = probes.next().await {
-        match result {
-            Ok(speed) => log::info!(
-                "Release 代理优选测速：主机={}，IP={}，速度={} B/s",
-                origin.0,
-                ip,
-                speed
-            ),
-            Err(reason) => log::info!(
-                "Release 代理优选测速失败：主机={}，IP={}，原因={}",
-                origin.0,
-                ip,
-                reason
-            ),
-        }
-        active().record(&origin, ip, result.ok(), false);
+    while let Some((key, ip, result)) = probes.next().await {
+        log::info!(
+            "代理优选测速：用途={:?}，主机={}，IP={}，结果={:?}",
+            key.0,
+            key.1.0,
+            ip,
+            result
+        );
+        let mut state = active();
+        let samples = state.results.as_mut().unwrap().get_mut(&key).unwrap();
+        samples.insert(ip, result.map_or(Sample::Failed, Sample::Speed));
+        state.publish();
     }
-}
-
-async fn measure_when_idle(url: &Url, ip: IpAddr) -> Result<u64, &'static str> {
-    let client = pin(dns::client_builder(), url, ip)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "client")?;
-    let mut foreground = FOREGROUND.subscribe();
-    loop {
-        let _ = foreground.wait_for(|count| *count == 0).await;
-        tokio::select! {
-            biased;
-            _ = foreground.wait_for(|count| *count > 0) => {},
-            result = probe::measure(&client, url, ip) => return result,
-        }
-    }
+    active().results.clone().unwrap_or_default()
 }
 
 #[cfg(test)]

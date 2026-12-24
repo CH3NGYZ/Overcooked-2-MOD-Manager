@@ -1,4 +1,5 @@
 use crate::http_diagnostics::HttpRequestExt;
+use crate::network_policy::Intent;
 use reqwest::{StatusCode, header};
 use std::net::IpAddr;
 use std::time::Duration;
@@ -10,19 +11,26 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Measures throughput from request start until the byte cap or deadline.
 /// The caller must supply a TLS-verifying, IP-pinned client with redirects disabled.
-pub(super) async fn measure(
+pub(super) async fn measure_for(
     client: &reqwest::Client,
     url: &url::Url,
     ip: IpAddr,
+    intent: Intent,
 ) -> Result<u64, &'static str> {
     let started = Instant::now();
     let deadline = started + PROBE_TIMEOUT;
     let mut received = 0;
+    let mut json = Vec::new();
     let elapsed = tokio::time::timeout_at(deadline, async {
-        let mut response = client
+        let mut request = client
             .get(url.clone())
-            .header(header::RANGE, format!("bytes=0-{SAMPLE_END}"))
-            .header(header::ACCEPT_ENCODING, "identity")
+            .header(header::ACCEPT_ENCODING, "identity");
+        if intent == Intent::Api {
+            request = request.header(header::ACCEPT, "application/vnd.github+json");
+        } else {
+            request = request.header(header::RANGE, format!("bytes=0-{SAMPLE_END}"));
+        }
+        let mut response = request
             .send_logged_metadata()
             .await
             .map_err(|_| "request")?;
@@ -35,12 +43,31 @@ pub(super) async fn measure(
         }) {
             return Err("peer");
         }
-        if response.status() != StatusCode::PARTIAL_CONTENT {
-            return Err("status");
-        }
-        if !valid_content_range(response.headers()) {
-            return Err("range");
-        }
+        let length = response.content_length();
+        let expected = match (intent, response.status()) {
+            (Intent::Release | Intent::Raw, StatusCode::PARTIAL_CONTENT) => {
+                let expected = content_range_length(response.headers()).ok_or("range")?;
+                if intent == Intent::Release && expected != SAMPLE_BYTES {
+                    return Err("range");
+                }
+                if length.is_some_and(|length| length != expected as u64) {
+                    return Err("length");
+                }
+                Some(expected as u64)
+            }
+            (Intent::Api | Intent::Raw, StatusCode::OK) => {
+                if response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"))
+                {
+                    return Err("content-type");
+                }
+                length
+            }
+            _ => return Err("status"),
+        };
         if response
             .headers()
             .get_all(header::CONTENT_ENCODING)
@@ -49,32 +76,49 @@ pub(super) async fn measure(
         {
             return Err("encoding");
         }
-        if response
-            .content_length()
-            .is_some_and(|length| length != SAMPLE_BYTES as u64)
-        {
-            return Err("length");
-        }
-
         loop {
             let chunk = response.chunk().await;
             let now = Instant::now();
-            // The body can become ready on the same poll as the timeout.
             if now >= deadline {
-                return Ok(PROBE_TIMEOUT);
+                return Err("timeout");
             }
-            let chunk = chunk.map_err(|_| "body")?.ok_or("length")?;
-            if chunk.len() > SAMPLE_BYTES - received {
+            let Some(chunk) = chunk.map_err(|_| "body")? else {
+                if expected.is_some_and(|length| length != received as u64) {
+                    return Err("length");
+                }
+                return Ok(now - started);
+            };
+            let remaining = SAMPLE_BYTES - received;
+            if chunk.len() > remaining
+                && (intent != Intent::Raw || response.status() != StatusCode::OK)
+            {
                 return Err("length");
             }
-            received += chunk.len();
-            if received == SAMPLE_BYTES {
+            received += chunk.len().min(remaining);
+            if expected.is_some_and(|length| length < received as u64) {
+                return Err("length");
+            }
+            if intent == Intent::Api {
+                json.extend_from_slice(&chunk);
+            }
+            if received == SAMPLE_BYTES || expected == Some(received as u64) {
                 return Ok(now - started);
             }
         }
     })
     .await
-    .unwrap_or(Ok(PROBE_TIMEOUT))?;
+    .unwrap_or(Err("timeout"));
+    let elapsed = match elapsed {
+        Err("timeout") if intent != Intent::Api && received > 0 => PROBE_TIMEOUT,
+        other => other?,
+    };
+    if intent == Intent::Api
+        && !serde_json::from_slice::<Vec<serde_json::Value>>(&json).is_ok_and(|items| {
+            !items.is_empty() && items.iter().all(|item| item["tag_name"].is_string())
+        })
+    {
+        return Err("json");
+    }
 
     if received == 0 {
         return Err("timeout");
@@ -83,17 +127,34 @@ pub(super) async fn measure(
     Ok((bytes_per_second as u64).max(1))
 }
 
-fn valid_content_range(headers: &header::HeaderMap) -> bool {
+fn content_range_length(headers: &header::HeaderMap) -> Option<usize> {
     let values = headers.get_all(header::CONTENT_RANGE);
     let mut ranges = values.iter();
-    let prefix = format!("bytes 0-{SAMPLE_END}/");
-    let total = ranges
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix(prefix.as_str()))
-        .filter(|total| total.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|total| total.parse::<u64>().ok());
-    ranges.next().is_none() && total.is_some_and(|total| total >= SAMPLE_BYTES as u64)
+    let (end, total) = ranges
+        .next()?
+        .to_str()
+        .ok()?
+        .strip_prefix("bytes 0-")?
+        .split_once('/')?;
+    if ranges.next().is_some()
+        || ![end, total]
+            .iter()
+            .all(|value| value.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let total = total.parse::<u64>().ok()?;
+    let expected = total.min(SAMPLE_BYTES as u64) as usize;
+    (end.parse::<usize>().ok()?.checked_add(1)? == expected).then_some(expected)
+}
+
+#[cfg(test)]
+async fn measure(
+    client: &reqwest::Client,
+    url: &url::Url,
+    ip: IpAddr,
+) -> Result<u64, &'static str> {
+    measure_for(client, url, ip, Intent::Release).await
 }
 
 #[cfg(test)]
@@ -115,6 +176,16 @@ mod tests {
     }
 
     async fn serve(listener: TcpListener, status: &str, fields: &str, body: &[u8]) -> TcpStream {
+        serve_for(listener, status, fields, body, Intent::Release).await
+    }
+
+    async fn serve_for(
+        listener: TcpListener,
+        status: &str,
+        fields: &str,
+        body: &[u8],
+        intent: Intent,
+    ) -> TcpStream {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut request = Vec::new();
         while !request.ends_with(b"\r\n\r\n") {
@@ -125,7 +196,11 @@ mod tests {
         }
         let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
         assert!(request.starts_with("get /sample http/1.1\r\n"));
-        assert!(request.contains("\r\nrange: bytes=0-10485759\r\n"));
+        assert_eq!(
+            request.contains("\r\nrange: bytes=0-10485759\r\n"),
+            intent != Intent::Api
+        );
+        assert!(!request.contains("\r\nauthorization:"));
         assert!(request.contains("\r\naccept-encoding: identity\r\n"));
 
         let head = format!("HTTP/1.1 {status}\r\n{fields}Connection: close\r\n\r\n");
@@ -156,6 +231,68 @@ mod tests {
         .await
         .expect("loopback probe and fixture must finish");
         result
+    }
+
+    #[tokio::test]
+    async fn raw_accepts_small_files_and_api_only_accepts_a_real_release_list() {
+        for (intent, status, content_type, range, body, valid) in [
+            (
+                Intent::Raw,
+                "206 Partial Content",
+                "application/octet-stream",
+                "Content-Range: bytes 0-3/4\r\n",
+                "MZ00",
+                true,
+            ),
+            (
+                Intent::Raw,
+                "200 OK",
+                "application/octet-stream",
+                "",
+                "MZ00",
+                true,
+            ),
+            (
+                Intent::Raw,
+                "200 OK",
+                "text/html;charset=utf-8",
+                "",
+                "<p>error</p>",
+                false,
+            ),
+            (
+                Intent::Api,
+                "200 OK",
+                "application/json",
+                "",
+                r#"[{"tag_name":"v1"}]"#,
+                true,
+            ),
+            (
+                Intent::Api,
+                "200 OK",
+                "application/json",
+                "",
+                r#"{"message":"rate limited"}"#,
+                false,
+            ),
+        ] {
+            let (listener, url) = listen().await;
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let fields = format!(
+                "Content-Type: {content_type}\r\nContent-Length: {}\r\n{range}",
+                body.len()
+            );
+            let (result, _) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+                tokio::join!(
+                    measure_for(&client, &url, LOOPBACK, intent),
+                    serve_for(listener, status, &fields, body.as_bytes(), intent)
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(result.is_ok(), valid, "{intent:?} {result:?}");
+        }
     }
 
     #[tokio::test]

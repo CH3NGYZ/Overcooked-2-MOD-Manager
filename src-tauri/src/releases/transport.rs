@@ -118,6 +118,7 @@ pub(super) struct RepositoryApiTarget<'a> {
     attempts: usize,
     progressive_page_size: Option<u32>,
     web: bool,
+    proxy: bool,
 }
 
 impl<'a> RepositoryApiTarget<'a> {
@@ -131,6 +132,7 @@ impl<'a> RepositoryApiTarget<'a> {
             attempts: REPOSITORY_API_ATTEMPTS,
             progressive_page_size: None,
             web: false,
+            proxy: false,
         }
     }
 
@@ -140,6 +142,11 @@ impl<'a> RepositoryApiTarget<'a> {
             attempts: 1,
             ..Self::new(url, &Provider::Gitcode, None)
         }
+    }
+
+    pub(super) fn with_proxy(mut self, proxy: bool) -> Self {
+        self.proxy = proxy;
+        self
     }
 
     pub(super) fn with_kind(mut self, kind: RepositoryKind) -> Self {
@@ -273,13 +280,39 @@ async fn send_repository_api(
         provider,
         token.is_some()
     );
-    let request = crate::providers::api_request(client, url, provider, token)?
-        .header(
-            reqwest::header::CACHE_CONTROL,
-            "no-cache, no-store, max-age=0",
+    let request = |client: &Client| {
+        Ok::<_, ReleaseError>(
+            crate::providers::api_request(client, url, provider, token)?
+                .header(
+                    reqwest::header::CACHE_CONTROL,
+                    "no-cache, no-store, max-age=0",
+                )
+                .header(reqwest::header::PRAGMA, "no-cache"),
         )
-        .header(reqwest::header::PRAGMA, "no-cache");
-    Ok(request.send_api_read(provider.clone(), target.kind).await?)
+    };
+    // Wait before taking a scheduler slot; official/direct and other platforms never wait.
+    if target.proxy
+        && provider == &Provider::Github
+        && let Ok(parsed) = url::Url::parse(url)
+    {
+        use crate::download::preferred_ip::transfer::{api_clients, api_peer_matches};
+        for (ip, pinned) in api_clients(&parsed).await {
+            match request(&pinned)?
+                .send_api_read(provider.clone(), target.kind)
+                .await
+            {
+                Ok((permit, response)) if api_peer_matches(&parsed, ip, &response) => {
+                    return Ok((permit, response));
+                }
+                Ok(_) => break,
+                Err(error) if error.is_connect() || error.is_timeout() => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(request(client)?
+        .send_api_read(provider.clone(), target.kind)
+        .await?)
 }
 
 async fn fetch_api_json(

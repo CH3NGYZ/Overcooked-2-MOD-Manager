@@ -112,14 +112,15 @@ function mounted(t) {
     root, calls, restarts, unmount,
     button: () => collect(root, node => node.props?.['data-testid'] === 'preferred-ip-status')[0],
     restartButton: () => collect(root, node => node.tag === 'button' && node.props['data-testid'] === 'preferred-ip-restart')[0],
-    rows: () => collect(root, node => node.tag === 'tr').slice(0, 3).map(row => row.children.map(text)),
+    rows: () => collect(root, node => node.tag === 'tr').slice(0, 2).map(row => row.children.map(text)),
+    speeds: () => collect(root, node => node.tag === 'li').map(text),
     percent: () => collect(root, node => node.props?.role === 'progressbar')[0]?.props['aria-valuenow'],
     registered: () => listening.resolve(42), resolve: reading.resolve,
     emit: payload => callback({ event: 'preferred-ip-status', id: 42, payload }),
   }
 }
 
-test('real benchmark popover shows only anonymous, descending top-three rates and ignores stale updates', async t => {
+test('real benchmark popover shows up to ten anonymous, descending speed rows and ignores stale updates', async t => {
   const ui = mounted(t)
   assert.equal(ui.button(), undefined)
   assert.deepEqual(ui.calls, [listenCall])
@@ -127,7 +128,7 @@ test('real benchmark popover shows only anonymous, descending top-three rates an
   await settle()
   assert.deepEqual(ui.calls, [listenCall, fetchCall])
 
-  const speeds = [32 * 1024, 4 * 1024 ** 2, 3 * 1024 ** 2, 800 * 1024, '192.0.2.80']
+  const speeds = [...Array.from({ length: 12 }, (_, index) => (index + 1) * 1024), '192.0.2.80']
   ui.emit(snapshot(2, { running: true, completed: 2, total: 5, speeds, ip: '192.0.2.80', host: 'hidden.example.test' }))
   ui.resolve(snapshot(1, { configured: false }))
   await settle()
@@ -136,9 +137,10 @@ test('real benchmark popover shows only anonymous, descending top-three rates an
   assert.match(button.props.class, /\bactivity\b/)
   assert.equal(text(button), '')
   await button.props.onClick()
-  assert.deepEqual(ui.rows(), [['Status', 'Testing'], ['Progress', '2/5'], ['Top speeds', '4.0 MB/s, 3.0 MB/s, 800 KB/s']])
+  assert.deepEqual(ui.rows(), [['Status', 'Testing'], ['Progress', '2/5']])
+  assert.deepEqual(ui.speeds(), Array.from({ length: 10 }, (_, index) => `${12 - index} KB/s`))
   assert.equal(ui.percent(), 40)
-  assert.equal(speeds[0], 32 * 1024)
+  assert.equal(speeds[0], 1024)
   assert.doesNotMatch(text(ui.root), /192\.0\.2\.80|hidden\.example\.test/)
 
   ui.emit(snapshot(1, { configured: false }))
@@ -146,7 +148,8 @@ test('real benchmark popover shows only anonymous, descending top-three rates an
   assert.equal(ui.percent(), 40)
   ui.emit(snapshot(3, { completed: 5, total: 5, speeds: [1024] }))
   await settle()
-  assert.deepEqual(ui.rows(), [['Status', 'Complete'], ['Progress', '5/5'], ['Top speeds', '1 KB/s']])
+  assert.deepEqual(ui.rows(), [['Status', 'Complete'], ['Progress', '5/5']])
+  assert.deepEqual(ui.speeds(), ['1 KB/s'])
   assert.equal(ui.percent(), 100)
   locale.value = 'zh-CN'
   await settle()
@@ -168,7 +171,9 @@ test('the initial configured snapshot shows idle and empty results without an ev
   ui.resolve(snapshot(1))
   await settle()
   await ui.button().props.onClick()
-  assert.deepEqual(ui.rows(), [['Status', 'Idle'], ['Progress', '0/0'], ['Top speeds', '—']])
+  assert.deepEqual(ui.rows(), [['Status', 'Idle'], ['Progress', '0/0']])
+  assert.deepEqual(ui.speeds(), [])
+  assert.match(text(ui.root), /Top speeds—/)
   assert.equal(ui.percent(), 0)
 })
 
@@ -189,7 +194,8 @@ test('retest replaces a running round through IPC without changing progress befo
   assert.deepEqual(ui.calls, [listenCall, fetchCall, restartCall])
   assert.equal(button.props['aria-disabled'], true)
   assert.equal(button.props.loading, true)
-  assert.deepEqual(ui.rows(), [['Status', 'Testing'], ['Progress', '2/5'], ['Top speeds', '1 KB/s']])
+  assert.deepEqual(ui.rows(), [['Status', 'Testing'], ['Progress', '2/5']])
+  assert.deepEqual(ui.speeds(), ['1 KB/s'])
 
   ui.restarts[0].resolve()
   await pending
@@ -200,7 +206,8 @@ test('retest replaces a running round through IPC without changing progress befo
 
   ui.emit(snapshot(2, { running: true, total: 5 }))
   await settle()
-  assert.deepEqual(ui.rows(), [['Status', 'Testing'], ['Progress', '0/5'], ['Top speeds', '—']])
+  assert.deepEqual(ui.rows(), [['Status', 'Testing'], ['Progress', '0/5']])
+  assert.deepEqual(ui.speeds(), [])
   assert.equal(ui.percent(), 0)
   assert.deepEqual(ui.calls, [listenCall, fetchCall, restartCall])
 })

@@ -165,7 +165,6 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
     C: FnMut() -> bool,
 {
-    let _foreground = preferred_ip::foreground();
     let policy = RacePolicy::from_network(network)
         .with_execution(context.as_ref().and_then(|value| value.execution))?;
     race_candidates(

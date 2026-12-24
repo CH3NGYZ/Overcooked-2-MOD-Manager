@@ -34,10 +34,19 @@ pub(crate) async fn load_verified_text_document<T>(
         |candidate, reporter| {
             let client = client.clone();
             async move {
-                let (bytes, _) =
-                    download_document(&client, &candidate.url, timeout, Some(&reporter))
-                        .await
-                        .map_err(|error| error.to_string())?;
+                let url = &candidate.url;
+                let reporter = &reporter;
+                let (bytes, _) = crate::download::preferred_ip::transfer::download(
+                    &candidate,
+                    &client,
+                    network.configured_proxy_url().is_none(),
+                    |client| async move {
+                        download_document(&client, url, timeout, Some(reporter))
+                            .await
+                            .map_err(|error| error.to_string())
+                    },
+                )
+                .await?;
                 crate::archive::validate_download_bytes(
                     &bytes,
                     verified.expected_size,

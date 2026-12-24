@@ -77,6 +77,8 @@ pub(super) async fn download_document(
         .send_logged()
         .await
         .map_err(|error| ConfigError::Read(error.without_url().to_string()))?;
+    crate::download::preferred_ip::transfer::observe_response(&response)
+        .map_err(ConfigError::Read)?;
     let status = response.status();
     if !status.is_success() {
         return Err(ConfigError::Read(format!("HTTP {}", status.as_u16())));

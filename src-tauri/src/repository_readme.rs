@@ -114,7 +114,9 @@ async fn fetch_readme(
     reporter: &DownloadReporter,
     network: &NetworkConfig,
 ) -> Result<Vec<u8>, String> {
-    let deadline = Some(tokio::time::Instant::now() + network.first_byte_timeout());
+    let deadline = crate::download::preferred_ip::transfer::initial_deadline(Some(
+        network.first_byte_timeout(),
+    ));
     let response = crate::archive::send_before_first_byte_deadline(
         client
             .get(url)
@@ -134,6 +136,7 @@ async fn fetch_readme(
         status
     );
     if status == StatusCode::NOT_FOUND {
+        crate::download::preferred_ip::transfer::accept_initial();
         return Err(NOT_FOUND.into());
     }
     if !status.is_success() {
@@ -153,6 +156,7 @@ async fn fetch_readme(
     progress.total = response.content_length();
     let mut stream = response.bytes_stream();
     let mut chunk = crate::archive::first_nonempty_chunk(&mut stream, deadline).await?;
+    crate::download::preferred_ip::transfer::accept_initial();
     while let Some(bytes) = chunk {
         let chunk_bytes = bytes;
         if content.len() + chunk_bytes.len() > MAX_README_BYTES {
@@ -182,7 +186,15 @@ async fn download_readme(
         planned.candidates,
         || cancelled.load(Ordering::Acquire),
         |candidate, reporter| async move {
-            fetch_readme(client, &candidate.url, &reporter, network).await
+            let url = &candidate.url;
+            let reporter = &reporter;
+            crate::download::preferred_ip::transfer::download(
+                &candidate,
+                client,
+                network.configured_proxy_url().is_none(),
+                |client| async move { fetch_readme(&client, url, reporter, network).await },
+            )
+            .await
         },
         NOT_FOUND,
         network,

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 const MAX_ROUTE_STEPS: usize = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Intent {
     Api,
@@ -134,13 +134,17 @@ pub(crate) struct NetworkPolicy {
     pub proxies: BTreeMap<String, Proxy>,
     pub plans: BTreeMap<String, RequestPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub release_benchmark: Option<ReleaseBenchmark>,
+    pub release_benchmark: Option<FileBenchmark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_benchmark: Option<FileBenchmark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_benchmark_url: Option<String>,
     proxy_order: Vec<String>,
     defaults: Vec<DefaultPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ReleaseBenchmark {
+pub(crate) struct FileBenchmark {
     pub provider: Provider,
     pub url: String,
 }
@@ -150,6 +154,8 @@ pub(crate) struct ReleaseBenchmark {
 struct ProxyIndex {
     schema_version: u32,
     release_benchmark_url: Option<String>,
+    raw_benchmark_url: Option<String>,
+    api_benchmark_url: Option<String>,
     #[serde(default)]
     proxy_sources: Vec<ProxySource>,
 }
@@ -307,7 +313,15 @@ impl NetworkPolicy {
         let mut snapshot = Self {
             release_benchmark: index
                 .release_benchmark_url
-                .map(validation::release_benchmark)
+                .map(|url| validation::file_benchmark(url, Intent::Release))
+                .transpose()?,
+            raw_benchmark: index
+                .raw_benchmark_url
+                .map(|url| validation::file_benchmark(url, Intent::Raw))
+                .transpose()?,
+            api_benchmark_url: index
+                .api_benchmark_url
+                .map(validation::api_benchmark)
                 .transpose()?,
             ..Self::default()
         };

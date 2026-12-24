@@ -18,7 +18,9 @@ pub(crate) use crate::providers::{
     repository_file_url,
 };
 pub(crate) use assets::{select_cached_release, select_install_asset};
-pub(crate) use client::{build_client, build_download_client, download_client_builder};
+pub(crate) use client::{
+    api_client_builder, build_client, build_download_client, download_client_builder,
+};
 pub(crate) use fetch::{
     cached_releases_with_expiry, cached_releases_with_pages, fetch_repository_default_branch,
 };

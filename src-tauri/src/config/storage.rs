@@ -243,7 +243,7 @@ impl ConfigService {
 
     // Startup diagnostics must not create or migrate configuration. Production
     // open/load/save already refresh this cache before exposing configuration.
-    fn network_snapshot(&self) -> NetworkConfig {
+    pub(crate) fn network_snapshot(&self) -> NetworkConfig {
         self.cache
             .lock()
             .unwrap_or_else(|error| error.into_inner())

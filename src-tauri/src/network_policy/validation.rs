@@ -67,8 +67,9 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn release_benchmark(url: String) -> Result<ReleaseBenchmark, String> {
-    const INVALID: &str = "proxy.validationFailed";
+const INVALID: &str = "proxy.validationFailed";
+
+fn public_sample(url: &str) -> Result<url::Url, String> {
     if url.len() > 2048
         || url
             .chars()
@@ -76,23 +77,56 @@ pub(super) fn release_benchmark(url: String) -> Result<ReleaseBenchmark, String>
     {
         return Err(INVALID.into());
     }
-    let parsed = url::Url::parse(&url).map_err(|_| INVALID)?;
+    let parsed = url::Url::parse(url).map_err(|_| INVALID)?;
     if parsed.scheme() != "https"
-        || parsed.port().is_some()
+        || !parsed.domain().is_some_and(dns_name)
         || !parsed.username().is_empty()
         || parsed.password().is_some()
-        || parsed.query().is_some()
         || parsed.fragment().is_some()
-        || !parsed
-            .path_segments()
-            .is_some_and(|segments| segments.count() == 6)
     {
         return Err(INVALID.into());
     }
-    let provider = crate::providers::release_asset_reference(&parsed)
-        .ok_or(INVALID)?
-        .provider;
-    Ok(ReleaseBenchmark { provider, url })
+    Ok(parsed)
+}
+
+pub(super) fn file_benchmark(url: String, intent: Intent) -> Result<FileBenchmark, String> {
+    use crate::download::planning::{RemoteUrlKind, classify_remote_url, provider_for_remote_url};
+    let parsed = public_sample(&url)?;
+    if parsed.port().is_some() || parsed.query().is_some() {
+        return Err(INVALID.into());
+    }
+    let provider = match intent {
+        Intent::Release
+            if parsed
+                .path_segments()
+                .is_some_and(|parts| parts.count() == 6) =>
+        {
+            crate::providers::release_asset_reference(&parsed).map(|asset| asset.provider)
+        }
+        Intent::Raw if classify_remote_url(&url) == RemoteUrlKind::Raw => {
+            provider_for_remote_url(&url)
+        }
+        _ => None,
+    }
+    .ok_or(INVALID)?;
+    Ok(FileBenchmark { provider, url })
+}
+
+pub(super) fn api_benchmark(url: String) -> Result<String, String> {
+    let parsed = public_sample(&url)?;
+    let path: Vec<_> = parsed.path().trim_start_matches('/').split('/').collect();
+    if !matches!(path.as_slice(), ["repos", owner, repo, "releases"] if valid_id(owner) && valid_id(repo))
+        || parsed.query_pairs().any(|(key, value)| match key.as_ref() {
+            "per_page" => !value.parse::<u32>().is_ok_and(|n| (1..=100).contains(&n)),
+            "page" => !value.parse::<u32>().is_ok_and(|n| n > 0),
+            "direction" => !matches!(value.as_ref(), "asc" | "desc"),
+            "sort" => !matches!(value.as_ref(), "created" | "updated"),
+            _ => true,
+        })
+    {
+        return Err(INVALID.into());
+    }
+    Ok(url)
 }
 
 pub(super) fn kinds(kinds: &[RepositoryKind]) -> Result<(), String> {

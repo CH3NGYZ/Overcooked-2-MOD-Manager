@@ -227,8 +227,8 @@ pub fn run() {
             state
                 .asset_watch
                 .sync(app.handle(), &state.config.load_or_default().developer);
-            main_webview::create(app)?;
             download::preferred_ip::start(app.handle().clone(), proxy_config.clone());
+            main_webview::create(app)?;
             let mut recovery_changes = state.mod_change_recovery_events.subscribe();
             let mut latest = *recovery_changes.borrow_and_update();
             let recovery_events = app.handle().clone();

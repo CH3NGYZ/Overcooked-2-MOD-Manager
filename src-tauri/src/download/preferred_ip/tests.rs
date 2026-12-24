@@ -77,7 +77,7 @@ fn group_opted_in_entries_by_https_origin_and_normalize_domains() {
     .unwrap();
     assert!(policy.proxies["legacy"].preferred_domains.is_none());
     let groups = groups::collect(&policy, crate::config::REGION_INTERNATIONAL);
-    let main = &groups[&("com.example.mirror".into(), 443)];
+    let main = &groups[&(Intent::Release, ("com.example.mirror".into(), 443))];
     assert_eq!(main.ids, BTreeSet::from(["alpha".into(), "beta".into()]));
     assert_eq!(
         main.domains,
@@ -170,34 +170,100 @@ fn validates_domain_lists_but_only_release_entries_are_benchmarked() {
 }
 
 #[test]
-fn only_current_ips_with_valid_scores_are_ranked_for_opted_in_route() {
-    let policy = parse(&[entry(
-        "alpha",
-        "com.example.mirror",
-        "preferred_domains = ['first.example']",
-    )])
-    .unwrap();
-    let key = ("com.example.mirror".into(), 443);
-    let a = "1.0.0.1".parse().unwrap();
-    let b = "1.1.1.1".parse().unwrap();
-    let c = "8.8.4.4".parse().unwrap();
-    let d = "8.8.8.8".parse().unwrap();
-    let mut state = Active {
-        region: "international".into(),
-        groups: groups::collect(&policy, ""),
-        addresses: BTreeMap::from([(key.clone(), BTreeSet::from([a, b, c]))]),
-        ..Active::default()
+fn gate_opens_on_five_strictly_fast_ips_or_completion_without_blocking_other_groups() {
+    let origin = ("com.example.mirror".into(), 443);
+    let api = (Intent::Api, origin.clone());
+    let raw = (Intent::Raw, origin);
+    let ips: Vec<IpAddr> = (1..=7).map(|n| [8, 8, 4, n].into()).collect();
+    let mut state = Active::default();
+    assert_eq!(state.ranked(&api), None);
+    state.results = Some(Results::from([
+        (
+            api.clone(),
+            ips.iter().map(|ip| (*ip, Sample::Pending)).collect(),
+        ),
+        (raw.clone(), BTreeMap::new()),
+    ]));
+    let put = |state: &mut Active, ip, sample| {
+        state
+            .results
+            .as_mut()
+            .unwrap()
+            .get_mut(&api)
+            .unwrap()
+            .insert(ip, sample);
     };
-    for (ip, speed) in [
-        (a, Some(4000)),
-        (b, Some(9000)),
-        (c, None),
-        (d, Some(99_000)),
-    ] {
-        state.scores.record(&state.region, &key, ip, speed, false);
+    for ip in &ips[..4] {
+        put(&mut state, *ip, Sample::Speed(READY_SPEED + 1));
     }
-    assert_eq!(state.ranked(&key, "alpha"), vec![b, a]);
-    assert!(state.ranked(&key, "legacy").is_empty());
-    state.addresses.get_mut(&key).unwrap().remove(&b);
-    assert_eq!(state.ranked(&key, "alpha"), vec![a]);
+    put(&mut state, ips[4], Sample::Speed(READY_SPEED));
+    put(&mut state, ips[5], Sample::Failed);
+    assert_eq!(state.status().total, 7);
+    assert_eq!(state.status().completed, 6);
+    assert_eq!(state.ranked(&api), None);
+    assert_eq!(state.ranked(&raw), Some(Vec::new()));
+    // Five fast measurements open early, while a seventh IP remains pending.
+    put(&mut state, ips[4], Sample::Speed(READY_SPEED + 2));
+    assert_eq!(state.ranked(&api).unwrap()[0], ips[4]);
+    assert_eq!(state.status().completed, 6);
+    // On a slow network the last failure still opens the gate.
+    put(&mut state, ips[4], Sample::Speed(READY_SPEED));
+    put(&mut state, ips[6], Sample::Failed);
+    assert_eq!(state.ranked(&api).unwrap().len(), 5);
+    assert_eq!(state.status().completed, 7);
+}
+
+#[test]
+fn api_and_raw_use_their_own_configured_samples_and_never_gate_unlisted_proxies() {
+    let fields = "api_benchmark_url = 'https://com.example.mirror/repos/test/repo/releases?per_page=50&page=1&direction=desc&sort=created'\nraw_benchmark_url = 'https://github.com/test/repo/raw/refs/heads/main/Assets/a.dll'";
+    let domains = "preferred_domains = ['dns.example']";
+    let raw =
+        entry("raw", "com.example.mirror", domains).replace("intent = 'release'", "intent = 'raw'");
+    let api = raw
+        .replace("id = 'raw'", "id = 'api'")
+        .replace("intent = 'raw'", "intent = 'api'")
+        .replace(
+            "token_transport = 'none'",
+            "token_transport = 'matching_platform_token'",
+        );
+    let unrelated = api
+        .replace("id = 'api'", "id = 'other-api'")
+        .replace("com.example.mirror", "com.example.other");
+    let documents = BTreeMap::from([(
+        "proxies/release.toml".into(),
+        format!("schema_version = 1\n{raw}{api}{unrelated}"),
+    )]);
+    let policy = NetworkPolicy::parse(&format!("{fields}\n{INDEX}"), &documents, PLANS).unwrap();
+    let groups = groups::collect(&policy, "");
+    let origin = ("com.example.mirror".into(), 443);
+    let api = matching_key(&groups, &origin, None).unwrap();
+    let raw = matching_key(&groups, &origin, Some("raw")).unwrap();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(api.0, Intent::Api);
+    assert!(
+        groups[api]
+            .sample
+            .as_str()
+            .ends_with("?per_page=50&page=1&direction=desc&sort=created")
+    );
+    assert_eq!(raw.0, Intent::Raw);
+    assert!(
+        groups[raw]
+            .sample
+            .as_str()
+            .ends_with("/test/repo/raw/refs/heads/main/Assets/a.dll")
+    );
+    assert_eq!(matching_key(&groups, &origin, Some("unlisted")), None);
+    assert_eq!(
+        matching_key(&groups, &("com.example.other".into(), 443), None),
+        None
+    );
+    assert!(
+        NetworkPolicy::parse(
+            &format!("{}\n{INDEX}", fields.replace("page=1", "token=invalid")),
+            &documents,
+            PLANS
+        )
+        .is_err()
+    );
 }

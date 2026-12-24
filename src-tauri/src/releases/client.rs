@@ -2,19 +2,21 @@ use super::error::ReleaseError;
 use reqwest::Client;
 use std::time::Duration;
 
-pub fn build_client(timeout: Duration) -> Result<Client, ReleaseError> {
+pub(crate) fn api_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     crate::dns::client_builder()
         .timeout(timeout)
         .connect_timeout(timeout)
         .referer(false)
-        .build()
-        .map_err(|e| {
-            log::error!(
-                "构建 Release API 客户端失败: requested_timeout_seconds={} error_kind=client_build",
-                timeout.as_secs()
-            );
-            ReleaseError::Http(e.to_string())
-        })
+}
+
+pub fn build_client(timeout: Duration) -> Result<Client, ReleaseError> {
+    api_client_builder(timeout).build().map_err(|e| {
+        log::error!(
+            "构建 Release API 客户端失败: requested_timeout_seconds={} error_kind=client_build",
+            timeout.as_secs()
+        );
+        ReleaseError::Http(e.to_string())
+    })
 }
 
 /// No total timeout: a file may keep transferring while bytes are arriving.

@@ -95,7 +95,7 @@ test('small source documents use the API budget per candidate and ZIP keeps its 
   const verified = read('verified.rs')
   assert.match(transport, /download_document\(\s*&client,\s*url\.as_str\(\),\s*network\.api_timeout\(\),\s*None/)
   ordered(transport, ['.timeout(timeout)', 'request', 'send_logged()', 'response.bytes_stream()'])
-  ordered(verified, ['let timeout = network.api_timeout()', 'crate::download::try_download_candidates(', '|candidate, reporter|', 'download_document(&client, &candidate.url, timeout, Some(&reporter))'])
+  ordered(verified, ['let timeout = network.api_timeout()', 'crate::download::try_download_candidates(', '|candidate, reporter|', 'let url = &candidate.url', 'let reporter = &reporter', 'preferred_ip::transfer::download(', 'download_document(&client, url, timeout, Some(reporter))'])
   const archive = read('package/download.rs')
   ordered(archive, ['build_download_client(network.first_byte_timeout())', 'let deadline = tokio::time::Instant::now() + network.first_byte_timeout()', 'send_before_first_byte_deadline(request, Some(deadline))', 'response_bytes(response, MAX_ARCHIVE_BYTES, Some(deadline))'])
   const runtime = read('../network_policy/runtime.rs')

@@ -341,6 +341,7 @@ async fn fetch_tags_from_targets_with_expiry(
         }
         let target_kind = api_target_kind(official, &url, request_token);
         let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
+            .with_proxy(url != official)
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds);
         match fetch_api_with_retries(client, target, |value| parse_tag_json(&value)).await {
@@ -515,6 +516,7 @@ async fn fetch_releases_from_targets_with_expiry(
             request_token.is_some()
         );
         let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
+            .with_proxy(url != official)
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds)
             .with_progressive_page(progressive_page_size);
@@ -611,6 +613,7 @@ async fn fetch_default_branch_from_targets(
             api_target_kind(official, &url, request_token)
         );
         let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
+            .with_proxy(url != official)
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds);
         let fetched = fetch_api_with_retries(client, target, |value| {

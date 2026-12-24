@@ -246,8 +246,7 @@ pub(crate) async fn download_remote_to_temp(
         filename
     );
     let first_byte_timeout = config.network.first_byte_timeout();
-    let prefer_ip =
-        kind == RemoteUrlKind::ReleaseAsset && config.network.configured_proxy_url().is_none();
+    let prefer_ip = kind != RemoteUrlKind::Other && config.network.configured_proxy_url().is_none();
     let session = state.download_history.session();
     let race_session = execution
         .is_some_and(|execution| execution.race && candidates.len() > 1)
@@ -262,11 +261,10 @@ pub(crate) async fn download_remote_to_temp(
             async move {
                 let url = candidate.url.as_str();
                 let transfer_reporter = &reporter;
-                let (path, sample) = preferred_ip::download(
+                let path = preferred_ip::download(
                     &candidate,
                     client,
                     prefer_ip,
-                    transfer_reporter,
                     move |client| async move {
                         archive::download_to_temp_with_threads_and_first_byte_timeout(
                             &client,
@@ -293,9 +291,6 @@ pub(crate) async fn download_remote_to_temp(
                         }
                     })
                     .await?;
-                if let Some(sample) = sample {
-                    sample.record(&candidate);
-                }
                 Ok(path)
             }
         },

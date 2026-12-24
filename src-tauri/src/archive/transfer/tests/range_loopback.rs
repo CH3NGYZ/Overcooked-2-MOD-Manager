@@ -36,6 +36,13 @@ fn wait_for<T>(mut ready: impl FnMut() -> Option<T>, message: &str) -> T {
 }
 
 fn accept(listener: &TcpListener) -> (TcpStream, Option<(usize, usize)>) {
+    accept_with_if_range(listener, None)
+}
+
+fn accept_with_if_range(
+    listener: &TcpListener,
+    expected_if_range: Option<&str>,
+) -> (TcpStream, Option<(usize, usize)>) {
     let mut socket = wait_for(
         || match listener.accept() {
             Ok((socket, _)) => Some(socket),
@@ -52,6 +59,7 @@ fn accept(listener: &TcpListener) -> (TcpStream, Option<(usize, usize)>) {
     reader.read_line(&mut line).unwrap();
     assert_eq!(line, "GET /asset HTTP/1.1\r\n");
     let mut range = None;
+    let mut if_range = None;
     loop {
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0);
@@ -71,8 +79,11 @@ fn accept(listener: &TcpListener) -> (TcpStream, Option<(usize, usize)>) {
                     .replace((start.parse().unwrap(), last.parse::<usize>().unwrap() + 1))
                     .is_none()
             );
+        } else if name.eq_ignore_ascii_case("if-range") {
+            assert!(if_range.replace(value.trim().to_owned()).is_none());
         }
     }
+    assert_eq!(if_range.as_deref(), expected_if_range);
     (socket, range)
 }
 
@@ -84,9 +95,20 @@ fn assert_no_request(listener: &TcpListener) {
 }
 
 fn partial_headers(socket: &mut TcpStream, start: usize, end: usize, total: usize) {
+    partial_headers_with_etag(socket, start, end, total, None);
+}
+
+fn partial_headers_with_etag(
+    socket: &mut TcpStream,
+    start: usize,
+    end: usize,
+    total: usize,
+    etag: Option<&str>,
+) {
+    let validator = etag.map_or_else(String::new, |etag| format!("ETag: {etag}\r\n"));
     write!(
         socket,
-        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{total}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{total}\r\nConnection: close\r\n{validator}\r\n",
         end - start,
         end - 1,
     )
@@ -94,15 +116,23 @@ fn partial_headers(socket: &mut TcpStream, start: usize, end: usize, total: usiz
 }
 
 fn probe(listener: &TcpListener, data: &[u8]) {
+    probe_with_etag(listener, data, None);
+}
+
+fn probe_with_etag(listener: &TcpListener, data: &[u8], etag: Option<&str>) {
     let (mut socket, range) = accept(listener);
     assert_eq!(range, Some((0, 1)));
-    send_part(&mut socket, data, 0, 1);
+    send_part_with_etag(&mut socket, data, 0, 1, etag);
 }
 
 fn blocks(listener: &TcpListener) -> [TcpStream; 2] {
+    blocks_with_etag(listener, None)
+}
+
+fn blocks_with_etag(listener: &TcpListener, etag: Option<&str>) -> [TcpStream; 2] {
     const SECOND_END: usize = 2 * BLOCK;
-    let (first, a) = accept(listener);
-    let (second, b) = accept(listener);
+    let (first, a) = accept_with_if_range(listener, etag);
+    let (second, b) = accept_with_if_range(listener, etag);
     match (a, b) {
         (Some((0, BLOCK)), Some((BLOCK, SECOND_END))) => [first, second],
         (Some((BLOCK, SECOND_END)), Some((0, BLOCK))) => [second, first],
@@ -111,7 +141,17 @@ fn blocks(listener: &TcpListener) -> [TcpStream; 2] {
 }
 
 fn send_part(socket: &mut TcpStream, data: &[u8], start: usize, end: usize) {
-    partial_headers(socket, start, end, data.len());
+    send_part_with_etag(socket, data, start, end, None);
+}
+
+fn send_part_with_etag(
+    socket: &mut TcpStream,
+    data: &[u8],
+    start: usize,
+    end: usize,
+    etag: Option<&str>,
+) {
+    partial_headers_with_etag(socket, start, end, data.len(), etag);
     socket.write_all(&data[start..end]).unwrap();
 }
 
@@ -163,11 +203,15 @@ async fn download(url: &str, dir: &Path, reporter: &DownloadReporter) -> PathBuf
 }
 
 fn assert_output(path: &Path, expected: &[u8], reporter: &DownloadReporter) -> DownloadProgress {
+    assert_eq!(reporter.transferred(), expected.len() as u64);
+    assert_assembled(path, expected, reporter)
+}
+
+fn assert_assembled(path: &Path, expected: &[u8], reporter: &DownloadReporter) -> DownloadProgress {
     assert!(
         fs::read(path).unwrap() == expected,
         "downloaded bytes differ"
     );
-    assert_eq!(reporter.transferred(), expected.len() as u64);
     let progress = reporter.snapshot();
     assert_eq!(progress.downloaded, expected.len() as u64);
     assert_eq!(progress.total, Some(expected.len() as u64));
@@ -514,6 +558,101 @@ async fn dropping_parent_during_stalled_range_removes_temp_file() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     let (listener, _stalled, _peer) = server.join().unwrap();
     assert_no_request(&listener);
+}
+
+const REVISION_ONE: &str = "\"revision-one\"";
+const RETAINED: usize = PREFIX + BLOCK;
+
+fn resume_fixture_dir() -> tempfile::TempDir {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/verification");
+    fs::create_dir_all(&root).unwrap();
+    tempfile::Builder::new()
+        .prefix("range-resume-")
+        .tempdir_in(root)
+        .unwrap()
+}
+
+async fn drop_tagged_download(
+    listener: TcpListener,
+    url: &str,
+    dir: &Path,
+) -> (TcpListener, Vec<u8>) {
+    let reporter = DownloadReporter::new("range fixture");
+    let server = thread::spawn(move || {
+        let data = payload();
+        let etag = Some(REVISION_ONE);
+        probe_with_etag(&listener, &data, etag);
+        let [mut front, mut back] = blocks_with_etag(&listener, etag);
+        send_part_with_etag(&mut back, &data, BLOCK, TOTAL, etag);
+        drop(back);
+        partial_headers_with_etag(&mut front, 0, BLOCK, TOTAL, etag);
+        front.write_all(&data[..PREFIX]).unwrap();
+        // Keep the front response open so only dropping the future ends this attempt.
+        (listener, front, data)
+    });
+
+    let mut parent = Box::pin(download(url, dir, &reporter));
+    tokio::select! {
+        _ = &mut parent => panic!("stalled tagged transfer unexpectedly completed"),
+        ready = tokio::time::timeout(WATCHDOG, async {
+            while reporter.transferred() != RETAINED as u64 {
+                tokio::time::sleep(POLL).await;
+            }
+        }) => ready.expect("fixture did not write both disjoint intervals"),
+    }
+    drop(parent);
+    assert!(
+        fs::read_dir(dir).unwrap().next().is_some(),
+        "strong ETag should retain local resume data"
+    );
+    let (listener, _front, data) = server.join().unwrap();
+    assert_no_request(&listener);
+    (listener, data)
+}
+
+#[tokio::test]
+async fn dropping_tagged_download_resumes_only_the_missing_range() {
+    let (listener, url) = loopback();
+    let dir = resume_fixture_dir();
+    let (listener, data) = drop_tagged_download(listener, &url, dir.path()).await;
+    let reporter = DownloadReporter::new("range fixture");
+    let server = thread::spawn(move || {
+        let etag = Some(REVISION_ONE);
+        probe_with_etag(&listener, &data, etag);
+        let (mut missing, range) = accept_with_if_range(&listener, etag);
+        assert_eq!(range, Some((PREFIX, BLOCK)));
+        send_part_with_etag(&mut missing, &data, PREFIX, BLOCK, etag);
+        (listener, data)
+    });
+
+    let path = download(&url, dir.path(), &reporter).await;
+    let (listener, data) = server.join().unwrap();
+    assert_no_request(&listener);
+    assert_partition(&assert_assembled(&path, &data, &reporter));
+}
+
+#[tokio::test]
+async fn changed_etag_refetches_both_blocks_after_dropping_tagged_download() {
+    let (listener, url) = loopback();
+    let dir = resume_fixture_dir();
+    let (listener, mut data) = drop_tagged_download(listener, &url, dir.path()).await;
+    let reporter = DownloadReporter::new("range fixture");
+    let server = thread::spawn(move || {
+        let etag = Some("\"revision-two\"");
+        for byte in &mut data {
+            *byte = !*byte;
+        }
+        probe_with_etag(&listener, &data, etag);
+        let [mut front, mut back] = blocks_with_etag(&listener, etag);
+        send_part_with_etag(&mut front, &data, 0, BLOCK, etag);
+        send_part_with_etag(&mut back, &data, BLOCK, TOTAL, etag);
+        (listener, data)
+    });
+
+    let path = download(&url, dir.path(), &reporter).await;
+    let (listener, data) = server.join().unwrap();
+    assert_no_request(&listener);
+    assert_partition(&assert_output(&path, &data, &reporter));
 }
 
 #[tokio::test]

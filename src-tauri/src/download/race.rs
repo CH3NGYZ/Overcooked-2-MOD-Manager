@@ -410,7 +410,7 @@ where
                         if let Some((session, route)) = session.zip(source.candidate.history_identity()) {
                             let first = source.reporter.first_byte_at();
                             let end = source.reporter.transfer_end().unwrap_or_else(Instant::now);
-                            session.succeeded(route, source.reporter.snapshot().downloaded, first.map(|first| first.saturating_duration_since(source.started)), end.saturating_duration_since(first.unwrap_or(source.started)));
+                            session.succeeded(route, source.reporter.transferred(), first.map(|first| first.saturating_duration_since(source.started)), end.saturating_duration_since(first.unwrap_or(source.started)));
                         }
                         let mut row = source.progress(id, state.expected, state.preferred);
                         row.phase = DownloadSourcePhase::Finished;

@@ -83,6 +83,7 @@ pub(super) async fn request_user_exit(
 }
 
 fn exit_process(app: &AppHandle) -> ! {
+    archive::save_download_checkpoints_before_exit();
     crate::app_update::staged::release_single_instance(app);
     log::logger().flush();
     std::process::exit(0)

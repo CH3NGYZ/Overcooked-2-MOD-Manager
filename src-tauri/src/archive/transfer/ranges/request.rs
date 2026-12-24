@@ -1,4 +1,7 @@
-use super::super::{FIRST_BYTE_TIMEOUT_ERROR, send_before_first_byte_deadline, validate_partial};
+use super::super::{
+    FIRST_BYTE_TIMEOUT_ERROR, RangeProbe, checkpoint, send_before_first_byte_deadline,
+    validate_partial,
+};
 use bytes::Bytes;
 use reqwest::{Client, Response, header};
 use tokio::sync::{SemaphorePermit, oneshot};
@@ -56,8 +59,7 @@ impl<'a> RangeRequest<'a> {
         &mut self,
         client: &Client,
         url: &str,
-        total: u64,
-        etag: Option<&header::HeaderValue>,
+        probe: &RangeProbe,
     ) -> Result<Option<Bytes>, ReadError> {
         if self.response.is_none() {
             let mut request = client
@@ -67,7 +69,7 @@ impl<'a> RangeRequest<'a> {
                     header::RANGE,
                     format!("bytes={}-{}", self.start, self.end - 1),
                 );
-            if let Some(etag) = etag {
+            if let Some(etag) = &probe.etag {
                 request = request.header(header::IF_RANGE, etag.clone());
             }
             let response = send_before_first_byte_deadline(request, Some(self.deadline))
@@ -79,8 +81,19 @@ impl<'a> RangeRequest<'a> {
                         ReadError::Invalid(error)
                     }
                 })?;
-            validate_partial(&response, self.start, self.end, total, etag)
-                .map_err(ReadError::Invalid)?;
+            validate_partial(
+                &response,
+                self.start,
+                self.end,
+                probe.total,
+                probe.etag.as_ref(),
+            )
+            .map_err(ReadError::Invalid)?;
+            if let Some((version, etag)) = probe.cache_version.as_ref().zip(probe.etag.as_ref())
+                && checkpoint::version(response.url(), probe.total, etag.as_bytes()) != *version
+            {
+                return Err(ReadError::Invalid("download.badRangeResponse".into()));
+            }
             self.response = Some(response);
         }
         let response = self.response.as_mut().unwrap();
@@ -101,8 +114,7 @@ pub(super) async fn next_range_chunk<'a>(
     mut stop: oneshot::Receiver<()>,
     client: &Client,
     url: &str,
-    total: u64,
-    etag: Option<&header::HeaderValue>,
+    probe: &RangeProbe,
 ) -> Option<(
     RangeRequest<'a>,
     oneshot::Receiver<()>,
@@ -111,7 +123,7 @@ pub(super) async fn next_range_chunk<'a>(
     let result = tokio::select! {
         biased;
         _ = &mut stop => return None,
-        result = request.next_chunk(client, url, total, etag) => result,
+        result = request.next_chunk(client, url, probe) => result,
     };
     Some((request, stop, result))
 }

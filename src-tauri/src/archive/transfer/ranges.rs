@@ -1,12 +1,11 @@
-use super::{DownloadReporter, acquire_slot, is_download_cancelled};
+use super::{DownloadReporter, RangeProbe, acquire_slot, check_cancelled, checkpoint};
 use crate::archive::integrity::validate_download_size;
 use crate::archive::progress::DownloadSegmentProgress;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use request::{RangeRequest, ReadError, next_range_chunk};
-use reqwest::{Client, header};
+use reqwest::Client;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{Seek, SeekFrom, Write};
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -135,13 +134,20 @@ impl<'a> Schedule<'a> {
             return None;
         }
 
-        if self.next_block < self.total {
+        let start = self
+            .finished
+            .range(..=self.next_block)
+            .next_back()
+            .map_or(self.next_block, |(_, &end)| end.max(self.next_block));
+        if start < self.total {
+            let gap_end = self
+                .finished
+                .range(start..)
+                .next()
+                .map_or(self.total, |(&next, _)| next);
             return Some(Assignment {
-                start: self.next_block,
-                end: self
-                    .next_block
-                    .saturating_add(self.block_size)
-                    .min(self.total),
+                start,
+                end: start.saturating_add(self.block_size).min(gap_end),
                 donor: None,
             });
         }
@@ -281,16 +287,29 @@ impl<'a> Schedule<'a> {
             part.sample = (now, part.cursor);
         }
         segments.sort_unstable_by_key(|part| part.start);
-        if self.next_block < self.total {
-            segments.push(DownloadSegmentProgress {
-                start: self.next_block,
-                end: self.total,
-                downloaded: 0,
-                active: false,
-                speed_bytes: 0,
-            });
+        let mut at = 0;
+        let mut gaps = Vec::new();
+        for (start, end) in segments
+            .iter()
+            .map(|part| (part.start, part.end))
+            .chain(std::iter::once((self.total, self.total)))
+        {
+            debug_assert!(at <= start);
+            if at < start {
+                gaps.push(DownloadSegmentProgress {
+                    start: at,
+                    end: start,
+                    downloaded: 0,
+                    active: false,
+                    speed_bytes: 0,
+                });
+            }
+            at = end;
         }
-        debug_assert!(segments.windows(2).all(|pair| pair[0].end == pair[1].start));
+        if !gaps.is_empty() {
+            segments.extend(gaps);
+            segments.sort_unstable_by_key(|part| part.start);
+        }
         segments
     }
 }
@@ -302,35 +321,36 @@ pub(super) async fn download_ranges(
     target: &Path,
     label: &str,
     reporter: &DownloadReporter,
-    total: u64,
     threads: u32,
     first_byte_timeout: Option<Duration>,
-    etag: Option<&header::HeaderValue>,
+    probe: RangeProbe,
     budget: Option<&Semaphore>,
     takeover_used: &AtomicBool,
 ) -> Result<(), String> {
-    if is_download_cancelled() {
-        return Err("download.cancelled".into());
-    }
-    let mut output = File::create(target).map_err(|error| error.to_string())?;
-    output.set_len(total).map_err(|error| error.to_string())?;
+    check_cancelled()?;
+    let total = probe.total;
+    let mut output = checkpoint::Output::open(target, url, total, probe.cache_version.as_deref())
+        .map_err(|error| error.to_string())?;
     let mut schedule = Schedule::new(total, initial_block_size(total, threads), takeover_used);
+    schedule.finished = output.restored();
     let mut active = FuturesUnordered::new();
     let mut permit_wait = None;
     let limit = threads as usize;
     let first_wait = first_byte_timeout
         .unwrap_or(ZERO_PROGRESS_RETRY)
         .min(ZERO_PROGRESS_RETRY);
-    let mut downloaded = 0;
+    let mut downloaded = schedule
+        .finished
+        .iter()
+        .map(|(&start, &end)| end - start)
+        .sum();
     let now = Instant::now();
     let mut ticker = tokio::time::interval_at(now + TICK, TICK);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     reporter.ranges(label, downloaded, total, false, schedule.segments(now));
 
     loop {
-        if is_download_cancelled() {
-            return Err("download.cancelled".into());
-        }
+        check_cancelled()?;
         // A stopped donor can still be holding a request slot until it is polled.
         let work = if active.len() < limit {
             schedule.next(limit, Instant::now())
@@ -375,12 +395,10 @@ pub(super) async fn download_ranges(
                 part._stop = Some(stop);
                 let deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
                 let request = RangeRequest::new(work.start, work.end, deadline, permit);
-                active.push(next_range_chunk(request, stopped, client, url, total, etag));
+                active.push(next_range_chunk(request, stopped, client, url, &probe));
             }
             result = active.next(), if !active.is_empty() => {
-                if is_download_cancelled() {
-                    return Err("download.cancelled".into());
-                }
+                check_cancelled()?;
                 let Some((mut request, stopped, result)) = result.unwrap() else {
                     continue;
                 };
@@ -401,21 +419,28 @@ pub(super) async fn download_ranges(
                         // Keep the slot and the progress; only the unfinished suffix needs a new GET.
                         let deadline = now + if part.single_owner { ZERO_PROGRESS_RETRY } else { first_wait };
                         request.restart(part.cursor, part.end, deadline);
-                        active.push(next_range_chunk(request, stopped, client, url, total, etag));
+                        active.push(next_range_chunk(request, stopped, client, url, &probe));
                         continue;
                     }
-                    Err(error) => return Err(error.message()),
+                    Err(error) => {
+                        if matches!(error, ReadError::Invalid(_)) {
+                            output.discard();
+                        }
+                        return Err(error.message());
+                    },
                 };
                 if let Some(chunk) = chunk {
                     if chunk.len() as u64 > request.end - part.cursor {
+                        output.discard();
                         return Err(crate::locale_tag::with_params(
                             "download.chunkTooLong",
                             &[("bytes", &(part.cursor - request.start).saturating_add(chunk.len() as u64).to_string())],
                         ));
                     }
                     let count = chunk.len().min((part.end - part.cursor) as usize);
-                    output.seek(SeekFrom::Start(part.cursor)).map_err(|error| error.to_string())?;
-                    output.write_all(&chunk[..count]).map_err(|error| error.to_string())?;
+                    if count != 0 {
+                        output.write(part.cursor, &chunk[..count]).map_err(|error| error.to_string())?;
+                    }
                     part.cursor += count as u64;
                     let written_at = Instant::now();
                     part.last_write = Some(written_at);
@@ -424,7 +449,7 @@ pub(super) async fn download_ranges(
                     if part.cursor < part.end || part.end == request.end {
                         // Unsliced requests must reach EOF even when the expected bytes are written.
                         request.deadline = written_at + ZERO_PROGRESS_RETRY;
-                        active.push(next_range_chunk(request, stopped, client, url, total, etag));
+                        active.push(next_range_chunk(request, stopped, client, url, &probe));
                         continue;
                     }
                 }
@@ -435,9 +460,8 @@ pub(super) async fn download_ranges(
         }
     }
     validate_download_size(downloaded, Some(total))?;
-    output.flush().map_err(|error| error.to_string())?;
-    output.sync_all().map_err(|error| error.to_string())?;
-    drop(output);
+    check_cancelled()?;
+    output.finish(target).map_err(|error| error.to_string())?;
     let actual = fs::metadata(target)
         .map_err(|error| error.to_string())?
         .len();
@@ -450,9 +474,7 @@ pub(super) async fn download_ranges(
             ],
         ));
     }
-    if is_download_cancelled() {
-        return Err("download.cancelled".into());
-    }
+    check_cancelled()?;
     reporter.ranges(
         label,
         downloaded,

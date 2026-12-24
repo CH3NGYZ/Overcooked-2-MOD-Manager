@@ -13,7 +13,9 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+mod checkpoint;
 mod ranges;
+pub(crate) use checkpoint::save_before_exit as save_download_checkpoints_before_exit;
 
 const FIRST_BYTE_TIMEOUT_ERROR: &str = "download.firstByteTimeout";
 pub(super) const RANGE_SIZE_THRESHOLD: u64 = 2 * ranges::MIN_BLOCK_SIZE;
@@ -110,6 +112,7 @@ pub(super) async fn download_with_budget(
     budget: Option<&Semaphore>,
     takeover_used: &AtomicBool,
 ) -> Result<PathBuf, String> {
+    check_cancelled()?;
     reporter.update(DownloadProgress::connecting(label));
     fs::create_dir_all(temp_dir).map_err(|error| error.to_string())?;
     let mut temporary = TemporaryDownload {
@@ -150,17 +153,16 @@ pub(super) async fn download_with_budget(
                     validate_probe(response, deadline).await
                 };
                 drop(permit);
-                if let Some((total, etag)) = supported? {
+                if let Some(probe) = supported? {
                     match Box::pin(ranges::download_ranges(
                         client,
                         url,
                         target,
                         label,
                         reporter,
-                        total,
                         threads,
                         first_byte_timeout,
-                        etag.as_ref(),
+                        probe,
                         budget,
                         takeover_used,
                     ))
@@ -235,7 +237,8 @@ fn identity_get(client: &Client, url: &str) -> reqwest::RequestBuilder {
 }
 
 fn check_cancelled() -> Result<(), String> {
-    if is_download_cancelled() {
+    // Exit and self-update stop ordinary transfers, not installation transactions.
+    if is_download_cancelled() || super::control::app_update_in_progress() {
         Err("download.cancelled".into())
     } else {
         Ok(())
@@ -277,10 +280,16 @@ fn validate_partial(
     Ok(())
 }
 
+struct RangeProbe {
+    total: u64,
+    etag: Option<header::HeaderValue>,
+    cache_version: Option<String>,
+}
+
 async fn validate_probe(
     response: Response,
     deadline: Option<Instant>,
-) -> Result<Option<(u64, Option<header::HeaderValue>)>, String> {
+) -> Result<Option<RangeProbe>, String> {
     let Some(total) = response
         .headers()
         .get(header::CONTENT_RANGE)
@@ -302,6 +311,9 @@ async fn validate_probe(
             bytes.len() >= 2 && bytes.starts_with(b"\"") && bytes.ends_with(b"\"")
         })
         .cloned();
+    let cache_version = etag
+        .as_ref()
+        .map(|etag| checkpoint::version(response.url(), total, etag.as_bytes()));
     let mut body = response.bytes_stream();
     match first_nonempty_chunk(&mut body, deadline).await {
         Ok(Some(chunk)) if chunk.len() == 1 => {}
@@ -309,8 +321,11 @@ async fn validate_probe(
         _ => return Ok(None),
     }
     Ok(
-        matches!(first_nonempty_chunk(&mut body, deadline).await, Ok(None))
-            .then_some((total, etag)),
+        matches!(first_nonempty_chunk(&mut body, deadline).await, Ok(None)).then_some(RangeProbe {
+            total,
+            etag,
+            cache_version,
+        }),
     )
 }
 

@@ -29,6 +29,7 @@ impl ConfigService {
             diychef_preview_concurrency: config.diychef_preview_concurrency,
             tutorial_watched_steps: config.tutorial_watched_steps.clone(),
             game: config.game.clone(),
+            // with_runtime has already stripped invalid proxy addresses, even when disabled.
             network: config.network.clone(),
             launch: config.launch.clone(),
             official_api_only: config.auth.official_api_only,

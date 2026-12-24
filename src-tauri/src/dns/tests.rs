@@ -184,3 +184,47 @@ async fn http_proxy_resolves_its_own_host_and_keeps_the_origin_name() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn system_transport_can_reach_origin_when_custom_proxy_is_unresponsive() {
+    let silent_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let network = NetworkConfig {
+        proxy_enabled: true,
+        proxy_url: silent_proxy.local_addr().unwrap().to_string(),
+        ..Default::default()
+    };
+    let url = format!("http://{}/fixture", origin.local_addr().unwrap());
+    let custom = apply_http_proxy(
+        system_client_builder().timeout(Duration::from_millis(500)),
+        &network.configured_proxy_url().unwrap(),
+    )
+    .build()
+    .unwrap();
+    assert!(custom.get(&url).send().await.unwrap_err().is_timeout());
+    let (_proxied, _) = timeout(Duration::from_secs(3), silent_proxy.accept())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // no_proxy isolates this fixture from the machine's real proxy settings.
+    let system = system_client_builder().no_proxy().build().unwrap();
+    timeout(Duration::from_secs(3), async {
+        let (response, ()) = tokio::join!(system.get(url).send(), async {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut socket)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            assert_eq!(line, "GET /fixture HTTP/1.1\r\n");
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        assert_eq!(response.unwrap().status(), 204);
+    })
+    .await
+    .unwrap();
+}

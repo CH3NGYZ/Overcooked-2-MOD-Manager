@@ -56,3 +56,57 @@ fn configured_timeouts_round_trip() {
     let encoded = toml::to_string(&settings).unwrap();
     assert_eq!(toml::from_str::<NetworkConfig>(&encoded).unwrap(), settings);
 }
+
+#[test]
+fn proxy_patch_rejects_bad_addresses_even_when_disabled() {
+    for address in [
+        "not a host",
+        "https://localhost:7890",
+        concat!("http://fixture", ":", "synthetic-pass", "@localhost:7890"),
+        "http://@localhost:7890",
+        "http://localhost:7890/private/..",
+        "http://localhost:7890/?secret",
+        "http://localhost:7890/#secret",
+        "http:///localhost:7890",
+        "local\thost:7890",
+        "http://localhost:0",
+        "http://localhost;https=other:7890",
+    ] {
+        let mut settings = NetworkConfig::default();
+        assert_eq!(
+            settings.apply_proxy_patch(Some(false), Some(address.into())),
+            Err("proxy.invalidAddress")
+        );
+        assert_eq!(settings, NetworkConfig::default());
+    }
+}
+
+#[test]
+fn valid_dormant_proxy_can_be_enabled_disabled_and_cleared() {
+    let mut settings = NetworkConfig::default();
+    assert_eq!(
+        settings.apply_proxy_patch(Some(true), None),
+        Err("proxy.invalidAddress")
+    );
+    settings
+        .apply_proxy_patch(None, Some("  [::1]:7890  ".into()))
+        .unwrap();
+    assert_eq!(settings.proxy_url, "http://[::1]:7890");
+    assert_eq!(settings.configured_proxy_url(), None);
+    settings.apply_proxy_patch(Some(true), None).unwrap();
+    assert_eq!(
+        settings.configured_proxy_url().unwrap().as_str(),
+        "http://[::1]:7890/"
+    );
+    assert_eq!(
+        settings.apply_proxy_patch(None, Some(String::new())),
+        Err("proxy.invalidAddress")
+    );
+    assert!(settings.proxy_enabled);
+    settings.apply_proxy_patch(Some(false), None).unwrap();
+    assert_eq!(settings.proxy_url, "http://[::1]:7890");
+    settings
+        .apply_proxy_patch(None, Some(String::new()))
+        .unwrap();
+    assert_eq!(settings, NetworkConfig::default());
+}

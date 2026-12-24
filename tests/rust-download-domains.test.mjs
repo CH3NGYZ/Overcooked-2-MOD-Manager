@@ -69,6 +69,9 @@ test('Download race invariants and shared callers remain on the existing seam', 
   assert.match(manifest, /check_installer_manifest_routes\(\s*&client,\s*&channels,/)
   assert.doesNotMatch(manifest, /FuturesUnordered|try_download_candidates/)
   const installer = read('app_update/download.rs')
+  // A dead custom business proxy must not prevent the mandatory updater from reaching its channels.
+  assert.match(manifest, /fn manifest_client\(\)[\s\S]*?crate::dns::system_client_builder\(\)/)
+  assert.match(installer, /let download_client = &crate::dns::system_client_builder\(\)/)
   assert.match(installer, /try_download_candidates_with_progress\(/)
   assert.match(installer, /execution: Some\(DownloadExecution \{\s*max_parallelism: 1,\s*race: false,\s*\}\)/)
   assert.match(read('download/planning.rs'), /use super::DownloadCandidate/)

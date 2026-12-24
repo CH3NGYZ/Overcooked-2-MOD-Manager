@@ -195,7 +195,7 @@ impl ConfigService {
     }
 
     pub(crate) fn bind_dns_region(&self) {
-        crate::dns::bind_region(&self.proxies);
+        crate::dns::bind_region(&self.proxies, &self.network_snapshot());
     }
 
     pub(crate) fn set_source_browser(&self, browser: tauri::AppHandle) {
@@ -252,6 +252,7 @@ impl ConfigService {
     }
 
     fn store_cache(&self, path: &Path, config: &AppConfig) {
+        crate::dns::set_network_config(&self.proxies, &config.network);
         let Ok(metadata) = fs::metadata(path) else {
             return;
         };

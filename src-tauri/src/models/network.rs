@@ -1,5 +1,6 @@
 use super::config::default_true;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +94,12 @@ pub struct NetworkConfig {
     pub api_timeout_seconds: u64,
     #[serde(default = "default_first_byte_timeout_seconds")]
     pub first_byte_timeout_seconds: u64,
+    /// Whether manager-owned business HTTP requests use `proxy_url`.
+    #[serde(default)]
+    pub proxy_enabled: bool,
+    /// HTTP proxy address. A missing scheme is interpreted as `http://`.
+    #[serde(default)]
+    pub proxy_url: String,
 }
 
 impl Default for NetworkConfig {
@@ -103,6 +110,8 @@ impl Default for NetworkConfig {
             max_retry_count: 3,
             api_timeout_seconds: default_api_timeout_seconds(),
             first_byte_timeout_seconds: default_first_byte_timeout_seconds(),
+            proxy_enabled: false,
+            proxy_url: String::new(),
         }
     }
 }
@@ -123,7 +132,35 @@ impl NetworkConfig {
         let previous = self.clone();
         self.api_timeout_seconds = self.api_timeout().as_secs();
         self.first_byte_timeout_seconds = self.first_byte_timeout().as_secs();
+        let proxy = parse_proxy_address(&self.proxy_url).ok().flatten();
+        self.proxy_enabled &= proxy.is_some();
+        self.proxy_url = stored_proxy_address(proxy.as_ref());
         *self != previous
+    }
+
+    pub(crate) fn apply_proxy_patch(
+        &mut self,
+        enabled: Option<bool>,
+        address: Option<String>,
+    ) -> Result<(), &'static str> {
+        if enabled.is_none() && address.is_none() {
+            return Ok(());
+        }
+        let enabled = enabled.unwrap_or(self.proxy_enabled);
+        let proxy = parse_proxy_address(address.as_deref().unwrap_or(&self.proxy_url))?;
+        if enabled && proxy.is_none() {
+            return Err("proxy.invalidAddress");
+        }
+        self.proxy_enabled = enabled;
+        self.proxy_url = stored_proxy_address(proxy.as_ref());
+        Ok(())
+    }
+
+    pub(crate) fn configured_proxy_url(&self) -> Option<Url> {
+        if !self.proxy_enabled {
+            return None;
+        }
+        parse_proxy_address(&self.proxy_url).ok().flatten()
     }
 
     pub(crate) fn api_timeout(&self) -> std::time::Duration {
@@ -133,6 +170,43 @@ impl NetworkConfig {
     pub(crate) fn first_byte_timeout(&self) -> std::time::Duration {
         request_timeout(self.first_byte_timeout_seconds)
     }
+}
+
+fn parse_proxy_address(address: &str) -> Result<Option<Url>, &'static str> {
+    const INVALID: &str = "proxy.invalidAddress";
+    let address = address.trim();
+    if address.is_empty() {
+        return Ok(None);
+    }
+    let authority = match address.split_once("://") {
+        Some((scheme, authority)) if scheme.eq_ignore_ascii_case("http") => authority,
+        Some(_) => return Err(INVALID),
+        None => address,
+    };
+    // Reject authority delimiters before URL normalization can discard them.
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if authority.is_empty()
+        || authority.contains(['/', '\\', '@', '?', '#', '%'])
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(INVALID);
+    }
+    let url = Url::parse(&format!("http://{authority}")).map_err(|_| INVALID)?;
+    let host = url.host_str().ok_or(INVALID)?;
+    if url.port() == Some(0)
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_:[]".contains(&c))
+    {
+        return Err(INVALID);
+    }
+    Ok(Some(url))
+}
+
+fn stored_proxy_address(proxy: Option<&Url>) -> String {
+    proxy.map_or_else(String::new, |url| url.as_str().trim_end_matches('/').into())
 }
 
 fn request_timeout(seconds: u64) -> std::time::Duration {

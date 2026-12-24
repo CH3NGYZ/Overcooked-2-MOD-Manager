@@ -129,23 +129,25 @@ impl<R: Runtime> TopicBrowser<R> {
         let endpoint = initial.clone();
         // No capability or remote IPC grant is added for this window. Rust reads
         // the DOM through native callbacks, never through commands exposed to Gitee.
-        let window = WebviewWindowBuilder::new(
+        let builder = WebviewWindowBuilder::new(
             app,
             format!("{WINDOW_PREFIX}{}", uuid::Uuid::new_v4()),
             WebviewUrl::External(initial),
-        )
-        .title("Gitee")
-        .inner_size(1000.0, 720.0)
-        .visible(false)
-        .focused(false)
-        .data_directory(data_directory)
-        .on_navigation(move |url| same_topic(url, &endpoint))
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .on_download(|_, _| false)
-        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
-        .devtools(false)
-        .build()
-        .map_err(|_| "community.giteeBrowserFailed")?;
+        );
+        let builder = crate::dns::with_webview_proxy(builder);
+        let window = builder
+            .title("Gitee")
+            .inner_size(1000.0, 720.0)
+            .visible(false)
+            .focused(false)
+            .data_directory(data_directory)
+            .on_navigation(move |url| same_topic(url, &endpoint))
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_download(|_, _| false)
+            .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
+            .devtools(false)
+            .build()
+            .map_err(|_| "community.giteeBrowserFailed")?;
         let closed = Arc::new(AtomicBool::new(false));
         let on_close = closed.clone();
         window.on_window_event(move |event| {

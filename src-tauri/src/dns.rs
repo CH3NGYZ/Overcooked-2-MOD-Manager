@@ -1,13 +1,14 @@
 //! Public DNS belongs to the desktop client, not to downloadable network plans.
 use crate::config::REGION_CHINESE_MAINLAND;
 use crate::github_proxy_runtime::ProxyRuntime;
+use crate::models::NetworkConfig;
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{NameServerConfig, ResolveHosts, ResolverConfig};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, LazyLock, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 const MAINLAND: [Ipv4Addr; 2] = [Ipv4Addr::new(223, 5, 5, 5), Ipv4Addr::new(119, 29, 29, 29)];
@@ -17,9 +18,15 @@ const SERVER_BUDGET: Duration = Duration::from_millis(900);
 
 // Read the saved session selection at lookup time, including for long-lived clients.
 static SESSION: OnceLock<Weak<ProxyRuntime>> = OnceLock::new();
+static NETWORK_PROXY: LazyLock<RwLock<Option<url::Url>>> = LazyLock::new(|| RwLock::new(None));
+// WebView2's shared browser environment and WKWebView's shared data store both
+// need one proxy choice for the lifetime of the main window.
+static WEBVIEW_PROXY: OnceLock<Option<url::Url>> = OnceLock::new();
 
-pub(crate) fn bind_region(runtime: &Arc<ProxyRuntime>) {
+pub(crate) fn bind_region(runtime: &Arc<ProxyRuntime>, network: &NetworkConfig) {
     SESSION.get_or_init(|| Arc::downgrade(runtime));
+    set_network_config(runtime, network);
+    WEBVIEW_PROXY.get_or_init(|| network.configured_proxy_url());
 }
 
 // Separate resolvers keep the order deterministic even on NXDOMAIN and isolate TTL caches.
@@ -99,8 +106,68 @@ impl updater_reqwest::dns::Resolve for ManagerDns {
     }
 }
 
-pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+pub(crate) fn set_network_config(runtime: &Arc<ProxyRuntime>, network: &NetworkConfig) {
+    if !SESSION
+        .get()
+        .is_some_and(|session| session.as_ptr() == Arc::as_ptr(runtime))
+    {
+        return;
+    }
+    *NETWORK_PROXY
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = network.configured_proxy_url();
+}
+
+pub(crate) fn with_webview_proxy<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    builder: tauri::WebviewWindowBuilder<'a, R, M>,
+) -> tauri::WebviewWindowBuilder<'a, R, M> {
+    let Some(url) = WEBVIEW_PROXY.get().and_then(Option::as_ref) else {
+        return builder;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+        let supported = NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(
+            NSOperatingSystemVersion {
+                majorVersion: 14,
+                minorVersion: 0,
+                patchVersion: 0,
+            },
+        );
+        if !supported {
+            return builder;
+        }
+    }
+    // Tauri passes an empty port to the native runtime for URLs normalized to port 80.
+    if url.port().is_some() {
+        builder.proxy_url(url.clone())
+    } else {
+        builder
+    }
+}
+
+fn proxy_url() -> Option<url::Url> {
+    NETWORK_PROXY
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+// Keeps the manager's normal network path; does not override external proxy settings.
+pub(crate) fn system_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().dns_resolver(Arc::new(ManagerDns))
+}
+
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+    let builder = system_client_builder();
+    match proxy_url().as_ref() {
+        Some(url) => apply_http_proxy(builder, url),
+        None => builder,
+    }
+}
+
+fn apply_http_proxy(builder: reqwest::ClientBuilder, url: &url::Url) -> reqwest::ClientBuilder {
+    builder.proxy(reqwest::Proxy::all(url.as_str()).expect("validated proxy URL"))
 }
 
 #[cfg(test)]

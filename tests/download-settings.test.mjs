@@ -33,9 +33,11 @@ registerHooks({
       import { h } from 'vue'
       export const NSelect={props:['value','options','loading','disabled'],emits:['update:value'],
         setup:(props,{emit})=>()=>h('select',{value:props.value,options:props.options,
-          loading:props.loading,disabled:props.disabled,'onUpdate:value':value=>emit('update:value',value)})}`)
+          loading:props.loading,disabled:props.disabled,'onUpdate:value':value=>emit('update:value',value)})}
+      const control = tag => ({ setup: (_, {attrs,slots}) => () => h(tag,attrs,slots.default?.()) })
+      export const NSwitch=control('switch'), NInput=control('input'), NButton=control('button')`)
     if (url === 'download-settings:icons') return fake('export const ChevronForwardOutline={} ')
-    if (/\/components\/settings\/(?:SettingsDownloadGroup|SettingsGroup|SettingsRow)\.vue$/.test(url)) {
+    if (/\/components\/settings\/(?:SettingsDownloadGroup|SettingsProxyGroup|SettingsGroup|SettingsRow)\.vue$/.test(url)) {
       const { descriptor } = parse(readFileSync(new URL(url), 'utf8'))
       return { format: 'module-typescript', shortCircuit: true,
         source: compileScript(descriptor, { id: 'download-settings-test', inlineTemplate: true }).content }
@@ -62,6 +64,7 @@ registerHooks({
   },
 })
 const { default: SettingsDownloadGroup } = await import('../src/components/settings/SettingsDownloadGroup.vue')
+const { default: SettingsProxyGroup } = await import('../src/components/settings/SettingsProxyGroup.vue')
 const renderer = createRenderer({
   createElement: tag => ({ tag, props: {}, children: [] }),
   createText: text => ({ text }), createComment: () => ({}),
@@ -83,22 +86,27 @@ function findAll(node, tag) {
 }
 const fields = ['api_timeout_seconds', 'first_byte_timeout_seconds']
 const defaultNetwork = { timeout_seconds: 270, download_threads: 4, max_retry_count: 3,
-  api_timeout_seconds: downloadDefaults.api_timeout_seconds, first_byte_timeout_seconds: downloadDefaults.first_byte_timeout_seconds }
+  api_timeout_seconds: downloadDefaults.api_timeout_seconds, first_byte_timeout_seconds: downloadDefaults.first_byte_timeout_seconds,
+  proxy_enabled: false, proxy_url: '' }
 const makeConfig = (network = {}) => ({ region: 'global', data_provider: 'github', network: { ...defaultNetwork, ...network } })
-function mounted(t, initial = makeConfig()) {
+function mounted(t, initial = makeConfig(), group = SettingsDownloadGroup) {
   boundary.calls.length = boundary.snapshots.length = boundary.notices.length = 0
   boundary.demoActive.value = false; boundary.locale.value = 'zh-CN'
   boundary.sharedConfig.value = initial
   const props = shallowRef({ config: initial, disabled: false }), busy = [], saved = []
   boundary.save = async patch => ({ ...props.value.config, network: { ...props.value.config.network, ...patch } })
   const root = { children: [] }
-  const app = renderer.createApp({ render: () => h(SettingsDownloadGroup, {
+  const app = renderer.createApp({ render: () => h(group, {
     ...props.value, onSaving: value => busy.push(value),
     onSaved: config => { saved.push(config); props.value = { ...props.value, config } },
   }) })
   app.mount(root)
   t.after(() => app.unmount())
   return { app, root, props, busy, saved, selects: () => findAll(root, 'select') }
+}
+function mountedProxy(t, initial = makeConfig()) {
+  const state = mounted(t, initial, SettingsProxyGroup)
+  return { ...state, input: () => findAll(state.root, 'input')[0], toggle: () => findAll(state.root, 'switch')[0], save: () => findAll(state.root, 'button')[0] }
 }
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await nextTick() }
@@ -108,7 +116,8 @@ test('download group follows Data sources and precedes Performance with real row
   const source = read('src/views/SettingsView.vue'), group = source.indexOf('<SettingsDownloadGroup :config="dataSourceConfig"')
   assert.ok(source.indexOf('data-testid="data-sources"') < group)
   assert.ok(group < source.indexOf('data-tutorial="settings-performance"'))
-  assert.match(source, /:disabled="switchingDataProvider"[\s\S]*?@saved="config = \$event" @saving="savingDownload = \$event"/)
+  assert.match(source, /<SettingsDownloadGroup[^>]+:disabled="switchingDataProvider \|\| savingProxy"[^>]+@saved="config = \$event" @saving="savingDownload = \$event"/)
+  assert.match(source, /<SettingsProxyGroup[^>]+:disabled="switchingDataProvider \|\| savingDownload"[^>]+@saved="config = \$event" @saving="savingProxy = \$event"/)
   const { root, selects } = mounted(t)
   assert.equal(findAll(root, 'section')[0].props['data-testid'], 'download-settings')
   assert.equal(selects().length, 2)
@@ -215,6 +224,43 @@ test('the real options and labels update for all five locales and all new keys h
       ['ApiTimeout', 'FirstByteTimeout'].map((key, index) =>
         settings[`download${key}Hint`][locale].replace('{value}', String(defaultNetwork[fields[index]]))))
   }
+})
+
+test('proxy group normalizes only through the backend and saves a disabled address safely', async t => {
+  const state = mountedProxy(t)
+  boundary.save = async () => makeConfig({ proxy_url: 'http://localhost:7890' })
+  change(state.input(), '  localhost:7890  ')
+  state.save().props.onClick()
+  await flush()
+  assert.deepEqual(boundary.calls, [{ proxy_url: '  localhost:7890  ' }])
+  assert.equal(state.props.value.config.network.proxy_url, 'http://localhost:7890')
+  assert.equal(state.props.value.config.network.proxy_enabled, false)
+  assert.deepEqual(state.busy, [true, false])
+})
+
+test('proxy group sends the draft with enable and lets backend reject it', async t => {
+  const state = mountedProxy(t)
+  boundary.save = async () => { throw new Error('proxy.invalidAddress') }
+  const draft = 'http://user:' + 'synthetic-pass' + '@localhost:7890'
+  change(state.input(), draft)
+  change(state.toggle(), true)
+  await flush()
+  assert.deepEqual(boundary.calls, [{ proxy_enabled: true, proxy_url: draft }])
+  assert.equal(state.toggle().props.value, false)
+  assert.equal(state.input().props.value, draft)
+  assert.deepEqual(boundary.snapshots, [])
+  assert.deepEqual(boundary.notices, [['error', 'translated:proxy.invalidAddress']])
+})
+
+test('an invalid unsaved draft cannot stop the user from disabling an active proxy', async t => {
+  const state = mountedProxy(t, makeConfig({ proxy_enabled: true, proxy_url: 'http://localhost:7890' }))
+  change(state.input(), 'invalid draft')
+  change(state.toggle(), false)
+  await flush()
+  assert.deepEqual(boundary.calls, [{ proxy_enabled: false }])
+  assert.equal(state.input().props.value, 'invalid draft')
+  assert.equal(state.props.value.config.network.proxy_url, 'http://localhost:7890')
+  assert.equal(state.props.value.config.network.proxy_enabled, false)
 })
 
 test('first-byte timeout messages do not hardcode a duration now that the limit is configurable', () => {

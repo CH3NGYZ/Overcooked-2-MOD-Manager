@@ -365,62 +365,64 @@ pub(crate) async fn download<R: Runtime>(
     let events = state.clone();
     // Both WebView2 and WKDownload honor destination; the native session retains
     // verification cookies and one-use URLs. There is no HTTP request replay.
-    let window = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         format!("{WINDOW_PREFIX}{}", uuid::Uuid::new_v4()),
         WebviewUrl::External(Url::parse("about:blank").map_err(|_| INVALID)?),
-    )
-    .title(&request.title)
-    .inner_size(1000.0, 720.0)
-    .visible(false)
-    .focused(false)
-    .on_navigation(move |url| {
-        let allowed = (initial_blank.load(Ordering::Acquire) && url.as_str() == "about:blank")
-            || navigation.navigation(url);
-        if !allowed {
-            log::warn!(
-                "网页下载导航被拒绝：域名={:?}，HTTPS={}",
-                url.host_str(),
-                safe_https(url)
-            );
-        }
-        allowed
-    })
-    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-    .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
-    .on_download(move |_, event| {
-        match event {
-            tauri::webview::DownloadEvent::Requested {
-                url,
-                destination: actual,
-            } => {
-                if !MAIN_CLOSED.load(Ordering::Acquire) && events.requested(&url, &policy) {
-                    *actual = destination.clone();
-                    log::info!(
-                        "已接管网页下载：域名={:?}，路径={}",
-                        url.host_str(),
-                        url.path()
-                    );
-                    return true;
-                }
+    );
+    let builder = crate::dns::with_webview_proxy(builder);
+    let window = builder
+        .title(&request.title)
+        .inner_size(1000.0, 720.0)
+        .visible(false)
+        .focused(false)
+        .on_navigation(move |url| {
+            let allowed = (initial_blank.load(Ordering::Acquire) && url.as_str() == "about:blank")
+                || navigation.navigation(url);
+            if !allowed {
                 log::warn!(
-                    "网页下载请求被拒绝：域名={:?}，路径={}，地址匹配={}，主窗口已关闭={}",
+                    "网页下载导航被拒绝：域名={:?}，HTTPS={}",
                     url.host_str(),
-                    url.path(),
-                    policy.download(&url),
-                    MAIN_CLOSED.load(Ordering::Acquire)
+                    safe_https(url)
                 );
             }
-            tauri::webview::DownloadEvent::Finished { url, success, .. } => {
-                events.finished(&url, success)
+            allowed
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
+        .on_download(move |_, event| {
+            match event {
+                tauri::webview::DownloadEvent::Requested {
+                    url,
+                    destination: actual,
+                } => {
+                    if !MAIN_CLOSED.load(Ordering::Acquire) && events.requested(&url, &policy) {
+                        *actual = destination.clone();
+                        log::info!(
+                            "已接管网页下载：域名={:?}，路径={}",
+                            url.host_str(),
+                            url.path()
+                        );
+                        return true;
+                    }
+                    log::warn!(
+                        "网页下载请求被拒绝：域名={:?}，路径={}，地址匹配={}，主窗口已关闭={}",
+                        url.host_str(),
+                        url.path(),
+                        policy.download(&url),
+                        MAIN_CLOSED.load(Ordering::Acquire)
+                    );
+                }
+                tauri::webview::DownloadEvent::Finished { url, success, .. } => {
+                    events.finished(&url, success)
+                }
+                _ => (),
             }
-            _ => (),
-        }
-        false
-    })
-    .devtools(false)
-    .build()
-    .map_err(|_| FAILED)?;
+            false
+        })
+        .devtools(false)
+        .build()
+        .map_err(|_| FAILED)?;
     guard.window = Some(window);
     if MAIN_CLOSED.load(Ordering::Acquire) || app.get_webview_window("main").is_none() {
         return Err(CANCELLED.into());

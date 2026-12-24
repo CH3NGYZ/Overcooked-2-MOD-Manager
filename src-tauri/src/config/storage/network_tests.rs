@@ -22,13 +22,17 @@ fn old_config_gets_download_defaults_and_preserves_legacy_fields() {
 }
 
 #[test]
-fn download_settings_survive_save_cache_public_projection_and_restart() {
+fn network_settings_survive_save_cache_public_projection_and_restart() {
     let root = tempfile::tempdir().unwrap();
     let service = ConfigService::open(root.path().into()).unwrap();
     let mut config = service.load().unwrap();
     let running_operation = config.network.clone();
     config.network.api_timeout_seconds = 5;
     config.network.first_byte_timeout_seconds = 30;
+    config
+        .network
+        .apply_proxy_patch(None, Some("localhost:7890".into()))
+        .unwrap();
     service.save(&config).unwrap();
     assert_eq!(service.load().unwrap().network, config.network);
     assert_eq!(service.network_snapshot(), config.network);
@@ -61,4 +65,28 @@ fn invalid_download_settings_are_normalized_and_written_back_once() {
     let restarted = ConfigService::open(root.path().into()).unwrap();
     assert_eq!(restarted.load().unwrap().network, network);
     assert_eq!(fs::read(service.config_path()).unwrap(), saved);
+}
+
+#[test]
+fn unsafe_legacy_proxy_is_neither_projected_nor_retained_on_disk() {
+    for enabled in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(CONFIG_FILE);
+        let mut config = default_config();
+        config.network.proxy_enabled = enabled;
+        const SECRET: &str = "synthetic-pass";
+        config.network.proxy_url = format!("http://fixture:{SECRET}@localhost:7890");
+        fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+
+        let service = ConfigService::open(root.path().into()).unwrap();
+        // Projection also protects callers holding a stale, unsanitized snapshot.
+        for network in [
+            service.load().unwrap().network,
+            service.public_config(&config).network,
+        ] {
+            assert!(!network.proxy_enabled);
+            assert!(network.proxy_url.is_empty());
+        }
+        assert!(!fs::read_to_string(path).unwrap().contains(SECRET));
+    }
 }

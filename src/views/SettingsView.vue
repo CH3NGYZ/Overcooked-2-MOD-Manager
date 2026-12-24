@@ -14,6 +14,7 @@ import BepInExPanel from '../components/BepInExPanel.vue'
 import SettingsGroup from '../components/settings/SettingsGroup.vue'
 import SettingsRow from '../components/settings/SettingsRow.vue'
 import SettingsDownloadGroup from '../components/settings/SettingsDownloadGroup.vue'
+import SettingsProxyGroup from '../components/settings/SettingsProxyGroup.vue'
 import DiyLevelPanel from '../components/settings/DiyLevelPanel.vue'
 import { tagColorFor } from '../theme'
 import { FOCUS_QUERY } from '../crossLink'
@@ -44,6 +45,7 @@ const realConfig = ref<PublicConfig | null>(null)
 const config = computed({ get: () => withDemoConfig(realConfig.value), set: value => { realConfig.value = value } })
 const savingPath = ref(false)
 const savingDownload = ref(false)
+const savingProxy = ref(false)
 
 const pathDrawer = ref(false)
 /** BepInEx 管理抽屉（右侧滑入）。 */
@@ -377,7 +379,7 @@ const dataProviderOptions = computed(() => [
 ])
 
 async function switchDataSelection(patch: DataSelectionPatch) {
-  if (switchingDataProvider.value || savingDownload.value || demoActive.value) return
+  if (switchingDataProvider.value || savingDownload.value || savingProxy.value || demoActive.value) return
   if (patch.region ? patch.region === userRegion.value : patch.data_provider === dataProvider.value) return
   try {
     const result = await switchSelection(patch)
@@ -514,7 +516,7 @@ async function clearTokens() {
     <SettingsRow :title="t('settings.region')" :description="t('settings.regionHint')">
       <template #right>
         <n-select :value="userRegion" :options="regionOptions" style="width: 304px; max-width: 100%"
-          :loading="switchingDataProvider" :disabled="switchingDataProvider || savingDownload || !config || demoActive"
+          :loading="switchingDataProvider" :disabled="switchingDataProvider || savingDownload || savingProxy || !config || demoActive"
           :aria-label="t('settings.region')" data-testid="user-region"
           @update:value="(value: UserRegion) => switchDataSelection({ region: value })" />
       </template>
@@ -522,7 +524,7 @@ async function clearTokens() {
     <SettingsRow :title="t('settings.dataSources')" :description="t('settings.dataProviderHint')">
       <template #right>
         <n-select :value="dataProvider" :options="dataProviderOptions" style="width: 304px; max-width: 100%"
-          :loading="switchingDataProvider" :disabled="switchingDataProvider || savingDownload || !config || demoActive"
+          :loading="switchingDataProvider" :disabled="switchingDataProvider || savingDownload || savingProxy || !config || demoActive"
           :aria-label="t('settings.dataSources')" data-testid="data-provider"
           @update:value="(value: DataProvider) => switchDataSelection({ data_provider: value })" />
       </template>
@@ -530,15 +532,18 @@ async function clearTokens() {
     <SettingsRow :title="t('settings.developerMode')" :description="t('settings.developerModeHint')">
       <template #right>
         <n-switch size="small" :value="dataSourceConfig?.developer?.enabled ?? false"
-          :disabled="switchingDataProvider || savingDownload || !config || demoActive"
+          :disabled="switchingDataProvider || savingDownload || savingProxy || !config || demoActive"
           :aria-label="t('settings.developerMode')" data-testid="developer-mode"
           @update:value="(value: boolean) => savePreference({ developer_mode: value }, t('settings.developerMode'))" />
       </template>
     </SettingsRow>
   </SettingsGroup>
 
-  <SettingsDownloadGroup :config="dataSourceConfig" :disabled="switchingDataProvider" data-tutorial="settings-download"
+  <SettingsDownloadGroup :config="dataSourceConfig" :disabled="switchingDataProvider || savingProxy" data-tutorial="settings-download"
     @saved="config = $event" @saving="savingDownload = $event" />
+
+  <SettingsProxyGroup :config="dataSourceConfig" :disabled="switchingDataProvider || savingDownload"
+    @saved="config = $event" @saving="savingProxy = $event" />
 
   <!--
     性能：元数据并行读取。

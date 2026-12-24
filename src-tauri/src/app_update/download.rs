@@ -10,7 +10,6 @@ use crate::archive;
 use crate::download::history::RaceSession;
 use crate::download::{DownloadContext, DownloadExecution, try_download_candidates_with_progress};
 use crate::models::{AppUpdateChannelStatus, AppUpdateInfo, NetworkConfig, Provider};
-use crate::releases;
 use futures_util::StreamExt;
 use semver::Version;
 use std::collections::HashSet;
@@ -394,7 +393,12 @@ pub(crate) async fn download_confirmed_update(
     let policy = installer_policy(&config);
     let channels = installer_manifest_sources(region);
     let client = manifest_client()?;
-    let download_client = &releases::build_download_client(network.first_byte_timeout())
+    // Use the same system network path as the mandatory manifest check.
+    let download_client = &crate::dns::system_client_builder()
+        .connect_timeout(network.first_byte_timeout())
+        .read_timeout(std::time::Duration::from_secs(120))
+        .referer(false)
+        .build()
         .map_err(|_| "update.downloadFailed")?;
     let race_session = &state.download_history.session();
     emit_installer_phase(app, region, "download", None, Some(info.clone()));

@@ -128,7 +128,7 @@ test('API and download clients use configured durations without a total asset ti
   assert.match(read('../repository_readme.rs'), /releases::build_client\(config\.network\.api_timeout\(\)\)/)
   const manifest = read('../app_update/manifest.rs')
   assert.match(manifest, /MANIFEST_TIMEOUT: Duration = Duration::from_secs\(10\)/)
-  assert.match(manifest, /releases::build_client\(MANIFEST_TIMEOUT\)/)
+  assert.match(manifest, /crate::dns::system_client_builder\(\)\s*\.timeout\(MANIFEST_TIMEOUT\)\s*\.connect_timeout\(MANIFEST_TIMEOUT\)/)
   assert.match(manifest, /sleep_until\(deadline\) => Err\("update\.checkTimeout"\.into\(\)\)/)
   assert.doesNotMatch(manifest, /api_timeout\(/)
 })

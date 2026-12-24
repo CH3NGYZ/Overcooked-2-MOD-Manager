@@ -59,6 +59,10 @@ pub fn save_settings(
         log::warn!("[config] 拒绝保存已过期的游戏设置：原因=game.settingsChanged");
         return Err("game.settingsChanged".into());
     }
+    let previous_network = config.network.clone();
+    config
+        .network
+        .apply_proxy_patch(patch.proxy_enabled, patch.proxy_url)?;
     let game_changed = patch
         .game_runtime
         .is_some_and(|runtime| runtime != config.game.runtime)
@@ -73,7 +77,6 @@ pub fn save_settings(
         game_changed.then(|| crate::config::diagnostic_game_path(&config.game.path));
     let previous_game_runtime = config.game.runtime;
     let previous_official_api_only = config.auth.official_api_only;
-    let previous_network = config.network.clone();
     if let Some(runtime) = patch.game_runtime {
         config.game.switch_runtime(runtime);
     }
@@ -153,11 +156,13 @@ pub fn save_settings(
         || previous_network != config.network
     {
         log::info!(
-            "[config] 网络设置已保存：仅官方API={}，下载并行={}，API超时秒={}，首字节超时秒={}",
+            "[config] 网络设置已保存：仅官方API={}，下载并行={}，API超时秒={}，首字节超时秒={}，代理启用={}，代理地址已填写={}",
             config.auth.official_api_only,
             config.network.download_threads,
             config.network.api_timeout_seconds,
             config.network.first_byte_timeout_seconds,
+            config.network.proxy_enabled,
+            !config.network.proxy_url.is_empty(),
         );
     }
     if patch.developer_mode.is_some() {

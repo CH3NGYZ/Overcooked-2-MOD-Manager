@@ -10,7 +10,7 @@ use crate::releases::RepositoryRequest;
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::OnceLock, time::Duration};
+use std::{collections::HashSet, time::Duration};
 use url::Url;
 
 const PROJECTS_URL: &str = "https://web-api.gitcode.com/api/v2/projects";
@@ -23,20 +23,16 @@ pub(super) struct GitcodeWebApi {
 }
 
 impl GitcodeWebApi {
-    pub(super) fn shared() -> Option<&'static Self> {
-        static WEB: OnceLock<Option<GitcodeWebApi>> = OnceLock::new();
-        WEB.get_or_init(|| {
-            Some(Self {
-                projects: Url::parse(PROJECTS_URL).expect("fixed GitCode projects URL"),
-                client: crate::dns::client_builder()
-                    .redirect(Policy::none())
-                    .referer(false)
-                    .timeout(Duration::from_secs(6))
-                    .build()
-                    .ok()?,
-            })
+    pub(super) fn new() -> Option<Self> {
+        Some(Self {
+            projects: Url::parse(PROJECTS_URL).expect("fixed GitCode projects URL"),
+            client: crate::dns::client_builder()
+                .redirect(Policy::none())
+                .referer(false)
+                .timeout(Duration::from_secs(6))
+                .build()
+                .ok()?,
         })
-        .as_ref()
     }
 
     pub(super) async fn releases(

@@ -8,7 +8,6 @@ use crate::models::{
     AppDistribution, AppUpdateChannelStatus, AppUpdateCheckResult, AppUpdateInfo,
     AppUpdateInstallMode,
 };
-use crate::releases;
 use futures_util::StreamExt;
 use semver::Version;
 use serde::Deserialize;
@@ -251,7 +250,12 @@ fn older_manifest_error(minimum: &Version) -> String {
 pub(super) fn manifest_client() -> Result<reqwest::Client, String> {
     // The explicit per-attempt deadline covers redirects and the entire body.
     // The client timeout is a backstop, independent of the API settings.
-    releases::build_client(MANIFEST_TIMEOUT).map_err(|_| "update.checkInitFailed".into())
+    crate::dns::system_client_builder()
+        .timeout(MANIFEST_TIMEOUT)
+        .connect_timeout(MANIFEST_TIMEOUT)
+        .referer(false)
+        .build()
+        .map_err(|_| "update.checkInitFailed".into())
 }
 
 pub(crate) async fn discover_installer_update(

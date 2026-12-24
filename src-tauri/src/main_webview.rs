@@ -57,7 +57,9 @@ pub(crate) fn create<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
         .find(|window| window.label == LABEL)
         .ok_or(tauri::Error::WindowNotFound)?;
     let local = app_url(config, tauri::is_dev());
-    WebviewWindowBuilder::from_config(app, window)?
+    let builder = WebviewWindowBuilder::from_config(app, window)?;
+    let builder = crate::dns::with_webview_proxy(builder);
+    builder
         .on_navigation(move |target| allows_navigation(&local, target))
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()?;

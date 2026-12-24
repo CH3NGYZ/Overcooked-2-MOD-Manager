@@ -35,8 +35,8 @@ pub(crate) async fn cached_releases_with_expiry(
     let key = web_api_cache_key(key, prefer_web);
     let (releases, release_expires_at) = cache
         .list_with_expiry(key, pass_id, force, || async {
-            let web = prefer_web.then(GitcodeWebApi::shared).flatten();
-            fetch_release_snapshot(client, repo, &route, first, token, web)
+            let web = prefer_web.then(GitcodeWebApi::new).flatten();
+            fetch_release_snapshot(client, repo, &route, first, token, web.as_ref())
                 .await
                 .map_err(|error| error.to_string())
         })

@@ -17,7 +17,7 @@ fn old_config_gets_download_defaults_and_preserves_legacy_fields() {
     let service = ConfigService::open(root.path().into()).unwrap();
     let config = service.load().unwrap();
     assert_eq!(config.network.timeout_seconds, 50);
-    assert_eq!(config.network.api_timeout_seconds, 20);
+    assert_eq!(config.network.api_timeout_seconds, 10);
     assert_eq!(config.network.first_byte_timeout_seconds, 20);
 }
 

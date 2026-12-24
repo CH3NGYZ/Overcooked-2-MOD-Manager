@@ -131,9 +131,9 @@ test('download group follows Data sources and precedes Performance with real row
   }
 })
 
-test('both timeouts offer all 26 integer seconds from 5 through 30, defaulting to 20', t => {
+test('both timeouts offer 5 through 30 seconds; API defaults to 10 and first byte to 20', t => {
   const { selects } = mounted(t)
-  assert.deepEqual(selects().map(node => node.props.value), [20, 20])
+  assert.deepEqual(selects().map(node => node.props.value), [10, 20])
   for (const select of selects()) assert.deepEqual(select.props.options.map(option => option.value), Array.from({ length: 26 }, (_, index) => index + 5))
   assert.deepEqual(boundary.calls, [])
 })
@@ -141,7 +141,7 @@ test('both timeouts offer all 26 integer seconds from 5 through 30, defaulting t
 test('missing individual timeout fields use the shared defaults instead of timeout_seconds', t => {
   const config = makeConfig(); config.network = { timeout_seconds: 300, download_threads: 4, max_retry_count: 3 }
   const { selects } = mounted(t, config)
-  assert.deepEqual(selects().map(node => node.props.value), [20, 20])
+  assert.deepEqual(selects().map(node => node.props.value), [10, 20])
 })
 
 test('each select sends only its flat patch and applies the returned normalized config to shared state', async t => {
@@ -163,7 +163,7 @@ test('a pending save locks both controls and rejects concurrent writes until the
   change(state.selects()[0], 30); await nextTick()
   assert.deepEqual(state.busy, [true])
   assert.ok(state.selects().every(node => node.props.disabled && node.props.loading))
-  assert.equal(state.selects()[0].props.value, 20)
+  assert.equal(state.selects()[0].props.value, downloadDefaults.api_timeout_seconds)
   change(state.selects()[1], 5); change(state.selects()[0], 19)
   assert.deepEqual(boundary.calls, [{ api_timeout_seconds: 30 }])
   const result = { ...before, network: { ...before.network, api_timeout_seconds: 30 } }
@@ -179,7 +179,7 @@ test('failed saves preserve all values, translate the error, unlock, and allow r
   boundary.save = async () => { throw new Error('config.saveFailed') }
   change(selects()[1], 19); await flush()
   assert.strictEqual(props.value.config, before)
-  assert.deepEqual(selects().map(node => node.props.value), [20, 20])
+  assert.deepEqual(selects().map(node => node.props.value), [10, 20])
   assert.deepEqual(saved, []); assert.deepEqual(boundary.snapshots, [])
   assert.deepEqual(boundary.notices, [['error', 'translated:config.saveFailed']])
   assert.ok(selects().every(node => !node.props.disabled && !node.props.loading))
@@ -205,7 +205,7 @@ test('tutorial, missing config and an active provider switch disable controls an
 
 test('unchanged values and values outside 5..30 integers never write', async t => {
   const { selects } = mounted(t)
-  for (const select of selects()) for (const value of [20, 4, 31, 10.5, NaN]) change(select, value)
+  for (const select of selects()) for (const value of [select.props.value, 4, 31, 10.5, NaN]) change(select, value)
   await flush()
   assert.deepEqual(boundary.calls, [])
 })

@@ -42,6 +42,8 @@ pub(crate) struct Proxy {
     pub access: Access,
     pub template: String,
     pub token_transport: TokenTransport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_domains: Option<Vec<String>>,
     #[serde(default)]
     pub description: String,
     #[serde(default = "enabled")]

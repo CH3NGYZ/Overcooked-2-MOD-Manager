@@ -426,7 +426,7 @@ fn read(path: &Path) -> Option<Ledger> {
     (ledger.entries.len() <= MAX_ENTRIES && ledger.cadence.len() <= 24).then_some(ledger)
 }
 
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("missing cache directory"))?;

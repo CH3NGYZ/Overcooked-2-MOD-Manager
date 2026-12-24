@@ -18,7 +18,10 @@ export function downloadRate({ phase, speed_bytes, race }: Pick<DownloadProgress
   if (phase !== 'downloading') return ''
   const primary = race?.sources.find(source => source.id === race.primary_id)
   const speed = primary ? primary.speed_bytes : speed_bytes
-  if (speed === null) return t('tools.downloadRace.measuring')
+  return speed === null ? t('tools.downloadRace.measuring') : formatTransferRate(speed)
+}
+
+export function formatTransferRate(speed: number): string {
   const mib = speed / (1024 * 1024)
   return mib >= 1 ? `${mib.toFixed(1)} MB/s` : `${Math.round(speed / 1024)} KB/s`
 }

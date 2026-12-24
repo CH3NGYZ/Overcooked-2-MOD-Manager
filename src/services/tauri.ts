@@ -93,6 +93,15 @@ export interface CacheUsage {
   clearable: boolean
 }
 
+export interface PreferredIpStatus {
+  generation: number
+  configured: boolean
+  running: boolean
+  completed: number
+  total: number
+  speeds: number[]
+}
+
 export const api = {
   evaluateModChanges: (subjects?: EvaluationSubject[]) => invoke<EvaluationSnapshot>('evaluate_mod_changes', { subjects }),
   previewModInstallNote: (repositoryId: string) => invoke<ChangeInstallNote | null>('preview_mod_install_note', { repositoryId }),
@@ -262,6 +271,7 @@ export const api = {
   resetUi: () => invoke<OperationResult>('reset_ui'),
   cacheUsage: () => invoke<CacheUsage>('get_cache_usage'),
   clearCache: () => invoke<CacheUsage>('clear_cache'),
+  preferredIpStatus: () => invoke<PreferredIpStatus>('get_preferred_ip_status'),
   /** 只向握手文件指定的街机 MOD 端口推送多彩名字。 */
   colorfulNameReady: () => invoke<boolean>('colorful_name_ready'),
   pushColorfulName: (name: string) => invoke<OperationResult>('push_colorful_name', { name }),
@@ -571,6 +581,10 @@ export function watchModChangeRecovery(callback: () => void): Promise<UnlistenFn
 /** One process-wide subscription keeps both recycle-bin surfaces current. */
 export function watchRecycleBin(callback: () => void): Promise<UnlistenFn> {
   return listen('recycle-bin-changed', () => callback())
+}
+
+export function watchPreferredIpStatus(callback: (status: PreferredIpStatus) => void): Promise<UnlistenFn> {
+  return listen<PreferredIpStatus>('preferred-ip-status', event => callback(event.payload))
 }
 
 /**

@@ -5,6 +5,7 @@ use super::transfer::{MAX_SEGMENTS, download_with_budget};
 use super::{DownloadPhase, DownloadProgress};
 use crate::download::history::DownloadHistory;
 use crate::download::planning::RepositoryDownloadPlan;
+use crate::download::preferred_ip::transfer as preferred_ip;
 use crate::download::{DownloadContext, try_download_candidates_with_progress};
 use crate::models::{NetworkConfig, ReleaseAsset};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -191,6 +192,8 @@ where
     if assets.is_empty() {
         return Err("source.noMatchingAsset".into());
     }
+    // Only online MOD and map Releases have this scope; a cache hit is not required.
+    let prefer_ip = reuse_scope.is_some() && network.configured_proxy_url().is_none();
     let reuse = reuse_scope.and_then(|(store, scope)| ReusableRelease::new(store, scope, &assets));
     if let Some(reuse) = reuse.clone() {
         let cache = cache.to_owned();
@@ -282,19 +285,30 @@ where
                             let digest = asset.digest.clone();
                             let zip = !split && is_zip(&asset);
                             async move {
-                                let path = download_with_budget(
+                                let url = candidate.url.as_str();
+                                let transfer_reporter = &reporter;
+                                let (path, sample) = preferred_ip::download(
+                                    &candidate,
                                     client,
-                                    &candidate.url,
-                                    cache,
-                                    label,
-                                    &reporter,
-                                    threads,
-                                    Some(network.first_byte_timeout()),
-                                    budget,
-                                    takeover_used,
+                                    prefer_ip,
+                                    transfer_reporter,
+                                    move |client| async move {
+                                        download_with_budget(
+                                            &client,
+                                            url,
+                                            cache,
+                                            label,
+                                            transfer_reporter,
+                                            threads,
+                                            Some(network.first_byte_timeout()),
+                                            budget,
+                                            takeover_used,
+                                        )
+                                        .await
+                                    },
                                 )
                                 .await?;
-                                super::verify_temp_download(
+                                let path = super::verify_temp_download(
                                     path,
                                     &reporter,
                                     move |path, cancelled| {
@@ -309,7 +323,11 @@ where
                                         Ok(())
                                     },
                                 )
-                                .await
+                                .await?;
+                                if let Some(sample) = sample {
+                                    sample.record(&candidate);
+                                }
+                                Ok(path)
                             }
                         },
                         network,

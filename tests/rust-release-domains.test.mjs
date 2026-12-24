@@ -111,14 +111,16 @@ test('generic repository reads and map adapters do not construct MOD installatio
 
 test('API and download clients use configured durations without a total asset timeout', () => {
   const client = read('client.rs')
-  const [api, download] = client.split('pub fn build_download_client(')
+  const [api, download] = client.split('pub(crate) fn download_client_builder(')
   assert.match(api, /pub fn build_client\(timeout: Duration\)/)
   assert.match(api, /\.timeout\(timeout\)/)
   assert.match(api, /\.connect_timeout\(timeout\)/)
   assert.match(download, /^first_byte_timeout: Duration\)/)
   assert.match(download, /\.connect_timeout\(first_byte_timeout\)/)
   assert.doesNotMatch(download, /\.timeout\(/)
-  assert.match(download, /\.read_timeout\(std::time::Duration::from_secs\(120\)\)/)
+  assert.match(download, /\.read_timeout\(Duration::from_secs\(120\)\)/)
+  assert.match(download, /pub fn build_download_client[^\n]*\{\s*download_client_builder\(first_byte_timeout\)/)
+  assert.match(read('../download/preferred_ip/transfer.rs'), /releases::download_client_builder\(FIRST_BYTE_LIMIT\)/)
   assert.doesNotMatch(client, /REQUEST_START_TIMEOUT|connection_timeout/)
   assert.doesNotMatch(read('transport.rs'), /API_REQUEST_TIMEOUT|\.timeout\(/)
   for (const path of ['../mods/repository_download.rs', '../level_sets/staging.rs']) {

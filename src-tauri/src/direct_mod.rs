@@ -4,6 +4,7 @@ use crate::download::planning::{
     RemoteUrlKind, classify_remote_url, generic_download_threads, plan_pasted_file,
     provider_for_remote_url,
 };
+use crate::download::preferred_ip::transfer as preferred_ip;
 use crate::download::{DownloadCandidate, DownloadContext, try_download_candidates};
 use crate::http_diagnostics::HttpRequestExt;
 use crate::models::RepositoryKind;
@@ -245,6 +246,8 @@ pub(crate) async fn download_remote_to_temp(
         filename
     );
     let first_byte_timeout = config.network.first_byte_timeout();
+    let prefer_ip =
+        kind == RemoteUrlKind::ReleaseAsset && config.network.configured_proxy_url().is_none();
     let session = state.download_history.session();
     let race_session = execution
         .is_some_and(|execution| execution.race && candidates.len() > 1)
@@ -257,23 +260,43 @@ pub(crate) async fn download_remote_to_temp(
             let cache_dir = &cache_dir;
             let filename = filename.clone();
             async move {
-                let path = archive::download_to_temp_with_threads_and_first_byte_timeout(
+                let url = candidate.url.as_str();
+                let transfer_reporter = &reporter;
+                let (path, sample) = preferred_ip::download(
+                    &candidate,
                     client,
-                    &candidate.url,
-                    cache_dir,
-                    label,
-                    &reporter,
-                    threads,
-                    Some(first_byte_timeout),
+                    prefer_ip,
+                    transfer_reporter,
+                    move |client| async move {
+                        archive::download_to_temp_with_threads_and_first_byte_timeout(
+                            &client,
+                            url,
+                            cache_dir,
+                            label,
+                            transfer_reporter,
+                            threads,
+                            Some(first_byte_timeout),
+                        )
+                        .await
+                    },
                 )
                 .await?;
-                archive::verify_temp_download(path, &reporter, move |path, cancelled| {
-                    match validation {
-                        RemoteValidation::ModFile => validate_mod_file(path, &filename, cancelled),
-                        RemoteValidation::Zip => archive::validate_zip_with_cancel(path, cancelled),
-                    }
-                })
-                .await
+                let path =
+                    archive::verify_temp_download(path, &reporter, move |path, cancelled| {
+                        match validation {
+                            RemoteValidation::ModFile => {
+                                validate_mod_file(path, &filename, cancelled)
+                            }
+                            RemoteValidation::Zip => {
+                                archive::validate_zip_with_cancel(path, cancelled)
+                            }
+                        }
+                    })
+                    .await?;
+                if let Some(sample) = sample {
+                    sample.record(&candidate);
+                }
+                Ok(path)
             }
         },
         &config.network,

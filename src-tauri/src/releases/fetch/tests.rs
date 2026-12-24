@@ -110,6 +110,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         access: Access::Public,
         template: "https://release-cache.example/{url_path}".into(),
         token_transport: TokenTransport::MatchingPlatformToken,
+        preferred_domains: None,
         description: String::new(),
         enabled: true,
         regions: vec![],

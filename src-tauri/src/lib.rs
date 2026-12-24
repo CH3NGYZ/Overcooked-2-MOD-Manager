@@ -228,6 +228,7 @@ pub fn run() {
                 .asset_watch
                 .sync(app.handle(), &state.config.load_or_default().developer);
             main_webview::create(app)?;
+            download::preferred_ip::start(app.handle().clone(), proxy_config.clone());
             let mut recovery_changes = state.mod_change_recovery_events.subscribe();
             let mut latest = *recovery_changes.borrow_and_update();
             let recovery_events = app.handle().clone();
@@ -312,6 +313,7 @@ pub fn run() {
             commands::diy_maintenance::backup_diy_savefiles,
             commands::dashboard::get_dashboard,
             commands::dashboard::get_local_mods,
+            download::preferred_ip::get_preferred_ip_status,
             commands::diychef_editor::open_diychef_editor,
             commands::diychef_editor::migrate_diychef_resources,
             commands::diychef_editor::initialize_diychef_config,

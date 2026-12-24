@@ -17,14 +17,16 @@ pub fn build_client(timeout: Duration) -> Result<Client, ReleaseError> {
         })
 }
 
-/// Builds a client for potentially large release assets. The total request
-/// timeout is disabled so a download is allowed to run as long as data keeps
-/// arriving. The read timeout still aborts a connection that has gone idle.
-pub fn build_download_client(first_byte_timeout: Duration) -> Result<Client, ReleaseError> {
+/// No total timeout: a file may keep transferring while bytes are arriving.
+pub(crate) fn download_client_builder(first_byte_timeout: Duration) -> reqwest::ClientBuilder {
     crate::dns::client_builder()
         .connect_timeout(first_byte_timeout)
-        .read_timeout(std::time::Duration::from_secs(120))
+        .read_timeout(Duration::from_secs(120))
         .referer(false)
+}
+
+pub fn build_download_client(first_byte_timeout: Duration) -> Result<Client, ReleaseError> {
+    download_client_builder(first_byte_timeout)
         .build()
         .map_err(|e| {
             log::error!(

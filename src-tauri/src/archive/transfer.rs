@@ -1,6 +1,7 @@
 use super::control::is_download_cancelled;
 use super::integrity::validate_download_size;
 use super::progress::{DownloadProgress, DownloadReporter, emit_progress};
+use crate::download::preferred_ip::transfer as preferred_ip;
 use crate::http_diagnostics::HttpRequestExt;
 use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode, header};
@@ -33,7 +34,9 @@ pub(crate) async fn send_before_first_byte_deadline(
     } else {
         request.send_logged().await
     };
-    sent.map_err(|error| error.without_url().to_string())
+    let response = sent.map_err(|error| error.without_url().to_string())?;
+    preferred_ip::observe_response(&response)?;
+    Ok(response)
 }
 
 pub(crate) async fn first_nonempty_chunk<S>(
@@ -124,7 +127,7 @@ pub(super) async fn download_with_budget(
     if threads > 1 {
         let permit = acquire_slot(budget).await;
         check_cancelled()?;
-        let deadline = first_byte_timeout.map(|timeout| Instant::now() + timeout);
+        let deadline = preferred_ip::initial_deadline(first_byte_timeout);
         let probe = send_before_first_byte_deadline(
             identity_get(client, url).header(header::RANGE, "bytes=0-0"),
             deadline,
@@ -150,6 +153,7 @@ pub(super) async fn download_with_budget(
                 let supported = validate_probe(response, deadline).await;
                 drop(permit);
                 if let Some(probe) = supported? {
+                    preferred_ip::accept_initial();
                     match Box::pin(ranges::download_ranges(
                         client,
                         url,
@@ -195,14 +199,18 @@ pub(super) async fn download_with_budget(
                     }
                 }
             }
-            Err(error) if error == FIRST_BYTE_TIMEOUT_ERROR => return Err(error),
+            Err(error)
+                if error == FIRST_BYTE_TIMEOUT_ERROR || error == preferred_ip::UNMATCHED_PEER =>
+            {
+                return Err(error);
+            }
             Err(_) => {}
         }
     }
 
     let _permit = acquire_slot(budget).await;
     check_cancelled()?;
-    let deadline = first_byte_timeout.map(|timeout| Instant::now() + timeout);
+    let deadline = preferred_ip::initial_deadline(first_byte_timeout);
     let response = send_before_first_byte_deadline(identity_get(client, url), deadline).await?;
     download_stream(response, target, label, reporter, deadline).await?;
     temporary.keep = true;
@@ -333,6 +341,9 @@ async fn download_stream(
     let started = std::time::Instant::now();
     let mut downloaded = 0_u64;
     let first_chunk = first_nonempty_chunk(&mut body, deadline).await?;
+    if first_chunk.is_some() {
+        preferred_ip::accept_initial();
+    }
     let mut next_chunk = first_chunk.map(Ok::<_, reqwest::Error>);
     while let Some(chunk) = next_chunk {
         check_cancelled()?;

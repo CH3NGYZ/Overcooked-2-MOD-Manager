@@ -19,6 +19,7 @@ import { isMacWindow } from '../platform'
 import { APP_DISPLAY_NAME } from '../appBrand'
 import appIcon from '../assets/app-icon.png'
 import LevelCompressionStatus from './LevelCompressionStatus.vue'
+import PreferredIpStatus from './PreferredIpStatus.vue'
 import RecycleBinStatus from './RecycleBinStatus.vue'
 import CacheStatus from './CacheStatus.vue'
 import AppUpdateStatus from './AppUpdateStatus.vue'
@@ -242,6 +243,7 @@ defineExpose({ onUnmountedCleanup })
       <AppUpdateStatus />
       <template v-if="showStatusTools">
         <LevelCompressionStatus :disabled="false" />
+        <PreferredIpStatus />
         <RecycleBinStatus />
         <CacheStatus />
       </template>

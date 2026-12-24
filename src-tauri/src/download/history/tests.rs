@@ -11,6 +11,7 @@ fn proxy(id: &str, template: &str) -> Proxy {
         access: Access::Public,
         template: template.into(),
         token_transport: TokenTransport::None,
+        preferred_domains: None,
         description: String::new(),
         enabled: true,
         regions: Vec::new(),

@@ -7,6 +7,7 @@ use std::time::Duration;
 pub(crate) mod control;
 pub(crate) mod history;
 pub(crate) mod planning;
+pub(crate) mod preferred_ip;
 mod race;
 mod race_speed;
 
@@ -164,6 +165,7 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
     C: FnMut() -> bool,
 {
+    let _foreground = preferred_ip::foreground();
     let policy = RacePolicy::from_network(network)
         .with_execution(context.as_ref().and_then(|value| value.execution))?;
     race_candidates(

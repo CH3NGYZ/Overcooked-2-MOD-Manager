@@ -83,6 +83,31 @@ pub(crate) async fn lookup(host: &str, port: u16) -> io::Result<Vec<SocketAddr>>
     .await
 }
 
+pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => !matches!(
+            ip.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
+        std::net::IpAddr::V6(ip) => {
+            matches!(ip.segments()[0], 0x2000..=0x3fff)
+                && !matches!(
+                    ip.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]
+                )
+        }
+    }
+}
+
 pub(crate) struct ManagerDns;
 
 fn resolve_http(host: &str) -> Resolving {
@@ -151,6 +176,13 @@ fn proxy_url() -> Option<url::Url> {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
+}
+
+pub(crate) fn has_configured_proxy() -> bool {
+    NETWORK_PROXY
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .is_some()
 }
 
 // Keeps the manager's normal network path; does not override external proxy settings.

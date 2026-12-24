@@ -9,8 +9,31 @@ pub(super) fn valid_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
 }
 
+fn dns_name(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.len() <= 253
+        && host.contains('.')
+        && host.rsplit('.').next().is_some_and(|tld| {
+            tld.bytes().any(|c| c.is_ascii_alphabetic())
+                && !matches!(
+                    tld.to_ascii_lowercase().as_str(),
+                    "localhost" | "local" | "internal" | "lan"
+                )
+        })
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
 pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
     let parsed = url::Url::parse(&proxy.template).map_err(|_| "proxy.validationFailed")?;
+    let preferred = proxy.preferred_domains.as_deref().unwrap_or_default();
     if !valid_id(&proxy.id)
         || proxy.name.trim().is_empty()
         || parsed.scheme() != "https"
@@ -26,6 +49,10 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
         || proxy.template.trim() != proxy.template
         || proxy.template.contains('\\')
         || proxy.template.chars().any(char::is_control)
+        || (proxy.preferred_domains.is_some()
+            && (proxy.intent != Intent::Release || !parsed.domain().is_some_and(dns_name)))
+        || preferred.len() > 8
+        || preferred.iter().any(|host| !dns_name(host))
         || (proxy.intent != Intent::Api && proxy.token_transport != TokenTransport::None)
         || (proxy.intent == Intent::Api
             && proxy.token_transport != TokenTransport::MatchingPlatformToken)

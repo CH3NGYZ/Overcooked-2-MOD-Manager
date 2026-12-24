@@ -1,4 +1,3 @@
-use super::groups::{Groups, Key};
 use crate::models::DataProvider;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,25 +19,26 @@ pub(super) enum Sample {
     Speed(u64),
 }
 
-pub(super) type Results = BTreeMap<Key, BTreeMap<IpAddr, Sample>>;
+pub(super) type Results = BTreeMap<IpAddr, Sample>;
 
 #[derive(Serialize, Deserialize)]
 struct Round {
     scope: String,
     at: u64,
-    entries: Vec<(Key, BTreeMap<IpAddr, Sample>)>,
+    samples: Results,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Store(Vec<Round>);
 
-pub(super) fn scope(provider: DataProvider, region: &str, groups: &Groups) -> String {
-    let definition: Vec<_> = groups
-        .iter()
-        .map(|(key, group)| (key, &group.ids, &group.domains, group.sample.as_str()))
-        .collect();
-    let bytes =
-        serde_json::to_vec(&(provider, region, definition)).expect("serializable benchmark scope");
+pub(super) fn scope(
+    provider: DataProvider,
+    region: &str,
+    sample: &str,
+    domains: &[String],
+) -> String {
+    let bytes = serde_json::to_vec(&(provider, region, sample, domains))
+        .expect("serializable benchmark scope");
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -82,17 +82,17 @@ impl Store {
         super::super::history::write(path, &bytes)
     }
 
-    pub(super) fn get(&self, scope: &str, groups: &Groups) -> Option<(Results, Duration)> {
+    pub(super) fn get(&self, scope: &str) -> Option<(Results, Duration)> {
         let round = self.0.iter().find(|round| round.scope == scope)?;
         let remaining = round.remaining(now())?;
-        let results = Results::from_iter(round.entries.iter().cloned());
-        (round.entries.len() == groups.len()
-            && results.keys().eq(groups.keys())
-            && results.values().flatten().all(|(ip, sample)| {
+        round
+            .samples
+            .iter()
+            .all(|(ip, sample)| {
                 crate::dns::is_public_ip(*ip)
                     && !matches!(sample, Sample::Pending | Sample::Speed(0))
-            }))
-        .then_some((results, remaining))
+            })
+            .then(|| (round.samples.clone(), remaining))
     }
 
     pub(super) fn remove(&mut self, scope: &str) {
@@ -109,62 +109,72 @@ impl Store {
         self.0.push(Round {
             scope,
             at,
-            entries: results.into_iter().collect(),
+            samples: results,
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::groups::Group;
     use super::*;
-    use crate::network_policy::Intent;
 
     #[test]
     fn complete_round_persists_for_24_hours_and_is_scoped_to_source_and_samples() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("preferred.json");
-        let key = (Intent::Raw, ("com.example.mirror".into(), 443));
-        let mut groups = Groups::from([(
-            key.clone(),
-            Group {
-                ids: ["raw".into()].into(),
-                domains: ["com.example.dns".into()].into(),
-                sample: "https://mirror.example/sample".parse().unwrap(),
-            },
-        )]);
-        let id = scope(DataProvider::Github, "cn", &groups);
-        assert_ne!(id, scope(DataProvider::Builtin, "cn", &groups));
-        assert_ne!(id, scope(DataProvider::Github, "global", &groups));
-        let results = Results::from([(
-            key.clone(),
-            BTreeMap::from([
-                ("1.1.1.1".parse().unwrap(), Sample::Speed(42)),
-                ("8.8.8.8".parse().unwrap(), Sample::Failed),
-            ]),
-        )]);
+        let sample = "https://mirror.example/sample";
+        let domains = ["com.example.dns".into()];
+        let id = scope(DataProvider::Github, "cn", sample, &domains);
+        assert_ne!(id, scope(DataProvider::Builtin, "cn", sample, &domains));
+        assert_ne!(id, scope(DataProvider::Github, "global", sample, &domains));
+        assert_ne!(id, scope(DataProvider::Github, "cn", sample, &[]));
+        let results = Results::from([
+            ("1.1.1.1".parse().unwrap(), Sample::Speed(42)),
+            ("8.8.8.8".parse().unwrap(), Sample::Failed),
+        ]);
         let mut store = Store::default();
         store.record(id.clone(), results.clone());
         store.save(&path).unwrap();
         let mut loaded = Store::load(&path);
-        assert_eq!(loaded.get(&id, &groups).unwrap().0, results);
+        assert_eq!(loaded.get(&id).unwrap().0, results);
         let at = loaded.0[0].at;
         assert_eq!(
             loaded.0[0].remaining(at + LIFETIME.as_secs() - 1),
             Some(Duration::from_secs(1))
         );
         assert_eq!(loaded.0[0].remaining(at + LIFETIME.as_secs()), None);
-        groups
-            .get_mut(&key)
-            .unwrap()
-            .sample
-            .set_path("/replacement");
-        assert!(
-            loaded
-                .get(&scope(DataProvider::Github, "cn", &groups), &groups)
-                .is_none()
+        let changed = scope(
+            DataProvider::Github,
+            "cn",
+            "https://mirror.example/other",
+            &domains,
         );
+        assert!(loaded.get(&changed).is_none());
         loaded.remove(&id);
-        assert!(loaded.get(&id, &groups).is_none());
+        assert!(loaded.get(&id).is_none());
+    }
+
+    #[test]
+    fn old_per_proxy_cache_and_unusable_scores_do_not_enter_the_shared_ranking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("preferred.json");
+        std::fs::write(
+            &path,
+            format!(r#"[{{"scope":"old","at":{},"entries":[]}}]"#, now()),
+        )
+        .unwrap();
+        let mut store = Store::load(&path);
+        assert!(store.0.is_empty());
+        for (ip, sample) in [
+            ("127.0.0.1", Sample::Speed(100)),
+            ("8.8.8.8", Sample::Pending),
+            ("8.8.8.8", Sample::Speed(0)),
+        ] {
+            store.record(
+                "test".into(),
+                Results::from([(ip.parse().unwrap(), sample)]),
+            );
+            assert!(store.get("test").is_none());
+        }
     }
 }

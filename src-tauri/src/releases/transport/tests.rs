@@ -333,10 +333,10 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
     ];
     let proxy = policy.proxies.get_mut("oc2ghapi-eo").unwrap();
     proxy.template = "https://alternate.example/{url_path}".into();
-    proxy.preferred_domains = None;
+    proxy.use_cloudflare_preferred_ip = false;
     let mut sibling = proxy.clone();
     sibling.id = "fixture-preferred-api".into();
-    sibling.preferred_domains = Some(vec!["speed.example".into()]);
+    sibling.use_cloudflare_preferred_ip = true;
     policy.proxies.insert(sibling.id.clone(), sibling);
     NetworkPolicy::with_snapshot(std::sync::Arc::new(policy), || {
         for token in [Some("test-token"), None] {

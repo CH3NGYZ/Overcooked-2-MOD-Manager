@@ -42,7 +42,10 @@ pub(crate) struct Proxy {
     pub access: Access,
     pub template: String,
     pub token_transport: TokenTransport,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_cloudflare_preferred_ip: bool,
+    // Old resource packs can still supply this field; it never opts a proxy in.
+    #[serde(default, skip_serializing)]
     pub preferred_domains: Option<Vec<String>>,
     #[serde(default)]
     pub description: String,
@@ -134,28 +137,30 @@ pub(crate) struct NetworkPolicy {
     pub proxies: BTreeMap<String, Proxy>,
     pub plans: BTreeMap<String, RequestPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub release_benchmark: Option<FileBenchmark>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_benchmark: Option<FileBenchmark>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_benchmark_url: Option<String>,
+    pub cloudflare_preferred_ip: Option<CloudflarePreferredIp>,
     proxy_order: Vec<String>,
     defaults: Vec<DefaultPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct FileBenchmark {
-    pub provider: Provider,
-    pub url: String,
+#[serde(deny_unknown_fields)]
+pub(crate) struct CloudflarePreferredIp {
+    pub download_url: String,
+    pub preferred_domains: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProxyIndex {
     schema_version: u32,
-    release_benchmark_url: Option<String>,
-    raw_benchmark_url: Option<String>,
-    api_benchmark_url: Option<String>,
+    cloudflare_preferred_ip: Option<CloudflarePreferredIp>,
+    // Accept older source packs without running their per-proxy benchmarks.
+    #[serde(rename = "release_benchmark_url")]
+    _release_benchmark_url: Option<String>,
+    #[serde(rename = "raw_benchmark_url")]
+    _raw_benchmark_url: Option<String>,
+    #[serde(rename = "api_benchmark_url")]
+    _api_benchmark_url: Option<String>,
     #[serde(default)]
     proxy_sources: Vec<ProxySource>,
 }
@@ -311,17 +316,9 @@ impl NetworkPolicy {
             return Err("proxy.validationFailed".into());
         }
         let mut snapshot = Self {
-            release_benchmark: index
-                .release_benchmark_url
-                .map(|url| validation::file_benchmark(url, Intent::Release))
-                .transpose()?,
-            raw_benchmark: index
-                .raw_benchmark_url
-                .map(|url| validation::file_benchmark(url, Intent::Raw))
-                .transpose()?,
-            api_benchmark_url: index
-                .api_benchmark_url
-                .map(validation::api_benchmark)
+            cloudflare_preferred_ip: index
+                .cloudflare_preferred_ip
+                .map(validation::cloudflare_preference)
                 .transpose()?,
             ..Self::default()
         };

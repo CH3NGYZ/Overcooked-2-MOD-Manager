@@ -290,9 +290,8 @@ async fn send_repository_api(
                 .header(reqwest::header::PRAGMA, "no-cache"),
         )
     };
-    // Wait before taking a scheduler slot; official/direct and other platforms never wait.
-    if provider == &Provider::Github
-        && let Some(proxy_id) = target.proxy_id
+    // Only opt-in proxies wait, before taking a scheduler slot.
+    if let Some(proxy_id) = target.proxy_id
         && let Ok(parsed) = url::Url::parse(url)
     {
         use crate::download::preferred_ip::transfer::{api_clients, api_peer_matches};

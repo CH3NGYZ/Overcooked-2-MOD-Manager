@@ -249,22 +249,25 @@ async fn invalid_archives_only_visit_the_authorized_regional_fallback_chain() {
 
 #[tokio::test]
 async fn source_switch_hides_old_benchmark_policy_until_new_proxy_registry_is_published() {
-    let sample = |asset: &str| {
-        format!("https://github.com/example/fixture/releases/download/v1/{asset}.zip")
-    };
+    let sample = |domain: &str| format!("https://{domain}/fixture.zip");
     let package = |domain: &str| {
         let mut files = documents();
         let index = files.get_mut("proxies.toml").unwrap();
-        let documents = index
-            .lines()
-            .filter(|line| !line.starts_with("release_benchmark_url"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        *index = format!("release_benchmark_url = '{}'\n{documents}", sample(domain));
+        let mut index_table: toml::Table = toml::from_str(index).unwrap();
+        let benchmark: toml::Table = toml::from_str(&format!(
+            "download_url = '{}'\npreferred_domains = ['{domain}']",
+            sample(domain)
+        ))
+        .unwrap();
+        index_table.insert(
+            "cloudflare_preferred_ip".into(),
+            toml::Value::Table(benchmark),
+        );
+        *index = toml::to_string(&index_table).unwrap();
         files
             .get_mut("proxies/proxies-release.toml")
             .unwrap()
-            .push_str(&format!(
+            .push_str(
                 r#"
 [[proxies]]
 id = 'fixture-benchmark'
@@ -272,11 +275,11 @@ name = 'Fixture benchmark'
 provider = 'github'
 intent = 'release'
 access = 'public'
-template = 'https://com.example.benchmark/{{url_path}}'
+template = 'https://com.example.benchmark/{url_path}'
 token_transport = 'none'
-preferred_domains = ['{domain}']
-"#
-            ));
+use_cloudflare_preferred_ip = true
+"#,
+            );
         Reply::zip(archive(&files))
     };
     let github = DataProvider::Github;
@@ -302,17 +305,10 @@ preferred_domains = ['{domain}']
         let (policy, _, generation) = runtime.published_policy().unwrap();
         assert_eq!(root.selection, (provider, generation));
         assert_eq!(*changes.borrow_and_update(), generation);
-        assert_eq!(
-            policy.proxies["fixture-benchmark"]
-                .preferred_domains
-                .as_ref()
-                .unwrap(),
-            &[domain]
-        );
-        assert_eq!(
-            policy.release_benchmark.as_ref().unwrap().url,
-            sample(domain)
-        );
+        assert!(policy.proxies["fixture-benchmark"].use_cloudflare_preferred_ip);
+        let preferred = policy.cloudflare_preferred_ip.as_ref().unwrap();
+        assert_eq!(preferred.preferred_domains, [domain]);
+        assert_eq!(preferred.download_url, sample(domain));
     }
     assert_eq!(
         server.join().unwrap(),

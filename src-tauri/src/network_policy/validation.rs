@@ -49,7 +49,10 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
         || proxy.template.trim() != proxy.template
         || proxy.template.contains('\\')
         || proxy.template.chars().any(char::is_control)
-        || (!preferred.is_empty() && !parsed.domain().is_some_and(dns_name))
+        || ((proxy.use_cloudflare_preferred_ip || !preferred.is_empty())
+            && !parsed.domain().is_some_and(dns_name))
+        || (proxy.use_cloudflare_preferred_ip
+            && (proxy.access != Access::Public || proxy.intent == Intent::Avatar))
         || preferred.len() > 8
         || preferred.iter().any(|host| !dns_name(host))
         || (proxy.intent != Intent::Api && proxy.token_transport != TokenTransport::None)
@@ -89,44 +92,26 @@ fn public_sample(url: &str) -> Result<url::Url, String> {
     Ok(parsed)
 }
 
-pub(super) fn file_benchmark(url: String, intent: Intent) -> Result<FileBenchmark, String> {
-    use crate::download::planning::{RemoteUrlKind, classify_remote_url, provider_for_remote_url};
-    let parsed = public_sample(&url)?;
-    if parsed.port().is_some() || parsed.query().is_some() {
-        return Err(INVALID.into());
-    }
-    let provider = match intent {
-        Intent::Release
-            if parsed
-                .path_segments()
-                .is_some_and(|parts| parts.count() == 6) =>
-        {
-            crate::providers::release_asset_reference(&parsed).map(|asset| asset.provider)
-        }
-        Intent::Raw if classify_remote_url(&url) == RemoteUrlKind::Raw => {
-            provider_for_remote_url(&url)
-        }
-        _ => None,
-    }
-    .ok_or(INVALID)?;
-    Ok(FileBenchmark { provider, url })
-}
-
-pub(super) fn api_benchmark(url: String) -> Result<String, String> {
-    let parsed = public_sample(&url)?;
-    let path: Vec<_> = parsed.path().trim_start_matches('/').split('/').collect();
-    if !matches!(path.as_slice(), ["repos", owner, repo, "releases"] if valid_id(owner) && valid_id(repo))
-        || parsed.query_pairs().any(|(key, value)| match key.as_ref() {
-            "per_page" => !value.parse::<u32>().is_ok_and(|n| (1..=100).contains(&n)),
-            "page" => !value.parse::<u32>().is_ok_and(|n| n > 0),
-            "direction" => !matches!(value.as_ref(), "asc" | "desc"),
-            "sort" => !matches!(value.as_ref(), "created" | "updated"),
-            _ => true,
-        })
+pub(super) fn cloudflare_preference(
+    mut preference: CloudflarePreferredIp,
+) -> Result<CloudflarePreferredIp, String> {
+    let url = public_sample(&preference.download_url)?;
+    if url.port().is_some()
+        || !(1..=8).contains(&preference.preferred_domains.len())
+        || preference
+            .preferred_domains
+            .iter()
+            .any(|host| !dns_name(host))
     {
         return Err(INVALID.into());
     }
-    Ok(url)
+    preference.download_url = url.into();
+    for domain in &mut preference.preferred_domains {
+        *domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    }
+    preference.preferred_domains.sort_unstable();
+    preference.preferred_domains.dedup();
+    Ok(preference)
 }
 
 pub(super) fn kinds(kinds: &[RepositoryKind]) -> Result<(), String> {

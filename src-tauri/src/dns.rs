@@ -12,7 +12,7 @@ use std::time::Duration;
 
 const MAINLAND: [Ipv4Addr; 2] = [Ipv4Addr::new(223, 5, 5, 5), Ipv4Addr::new(119, 29, 29, 29)];
 const INTERNATIONAL: [Ipv4Addr; 2] = [Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(1, 1, 1, 1)];
-// Leave time for the OS resolver and TLS even on the 5-second update route.
+// Leave time for the OS resolver and TLS even on the 10-second update route.
 const SERVER_BUDGET: Duration = Duration::from_millis(900);
 
 // Read the saved session selection at lookup time, including for long-lived clients.

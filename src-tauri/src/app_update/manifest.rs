@@ -19,7 +19,7 @@ use tauri::AppHandle;
 mod changelog;
 pub(super) mod package;
 
-pub(super) const MANIFEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MANIFEST_OLDER: &str = "update.manifestOlder";
 
 #[derive(Deserialize)]

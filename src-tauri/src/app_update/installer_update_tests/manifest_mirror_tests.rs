@@ -303,7 +303,7 @@ async fn older_release_explains_the_failure_even_if_the_last_route_fails() {
 }
 
 #[tokio::test]
-async fn one_five_second_deadline_covers_the_redirect_and_the_response_body() {
+async fn one_ten_second_deadline_covers_the_redirect_and_the_response_body() {
     let document = json(fixture(Provider::Github));
     let server = Server::new(HashMap::from([
         (
@@ -323,7 +323,7 @@ async fn one_five_second_deadline_covers_the_redirect_and_the_response_body() {
                 format!("Content-Length: {}\r\n", document.len()),
                 document.clone(),
                 Duration::ZERO,
-                Duration::from_millis(4800),
+                Duration::from_millis(1700),
             ),
         ),
         ("/EdgeOne".into(), response(200, document)),
@@ -334,22 +334,29 @@ async fn one_five_second_deadline_covers_the_redirect_and_the_response_body() {
         .timeout(Duration::from_secs(20))
         .build()
         .unwrap();
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
+    let current = semver::Version::new(1, 0, 0);
     let mut statuses = Vec::new();
     let mut attempts = Vec::new();
-    let result = check_installer_manifest_routes(
+    let checking = check_installer_manifest_routes(
         &client,
         &channels,
         target(),
-        &semver::Version::new(1, 0, 0),
+        &current,
         None,
         || false,
         |source| attempts.push((source, start.elapsed())),
         |status| statuses.push(status),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    );
+    let advance_clock = async {
+        // Start the actual request deadline first, then fast-forward the clock
+        // and resume it for the real socket delays (700 + 1700 ms > 2 seconds).
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(8)).await;
+        tokio::time::resume();
+    };
+    let (result, ()) = tokio::join!(biased; checking, advance_clock);
+    let result = result.unwrap().unwrap();
     assert_eq!(
         result.source_channel.as_deref(),
         Some(channels[1].id.as_str())
@@ -358,7 +365,7 @@ async fn one_five_second_deadline_covers_the_redirect_and_the_response_body() {
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[1].0, "EdgeOne");
     assert!(
-        (Duration::from_millis(4900)..Duration::from_millis(5600)).contains(&attempts[1].1),
+        (MANIFEST_TIMEOUT..MANIFEST_TIMEOUT + Duration::from_secs(1)).contains(&attempts[1].1),
         "{attempts:?}"
     );
     assert_eq!(server.paths(), ["/GitHub", "/slow-body", "/EdgeOne"]);

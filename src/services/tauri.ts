@@ -405,9 +405,9 @@ export const api = {
    * `locale` 用于下载进度标签：下载通过本次命令的 Channel 持续上报，
    * 名称必须在开始前按界面语言算好。
    */
-  stageMapRelease: (mapId: string, tag: string, assetName: string | undefined, onProgress: DownloadProgressHandler) =>
+  stageMapRelease: (mapId: string, tag: string, assetName: string | undefined, onProgress: DownloadProgressHandler, catalogPreview?: boolean) =>
     invokeDownload<StagedMapSource>('stage_map_release', {
-      mapId, tag, assetName, locale: locale.value,
+      mapId, tag, assetName, locale: locale.value, catalogPreview,
     }, onProgress),
   /** 打开 DIYLevel 的地图目录（不自动创建）。 */
   openDiyLevelDirectory: () => invoke<OperationResult>('open_diy_level_directory'),

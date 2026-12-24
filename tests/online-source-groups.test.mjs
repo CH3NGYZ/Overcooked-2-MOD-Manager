@@ -349,16 +349,20 @@ for (const domain of ['Mods', 'Maps']) {
     assert.equal(ready(), true, 'source refresh alone does not block an available install')
     if (domain === 'Maps') {
       item.pending_catalog_commit = true
-      assert.equal(ready(), false, 'even a versioned Channel card must wait for catalog commit')
+      assert.equal(ready(), false, 'an ordinary card still respects its own pending state')
       await install()
       assert.equal(installs.length, 2)
-      delete item.pending_catalog_commit
-      assert.equal(ready(), true)
+      item.release_derived = true
+      assert.equal(ready(), true, 'a release-tags card can download as soon as it appears')
+      assert.equal(card({ ...item, last_error: 'offline' }).disabled, true, 'same source cannot be refreshed again yet')
+      await install()
+      assert.equal(installs.length, 3)
     }
+    const count = installs.length
     installing.value[item.id] = true
     assert.equal(ready(), false, 'an actual install still blocks duplicate actions')
     await install()
-    assert.equal(installs.length, 2)
+    assert.equal(installs.length, count)
   })
 }
 

@@ -6,6 +6,10 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+mod catalog_downloads;
+use catalog_downloads::CatalogDownloads;
+pub(crate) use catalog_downloads::check_catalog_download;
+
 #[derive(Clone)]
 pub(super) struct SourceTarget {
     pub node: SourceNode,
@@ -20,6 +24,7 @@ pub(super) struct SourceTarget {
 #[derive(Default)]
 pub(crate) struct SourceRegistry {
     entries: Mutex<BTreeMap<String, BTreeMap<String, SourceTarget>>>,
+    downloads: Mutex<std::sync::Weak<CatalogDownloads>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -56,6 +61,7 @@ pub struct SourceObserver {
     nodes: Mutex<Vec<SourceNode>>,
     excluded_map_identities: Mutex<Vec<ExcludedMapIdentity>>,
     registry: Arc<SourceRegistry>,
+    downloads: Option<Arc<CatalogDownloads>>,
     namespace: String,
     region: String,
     send: Box<dyn Fn(MapTreeProgress) + Send + Sync>,
@@ -68,6 +74,7 @@ impl SourceObserver {
             nodes: Mutex::new(Vec::new()),
             excluded_map_identities: Mutex::default(),
             registry: Arc::default(),
+            downloads: None,
             namespace: String::new(),
             region: region.into(),
             send: Box::new(send),
@@ -85,6 +92,7 @@ impl SourceObserver {
             excluded_map_identities: Mutex::default(),
             send: Box::new(send),
             registry,
+            downloads: None,
             namespace,
             region: region.into(),
         }
@@ -206,6 +214,9 @@ impl SourceObserver {
 
     /// Assemble the authoritative reply after saving, without depending on Channel delivery.
     pub(crate) fn finish(&self, maps: Vec<MapInfo>) -> MapTreeProgress {
+        if let Some(downloads) = &self.downloads {
+            downloads.commit();
+        }
         let nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let excluded_map_identities = std::mem::take(
             &mut *self
@@ -315,6 +326,9 @@ impl SourceObserver {
             .filter(|map| super::state::map_is_available(map, &self.region))
             .collect();
         self.sort_by_source(&mut maps, |map| map.source_id.as_deref());
+        if let Some(downloads) = &self.downloads {
+            downloads.update(&maps);
+        }
         (self.send)(MapTreeProgress {
             nodes,
             maps: maps

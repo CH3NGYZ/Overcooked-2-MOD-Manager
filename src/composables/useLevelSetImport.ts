@@ -179,7 +179,7 @@ export function useLevelSetImport() {
   ): Promise<boolean> {
     if (importing.value) return false
     const map = maps.value.find((entry) => entry.id === mapId)
-    if (map?.pending_catalog_commit) return false
+    if (map?.pending_catalog_commit && !map.release_derived) return false
     const release = map && cachedInstallRelease(map.cached_releases, tag ?? map.latest_tag ?? undefined)
     if (!map || !release) {
       message.error(t('mapSource.releaseMissing'))
@@ -205,7 +205,8 @@ export function useLevelSetImport() {
         retry: () => { void installRelease(mapId, targetTag, assetName, successText, installed) },
       })
       zipProgress.value = null
-      const staged = await api.stageMapRelease(mapId, targetTag, assetName, progress => updateDownloadProgress(progress, downloadToken))
+      const staged = await api.stageMapRelease(mapId, targetTag, assetName,
+        progress => updateDownloadProgress(progress, downloadToken), map.pending_catalog_commit)
       endDownloadTask(token)
       // 下载 + 识别结束：确认弹窗才是接下来的主角
       zipProgress.value = null

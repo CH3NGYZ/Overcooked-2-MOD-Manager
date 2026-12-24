@@ -345,11 +345,11 @@ function mapNote(map: MapInfo): string {
 }
 
 function isReleaseRefreshing(map: MapInfo): boolean {
-  return !!map.pending_catalog_commit || !!refreshing.value[map.id]
+  return !!refreshing.value[map.id] || (!!map.pending_catalog_commit && !map.release_derived)
 }
 
 function isRefreshing(map: MapInfo): boolean {
-  return preparingSources.value || isReleaseRefreshing(map) || !!queued.value[map.id]
+  return preparingSources.value || !!map.pending_catalog_commit || isReleaseRefreshing(map) || !!queued.value[map.id]
     || !!map.source_id && !!refreshingSources.value[map.source_id]
 }
 

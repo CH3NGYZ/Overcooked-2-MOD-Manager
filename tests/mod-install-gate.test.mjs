@@ -98,8 +98,11 @@ test('source re-entry is blocked until its whole batch finishes',async()=>{
 
 const mapItem={dir_name:'Map-A',name:'Map A',author:'Author',version:'1.0',level_count:1,plugins:[],conflicts:[{handle:'old-map'}]}
 function mapProgressCallbacks(calls) {
-  return calls.map(call => ['stageMapSource','stageMapRelease'].includes(call[0]) && typeof call.at(-1)==='function'
-    ? [...call.slice(0,-1),'progress callback'] : call)
+  return calls.map(call => {
+    const args = call[0] === 'stageMapRelease' && call.length === 6 && call[5] === undefined ? call.slice(0, 5) : call
+    return ['stageMapSource','stageMapRelease'].includes(args[0]) && typeof args.at(-1)==='function'
+      ? [...args.slice(0,-1),'progress callback'] : args
+  })
 }
 for(const kind of ['local','url'])test(`running game allows ${kind} maps to reach the shared installation plan`,async t=>{
   const staged=kind==='url'

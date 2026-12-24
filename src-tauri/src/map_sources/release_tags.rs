@@ -73,7 +73,7 @@ pub(super) async fn load_release_tag_maps_with_preview(
     }
     let publish_page = |releases: &[crate::models::ReleaseInfo]| {
         if let Some(preview) = preview {
-            // A page supplies visible cards, not an installable or persisted snapshot.
+            // Each card has its full Release data; the partial catalog isn't persisted.
             preview(project_maps(
                 declaration,
                 label,
@@ -195,7 +195,7 @@ fn project_maps(
                     continue;
                 }
                 // This map's own Release already has its note and all version assets.
-                // Only the complete catalog can stamp the projection as cached.
+                // Only the complete source can stamp the projection as cached.
                 match super::releases::project_map_releases(&map, std::slice::from_ref(release)) {
                     Ok(projected) => {
                         map.cached_releases = projected;
@@ -381,8 +381,8 @@ mod tests {
     use crate::models::ReleaseInfo;
     use std::sync::{Arc, Mutex};
 
-    #[test]
-    fn channel_previews_show_each_tags_versions_and_note_without_caching() {
+    #[tokio::test]
+    async fn channel_previews_allow_exact_download_before_the_catalog_is_saved() {
         let origin = SourceLocation::parse("maps.toml").unwrap();
         let document = super::super::document::parse_document(
             "[[map_sources]]\nid='bundle'\nmode='release-tags'\nprovider='github'\nusername='fixture'\nrepository='maps'",
@@ -404,9 +404,31 @@ mod tests {
         });
         let events = Arc::new(Mutex::new(Vec::new()));
         let capture = events.clone();
-        let observer = SourceObserver::new("global", move |progress| {
-            capture.lock().unwrap().push(progress)
-        });
+        let registry = Arc::new(super::super::progress::SourceRegistry::default());
+        let selection = (crate::models::DataProvider::default(), 3);
+        let lookup = registry.clone();
+        let observer = SourceObserver::with_registry(
+            move |progress| {
+                for map in &progress.maps {
+                    let (download, saved) = lookup.catalog_download(selection, &map.id).unwrap();
+                    assert!(
+                        !*saved.borrow(),
+                        "the snapshot is usable before catalog save"
+                    );
+                    assert_eq!(
+                        download.cached_releases[0].assets[0].name,
+                        map.latest_release.as_ref().unwrap().assets[0].name
+                    );
+                    assert!(lookup.catalog_download((selection.0, 4), &map.id).is_none());
+                }
+                capture.lock().unwrap().push(progress)
+            },
+            registry.clone(),
+            "fixture".into(),
+            "global",
+        )
+        .with_catalog_downloads(selection);
+        let mut first_download = None;
         for count in 1..=2 {
             let maps = project_maps(
                 declaration,
@@ -422,7 +444,36 @@ mod tests {
                     .all(|map| map.releases_cache_expires_at.is_none())
             );
             observer.publish_preview(&label.id, &[], &maps);
+            if count == 1 {
+                first_download = registry.catalog_download(selection, &maps[0].id);
+            }
         }
+        let (first, mut saved) = first_download.unwrap();
+        let release = &first.cached_releases[0];
+        let asset = &release.assets[0];
+        let mut config = crate::config::default_config();
+        config.region = "global".into();
+        config.map_repositories =
+            project_release_tag_maps(declaration, &label, false, &origin, &releases, 123, None);
+        let check = super::super::progress::check_catalog_download;
+        assert!(check(&config, &first, release, asset).is_ok());
+        config.map_repositories[0].cached_releases[0].assets[0].download_count = Some(100);
+        assert!(check(&config, &first, release, asset).is_ok());
+        config.map_repositories[0].cached_releases[0].assets[0]
+            .download_url
+            .push_str(".changed");
+        assert_eq!(
+            check(&config, &first, release, asset).err().as_deref(),
+            Some("source.repositoryConfigChanged")
+        );
+        config.map_repositories.clear();
+        assert!(check(&config, &first, release, asset).is_err());
+        observer.finish(Vec::new());
+        drop(observer);
+        saved.changed().await.unwrap();
+        assert!(*saved.borrow());
+        assert!(registry.catalog_download(selection, &first.id).is_none());
+
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);
         for (index, event) in events.iter().enumerate() {

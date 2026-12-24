@@ -165,7 +165,8 @@ pub async fn refresh_map_sources(
                     state.map_source_registry.clone(),
                     format!("{region}/{provider:?}"),
                     &region,
-                );
+                )
+                .with_catalog_downloads(selection);
                 let loaded = {
                     let ctx = crate::map_sources::MapSourceContext {
                         observer: Some(&observer),

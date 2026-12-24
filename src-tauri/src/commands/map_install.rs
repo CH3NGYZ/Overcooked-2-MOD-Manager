@@ -249,6 +249,7 @@ pub async fn stage_map_release(
     tag: Option<String>,
     asset_name: Option<String>,
     locale: Option<String>,
+    catalog_preview: Option<bool>,
     on_update: tauri::ipc::Channel<archive::DownloadProgress>,
 ) -> Result<StagedMapSource, String> {
     let stage = uuid::Uuid::new_v4();
@@ -259,6 +260,17 @@ pub async fn stage_map_release(
         redact_text(&format!("{asset_name:?}")),
     );
     let selection = state.config.data_selection();
+    // Look up the in-flight map first. If its observer already finished, the
+    // following config read can use the committed catalog instead.
+    let from_preview = catalog_preview.unwrap_or(false);
+    let (preview_map, saved) = from_preview
+        .then(|| {
+            state
+                .map_source_registry
+                .catalog_download(selection, &map_id)
+        })
+        .flatten()
+        .unzip();
     let snapshot = state.config.load().map_err(|error| error.to_string())?;
     let policy = snapshot
         .network_policy
@@ -270,7 +282,14 @@ pub async fn stage_map_release(
         archive::start_download();
         // Keep region, credentials and network policy from the same entry snapshot.
         let config = snapshot;
-        let map = crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id)
+        let map = preview_map
+            .as_ref()
+            .or_else(|| crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id))
+            .filter(|map| {
+                !from_preview
+                    || (map.release_derived
+                        && crate::map_sources::map_is_available(map, &config.region))
+            })
             .ok_or("mapSource.mapMissing")?;
         /*
          * 暂存不写游戏目录，不检查运行状态。整链准备与提交会按实际文件判断
@@ -309,13 +328,38 @@ pub async fn stage_map_release(
             ),
         )
         .await?;
+        // Transfer can overlap catalog refresh. Do not hand the ZIP to the
+        // installation planner until the same map and assets are committed.
+        let used_preview = saved.is_some();
+        if let Some(mut saved) = saved {
+            state
+                .config
+                .in_data_selection(selection, async {
+                    if !*saved.borrow() {
+                        saved
+                            .changed()
+                            .await
+                            .map_err(|_| "source.repositoryConfigChanged")?;
+                    }
+                    if archive::is_download_cancelled() {
+                        return Err("download.cancelled".into());
+                    }
+                    Ok(())
+                })
+                .await?;
+        }
         // Leave the download temporary until the selection is revalidated so
         // an obsolete request drops its file instead of staging stale data.
         if selection != state.config.data_selection() {
             return Err("source.addressMismatch".into());
         }
         let latest = state.config.load().map_err(|error| error.to_string())?;
-        crate::map_sources::alternatives::check_selection(&config, &latest, &map_id)?;
+        let map = if used_preview {
+            crate::map_sources::progress::check_catalog_download(&latest, map, release, asset)?
+        } else {
+            crate::map_sources::alternatives::check_selection(&config, &latest, &map_id)?;
+            map
+        };
         let temp = temp.into_path();
 
         let file_name = asset.name.clone();

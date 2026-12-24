@@ -148,15 +148,17 @@ test('map empty/missing selected snapshots stop before starting a download or ca
   }
 })
 
-test('a version shown by a catalog preview cannot stage an installation', async () => {
+test('a release-tags preview stages its selected version before the catalog finishes', async () => {
   const state = reset()
   state.maps = [map({ pending_catalog_commit: true })]
   const flow = useLevelSetImport()
   assert.equal(await flow.installRelease('map', 'v2.0', 'chosen.zip'), false)
   assert.deepEqual(state.calls, [])
-  delete state.maps[0].pending_catalog_commit
+  state.maps[0].release_derived = true
   await flow.installRelease('map', 'v2.0', 'chosen.zip')
   assert.deepEqual(state.calls[0].slice(0, 4), ['stageMapRelease', 'map', 'v2.0', 'chosen.zip'])
+  assert.equal(state.calls[0][5], true)
+  assert.deepEqual(state.errors, [])
 })
 
 test('explicit developer map install can stage a release absent from the automatic update catalog', async () => {

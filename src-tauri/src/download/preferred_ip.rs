@@ -20,7 +20,7 @@ use tokio::sync::{Notify, watch};
 use url::Url;
 
 const EVENT: &str = "preferred-ip-status";
-const PROBE_PARALLELISM: usize = 10;
+const PROBE_PARALLELISM: usize = 5;
 const READY_COUNT: usize = 5;
 const READY_SPEED: u64 = 50 * 1024;
 const API_READY_SPEED: u64 = 100 * 1024;
@@ -98,7 +98,7 @@ impl Active {
             })
             .collect();
         let ready = if api {
-            rated.iter().any(|(speed, _)| speed.0 >= API_READY_SPEED)
+            rated.iter().any(|(speed, _)| speed.0 > API_READY_SPEED)
         } else {
             rated
                 .iter()

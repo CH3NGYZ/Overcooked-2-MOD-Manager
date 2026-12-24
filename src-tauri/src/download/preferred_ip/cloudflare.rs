@@ -19,6 +19,13 @@ pub(super) fn origin(url: &Url) -> Option<Origin> {
 impl Preference {
     pub fn from_policy(policy: &NetworkPolicy, region: &str) -> Option<Self> {
         let config = policy.cloudflare_preferred_ip.as_ref()?;
+        if config.regions.as_ref().is_some_and(|regions| {
+            !regions
+                .iter()
+                .any(|allowed| crate::config::region_matches(Some(allowed), region))
+        }) {
+            return None;
+        }
         let routes: BTreeMap<_, _> = policy
             .proxies
             .values()

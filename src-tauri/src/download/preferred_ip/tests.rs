@@ -133,6 +133,36 @@ fn all_five_routes_use_the_same_cloudflare_sample_and_ranking() {
 }
 
 #[test]
+fn configured_regions_control_shared_scores_without_changing_proxy_routes() {
+    let entries = [entry("api", "github", "api", "github-api.example", OPT_IN)];
+    let index = config(SAMPLE, "['edge.example']");
+    for (regions, mainland, international) in [
+        ("", true, true),
+        ("regions = ['  mainland-china  ', 'CN']", true, false),
+        ("regions = ['international']", false, true),
+        ("regions = ['cn', 'global']", true, true),
+        ("regions = []", false, false),
+    ] {
+        let policy = parse(&entries, &format!("{index}\n{regions}")).unwrap();
+        for (region, configured) in [("cn", mainland), ("global", international)] {
+            let preference = Preference::from_policy(&policy, region);
+            assert_eq!(preference.is_some(), configured, "{regions} / {region}");
+            assert!(policy.proxies["api"].enabled);
+            assert_eq!(
+                Active {
+                    preference,
+                    ..Active::default()
+                }
+                .status()
+                .configured,
+                configured
+            );
+        }
+    }
+    assert!(parse(&entries, &format!("{index}\nregions = ['cn', 'unknown']")).is_err());
+}
+
+#[test]
 fn pre_cloudflare_packs_and_disabled_routes_do_not_start_benchmarking() {
     let entry = entry(
         "release",
@@ -205,7 +235,7 @@ fn shared_scores_keep_the_api_and_file_readiness_thresholds() {
     put(&mut state, 0, Sample::Speed(API_READY_SPEED - 1));
     assert_eq!(state.ranked(true), None);
     put(&mut state, 1, Sample::Speed(API_READY_SPEED));
-    assert_eq!(state.ranked(true).unwrap()[0], ips[1]);
+    assert_eq!(state.ranked(true), None);
     assert_eq!(state.ranked(false), None);
     put(&mut state, 2, Sample::Speed(API_READY_SPEED + 1));
     assert_eq!(state.ranked(true).unwrap()[0], ips[2]);
@@ -227,6 +257,67 @@ fn shared_scores_keep_the_api_and_file_readiness_thresholds() {
         .for_each(|sample| *sample = Sample::Failed);
     assert_eq!(state.ranked(true), Some(Vec::new()));
     assert_eq!(state.ranked(false), Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn five_probes_refill_immediately_and_api_uses_the_latest_fastest_ip() {
+    use std::cell::RefCell;
+    use tokio::sync::oneshot;
+
+    let ips: [IpAddr; 7] = std::array::from_fn(|i| [8, 8, 4, i as u8 + 1].into());
+    let state = Mutex::new(Active {
+        results: Some(ips.iter().map(|&ip| (ip, Sample::Pending)).collect()),
+        ..Active::default()
+    });
+    let (mut senders, receivers): (BTreeMap<_, _>, BTreeMap<_, _>) = ips
+        .into_iter()
+        .map(|ip| {
+            let (send, receive) = oneshot::channel();
+            ((ip, send), (ip, receive))
+        })
+        .unzip();
+    let receivers = RefCell::new(receivers);
+    let started = RefCell::new(Vec::new());
+    let (_downloads, watch) = watch::channel(0);
+    let mut round = std::pin::pin!(priority::measure_pending(&state, watch, |ip| {
+        started.borrow_mut().push(ip);
+        let receiver = receivers.borrow_mut().remove(&ip).unwrap();
+        async move { receiver.await.unwrap() }
+    }));
+    let first_api_ip = || state.lock().unwrap().ranked(true).map(|ips| ips[0]);
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(&*started.borrow(), &ips[..5]);
+    assert_eq!(first_api_ip(), None);
+
+    senders
+        .remove(&ips[4])
+        .unwrap()
+        .send(Ok(API_READY_SPEED + 1))
+        .unwrap();
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(&*started.borrow(), &ips[..6]);
+    assert_eq!(first_api_ip(), Some(ips[4]));
+
+    senders
+        .remove(&ips[5])
+        .unwrap()
+        .send(Err("request"))
+        .unwrap();
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(&*started.borrow(), &ips);
+    senders
+        .remove(&ips[6])
+        .unwrap()
+        .send(Ok(API_READY_SPEED + 2))
+        .unwrap();
+    assert!(futures_util::poll!(round.as_mut()).is_pending());
+    assert_eq!(first_api_ip(), Some(ips[6]));
+
+    for sender in senders.into_values() {
+        sender.send(Err("request")).unwrap();
+    }
+    assert!(futures_util::poll!(round.as_mut()).is_ready());
+    assert_eq!(state.lock().unwrap().status().completed, ips.len());
 }
 
 #[tokio::test]

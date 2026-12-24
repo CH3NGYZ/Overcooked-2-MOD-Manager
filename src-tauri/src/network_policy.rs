@@ -147,6 +147,8 @@ pub(crate) struct NetworkPolicy {
 pub(crate) struct CloudflarePreferredIp {
     pub download_url: String,
     pub preferred_domains: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub regions: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]

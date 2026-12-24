@@ -111,6 +111,16 @@ pub(super) fn cloudflare_preference(
     }
     preference.preferred_domains.sort_unstable();
     preference.preferred_domains.dedup();
+    if let Some(regions) = &mut preference.regions {
+        for region in regions.iter_mut() {
+            *region = crate::config::normalize_repository_region(Some(region));
+            if region.is_empty() {
+                return Err(INVALID.into());
+            }
+        }
+        regions.sort_unstable();
+        regions.dedup();
+    }
     Ok(preference)
 }
 

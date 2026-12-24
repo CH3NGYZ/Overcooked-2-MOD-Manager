@@ -108,7 +108,7 @@ pub(super) async fn download_with_budget(
     threads: u32,
     first_byte_timeout: Option<Duration>,
     budget: Option<&Semaphore>,
-    helper_used: &AtomicBool,
+    takeover_used: &AtomicBool,
 ) -> Result<PathBuf, String> {
     reporter.update(DownloadProgress::connecting(label));
     fs::create_dir_all(temp_dir).map_err(|error| error.to_string())?;
@@ -162,7 +162,7 @@ pub(super) async fn download_with_budget(
                         first_byte_timeout,
                         etag.as_ref(),
                         budget,
-                        helper_used,
+                        takeover_used,
                     ))
                     .await
                     {

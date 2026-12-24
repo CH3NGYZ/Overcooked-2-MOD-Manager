@@ -112,19 +112,19 @@ struct Schedule<'a> {
     block_size: u64,
     next_block: u64,
     last_finished_rate: Option<(Instant, u64)>,
-    helper_used: &'a AtomicBool,
+    takeover_used: &'a AtomicBool,
     active: BTreeMap<u64, Part>,
     finished: BTreeMap<u64, u64>,
 }
 
 impl<'a> Schedule<'a> {
-    fn new(total: u64, block_size: u64, helper_used: &'a AtomicBool) -> Self {
+    fn new(total: u64, block_size: u64, takeover_used: &'a AtomicBool) -> Self {
         Self {
             total,
             block_size,
             next_block: 0,
             last_finished_rate: None,
-            helper_used,
+            takeover_used,
             active: BTreeMap::new(),
             finished: BTreeMap::new(),
         }
@@ -145,9 +145,6 @@ impl<'a> Schedule<'a> {
                 donor: None,
             });
         }
-        if self.helper_used.load(Ordering::Relaxed) {
-            return None;
-        }
         self.help_slowest(now)
     }
 
@@ -167,66 +164,49 @@ impl<'a> Schedule<'a> {
             return None;
         }
         let helper_rate = helper_rate as f64;
+        let can_take_over = !self.takeover_used.load(Ordering::Relaxed);
         let mut slowest = None;
         let mut longest = 0.0;
-        let mut runner_up = 0.0_f64;
-        for (&start, part) in &self.active {
+        for (&donor, part) in &self.active {
+            let Some(rate) = part.rate(now) else { continue };
             let remaining = part.end - part.cursor;
-            if remaining == 0 {
+            let (keep, eta) = if rate == 0 && remaining > 0 && can_take_over {
+                let quiet = now.duration_since(part.last_write.unwrap());
+                // Without a takeover, the ordinary retry will pick up this suffix.
+                let retry_wait = ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64();
+                (
+                    0,
+                    retry_wait + HELPER_STARTUP_SECONDS + remaining as f64 / helper_rate,
+                )
+            } else if rate > 0 && remaining >= 2 * MIN_SPLIT_HALF {
+                (remaining / 2, remaining as f64 / rate as f64)
+            } else {
                 continue;
-            }
-            let rate = part.rate(now)?;
-            let eta = if rate == 0 {
-                let quiet = now.duration_since(part.last_write?);
-                // Without a helper, the ordinary retry will pick up the same suffix.
-                ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64()
-                    + HELPER_STARTUP_SECONDS
-                    + remaining as f64 / helper_rate
-            } else {
-                remaining as f64 / rate as f64
             };
-            if eta > longest {
-                runner_up = longest;
+            let helper_eta = HELPER_STARTUP_SECONDS + (remaining - keep) as f64 / helper_rate;
+            let donor_eta = keep as f64 / rate.max(1) as f64;
+            // Several tails can be equally slow; judge each before filling the idle slots.
+            if eta > longest && eta - helper_eta.max(donor_eta) >= MIN_SAVING_SECONDS {
                 longest = eta;
-                slowest = Some((start, part, rate));
-            } else {
-                runner_up = runner_up.max(eta);
+                slowest = Some(Assignment {
+                    start: part.cursor + keep,
+                    end: part.end,
+                    donor: Some(donor),
+                });
             }
         }
-        let (donor, part, rate) = slowest?;
-        let remaining = part.end - part.cursor;
-        let split_at = if rate == 0 {
-            part.cursor
-        } else if remaining >= 2 * MIN_SPLIT_HALF {
-            part.cursor + remaining / 2
-        } else {
-            return None;
-        };
-        let helper_eta = HELPER_STARTUP_SECONDS + (part.end - split_at) as f64 / helper_rate;
-        let donor_eta = if rate == 0 {
-            0.0
-        } else {
-            (split_at - part.cursor) as f64 / rate as f64
-        };
-        // File offset is irrelevant; help only if it shortens the whole download.
-        (longest - helper_eta.max(donor_eta).max(runner_up) >= MIN_SAVING_SECONDS).then_some(
-            Assignment {
-                start: split_at,
-                end: part.end,
-                donor: Some(donor),
-            },
-        )
+        slowest
     }
 
     fn start(&mut self, work: &Assignment, now: Instant) -> Option<&mut Part> {
         let takeover_retries = if let Some(donor) = work.donor {
-            if self.helper_used.swap(true, Ordering::Relaxed) {
+            let part = self.active.get_mut(&donor).unwrap();
+            let takeover = (part.cursor == work.start).then_some(part.retries);
+            if takeover.is_some() && self.takeover_used.swap(true, Ordering::Relaxed) {
                 return None;
             }
-            let part = self.active.get_mut(&donor).unwrap();
             part.end = work.start;
             part.donated = true;
-            let takeover = (part.cursor == part.end).then_some(part.retries);
             if takeover.is_some() {
                 // Removing the donor closes its stop channel and releases the old response.
                 self.finish(donor, now);
@@ -327,14 +307,14 @@ pub(super) async fn download_ranges(
     first_byte_timeout: Option<Duration>,
     etag: Option<&header::HeaderValue>,
     budget: Option<&Semaphore>,
-    helper_used: &AtomicBool,
+    takeover_used: &AtomicBool,
 ) -> Result<(), String> {
     if is_download_cancelled() {
         return Err("download.cancelled".into());
     }
     let mut output = File::create(target).map_err(|error| error.to_string())?;
     output.set_len(total).map_err(|error| error.to_string())?;
-    let mut schedule = Schedule::new(total, initial_block_size(total, threads), helper_used);
+    let mut schedule = Schedule::new(total, initial_block_size(total, threads), takeover_used);
     let mut active = FuturesUnordered::new();
     let mut permit_wait = None;
     let limit = threads as usize;

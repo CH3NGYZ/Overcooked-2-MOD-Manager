@@ -8,8 +8,9 @@ use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, LazyLock, OnceLock, RwLock, Weak};
+use std::sync::{Arc, LazyLock, OnceLock, Weak};
 use std::time::Duration;
+use tokio::sync::watch;
 
 const MAINLAND: [Ipv4Addr; 2] = [Ipv4Addr::new(223, 5, 5, 5), Ipv4Addr::new(119, 29, 29, 29)];
 const INTERNATIONAL: [Ipv4Addr; 2] = [Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(1, 1, 1, 1)];
@@ -18,7 +19,8 @@ const SERVER_BUDGET: Duration = Duration::from_millis(900);
 
 // Read the saved session selection at lookup time, including for long-lived clients.
 static SESSION: OnceLock<Weak<ProxyRuntime>> = OnceLock::new();
-static NETWORK_PROXY: LazyLock<RwLock<Option<url::Url>>> = LazyLock::new(|| RwLock::new(None));
+static NETWORK_PROXY: LazyLock<watch::Sender<Option<url::Url>>> =
+    LazyLock::new(|| watch::channel(None).0);
 // WebView2's shared browser environment and WKWebView's shared data store both
 // need one proxy choice for the lifetime of the main window.
 static WEBVIEW_PROXY: OnceLock<Option<url::Url>> = OnceLock::new();
@@ -138,9 +140,14 @@ pub(crate) fn set_network_config(runtime: &Arc<ProxyRuntime>, network: &NetworkC
     {
         return;
     }
-    *NETWORK_PROXY
-        .write()
-        .unwrap_or_else(|error| error.into_inner()) = network.configured_proxy_url();
+    let next = network.configured_proxy_url();
+    NETWORK_PROXY.send_if_modified(|current| {
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    });
 }
 
 pub(crate) fn with_webview_proxy<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
@@ -171,18 +178,12 @@ pub(crate) fn with_webview_proxy<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
     }
 }
 
-fn proxy_url() -> Option<url::Url> {
-    NETWORK_PROXY
-        .read()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+pub(crate) fn network_proxy_changes() -> watch::Receiver<Option<url::Url>> {
+    NETWORK_PROXY.subscribe()
 }
 
 pub(crate) fn has_configured_proxy() -> bool {
-    NETWORK_PROXY
-        .read()
-        .unwrap_or_else(|error| error.into_inner())
-        .is_some()
+    NETWORK_PROXY.borrow().is_some()
 }
 
 // Keeps the manager's normal network path; does not override external proxy settings.
@@ -192,7 +193,7 @@ pub(crate) fn system_client_builder() -> reqwest::ClientBuilder {
 
 pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     let builder = system_client_builder();
-    match proxy_url().as_ref() {
+    match NETWORK_PROXY.borrow().as_ref() {
         Some(url) => apply_http_proxy(builder, url),
         None => builder,
     }

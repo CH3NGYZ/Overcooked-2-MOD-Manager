@@ -8,7 +8,7 @@ use crate::models::ProxyMode;
 use crate::models::{DataProvider, GitHubProxyConfig};
 #[cfg(test)]
 use crate::repository_sources::{self, SourceLocation};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 /// A process-local snapshot, shared by ConfigService clones but never serialized.
 pub(crate) struct ProxyRuntime {
@@ -128,6 +128,17 @@ impl ProxyRuntime {
             snapshot.groups.clone(),
             policy,
             snapshot.region.clone(),
+        ))
+    }
+
+    pub(crate) fn published_policy(
+        &self,
+    ) -> Option<(Arc<crate::network_policy::NetworkPolicy>, String, u64)> {
+        let snapshot = self.current.read().unwrap_or_else(|e| e.into_inner());
+        Some((
+            snapshot.policy.clone()?,
+            snapshot.region.clone(),
+            snapshot.revision,
         ))
     }
 

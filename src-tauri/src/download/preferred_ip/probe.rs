@@ -1,13 +1,14 @@
 use crate::http_diagnostics::HttpRequestExt;
 use reqwest::{StatusCode, header};
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
-const SAMPLE_BYTES: usize = 256 * 1024;
+const SAMPLE_BYTES: usize = 10 * 1024 * 1024;
 const SAMPLE_END: usize = SAMPLE_BYTES - 1;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Measures request-to-completion throughput for a fixed range from the expected IP.
+/// Measures throughput from request start until the byte cap or deadline.
 /// The caller must supply a TLS-verifying, IP-pinned client with redirects disabled.
 pub(super) async fn measure(
     client: &reqwest::Client,
@@ -15,7 +16,9 @@ pub(super) async fn measure(
     ip: IpAddr,
 ) -> Result<u64, &'static str> {
     let started = Instant::now();
-    tokio::time::timeout(PROBE_TIMEOUT, async {
+    let deadline = started + PROBE_TIMEOUT;
+    let mut received = 0;
+    let elapsed = tokio::time::timeout_at(deadline, async {
         let mut response = client
             .get(url.clone())
             .header(header::RANGE, format!("bytes=0-{SAMPLE_END}"))
@@ -53,23 +56,30 @@ pub(super) async fn measure(
             return Err("length");
         }
 
-        let mut received = 0;
-        while let Some(chunk) = response.chunk().await.map_err(|_| "body")? {
+        loop {
+            let chunk = response.chunk().await;
+            let now = Instant::now();
+            // The body can become ready on the same poll as the timeout.
+            if now >= deadline {
+                return Ok(PROBE_TIMEOUT);
+            }
+            let chunk = chunk.map_err(|_| "body")?.ok_or("length")?;
             if chunk.len() > SAMPLE_BYTES - received {
                 return Err("length");
             }
             received += chunk.len();
+            if received == SAMPLE_BYTES {
+                return Ok(now - started);
+            }
         }
-        if received != SAMPLE_BYTES {
-            return Err("length");
-        }
-        Ok(())
     })
     .await
-    .map_err(|_| "timeout")??;
+    .unwrap_or(Ok(PROBE_TIMEOUT))?;
 
-    let elapsed = started.elapsed().as_nanos().max(1);
-    let bytes_per_second = SAMPLE_BYTES as u128 * 1_000_000_000 / elapsed;
+    if received == 0 {
+        return Err("timeout");
+    }
+    let bytes_per_second = received as u128 * 1_000_000_000 / elapsed.as_nanos().max(1);
     Ok((bytes_per_second as u64).max(1))
 }
 
@@ -93,9 +103,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    const CONTENT_RANGE: &str = "Content-Range: bytes 0-262143/524288\r\n";
+    const CONTENT_RANGE: &str = "Content-Range: bytes 0-10485759/20971520\r\n";
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    const FIXTURE_TIMEOUT: Duration = Duration::from_secs(8);
+    const FIXTURE_TIMEOUT: Duration = Duration::from_secs(14);
 
     async fn listen() -> (TcpListener, url::Url) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -115,7 +125,7 @@ mod tests {
         }
         let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
         assert!(request.starts_with("get /sample http/1.1\r\n"));
-        assert!(request.contains("\r\nrange: bytes=0-262143\r\n"));
+        assert!(request.contains("\r\nrange: bytes=0-10485759\r\n"));
         assert!(request.contains("\r\naccept-encoding: identity\r\n"));
 
         let head = format!("HTTP/1.1 {status}\r\n{fields}Connection: close\r\n\r\n");
@@ -150,7 +160,7 @@ mod tests {
 
     #[tokio::test]
     async fn measures_an_exact_partial_response() {
-        let fields = format!("{CONTENT_RANGE}Content-Length: 262144\r\n");
+        let fields = format!("{CONTENT_RANGE}Content-Length: 10485760\r\n");
         let body = vec![b'a'; SAMPLE_BYTES];
         for ip in [LOOPBACK, "::ffff:127.0.0.1".parse().unwrap()] {
             assert!(
@@ -165,7 +175,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_responses_from_another_peer() {
         let ip = "127.0.0.2".parse().unwrap();
-        let fields = format!("{CONTENT_RANGE}Content-Length: 262144\r\n");
+        let fields = format!("{CONTENT_RANGE}Content-Length: 10485760\r\n");
         assert_eq!(
             probe_response(ip, "206 Partial Content", &fields, b"").await,
             Err("peer")
@@ -178,7 +188,7 @@ mod tests {
         let (other_listener, other_url) = listen().await;
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let redirect = format!("Location: {other_url}\r\nContent-Length: 0\r\n");
-        let fields = format!("{CONTENT_RANGE}Content-Length: 262144\r\n");
+        let fields = format!("{CONTENT_RANGE}Content-Length: 10485760\r\n");
         let (result, _, _) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
             tokio::join!(
                 measure(&client, &url, LOOPBACK),
@@ -198,7 +208,7 @@ mod tests {
             ("302 Found", "Location: /unexpected\r\n"),
             ("500 Internal Server Error", ""),
         ] {
-            let fields = format!("{extra}Content-Length: 262144\r\n");
+            let fields = format!("{extra}Content-Length: 10485760\r\n");
             assert_eq!(
                 probe_response(LOOPBACK, status, &fields, b"").await,
                 Err("status")
@@ -209,14 +219,14 @@ mod tests {
     #[tokio::test]
     async fn rejects_invalid_or_repeated_content_range() {
         for value in [
-            "bytes 1-262144/524288",
-            "bytes 0-262142/524288",
-            "bytes 0-262143/262143",
-            "bytes 0-262143/*",
-            "bytes 0-262143/+524288",
-            "bytes 0-262143/524288\r\nContent-Range: bytes 0-262143/524288",
+            "bytes 1-10485760/20971520",
+            "bytes 0-10485758/20971520",
+            "bytes 0-10485759/10485759",
+            "bytes 0-10485759/*",
+            "bytes 0-10485759/+20971520",
+            "bytes 0-10485759/20971520\r\nContent-Range: bytes 0-10485759/20971520",
         ] {
-            let fields = format!("Content-Range: {value}\r\nContent-Length: 262144\r\n");
+            let fields = format!("Content-Range: {value}\r\nContent-Length: 10485760\r\n");
             assert_eq!(
                 probe_response(LOOPBACK, "206 Partial Content", &fields, b"").await,
                 Err("range")
@@ -228,10 +238,10 @@ mod tests {
     async fn rejects_non_identity_encoding_or_wrong_advertised_length() {
         for (extra, reason) in [
             (
-                "Content-Encoding: gzip\r\nContent-Length: 262144\r\n",
+                "Content-Encoding: gzip\r\nContent-Length: 10485760\r\n",
                 "encoding",
             ),
-            ("Content-Length: 262145\r\n", "length"),
+            ("Content-Length: 10485761\r\n", "length"),
         ] {
             let fields = format!("{CONTENT_RANGE}{extra}");
             assert_eq!(
@@ -242,25 +252,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_short_or_oversized_chunked_body() {
+    async fn rejects_short_chunked_body_at_eof() {
         let fields = format!("{CONTENT_RANGE}Transfer-Encoding: chunked\r\n");
-        let mut oversized = format!("{SAMPLE_BYTES:x}\r\n").into_bytes();
-        oversized.resize(oversized.len() + SAMPLE_BYTES, b'a');
-        oversized.extend_from_slice(b"\r\n1\r\nx\r\n0\r\n\r\n");
-        for body in [b"1\r\nx\r\n0\r\n\r\n".as_slice(), oversized.as_slice()] {
-            assert_eq!(
-                probe_response(LOOPBACK, "206 Partial Content", &fields, body).await,
-                Err("length")
-            );
-        }
+        let body = b"1\r\nx\r\n0\r\n\r\n";
+        assert_eq!(
+            probe_response(LOOPBACK, "206 Partial Content", &fields, body).await,
+            Err("length")
+        );
     }
 
     #[tokio::test]
-    async fn times_out_while_waiting_for_partial_body() {
-        let fields = format!("{CONTENT_RANGE}Content-Length: 262144\r\n");
+    async fn stops_at_the_cap_without_waiting_for_chunked_eof() {
+        let fields = format!("{CONTENT_RANGE}Transfer-Encoding: chunked\r\n");
+        let mut body = format!("{SAMPLE_BYTES:x}\r\n").into_bytes();
+        body.resize(body.len() + SAMPLE_BYTES, b'a');
+        body.extend_from_slice(b"\r\n");
+        let speed = tokio::time::timeout(
+            Duration::from_secs(8),
+            probe_response(LOOPBACK, "206 Partial Content", &fields, &body),
+        )
+        .await
+        .expect("reaching the cap must finish before the deadline")
+        .unwrap();
+        assert!(speed > SAMPLE_BYTES as u64 / 10);
+    }
+
+    #[tokio::test]
+    async fn scores_partial_body_at_ten_seconds_including_response_wait() {
+        let (listener, url) = listen().await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let fields = format!("{CONTENT_RANGE}Content-Length: 10485760\r\n");
+        let started = Instant::now();
+        let (result, _) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+            tokio::join!(measure(&client, &url, LOOPBACK), async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let mut socket = serve(listener, "206 Partial Content", &fields, b"").await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                socket.write_all(&[b'a'; 500]).await.unwrap();
+                socket
+            })
+        })
+        .await
+        .expect("headers and first byte must share the request deadline");
+        assert_eq!(result, Ok(50));
+        assert!(started.elapsed() >= Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn times_out_at_ten_seconds_if_no_body_bytes_arrive() {
+        let fields = format!("{CONTENT_RANGE}Content-Length: 10485760\r\n");
+        let started = Instant::now();
         assert_eq!(
-            probe_response(LOOPBACK, "206 Partial Content", &fields, b"a").await,
+            probe_response(LOOPBACK, "206 Partial Content", &fields, b"").await,
             Err("timeout")
         );
+        assert!(started.elapsed() >= Duration::from_secs(10));
     }
 }

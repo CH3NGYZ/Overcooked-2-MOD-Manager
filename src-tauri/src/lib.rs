@@ -314,6 +314,7 @@ pub fn run() {
             commands::dashboard::get_dashboard,
             commands::dashboard::get_local_mods,
             download::preferred_ip::get_preferred_ip_status,
+            download::preferred_ip::restart_preferred_ip_benchmark,
             commands::diychef_editor::open_diychef_editor,
             commands::diychef_editor::migrate_diychef_resources,
             commands::diychef_editor::initialize_diychef_config,

@@ -248,6 +248,55 @@ async fn invalid_archives_only_visit_the_authorized_regional_fallback_chain() {
 }
 
 #[tokio::test]
+async fn source_switch_hides_old_benchmark_policy_until_new_proxy_registry_is_published() {
+    let package = |domain: &str| {
+        let mut files = documents();
+        let release = files.get_mut("proxies/proxies-release.toml").unwrap();
+        let field = format!("intent = \"release\"\npreferred_domains = ['{domain}']");
+        let modified = release.replacen("intent = \"release\"", &field, 1);
+        assert_ne!(*release, modified);
+        *release = modified;
+        Reply::zip(archive(&files))
+    };
+    let github = DataProvider::Github;
+    let cloudflare = DataProvider::Cloudflare;
+    let (base, server) = serve(vec![
+        (github, package("com.example.first")),
+        (cloudflare, package("com.example.second")),
+    ]);
+    let runtime = ProxyRuntime::new(github);
+    let network = crate::models::NetworkConfig::default();
+    let mut changes = runtime.selection_changes();
+    assert!(runtime.published_policy().is_none());
+    for (provider, domain) in [
+        (github, "com.example.first"),
+        (cloudflare, "com.example.second"),
+    ] {
+        runtime.select_provider(provider, None);
+        assert!(runtime.published_policy().is_none());
+        let root = runtime
+            .official_root_from(false, |provider| routes(&base, provider), &network)
+            .await
+            .unwrap();
+        let (policy, _, generation) = runtime.published_policy().unwrap();
+        assert_eq!(root.selection, (provider, generation));
+        assert_eq!(*changes.borrow_and_update(), generation);
+        let configured = policy
+            .proxies
+            .values()
+            .filter_map(|p| p.preferred_domains.as_deref())
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(configured, vec![domain]);
+    }
+    assert_eq!(
+        server.join().unwrap(),
+        vec![route(github), route(cloudflare)]
+    );
+}
+
+#[tokio::test]
 async fn startup_and_force_consumers_coalesce_but_a_later_force_downloads_again() {
     let network = crate::models::NetworkConfig::default();
     for initial in [

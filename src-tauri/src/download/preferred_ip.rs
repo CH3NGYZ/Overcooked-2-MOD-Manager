@@ -20,11 +20,13 @@ use url::Url;
 
 const EVENT: &str = "preferred-ip-status";
 const REFRESH: Duration = Duration::from_secs(15 * 60);
+const PROBE_PARALLELISM: usize = 5;
 static ACTIVE: LazyLock<Mutex<Active>> = LazyLock::new(|| Mutex::new(Active::default()));
 static STATUS: LazyLock<watch::Sender<Status>> =
     LazyLock::new(|| watch::channel(Status::default()).0);
 static FOREGROUND: LazyLock<watch::Sender<usize>> = LazyLock::new(|| watch::channel(0).0);
 static SAVE: Notify = Notify::const_new();
+static RESTART: Notify = Notify::const_new();
 
 type Groups = BTreeMap<Origin, Group>;
 type Addresses = BTreeMap<Origin, BTreeSet<IpAddr>>;
@@ -33,6 +35,8 @@ type Addresses = BTreeMap<Origin, BTreeSet<IpAddr>>;
 pub(crate) struct Status {
     generation: u64,
     configured: bool,
+    #[serde(rename = "canRestart")]
+    can_restart: bool,
     running: bool,
     completed: usize,
     total: usize,
@@ -59,6 +63,7 @@ impl Active {
         let mut status = Status {
             generation: self.generation,
             configured: !self.groups.is_empty(),
+            can_restart: !self.groups.is_empty() && !dns::has_configured_proxy(),
             running: self.running,
             ..Status::default()
         };
@@ -113,6 +118,13 @@ impl Active {
 #[tauri::command]
 pub(crate) fn get_preferred_ip_status() -> Status {
     STATUS.borrow().clone()
+}
+
+#[tauri::command]
+pub(crate) fn restart_preferred_ip_benchmark() {
+    if !active().groups.is_empty() && !dns::has_configured_proxy() {
+        RESTART.notify_one();
+    }
 }
 
 pub(super) struct Foreground;
@@ -187,7 +199,8 @@ pub(crate) fn start(app: AppHandle, config: ConfigService) {
             let _ = app.emit(EVENT, status);
         }
     });
-    let cache = config.cache_dir().join("preferred-release-ips.json");
+    // Old 256 KiB snapshots are not comparable to the timed 10 MiB probes.
+    let cache = config.cache_dir().join("preferred-release-ips-v2.json");
     tauri::async_runtime::spawn(async move {
         let path = cache.clone();
         let saved = tokio::task::spawn_blocking(move || Scores::load(&path))
@@ -202,59 +215,56 @@ pub(crate) fn start(app: AppHandle, config: ConfigService) {
                 let _ = tokio::task::spawn_blocking(move || scores.save(&path)).await;
             }
         });
-        let mut changes = config.data_selection_changes();
-        // Let the desktop and startup source selection come up without a probe competing.
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        'selection: loop {
-            changes.borrow_and_update();
-            let (region, groups) = configuration(&config);
+        let mut selection = config.data_selection_changes();
+        let mut proxy = dns::network_proxy_changes();
+        let mut restart = false;
+        let mut previous_revision = None;
+        loop {
+            let revision = *selection.borrow_and_update();
+            proxy.borrow_and_update();
+            // Settings and startup already load the selected source through the shared gate.
+            // A switch temporarily has no published policy; never measure the baked fallback.
+            let (region, groups) = match config.published_proxy_policy() {
+                Some((policy, region, published)) if published == revision => {
+                    let groups = groups::collect(&policy, &region);
+                    (region, groups)
+                }
+                Some(_) => continue,
+                None => (String::new(), Groups::new()),
+            };
+            let new_selection = previous_revision.replace(revision) != Some(revision);
+            let force = std::mem::take(&mut restart) && !new_selection;
+            let running = !groups.is_empty() && !dns::has_configured_proxy();
             {
                 let mut state = active();
-                if state.region != region || state.groups != groups {
-                    state.region = region.clone();
-                    state.groups = groups.clone();
-                    state.addresses.clear();
-                }
-                state.running = !groups.is_empty() && !dns::has_configured_proxy();
-                if !state.running {
+                state.region = region;
+                state.groups = groups.clone();
+                state.running = running;
+                if new_selection || force || !running {
                     state.addresses.clear();
                 }
                 state.publish();
             }
-            // Reloading the same effective groups must not restart an in-flight probe.
-            let mut run = std::pin::pin!(run_round(&groups));
-            loop {
-                tokio::select! {
-                    biased;
-                    change = changes.changed() => {
-                        if change.is_err() { return; }
-                        let (current_region, current_groups) = configuration(&config);
-                        if current_region != region || current_groups != groups { continue 'selection; }
+            let round = async {
+                if running {
+                    run_round(&groups, force).await;
+                    {
+                        let mut state = active();
+                        state.running = false;
+                        state.publish();
                     }
-                    () = &mut run => break,
                 }
-            }
-            {
-                let mut state = active();
-                state.running = false;
-                state.publish();
-            }
+                tokio::time::sleep(REFRESH).await;
+            };
             tokio::select! {
-                () = tokio::time::sleep(REFRESH) => {},
-                change = changes.changed() => if change.is_err() { return; },
+                biased;
+                changed = selection.changed() => if changed.is_err() { return; },
+                changed = proxy.changed() => if changed.is_err() { return; },
+                () = RESTART.notified() => restart = true,
+                () = round => {},
             }
         }
     });
-}
-
-fn configuration(config: &ConfigService) -> (String, Groups) {
-    config.proxy_policy_and_region().map_or_else(
-        |_| (String::new(), Groups::new()),
-        |(policy, region)| {
-            let groups = groups::collect(&policy, &region);
-            (region, groups)
-        },
-    )
 }
 
 async fn resolve(groups: &Groups) -> Addresses {
@@ -296,58 +306,61 @@ async fn resolve(groups: &Groups) -> Addresses {
         .collect()
 }
 
-async fn run_round(groups: &Groups) {
-    if groups.is_empty() || dns::has_configured_proxy() {
-        return;
-    }
+async fn run_round(groups: &Groups, force: bool) {
     let addresses = resolve(groups).await;
-    {
+    let jobs = {
         let mut state = active();
-        state.addresses = addresses.clone();
+        if force {
+            let region = state.region.clone();
+            state.scores.clear_samples(&region, &addresses);
+            SAVE.notify_one();
+        }
+        let mut jobs = Vec::new();
+        for (origin, ips) in &addresses {
+            for &ip in ips {
+                if state.scores.get(&state.region, origin, ip).is_none() {
+                    jobs.push((origin.clone(), groups[origin].sample.clone(), ip));
+                }
+            }
+        }
+        state.addresses = addresses;
         state.publish();
+        jobs
+    };
+    let mut probes = stream::iter(jobs)
+        .map(|(origin, url, ip)| async move { (origin, ip, measure_when_idle(&url, ip).await) })
+        .buffer_unordered(PROBE_PARALLELISM);
+    while let Some((origin, ip, result)) = probes.next().await {
+        match result {
+            Ok(speed) => log::info!(
+                "Release 代理优选测速：主机={}，IP={}，速度={} B/s",
+                origin.0,
+                ip,
+                speed
+            ),
+            Err(reason) => log::info!(
+                "Release 代理优选测速失败：主机={}，IP={}，原因={}",
+                origin.0,
+                ip,
+                reason
+            ),
+        }
+        active().record(&origin, ip, result.ok(), false);
     }
+}
+
+async fn measure_when_idle(url: &Url, ip: IpAddr) -> Result<u64, &'static str> {
+    let client = pin(dns::client_builder(), url, ip)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "client")?;
     let mut foreground = FOREGROUND.subscribe();
-    for (origin, ips) in addresses {
-        let url = &groups[&origin].sample;
-        for ip in ips {
-            if {
-                let state = active();
-                state.scores.get(&state.region, &origin, ip).is_some()
-            } {
-                continue;
-            }
-            let Ok(client) = pin(dns::client_builder(), url, ip)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-            else {
-                continue;
-            };
-            let result = loop {
-                let _ = foreground.wait_for(|count| *count == 0).await;
-                if dns::has_configured_proxy() {
-                    return;
-                }
-                tokio::select! {
-                    biased;
-                    _ = foreground.wait_for(|count| *count > 0) => {},
-                    result = probe::measure(&client, url, ip) => break result,
-                }
-            };
-            match result {
-                Ok(speed) => log::info!(
-                    "Release 代理优选测速：主机={}，IP={}，速度={} B/s",
-                    origin.0,
-                    ip,
-                    speed
-                ),
-                Err(reason) => log::info!(
-                    "Release 代理优选测速失败：主机={}，IP={}，原因={}",
-                    origin.0,
-                    ip,
-                    reason
-                ),
-            }
-            active().record(&origin, ip, result.ok(), false);
+    loop {
+        let _ = foreground.wait_for(|count| *count == 0).await;
+        tokio::select! {
+            biased;
+            _ = foreground.wait_for(|count| *count > 0) => {},
+            result = probe::measure(&client, url, ip) => return result,
         }
     }
 }

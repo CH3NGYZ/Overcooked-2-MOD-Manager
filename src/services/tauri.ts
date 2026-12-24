@@ -96,6 +96,7 @@ export interface CacheUsage {
 export interface PreferredIpStatus {
   generation: number
   configured: boolean
+  canRestart?: boolean
   running: boolean
   completed: number
   total: number
@@ -272,6 +273,7 @@ export const api = {
   cacheUsage: () => invoke<CacheUsage>('get_cache_usage'),
   clearCache: () => invoke<CacheUsage>('clear_cache'),
   preferredIpStatus: () => invoke<PreferredIpStatus>('get_preferred_ip_status'),
+  restartPreferredIpBenchmark: () => invoke<void>('restart_preferred_ip_benchmark'),
   /** 只向握手文件指定的街机 MOD 端口推送多彩名字。 */
   colorfulNameReady: () => invoke<boolean>('colorful_name_ready'),
   pushColorfulName: (name: string) => invoke<OperationResult>('push_colorful_name', { name }),

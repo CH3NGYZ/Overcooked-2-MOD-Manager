@@ -78,6 +78,15 @@ impl Scores {
             .map(|entry| entry.speed.filter(|speed| *speed > 0))
     }
 
+    pub(super) fn clear_samples(&mut self, region: &str, addresses: &super::Addresses) {
+        self.0.retain(|entry| {
+            entry.region != region
+                || !addresses
+                    .get(&entry.origin)
+                    .is_some_and(|ips| ips.contains(&entry.ip))
+        });
+    }
+
     pub(super) fn record(
         &mut self,
         region: &str,
@@ -106,7 +115,7 @@ impl Scores {
         let old = index.map(|index| self.0.remove(index));
         let speed = match (old.as_ref().and_then(|entry| entry.speed), speed) {
             (Some(old), Some(new)) => {
-                // A real file is a better signal than a cold 256 KiB sample.
+                // A real file is a better signal than a short synthetic sample.
                 let (old_weight, new_weight) = if transfer { (2, 2) } else { (3, 1) };
                 Some(((u128::from(old) * old_weight + u128::from(new) * new_weight) / 4) as u64)
             }
@@ -133,6 +142,24 @@ impl Scores {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retest_clears_current_addresses_without_resetting_other_regions() {
+        let mut scores = Scores::default();
+        let origin = ("com.example.score".into(), 443);
+        let first = "1.1.1.1".parse().unwrap();
+        let second = "8.8.8.8".parse().unwrap();
+        scores.record("cn", &origin, first, Some(1000), false);
+        scores.record("cn", &origin, second, None, false);
+        scores.record("global", &origin, first, Some(2000), false);
+        scores.clear_samples(
+            "cn",
+            &super::super::Addresses::from([(origin.clone(), [first, second].into())]),
+        );
+        assert_eq!(scores.get("cn", &origin, first), None);
+        assert_eq!(scores.get("cn", &origin, second), None);
+        assert_eq!(scores.get("global", &origin, first), Some(Some(2000)));
+    }
 
     #[test]
     fn scores_persist_by_region_origin_and_ip_and_expire() {

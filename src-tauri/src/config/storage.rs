@@ -226,12 +226,14 @@ impl ConfigService {
         self.proxies.in_selection(selection, work)
     }
 
-    pub(crate) fn proxy_policy_and_region(
+    pub(crate) fn published_proxy_policy(
         &self,
-    ) -> Result<(std::sync::Arc<crate::network_policy::NetworkPolicy>, String), String> {
-        self.proxies
-            .configuration_snapshot()
-            .map(|(_, _, policy, region)| (policy, region))
+    ) -> Option<(
+        std::sync::Arc<crate::network_policy::NetworkPolicy>,
+        String,
+        u64,
+    )> {
+        self.proxies.published_policy()
     }
 
     pub(crate) async fn refresh_proxies(&self) -> Result<(), String> {

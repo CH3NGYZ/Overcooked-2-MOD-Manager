@@ -179,6 +179,7 @@ export function useLevelSetImport() {
   ): Promise<boolean> {
     if (importing.value) return false
     const map = maps.value.find((entry) => entry.id === mapId)
+    if (map?.pending_catalog_commit) return false
     const release = map && cachedInstallRelease(map.cached_releases, tag ?? map.latest_tag ?? undefined)
     if (!map || !release) {
       message.error(t('mapSource.releaseMissing'))

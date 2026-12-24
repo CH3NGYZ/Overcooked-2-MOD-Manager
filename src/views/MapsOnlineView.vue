@@ -14,7 +14,8 @@ import {
 import ContentState from '../components/ContentState.vue'
 import { AddOutline, LinkOutline, RefreshOutline } from '@vicons/ionicons5'
 import DeveloperSourceDialog from '../components/DeveloperSourceDialog.vue'
-import { t, pickI18n } from '../i18n'
+import { t, pickI18n, locale } from '../i18n'
+import { packageReleaseBody } from '../packageReleaseNotes'
 import { api } from '../services/tauri'
 import { backendMessageOf } from '../locale/backend'
 import { useNotify } from '../useNotify'
@@ -335,16 +336,12 @@ function mapName(map: MapInfo): string {
   return pickI18n(map.name_i18n, map.name) || `${map.username}/${map.repository}`
 }
 
-/**
- * 简介：下载页要留足说明，用户才知道这张图是什么。
- *
- * 没有说明时不再退回仓库名 —— 一个仓库多张图时，仓库名会把每张卡写成一个样，
- * 用户看不出这是哪张图；直接说明「暂无说明」更诚实。
- */
+/** Release 派生卡片优先显示当前版本说明；地图简介仍可在详情里看。 */
 function mapNote(map: MapInfo): string {
-  return (
-    markdownSummary(pickI18n(map.note_i18n, map.note ?? '')) || t('levelSet.mapNoNote')
-  )
+  const body = map.release_derived && map.latest_release?.body
+  return (body ? markdownSummary(packageReleaseBody(body, locale.value)) : '')
+    || markdownSummary(pickI18n(map.note_i18n, map.note ?? ''))
+    || t('levelSet.mapNoNote')
 }
 
 function isReleaseRefreshing(map: MapInfo): boolean {

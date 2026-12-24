@@ -30,10 +30,10 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     const selected = selectedTag.value
     return releases.value.find((entry) => entry.tag_name === selected) ?? releases.value[0] ?? null
   })
-  const deferAssessment = computed(() => !!map.value && !options.isInstalled(map.value))
+  const deferAssessment = computed(() => !!map.value && (map.value.pending_catalog_commit || !options.isInstalled(map.value)))
   useEvaluationSubject(() => {
     const tag = release.value?.tag_name
-    if (!map.value || !tag) return undefined
+    if (!map.value || map.value.pending_catalog_commit || !tag) return undefined
     // On uninstalled maps only grouped declarations need peer-conflict facts.
     if (deferAssessment.value && !mapRelations(map.value, tag).some(rule => rule.group)) return undefined
     return { map_id: map.value.id, tag }

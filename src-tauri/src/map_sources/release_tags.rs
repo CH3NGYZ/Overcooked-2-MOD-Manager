@@ -194,18 +194,16 @@ fn project_maps(
                     );
                     continue;
                 }
-                // The complete API snapshot is already available. Replace old
-                // per-map projections now instead of reviving a previous cache.
-                if let Some(expires_at) = expires_at {
-                    match super::releases::project_map_releases(&map, releases) {
-                        Ok(projected) => {
-                            map.cached_releases = projected;
-                            map.releases_cached_at =
-                                Some(crate::release_cache::freshness::now_millis());
-                            map.releases_cache_expires_at = Some(expires_at);
-                        }
-                        Err(error) => map.last_error = Some(error),
+                // This map's own Release already has its note and all version assets.
+                // Only the complete catalog can stamp the projection as cached.
+                match super::releases::project_map_releases(&map, std::slice::from_ref(release)) {
+                    Ok(projected) => {
+                        map.cached_releases = projected;
+                        map.releases_cached_at =
+                            expires_at.map(|_| crate::release_cache::freshness::now_millis());
+                        map.releases_cache_expires_at = expires_at;
                     }
+                    Err(error) => map.last_error = Some(error),
                 }
                 maps.push(map);
             }
@@ -375,4 +373,75 @@ pub(super) fn note_block_map(
     map.id = map_repository_id(&label.id, &map);
     validate_map_entry(&map, origin)?;
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ReleaseInfo;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn channel_previews_show_each_tags_versions_and_note_without_caching() {
+        let origin = SourceLocation::parse("maps.toml").unwrap();
+        let document = super::super::document::parse_document(
+            "[[map_sources]]\nid='bundle'\nmode='release-tags'\nprovider='github'\nusername='fixture'\nrepository='maps'",
+            &origin,
+            &Default::default(),
+        ).unwrap();
+        let declaration = &document.map_sources[0];
+        let label = SourceLabel::default().child(declaration);
+        let releases: [ReleaseInfo; 2] = ["first", "second"].map(|tag| {
+            let assets = ["1.0", "9.9"].map(|version| serde_json::json!({
+                "name": format!("{tag}_v{version}.zip"), "size": 1,
+                "download_url": "https://example.invalid/fixture.zip",
+            }));
+            serde_json::from_value(serde_json::json!({
+                "tag_name": tag, "name": tag, "prerelease": false, "draft": false,
+                "body": format!("Updates for {tag}\n<!-- oc2-map\nlevel_set_name = '{tag}'\nasset = '{tag}_v${{version}}.zip'\nasset_versions = [{{mapset_version='9.9',info_version='9.9'}},{{mapset_version='1.0',info_version='1.0'}},{{mapset_version='8.8',info_version='8.8'}}]\n-->"),
+                "assets": assets,
+            })).unwrap()
+        });
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let capture = events.clone();
+        let observer = SourceObserver::new("global", move |progress| {
+            capture.lock().unwrap().push(progress)
+        });
+        for count in 1..=2 {
+            let maps = project_maps(
+                declaration,
+                &label,
+                false,
+                &origin,
+                &releases[..count],
+                None,
+                None,
+            );
+            assert!(
+                maps.iter()
+                    .all(|map| map.releases_cache_expires_at.is_none())
+            );
+            observer.publish_preview(&label.id, &[], &maps);
+        }
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event.maps.len(), index + 1);
+            for (map, tag) in event.maps.iter().zip(["first", "second"]) {
+                assert!(map.pending_catalog_commit);
+                assert!(map.cached_at.is_none());
+                assert_eq!(map.latest_tag.as_deref(), Some("1.0"));
+                assert_eq!(
+                    map.cached_releases
+                        .iter()
+                        .map(|r| r.tag_name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["1.0", "9.9"]
+                );
+                let latest = map.latest_release.as_ref().unwrap();
+                assert_eq!(latest.body, format!("Updates for {tag}"));
+                assert_eq!(latest.assets[0].name, format!("{tag}_v1.0.zip"));
+            }
+        }
+    }
 }

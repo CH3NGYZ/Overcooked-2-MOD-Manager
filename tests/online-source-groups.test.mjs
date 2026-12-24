@@ -7,6 +7,8 @@ import ts from 'typescript'
 import { computed, effectScope, nextTick, ref, shallowRef } from 'vue'
 import { onlineMapGroups, onlineModGroups, selectedSource } from '../src/onlineSourceGroups.ts'
 import { matchesOnlineMap } from '../src/mapSearch.ts'
+import { markdownSummary } from '../src/markdown.ts'
+import { packageReleaseBody } from '../src/packageReleaseNotes.ts'
 import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
 import { cachedInstallRelease } from '../src/repositoryAssets.ts'
 import { createRefreshState } from '../src/refreshState.ts'
@@ -243,6 +245,20 @@ function handlers(view, names, environment) {
   const functions = names.map(name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name.text === name).getText(ast))
   return new Function(...Object.keys(environment), `${stripTypeScriptTypes(functions.join('\n'))}\nreturn {${names.join(',')}}`)(...Object.values(environment))
 }
+
+test('Release-derived cards show the current localized changelog and fall back to their description', () => {
+  const locale = ref('en')
+  const { mapNote } = handlers('Maps', ['mapNote'], {
+    locale, markdownSummary, packageReleaseBody, t: key => key, pickI18n: (_values, fallback) => fallback,
+  })
+  const item = map('preview', { release_derived: true, pending_catalog_commit: true, note: 'Map description',
+    latest_release: { body: '# English\nFixed **the timer**\n\n# Français\nMinuteur corrigé' } })
+  assert.equal(mapNote(item), 'Fixed the timer')
+  locale.value = 'fr'
+  assert.equal(mapNote(item), 'Minuteur corrigé')
+  assert.equal(mapNote({ ...item, release_derived: false }), 'Map description')
+  assert.equal(mapNote({ ...item, latest_release: { body: ' ' } }), 'Map description')
+})
 
 test('ordinary MOD refresh targets only the selected repository; switching bypasses the automatic replacement verdict, not confirmation', async () => {
   const cn = repo('cn'), foreign = mirror()

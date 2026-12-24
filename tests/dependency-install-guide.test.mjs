@@ -455,6 +455,27 @@ test('map detail switches between exact Release assessments and does not use the
   assert.equal(state.detailDependencies[0]?.jump, undefined)
 })
 
+test('map detail exposes preview versions and notes without evaluating an uncommitted map', async t => {
+  const checks = []
+  globalThis.__mapDetailChecks = checks
+  t.after(() => { delete globalThis.__mapDetailChecks; clearEvaluation() })
+  const repo = repository('preview-map')
+  const maps = shallowRef([{ ...repo, pending_catalog_commit: true }])
+  const { state } = mountedComponent(t, { setup: () => useMapReleaseDetail({
+    maps, detailId: repo.id, mods: [], repositories: [], mapName: entry => entry.id, isInstalled: () => true,
+  }) }, {})
+  await settle()
+  assert.deepEqual(state.detailVersions.map(version => version.value), ['v4.0.0', 'v3.10.2'])
+  assert.equal(state.detailRelease.body, 'v4.0.0 notes')
+  state.detailSelectedTag = 'v3.10.2'
+  await settle()
+  assert.equal(state.detailRelease.body, 'v3.10.2 notes')
+  assert.deepEqual(checks, [])
+  maps.value = [repo]
+  await settle()
+  assert.deepEqual(checks, [[{ map_id: repo.id, tag: 'v3.10.2' }]])
+})
+
 test('uninstalled map previews selected rules without evaluating or reusing stale verdicts', async t => {
   const framework = { kind: 'requires', guid: 'dev.loader', version: '>=2' }
   const sibling = { ...framework, version: '>=1' }

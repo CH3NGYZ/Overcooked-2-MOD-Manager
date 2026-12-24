@@ -37,7 +37,8 @@ pub(super) fn scope(
     sample: &str,
     domains: &[String],
 ) -> String {
-    let bytes = serde_json::to_vec(&(provider, region, sample, domains))
+    // Do not reuse speeds measured with the old truncated response body.
+    let bytes = serde_json::to_vec(&("full-body", provider, region, sample, domains))
         .expect("serializable benchmark scope");
     format!("{:x}", Sha256::digest(bytes))
 }

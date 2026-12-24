@@ -4,7 +4,6 @@ use std::net::IpAddr;
 use std::time::Duration;
 use tokio::time::Instant;
 
-const SAMPLE_BYTES: usize = 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Measure the edge, not the business proxy. The caller pins the connection IP,
@@ -60,14 +59,10 @@ pub(super) async fn measure(
         if length == Some(0) {
             return Err("length");
         }
-        let cap = length.unwrap_or(u64::MAX).min(SAMPLE_BYTES as u64) as usize;
         while let Some(chunk) = response.chunk().await.map_err(|_| "body")? {
-            received += chunk.len().min(cap - received);
-            if received == cap {
-                return Ok(started.elapsed());
-            }
+            received += chunk.len() as u64;
         }
-        if length.is_some() && received != cap {
+        if length.is_some_and(|length| received != length) {
             return Err("length");
         }
         Ok(started.elapsed())
@@ -94,11 +89,15 @@ mod tests {
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const FIXTURE_TIMEOUT: Duration = Duration::from_secs(14);
+    const FIXTURE_SAMPLE_BYTES: usize = 20 * 1024 * 1024;
 
     async fn listen() -> (TcpListener, url::Url) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let url = url::Url::parse(&format!("http://{address}/sample?bytes=1048576")).unwrap();
+        let url = url::Url::parse(&format!(
+            "http://{address}/sample?bytes={FIXTURE_SAMPLE_BYTES}"
+        ))
+        .unwrap();
         (listener, url)
     }
 
@@ -112,7 +111,9 @@ mod tests {
             request.push(byte[0]);
         }
         let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
-        assert!(request.starts_with("get /sample?bytes=1048576 http/1.1\r\n"));
+        assert!(request.starts_with(&format!(
+            "get /sample?bytes={FIXTURE_SAMPLE_BYTES} http/1.1\r\n"
+        )));
         assert!(!request.contains("\r\nrange:"));
         assert!(!request.contains("\r\nauthorization:"));
         assert!(request.contains("\r\naccept-encoding: identity\r\n"));
@@ -147,18 +148,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn measures_a_download_and_stops_at_the_byte_cap_without_eof() {
-        for ip in [LOOPBACK, "::ffff:127.0.0.1".parse().unwrap()] {
-            for (length, bytes) in [(4, 4), (SAMPLE_BYTES * 10, SAMPLE_BYTES)] {
-                let fields = format!(
-                    "Content-Length: {length}\r\nContent-Type: application/octet-stream\r\n"
-                );
-                let speed = probe_response(ip, "200 OK", &fields, &vec![b'a'; bytes])
-                    .await
-                    .unwrap();
-                assert!(speed > bytes as u64 / 10, "must not wait for the timeout");
-            }
+    async fn measures_the_configured_download_without_waiting_for_socket_close() {
+        for (ip, length) in [
+            (LOOPBACK, FIXTURE_SAMPLE_BYTES),
+            ("::ffff:127.0.0.1".parse().unwrap(), 4),
+        ] {
+            let fields =
+                format!("Content-Length: {length}\r\nContent-Type: application/octet-stream\r\n");
+            let speed = probe_response(ip, "200 OK", &fields, &vec![b'a'; length])
+                .await
+                .unwrap();
+            assert!(speed > length as u64 / PROBE_TIMEOUT.as_secs());
         }
+    }
+
+    #[tokio::test]
+    async fn does_not_accept_a_sample_truncated_after_the_old_one_mib_cutoff() {
+        let (listener, url) = listen().await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fields = format!("Content-Length: {FIXTURE_SAMPLE_BYTES}\r\n");
+        let partial = vec![b'a'; 2 * 1024 * 1024];
+        let (result, ()) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+            tokio::join!(measure(&client, &url, LOOPBACK), async {
+                drop(serve(listener, "200 OK", &fields, &partial).await);
+            })
+        })
+        .await
+        .expect("truncated sample fixture must finish");
+        assert!(matches!(result, Err("body" | "length")), "{result:?}");
     }
 
     #[tokio::test]
@@ -206,7 +223,7 @@ mod tests {
             ),
             ("200 OK", "Content-Encoding: gzip\r\n", "encoding"),
         ] {
-            let fields = format!("Content-Length: 1048576\r\n{headers}");
+            let fields = format!("Content-Length: {FIXTURE_SAMPLE_BYTES}\r\n{headers}");
             assert_eq!(
                 probe_response(LOOPBACK, status, &fields, b"").await,
                 Err(reason)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -36,13 +36,16 @@ test('directory validation keeps diagnostics and blocks unavailable deferred che
 test('installer errors separate helper failures from BepInEx restrictions in all twelve languages', () => {
   const strings = source('src-tauri/nsis/manager-languages.nsh')
   const languageIds = ['1028', '1031', '1033', '1034', '1036', '1040', '1041', '1042', '1045', '1046', '1049', '2052']
-  for (const key of ['OC2DefaultInstallDirectoryUnavailable', 'OC2InvalidInstallDirectory', 'OC2InstallDirectoryValidationFailed', 'OC2MigrationFailed', 'OC2Migrating']) {
+  for (const key of ['OC2DefaultInstallDirectoryUnavailable', 'OC2DefaultInstallDirectoryOccupied', 'OC2InvalidInstallDirectory', 'OC2InstallDirectoryValidationFailed', 'OC2MigrationFailed', 'OC2Migrating']) {
     const messages = [...strings.matchAll(new RegExp(`^LangString ${key} (\\d+) "([^"\\n]+)"$`, 'gm'))]
     assert.deepEqual(messages.map(match => match[1]).sort(), languageIds, key)
     for (const [, language, message] of messages) {
       if (key === 'OC2InvalidInstallDirectory') {
         assert.match(message, /BepInEx/, language)
         assert.doesNotMatch(message, /plugins|config\./, language)
+      } else if (key === 'OC2DefaultInstallDirectoryOccupied') {
+        assert.equal(message.match(/\$INSTDIR/g)?.length, 1, language)
+        assert.ok(message.includes('$INSTDIR$\\r$\\n$\\r$\\n'), language)
       } else if (key === 'OC2InstallDirectoryValidationFailed') {
         assert.equal(message.match(/\$0/g)?.length, 1, language)
         assert.doesNotMatch(message, /BepInEx/, language)
@@ -81,30 +84,46 @@ test('MSI uses the custom fixed destination template, not the upstream directory
   assert.match(wix, /Dialog="VerifyReadyDlg" Control="Back"[^>]+Value="WelcomeDlg" Order="4"/)
 })
 
-test('NSIS resolves real PE identity and skips the legacy guard only for clean fixed destinations', {
+test('NSIS resolves real PE identity and clears only the confirmed fixed fresh-install directory', {
   skip: nativeProbeAvailable ? false : 'requires Windows build tools',
 }, t => {
   const temporary = fileURLToPath(new URL('../.tmp/', import.meta.url))
   mkdirSync(temporary, { recursive: true })
+  assert.ok(lstatSync(temporary).isDirectory(), 'fixture parent must not be a junction')
   const dir = mkdtempSync(join(temporary, 'installer-target-probe-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const target = join(dir, 'default', 'OC2Probe')
   const old = join(dir, 'old')
   const other = join(dir, 'other')
+  const runtime = join(dir, 'runtime')
+  const env = { ...process.env, TEMP: runtime, TMP: runtime }
   mkdirSync(join(dir, 'default'))
   mkdirSync(old)
   mkdirSync(other)
+  mkdirSync(runtime)
   for (const [folder, name] of [[old, 'OC2Probe'], [other, 'Unrelated']]) {
     const cs = join(folder, 'fixture.cs')
     writeFileSync(cs, `using System.Reflection;\n[assembly: AssemblyProduct("${name}")]\nclass Fixture { static void Main() { } }`)
-    const result = spawnSync(csc, ['/nologo', `/out:${join(folder, 'manager.exe')}`, cs], { encoding: 'utf8' })
+    const result = spawnSync(csc, ['/nologo', `/out:${join(folder, 'manager.exe')}`, cs], { cwd: dir, env, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stdout + result.stderr)
   }
   const location = source('src-tauri/nsis/install-location.nsh')
+  const confirmation = 'MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(OC2DefaultInstallDirectoryOccupied)" IDYES oc2_clear_confirmed'
+  const blocked = 'MessageBox MB_OK|MB_ICONSTOP "$(OC2DefaultInstallDirectoryUnavailable)" /SD IDOK'
   assert.match(location, /StrCpy \$INSTDIR "\$LOCALAPPDATA\\\$\{PRODUCTNAME\}"/)
+  assert.ok(location.includes(`${confirmation}\n  Return\n  oc2_clear_confirmed:`))
+  assert.ok(location.includes(blocked))
   const fixture = location
-    .replace('"$LOCALAPPDATA\\${PRODUCTNAME}"', '"$EXEDIR\\default\\${PRODUCTNAME}"')
+    .replaceAll('"$LOCALAPPDATA\\${PRODUCTNAME}"', '"$EXEDIR\\default\\${PRODUCTNAME}"')
     .replace('ReadRegStr $R0 SHCTX "${MANUPRODUCTKEY}" ""', 'ReadEnvStr $R0 OC2_PROBE_REGISTERED')
+    // Compile the real MessageBox flags, but drive the two branches without a desktop.
+    .replace(confirmation, `ReadEnvStr $R9 OC2_PROBE_CONFIRM
+  FileWrite $Probe "confirm:$R9:"
+  StrCmp $R9 "yes" oc2_clear_confirmed oc2_probe_declined
+  ${confirmation}
+  oc2_probe_declined:`)
+    .replace(blocked, 'FileWrite $Probe "blocked:"')
+  assert.doesNotMatch(fixture, /\$LOCALAPPDATA|\bReadRegStr\b/)
   const nsi = join(dir, 'probe.nsi')
   const probe = join(dir, 'probe.exe')
   writeFileSync(nsi, `Unicode true
@@ -127,6 +146,7 @@ Var Probe
   FileClose $Probe
 !macroend
 LangString OC2DefaultInstallDirectoryUnavailable 1033 "blocked"
+LangString OC2DefaultInstallDirectoryOccupied 1033 "occupied"
 ${fixture}
 !insertmacro OC2_INSTALL_LOCATION_FUNCTIONS
 Function OC2ValidateInstallDirectory
@@ -137,19 +157,21 @@ Function .onInit
   ReadEnvStr $UpdateMode OC2_PROBE_UPDATE
   ReadEnvStr $OC2DeferredUpdate OC2_PROBE_DEFERRED
   Call OC2ResolveInstallDirectory
-FunctionEnd
-Section
   Call OC2CheckInstallTarget
   FileWrite $Probe "$INSTDIR"
   FileClose $Probe
+  SetErrorLevel 0
+  Quit
+FunctionEnd
+Section
 SectionEnd
 `)
-  const compile = spawnSync(makensis, ['/V2', '/INPUTCHARSET', 'UTF8', nsi], { encoding: 'utf8' })
+  const compile = spawnSync(makensis, ['/V2', '/INPUTCHARSET', 'UTF8', nsi], { cwd: dir, env, encoding: 'utf8' })
   assert.equal(compile.status, 0, compile.stdout + compile.stderr)
-  function run(directory, { registered = '', update = '0', deferred = '0' } = {}) {
-    const result = spawnSync(probe, ['/S', ...(directory ? [`/D=${directory}`] : [])], {
-      windowsVerbatimArguments: true, timeout: 10000,
-      env: { ...process.env, OC2_PROBE_REGISTERED: registered, OC2_PROBE_UPDATE: update, OC2_PROBE_DEFERRED: deferred },
+  function run(directory, { registered = '', update = '0', deferred = '0', confirm = '' } = {}) {
+    const result = spawnSync(probe, [...(confirm ? [] : ['/S']), ...(directory ? [`/D=${directory}`] : [])], {
+      cwd: dir, windowsVerbatimArguments: true, windowsHide: true, timeout: 10000,
+      env: { ...env, OC2_PROBE_REGISTERED: registered, OC2_PROBE_UPDATE: update, OC2_PROBE_DEFERRED: deferred, OC2_PROBE_CONFIRM: confirm },
     })
     assert.ifError(result.error)
     return [result.status, readFileSync(join(dir, 'out.txt'), 'utf8')]
@@ -161,13 +183,47 @@ SectionEnd
   assert.deepEqual(run(other, { registered: old }), [0, `legacy:${old}`])
   assert.deepEqual(run(old, { update: '1', deferred: '1' }), [0, `legacy:${old}`])
   assert.deepEqual(run(other, { update: '1', deferred: '1' }), [1, 'directory_check_failed'])
+  const outsideFile = join(old, 'keep.txt')
+  writeFileSync(outsideFile, 'outside')
+  symlinkSync(old, target, 'junction')
+  try {
+    assert.deepEqual(run(), [1, 'directory_check_failed'])
+    assert.equal(readFileSync(outsideFile, 'utf8'), 'outside')
+  } finally {
+    rmdirSync(target)
+  }
+
   mkdirSync(target)
   assert.deepEqual(run(), [0, target])
   copyFileSync(join(other, 'manager.exe'), join(target, 'manager.exe'))
   assert.deepEqual(run(), [1, 'directory_check_failed'])
-  rmSync(target, { recursive: true })
-  symlinkSync(old, target, 'junction')
-  assert.deepEqual(run(), [1, 'directory_check_failed'])
+  assert.deepEqual(readFileSync(join(target, 'manager.exe')), readFileSync(join(other, 'manager.exe')))
+
+  const nested = join(target, 'nested', 'deeper')
+  mkdirSync(nested, { recursive: true })
+  mkdirSync(join(target, 'empty-sibling'))
+  const nestedFile = join(nested, 'data.txt')
+  writeFileSync(nestedFile, 'inside')
+  for (const [confirm, receipt] of [['', 'directory_check_failed'], ['no', 'confirm:no:blocked:directory_check_failed']]) {
+    assert.deepEqual(run(undefined, { confirm }), [1, receipt])
+    assert.deepEqual(readdirSync(target).sort(), ['empty-sibling', 'manager.exe', 'nested'])
+    assert.equal(readFileSync(nestedFile, 'utf8'), 'inside')
+  }
+
+  const junction = join(nested, 'junction')
+  symlinkSync(old, junction, 'junction')
+  try {
+    assert.deepEqual(run(undefined, { confirm: 'yes' }), [1, 'blocked:directory_check_failed'])
+    assert.ok(lstatSync(junction).isSymbolicLink())
+    assert.equal(readFileSync(nestedFile, 'utf8'), 'inside')
+    assert.equal(readFileSync(outsideFile, 'utf8'), 'outside')
+  } finally {
+    rmdirSync(junction)
+  }
+  assert.deepEqual(run(other, { confirm: 'yes' }), [0, `confirm:yes:${target}`])
+  assert.deepEqual(readdirSync(target), [])
+  assert.equal(readFileSync(outsideFile, 'utf8'), 'outside')
+  assert.ok(existsSync(join(other, 'manager.exe')))
 })
 
 test('the actual NSIS guard handles validator outcomes without installing the product', {

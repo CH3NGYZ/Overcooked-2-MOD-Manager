@@ -1,4 +1,4 @@
-use crate::archive::progress::{DownloadPhase, DownloadProgress, DownloadReporter};
+use crate::archive::progress::{DownloadProgress, DownloadReporter};
 use crate::archive::transfer::download_to_temp_with_threads_and_first_byte_timeout;
 use reqwest::Client;
 use std::fs;

@@ -656,16 +656,8 @@ async fn changed_etag_refetches_both_blocks_after_dropping_tagged_download() {
 }
 
 #[tokio::test]
-async fn one_slot_and_direct_cloudflare_do_not_send_a_range_probe() {
-    for (host, threads) in [("127.0.0.1", 1), ("oc2gh.ch3ng.top", 64)] {
-        assert_single_flow(host, threads).await;
-    }
-}
-
-async fn assert_single_flow(host: &str, threads: u32) {
-    let (listener, _) = loopback();
-    let address = listener.local_addr().unwrap();
-    let url = format!("http://{host}:{}/asset", address.port());
+async fn one_slot_does_not_send_a_range_probe() {
+    let (listener, url) = loopback();
     let dir = tempfile::tempdir().unwrap();
     let reporter = DownloadReporter::new("single-flow fixture");
     let server = thread::spawn(move || {
@@ -680,11 +672,7 @@ async fn assert_single_flow(host: &str, threads: u32) {
         socket.write_all(&data).unwrap();
         (listener, data)
     });
-    let client = Client::builder()
-        .no_proxy()
-        .resolve(host, address)
-        .build()
-        .unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
     let path = tokio::time::timeout(
         WATCHDOG,
         download_to_temp_with_threads_and_first_byte_timeout(
@@ -693,7 +681,7 @@ async fn assert_single_flow(host: &str, threads: u32) {
             dir.path(),
             "single-flow fixture",
             &reporter,
-            threads,
+            1,
             None,
         ),
     )
@@ -703,6 +691,70 @@ async fn assert_single_flow(host: &str, threads: u32) {
     let (listener, data) = server.join().unwrap();
     assert!(assert_output(&path, &data, &reporter).segments.is_empty());
     assert_no_request(&listener);
+}
+
+#[tokio::test]
+async fn valid_ranges_work_on_cloudflare_hosts_including_after_redirects() {
+    for (host, redirect) in [
+        ("gh.ch3ng.top", false),
+        ("fixture.workers.dev", false),
+        ("oc2gh.ch3ng.top", true),
+    ] {
+        let (listener, _) = loopback();
+        let address = listener.local_addr().unwrap();
+        let url = format!("http://{host}:{}/asset", address.port());
+        let (entry, entry_url) = loopback();
+        let redirect_url = url.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let reporter = DownloadReporter::new("Cloudflare range fixture");
+        let server = thread::spawn(move || {
+            let data = payload();
+            let redirect_request = || {
+                let (mut socket, range) = accept(&entry);
+                write!(socket, "HTTP/1.1 302 Found\r\nLocation: {redirect_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                range
+            };
+            if redirect {
+                assert_eq!(redirect_request(), Some((0, 1)));
+            }
+            probe(&listener, &data);
+            if redirect {
+                for _ in 0..2 {
+                    assert!(matches!(
+                        redirect_request(),
+                        Some((0, BLOCK) | (BLOCK, TOTAL))
+                    ));
+                }
+            }
+            let [mut front, mut back] = blocks(&listener);
+            send_part(&mut front, &data, 0, BLOCK);
+            send_part(&mut back, &data, BLOCK, TOTAL);
+            (listener, data)
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .resolve(host, address)
+            .build()
+            .unwrap();
+        let path = tokio::time::timeout(
+            WATCHDOG,
+            download_to_temp_with_threads_and_first_byte_timeout(
+                &client,
+                if redirect { &entry_url } else { &url },
+                dir.path(),
+                "Cloudflare range fixture",
+                &reporter,
+                2,
+                None,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let (listener, data) = server.join().unwrap();
+        assert_no_request(&listener);
+        assert_partition(&assert_output(&path, &data, &reporter));
+    }
 }
 
 fn full_response(

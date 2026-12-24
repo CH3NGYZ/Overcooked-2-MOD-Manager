@@ -3,7 +3,7 @@ use super::integrity::validate_download_size;
 use super::progress::{DownloadProgress, DownloadReporter, emit_progress};
 use crate::http_diagnostics::HttpRequestExt;
 use futures_util::StreamExt;
-use reqwest::{Client, Response, StatusCode, Url, header};
+use reqwest::{Client, Response, StatusCode, header};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -121,7 +121,7 @@ pub(super) async fn download_with_budget(
     };
     let target = &temporary.path;
     let threads = threads.clamp(1, MAX_SEGMENTS);
-    if threads > 1 && !Url::parse(url).is_ok_and(|url| direct_cloudflare(&url)) {
+    if threads > 1 {
         let permit = acquire_slot(budget).await;
         check_cancelled()?;
         let deadline = first_byte_timeout.map(|timeout| Instant::now() + timeout);
@@ -147,11 +147,7 @@ pub(super) async fn download_with_budget(
                 {
                     return Err(http_status(status));
                 }
-                let supported = if direct_cloudflare(response.url()) {
-                    Ok(None)
-                } else {
-                    validate_probe(response, deadline).await
-                };
+                let supported = validate_probe(response, deadline).await;
                 drop(permit);
                 if let Some(probe) = supported? {
                     match Box::pin(ranges::download_ranges(
@@ -220,18 +216,6 @@ async fn acquire_slot(budget: Option<&Semaphore>) -> Option<tokio::sync::Semapho
     }
 }
 
-fn direct_cloudflare(url: &Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        let host = host.trim_end_matches('.');
-        const DOMAIN: &str = "https://ch3ng.top".split_at("https://".len()).1;
-        host == DOMAIN
-            || host
-                .strip_suffix(DOMAIN)
-                .is_some_and(|prefix| prefix.ends_with('.'))
-            || host.ends_with(".workers.dev")
-    })
-}
-
 fn identity_get(client: &Client, url: &str) -> reqwest::RequestBuilder {
     client.get(url).header(header::ACCEPT_ENCODING, "identity")
 }
@@ -256,7 +240,6 @@ fn validate_partial(
     let ranges = fields.get_all(header::CONTENT_RANGE);
     let expected = format!("bytes {start}-{}/{total}", end - 1);
     if response.status() != StatusCode::PARTIAL_CONTENT
-        || direct_cloudflare(response.url())
         || ranges.iter().count() != 1
         || fields
             .get(header::CONTENT_RANGE)

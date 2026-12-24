@@ -1,10 +1,6 @@
 use super::*;
-use reqwest::{Client, Url};
+use reqwest::Client;
 use std::fs::{self, File};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
 
 #[tokio::test]
 #[ignore = "downloads a public file; opt in with OC2_BENCH_GITHUB or OC2_BENCH_EDGEONE plus OC2_BENCH_SHA256"]
@@ -20,25 +16,12 @@ async fn public_asset_one_four_eight() {
         let Ok(url) = std::env::var(env) else {
             continue;
         };
-        assert!(!direct_cloudflare(&Url::parse(&url).unwrap()));
         for slots in [1, 4, 8] {
             trials += 1;
-            let blocked_cf = Arc::new(AtomicUsize::new(0));
-            let seen = blocked_cf.clone();
             let client = Client::builder()
                 .connect_timeout(Duration::from_secs(12))
                 .read_timeout(Duration::from_secs(15))
                 .referer(false)
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if direct_cloudflare(attempt.url()) {
-                        seen.fetch_add(1, Ordering::Relaxed);
-                        attempt.stop()
-                    } else if attempt.previous().len() >= 10 {
-                        attempt.stop()
-                    } else {
-                        attempt.follow()
-                    }
-                }))
                 .build()
                 .unwrap();
             let reporter = DownloadReporter::new(route);
@@ -73,10 +56,9 @@ async fn public_asset_one_four_eight() {
             };
             failures += usize::from(outcome != "verified");
             println!(
-                "route={route} slots={slots} elapsed_ms={elapsed} bytes={} ranged={} direct_cf=0 blocked_cf_redirects={} outcome={outcome}",
+                "route={route} slots={slots} elapsed_ms={elapsed} bytes={} ranged={} outcome={outcome}",
                 snapshot.downloaded,
                 !snapshot.segments.is_empty(),
-                blocked_cf.load(Ordering::Relaxed)
             );
         }
     }

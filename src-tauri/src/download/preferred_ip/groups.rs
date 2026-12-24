@@ -21,10 +21,6 @@ pub(super) fn origin(url: &Url) -> Option<Origin> {
 
 pub(super) fn collect(policy: &NetworkPolicy, region: &str) -> Groups {
     let mut groups = Groups::new();
-    let api = policy
-        .api_benchmark_url
-        .as_deref()
-        .and_then(|url| Url::parse(url).ok());
     for proxy in policy.proxies.values() {
         if !proxy.enabled
             || proxy.access != Access::Public
@@ -43,17 +39,12 @@ pub(super) fn collect(policy: &NetworkPolicy, region: &str) -> Groups {
         else {
             continue;
         };
-        let sample = match proxy.intent {
+        let raw = proxy.intent == Intent::Raw;
+        let target = match proxy.intent {
             Intent::Api if proxy.provider == Provider::Github => {
-                // The configured API URL is already a proxy endpoint. Never send it
-                // through a second proxy or use it to opt in a different origin.
-                let endpoint = Url::parse(&proxy.template)
-                    .ok()
-                    .and_then(|url| origin(&url));
-                api.as_ref().filter(|url| origin(url) == endpoint).cloned()
+                policy.api_benchmark_url.as_deref()
             }
             Intent::Release | Intent::Raw => {
-                let raw = proxy.intent == Intent::Raw;
                 let benchmark = if raw {
                     &policy.raw_benchmark
                 } else {
@@ -62,22 +53,19 @@ pub(super) fn collect(policy: &NetworkPolicy, region: &str) -> Groups {
                 benchmark
                     .as_ref()
                     .filter(|asset| asset.provider == proxy.provider)
-                    .and_then(|asset| {
-                        crate::github_proxies::proxy_urls(
-                            &[proxy.legacy_entry()],
-                            &asset.url,
-                            raw,
-                            None,
-                        )
-                        .first()
-                        .and_then(|url| Url::parse(url).ok())
-                    })
+                    .map(|asset| asset.url.as_str())
             }
             _ => None,
         };
-        let Some((sample, endpoint)) =
-            sample.and_then(|url| origin(&url).map(|endpoint| (url, endpoint)))
+        let Some(target) = target else { continue };
+        let Some(sample) =
+            crate::github_proxies::proxy_urls(&[proxy.legacy_entry()], target, raw, None)
+                .first()
+                .and_then(|url| Url::parse(url).ok())
         else {
+            continue;
+        };
+        let Some(endpoint) = origin(&sample) else {
             continue;
         };
         let group = groups

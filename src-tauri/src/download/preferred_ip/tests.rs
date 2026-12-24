@@ -242,8 +242,10 @@ fn shared_ip_counts_once_and_finishes_only_after_each_proxy_probe() {
 }
 
 #[test]
-fn api_and_raw_use_their_own_configured_samples_and_never_gate_unlisted_proxies() {
-    let fields = "api_benchmark_url = 'https://com.example.mirror/repos/test/repo/releases?per_page=50&page=1&direction=desc&sort=created'\nraw_benchmark_url = 'https://github.com/test/repo/raw/refs/heads/main/Assets/a.dll'";
+fn all_benchmark_intents_use_the_corresponding_proxy_templates() {
+    let fields = format!(
+        "api_benchmark_url = 'https://github.com/repos/test/repo/releases?per_page=50&page=1&direction=desc&sort=created'\nraw_benchmark_url = 'https://github.com/test/repo/raw/refs/heads/main/Assets/a.dll'\nrelease_benchmark_url = '{SAMPLE}'"
+    );
     let domains = "preferred_domains = ['dns.example']";
     let raw =
         entry("raw", "com.example.mirror", domains).replace("intent = 'release'", "intent = 'raw'");
@@ -254,36 +256,49 @@ fn api_and_raw_use_their_own_configured_samples_and_never_gate_unlisted_proxies(
             "token_transport = 'none'",
             "token_transport = 'matching_platform_token'",
         );
-    let unrelated = api
-        .replace("id = 'api'", "id = 'other-api'")
-        .replace("com.example.mirror", "com.example.other");
+    let other_api = api.replace("id = 'api'", "id = 'other-api'").replace(
+        "com.example.mirror/{url_path}",
+        "com.example.other/proxy/{url}",
+    );
+    let unlisted = api
+        .replace("id = 'api'", "id = 'unlisted'")
+        .replace("com.example.mirror", "com.example.unlisted")
+        .replace(domains, "");
+    let release = entry("release", "com.example.mirror", domains);
     let documents = BTreeMap::from([(
         "proxies/release.toml".into(),
-        format!("schema_version = 1\n{raw}{api}{unrelated}"),
+        format!("schema_version = 1\n{raw}{api}{other_api}{unlisted}{release}"),
     )]);
     let policy = NetworkPolicy::parse(&format!("{fields}\n{INDEX}"), &documents, PLANS).unwrap();
     let groups = groups::collect(&policy, "");
     let origin = ("com.example.mirror".into(), 443);
     let api = matching_key(&groups, &origin, None).unwrap();
+    let other_api = matching_key(&groups, &("com.example.other".into(), 443), None).unwrap();
     let raw = matching_key(&groups, &origin, Some("raw")).unwrap();
-    assert_eq!(groups.len(), 2);
+    let release = matching_key(&groups, &origin, Some("release")).unwrap();
+    assert_eq!(groups.len(), 4);
     assert_eq!(api.0, Intent::Api);
-    assert!(
-        groups[api]
-            .sample
-            .as_str()
-            .ends_with("?per_page=50&page=1&direction=desc&sort=created")
+    assert_eq!(
+        groups[api].sample.as_str(),
+        "https://com.example.mirror/repos/test/repo/releases?per_page=50&page=1&direction=desc&sort=created"
+    );
+    assert_eq!(
+        groups[other_api].sample.as_str(),
+        "https://com.example.other/proxy/https://github.com/repos/test/repo/releases?per_page=50&page=1&direction=desc&sort=created"
     );
     assert_eq!(raw.0, Intent::Raw);
-    assert!(
-        groups[raw]
-            .sample
-            .as_str()
-            .ends_with("/test/repo/raw/refs/heads/main/Assets/a.dll")
+    assert_eq!(
+        groups[raw].sample.as_str(),
+        "https://com.example.mirror/test/repo/raw/refs/heads/main/Assets/a.dll"
+    );
+    assert_eq!(release.0, Intent::Release);
+    assert_eq!(
+        groups[release].sample.as_str(),
+        "https://com.example.mirror/example/fixture/releases/download/v3.1.0/sample.zip"
     );
     assert_eq!(matching_key(&groups, &origin, Some("unlisted")), None);
     assert_eq!(
-        matching_key(&groups, &("com.example.other".into(), 443), None),
+        matching_key(&groups, &("com.example.unlisted".into(), 443), None),
         None
     );
     assert!(

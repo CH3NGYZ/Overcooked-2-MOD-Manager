@@ -49,8 +49,7 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
         || proxy.template.trim() != proxy.template
         || proxy.template.contains('\\')
         || proxy.template.chars().any(char::is_control)
-        || (proxy.preferred_domains.is_some()
-            && (proxy.intent != Intent::Release || !parsed.domain().is_some_and(dns_name)))
+        || (!preferred.is_empty() && !parsed.domain().is_some_and(dns_name))
         || preferred.len() > 8
         || preferred.iter().any(|host| !dns_name(host))
         || (proxy.intent != Intent::Api && proxy.token_transport != TokenTransport::None)
@@ -66,6 +65,34 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
     // Reuse the authoritative HTTPS/template placeholder validator.
     crate::github_proxies::validate_template(&proxy.legacy_entry())?;
     Ok(())
+}
+
+pub(super) fn release_benchmark(url: String) -> Result<ReleaseBenchmark, String> {
+    const INVALID: &str = "proxy.validationFailed";
+    if url.len() > 2048
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err(INVALID.into());
+    }
+    let parsed = url::Url::parse(&url).map_err(|_| INVALID)?;
+    if parsed.scheme() != "https"
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed
+            .path_segments()
+            .is_some_and(|segments| segments.count() == 6)
+    {
+        return Err(INVALID.into());
+    }
+    let provider = crate::providers::release_asset_reference(&parsed)
+        .ok_or(INVALID)?
+        .provider;
+    Ok(ReleaseBenchmark { provider, url })
 }
 
 pub(super) fn kinds(kinds: &[RepositoryKind]) -> Result<(), String> {

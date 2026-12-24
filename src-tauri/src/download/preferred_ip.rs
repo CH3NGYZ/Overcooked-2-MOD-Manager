@@ -224,13 +224,17 @@ pub(crate) fn start(app: AppHandle, config: ConfigService) {
             proxy.borrow_and_update();
             // Settings and startup already load the selected source through the shared gate.
             // A switch temporarily has no published policy; never measure the baked fallback.
-            let (region, groups) = match config.published_proxy_policy() {
+            let (region, groups, benchmark_url) = match config.published_proxy_policy() {
                 Some((policy, region, published)) if published == revision => {
                     let groups = groups::collect(&policy, &region);
-                    (region, groups)
+                    let benchmark_url = policy
+                        .release_benchmark
+                        .as_ref()
+                        .map(|asset| asset.url.clone());
+                    (region, groups, benchmark_url)
                 }
                 Some(_) => continue,
-                None => (String::new(), Groups::new()),
+                None => (String::new(), Groups::new(), None),
             };
             let new_selection = previous_revision.replace(revision) != Some(revision);
             let force = std::mem::take(&mut restart) && !new_selection;
@@ -240,7 +244,12 @@ pub(crate) fn start(app: AppHandle, config: ConfigService) {
                 state.region = region;
                 state.groups = groups.clone();
                 state.running = running;
-                if new_selection || force || !running {
+                let new_sample =
+                    benchmark_url.is_some_and(|url| state.scores.select_benchmark_url(url));
+                if new_sample {
+                    SAVE.notify_one();
+                }
+                if new_selection || new_sample || force || !running {
                     state.addresses.clear();
                 }
                 state.publish();

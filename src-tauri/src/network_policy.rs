@@ -133,14 +133,23 @@ impl RequestPlan {
 pub(crate) struct NetworkPolicy {
     pub proxies: BTreeMap<String, Proxy>,
     pub plans: BTreeMap<String, RequestPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_benchmark: Option<ReleaseBenchmark>,
     proxy_order: Vec<String>,
     defaults: Vec<DefaultPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ReleaseBenchmark {
+    pub provider: Provider,
+    pub url: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProxyIndex {
     schema_version: u32,
+    release_benchmark_url: Option<String>,
     #[serde(default)]
     proxy_sources: Vec<ProxySource>,
 }
@@ -249,7 +258,10 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
 /// Return safe relative paths only. An index cannot redirect configuration
 /// loading to another origin, a local file, or a parent directory.
 pub(crate) fn proxy_documents(index: &str) -> Result<Vec<String>, String> {
-    let index: ProxyIndex = parse(index)?;
+    proxy_paths(&parse(index)?)
+}
+
+fn proxy_paths(index: &ProxyIndex) -> Result<Vec<String>, String> {
     let mut ids = std::collections::HashSet::new();
     let mut paths = std::collections::HashSet::new();
     if index.schema_version != 1 || index.proxy_sources.len() > 32 {
@@ -257,11 +269,11 @@ pub(crate) fn proxy_documents(index: &str) -> Result<Vec<String>, String> {
     }
     index
         .proxy_sources
-        .into_iter()
+        .iter()
         .map(|source| {
             let path = &source.url;
             if !validation::valid_id(&source.id)
-                || !ids.insert(source.id)
+                || !ids.insert(&source.id)
                 || !path.starts_with("proxies/")
                 || !path.ends_with(".toml")
                 || path
@@ -274,7 +286,7 @@ pub(crate) fn proxy_documents(index: &str) -> Result<Vec<String>, String> {
             {
                 return Err("proxy.validationFailed".into());
             }
-            Ok(source.url)
+            Ok(source.url.clone())
         })
         .collect()
 }
@@ -287,11 +299,18 @@ impl NetworkPolicy {
         documents: &BTreeMap<String, String>,
         plans: &str,
     ) -> Result<Self, String> {
-        let paths = proxy_documents(index)?;
+        let index: ProxyIndex = parse(index)?;
+        let paths = proxy_paths(&index)?;
         if paths.len() != documents.len() {
             return Err("proxy.validationFailed".into());
         }
-        let mut snapshot = Self::default();
+        let mut snapshot = Self {
+            release_benchmark: index
+                .release_benchmark_url
+                .map(validation::release_benchmark)
+                .transpose()?,
+            ..Self::default()
+        };
         for path in paths {
             let document: ProxyDocument =
                 parse(documents.get(&path).ok_or("proxy.validationFailed")?)?;

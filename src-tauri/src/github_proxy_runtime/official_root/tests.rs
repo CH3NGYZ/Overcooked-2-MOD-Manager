@@ -249,13 +249,34 @@ async fn invalid_archives_only_visit_the_authorized_regional_fallback_chain() {
 
 #[tokio::test]
 async fn source_switch_hides_old_benchmark_policy_until_new_proxy_registry_is_published() {
+    let sample = |asset: &str| {
+        format!("https://github.com/example/fixture/releases/download/v1/{asset}.zip")
+    };
     let package = |domain: &str| {
         let mut files = documents();
-        let release = files.get_mut("proxies/proxies-release.toml").unwrap();
-        let field = format!("intent = \"release\"\npreferred_domains = ['{domain}']");
-        let modified = release.replacen("intent = \"release\"", &field, 1);
-        assert_ne!(*release, modified);
-        *release = modified;
+        let index = files.get_mut("proxies.toml").unwrap();
+        let documents = index
+            .lines()
+            .filter(|line| !line.starts_with("release_benchmark_url"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        *index = format!("release_benchmark_url = '{}'\n{documents}", sample(domain));
+        files
+            .get_mut("proxies/proxies-release.toml")
+            .unwrap()
+            .push_str(&format!(
+                r#"
+[[proxies]]
+id = 'fixture-benchmark'
+name = 'Fixture benchmark'
+provider = 'github'
+intent = 'release'
+access = 'public'
+template = 'https://com.example.benchmark/{{url_path}}'
+token_transport = 'none'
+preferred_domains = ['{domain}']
+"#
+            ));
         Reply::zip(archive(&files))
     };
     let github = DataProvider::Github;
@@ -281,14 +302,17 @@ async fn source_switch_hides_old_benchmark_policy_until_new_proxy_registry_is_pu
         let (policy, _, generation) = runtime.published_policy().unwrap();
         assert_eq!(root.selection, (provider, generation));
         assert_eq!(*changes.borrow_and_update(), generation);
-        let configured = policy
-            .proxies
-            .values()
-            .filter_map(|p| p.preferred_domains.as_deref())
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        assert_eq!(configured, vec![domain]);
+        assert_eq!(
+            policy.proxies["fixture-benchmark"]
+                .preferred_domains
+                .as_ref()
+                .unwrap(),
+            &[domain]
+        );
+        assert_eq!(
+            policy.release_benchmark.as_ref().unwrap().url,
+            sample(domain)
+        );
     }
     assert_eq!(
         server.join().unwrap(),

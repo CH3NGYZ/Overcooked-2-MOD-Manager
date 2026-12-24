@@ -4,6 +4,7 @@ use crate::network_policy::NetworkPolicy;
 const INDEX: &str =
     "schema_version = 1\n[[proxy_sources]]\nid = 'release'\nurl = 'proxies/release.toml'";
 const PLANS: &str = "schema_version = 1";
+const SAMPLE: &str = "https://github.com/example/fixture/releases/download/v3.1.0/sample.zip";
 
 fn entry(id: &str, host: &str, options: &str) -> String {
     format!(
@@ -22,8 +23,19 @@ token_transport = 'none'
 }
 
 fn parse(entries: &[String]) -> Result<NetworkPolicy, String> {
+    parse_with_benchmark(entries, Some(SAMPLE))
+}
+
+fn parse_with_benchmark(
+    entries: &[String],
+    benchmark: Option<&str>,
+) -> Result<NetworkPolicy, String> {
+    let index = benchmark.map_or_else(
+        || INDEX.to_owned(),
+        |url| format!("release_benchmark_url = '{url}'\n{INDEX}"),
+    );
     NetworkPolicy::parse(
-        INDEX,
+        &index,
         &BTreeMap::from([(
             "proxies/release.toml".into(),
             format!("schema_version = 1\n{}", entries.concat()),
@@ -76,33 +88,50 @@ fn group_opted_in_entries_by_https_origin_and_normalize_domains() {
         ])
     );
     assert_eq!(groups.len(), 2);
-    assert!(main.sample.path().contains("/releases/download/v2.6.6/"));
+    assert_eq!(
+        main.sample.path(),
+        "/example/fixture/releases/download/v3.1.0/sample.zip"
+    );
     assert_eq!(main.sample.domain(), Some("com.example.mirror"));
 }
 
 #[test]
-fn legacy_bundle_opt_in_is_exact_and_can_be_explicitly_disabled() {
+fn benchmarking_requires_both_explicit_domains_and_a_matching_release_url() {
     let id = "gh-release-public-eo-cf";
     let host = "gh.ch3ng.top";
-    let policy = parse(&[entry(id, host, "")]).unwrap();
-    assert_eq!(
-        groups::collect(&policy, "")
-            .values()
-            .next()
-            .unwrap()
-            .domains,
-        BTreeSet::from(["www.visa.com".into()])
-    );
+    let configured = entry(id, host, "preferred_domains = ['com.example.sample']");
     for policy in [
-        parse(&[entry(id, "com.example.other", "")]).unwrap(),
+        parse(&[entry(id, host, "")]).unwrap(),
         parse(&[entry(id, host, "preferred_domains = []")]).unwrap(),
+        parse_with_benchmark(std::slice::from_ref(&configured), None).unwrap(),
+        parse_with_benchmark(
+            std::slice::from_ref(&configured),
+            Some(&SAMPLE.replace("github.com", "gitee.com")),
+        )
+        .unwrap(),
     ] {
         assert!(groups::collect(&policy, "").is_empty());
+    }
+    assert_eq!(groups::collect(&parse(&[configured]).unwrap(), "").len(), 1);
+}
+
+#[test]
+fn refuses_unsafe_or_non_asset_benchmark_urls() {
+    for url in [
+        SAMPLE.replace("https://", "http://"),
+        SAMPLE.replace("github.com", "127.0.0.1"),
+        SAMPLE.replace("://", "://test-user@"),
+        SAMPLE.replace("github.com", "github.com:8443"),
+        SAMPLE.replace("download", "tag"),
+        format!("{SAMPLE}?key=not-allowed"),
+        format!("{SAMPLE}#not-allowed"),
+    ] {
+        assert!(parse_with_benchmark(&[], Some(&url)).is_err(), "{url}");
     }
 }
 
 #[test]
-fn rejects_non_dns_inputs_and_preferred_domains_on_other_intents() {
+fn validates_domain_lists_but_only_release_entries_are_benchmarked() {
     for host in [
         "https://a.example",
         "a.example:443",
@@ -128,7 +157,16 @@ fn rejects_non_dns_inputs_and_preferred_domains_on_other_intents() {
         "preferred_domains = ['test.example']",
     )
     .replace("intent = 'release'", "intent = 'raw'");
-    assert!(parse(&[raw]).is_err());
+    let api = raw
+        .replace("intent = 'raw'", "intent = 'api'")
+        .replace(
+            "token_transport = 'none'",
+            "token_transport = 'matching_platform_token'",
+        )
+        .replace("id = 'test'", "id = 'api-test'");
+    let policy = parse(&[raw, api]).unwrap();
+    assert_eq!(policy.proxies.len(), 2);
+    assert!(groups::collect(&policy, "").is_empty());
 }
 
 #[test]

@@ -21,7 +21,10 @@ struct Score {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct Scores(Vec<Score>);
+pub(super) struct Scores {
+    benchmark_url: Option<String>,
+    entries: Vec<Score>,
+}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -55,7 +58,7 @@ impl Scores {
                 return None;
             }
             let scores = serde_json::from_slice::<Scores>(&bytes).ok()?;
-            (scores.0.len() <= MAX_ENTRIES).then_some(scores)
+            (scores.entries.len() <= MAX_ENTRIES).then_some(scores)
         }
         read(path).unwrap_or_default()
     }
@@ -67,7 +70,7 @@ impl Scores {
 
     pub(super) fn get(&self, region: &str, origin: &Origin, ip: IpAddr) -> Option<Option<u64>> {
         let time = now();
-        self.0
+        self.entries
             .iter()
             .find(|entry| {
                 entry.region == region
@@ -78,8 +81,17 @@ impl Scores {
             .map(|entry| entry.speed.filter(|speed| *speed > 0))
     }
 
+    pub(super) fn select_benchmark_url(&mut self, url: String) -> bool {
+        if self.benchmark_url.as_ref() == Some(&url) {
+            return false;
+        }
+        self.benchmark_url = Some(url);
+        self.entries.clear();
+        true
+    }
+
     pub(super) fn clear_samples(&mut self, region: &str, addresses: &super::Addresses) {
-        self.0.retain(|entry| {
+        self.entries.retain(|entry| {
             entry.region != region
                 || !addresses
                     .get(&entry.origin)
@@ -107,12 +119,12 @@ impl Scores {
         transfer: bool,
         time: u64,
     ) {
-        self.0.retain(|entry| entry.fresh(time));
+        self.entries.retain(|entry| entry.fresh(time));
         let index = self
-            .0
+            .entries
             .iter()
             .position(|entry| entry.region == region && entry.origin == *origin && entry.ip == ip);
-        let old = index.map(|index| self.0.remove(index));
+        let old = index.map(|index| self.entries.remove(index));
         let speed = match (old.as_ref().and_then(|entry| entry.speed), speed) {
             (Some(old), Some(new)) => {
                 // A real file is a better signal than a short synthetic sample.
@@ -121,20 +133,20 @@ impl Scores {
             }
             (Some(_), None) => {
                 // Do not overwrite a successful transfer that finished during a probe round.
-                self.0.extend(old);
+                self.entries.extend(old);
                 return;
             }
             (None, speed) => speed,
         };
-        self.0.push(Score {
+        self.entries.push(Score {
             region: region.to_owned(),
             origin: origin.clone(),
             ip,
             at: time,
             speed,
         });
-        if self.0.len() > MAX_ENTRIES {
-            self.0.remove(0);
+        if self.entries.len() > MAX_ENTRIES {
+            self.entries.remove(0);
         }
     }
 }
@@ -142,6 +154,19 @@ impl Scores {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_sample_asset_invalidates_cached_scores() {
+        let mut scores = Scores::default();
+        let origin = ("com.example.score".into(), 443);
+        let ip = "1.1.1.1".parse().unwrap();
+        assert!(scores.select_benchmark_url("first".into()));
+        scores.record("cn", &origin, ip, Some(1000), false);
+        assert!(!scores.select_benchmark_url("first".into()));
+        assert_eq!(scores.get("cn", &origin, ip), Some(Some(1000)));
+        assert!(scores.select_benchmark_url("second".into()));
+        assert_eq!(scores.get("cn", &origin, ip), None);
+    }
 
     #[test]
     fn retest_clears_current_addresses_without_resetting_other_regions() {

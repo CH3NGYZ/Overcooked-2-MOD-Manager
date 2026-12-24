@@ -262,7 +262,10 @@ url = "mods/child.toml"
             let plan = policy
                 .resolve(&entry.provider, entry.kind, region, selection)
                 .unwrap();
-            assert_eq!(plan.id, "github-public");
+            assert_eq!(
+                plan.id,
+                policy.plan("github-global", &entry.provider).unwrap().id
+            );
             assert_eq!(plan.release.download_threads(), expected_threads);
         }
     }
@@ -302,7 +305,10 @@ asset_rules = [{ type = "exact", value = "mod.dll" }]
     let plan = policy
         .resolve(&entry.provider, entry.kind, "cn", &entry.network_plan)
         .unwrap();
-    assert_eq!(plan.id, "github-public");
+    assert_eq!(
+        plan.id,
+        policy.plan("github-global", &entry.provider).unwrap().id
+    );
     assert_eq!(plan.release.download_threads(), 4);
 }
 

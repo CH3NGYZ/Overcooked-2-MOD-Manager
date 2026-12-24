@@ -6,7 +6,7 @@ use crate::models::{
     AppConfig, AppUpdateChannelEvent, AppUpdateChannelStatus, AppUpdateInfo, AppUpdatePhaseEvent,
     NetworkPlanSelection, Provider, RepositoryKind,
 };
-use crate::network_policy::{Intent, NetworkPolicy};
+use crate::network_policy::{Intent, NetworkPolicy, Step, TokenTransport};
 use tauri::AppHandle;
 use tauri::Emitter;
 
@@ -193,8 +193,28 @@ fn append_release_fallbacks(
         region.as_str(),
         &NetworkPlanSelection::default(),
     )?;
-    let release = plan.route(Intent::Release)?;
-    for (candidate, proxy_id) in materialize_route(policy, release, url, false, None, None, None)? {
+    let mut release = plan.route(Intent::Release)?.clone();
+    if plan.id == "github-global" {
+        // The public file plan no longer lists the installer CDNs. Keep only
+        // the registered official entries, with the usual exact URL check below.
+        for id in ["oc2gh-release-eo", "oc2gh-release-cf"] {
+            let Some(id) = policy.canonical_proxy_id(id) else {
+                continue;
+            };
+            let proxy = &policy.proxies[id];
+            let step = Step::Proxy { id: id.into() };
+            if proxy.enabled
+                && proxy.provider == Provider::Github
+                && proxy.intent == Intent::Release
+                && proxy.token_transport == TokenTransport::None
+                && !release.route.contains(&step)
+            {
+                release.route.push(step);
+            }
+        }
+    }
+    for (candidate, proxy_id) in materialize_route(policy, &release, url, false, None, None, None)?
+    {
         let Some(id) = proxy_id else { continue };
         let channel = format!("github-proxy:{id}");
         // A saved plan can select a transport, but cannot supply an asset URL.

@@ -188,6 +188,9 @@ fn current_bundled_proxy_ids_keep_the_official_installer_fallbacks() {
     );
     let url = info.installer_url.as_deref().unwrap();
     assert_eq!(sources[0].endpoint, url);
+    assert!(sources.iter().all(|source| source.identity.is_some()));
+    assert_eq!(sources[1].id, "github-proxy:oc2gh-release-eo");
+    assert_eq!(sources[2].id, "github-proxy:oc2gh-release-cf");
     assert_eq!(
         sources[1].endpoint,
         url.replacen("github.com", "oc2gh.5882778.xyz", 1)
@@ -196,6 +199,17 @@ fn current_bundled_proxy_ids_keep_the_official_installer_fallbacks() {
         sources[2].endpoint,
         url.replacen("github.com", "oc2gh.ch3ng.top", 1)
     );
+    if policy.plans.contains_key("github-global") {
+        let mut policy = policy;
+        policy.proxies.remove("oc2gh-release-eo").unwrap();
+        policy.proxies.get_mut("oc2gh-release-cf").unwrap().template =
+            "https://oc2gh.ch3ng.top/extra/{url_path}".into();
+        let sources =
+            installer_package_sources(Some(&policy), InstallerRegion::International, &info)
+                .unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].endpoint, url);
+    }
 }
 
 #[test]

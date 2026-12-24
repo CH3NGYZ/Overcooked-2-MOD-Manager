@@ -316,7 +316,12 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
     repo.provider = Provider::Github;
     let official = "https://api.github.com/repos/a/b/releases?per_page=100&page=2";
     let mut policy = NetworkPolicy::shared().unwrap().clone();
-    let plan = policy.plans.get_mut("github-public").unwrap();
+    let plan_id = policy
+        .plan("github-public", &Provider::Github)
+        .unwrap()
+        .id
+        .clone();
+    let plan = policy.plans.get_mut(&plan_id).unwrap();
     plan.api.route = vec![
         Step::Proxy {
             id: "oc2ghapi-eo".into(),
@@ -347,17 +352,25 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
     repo.provider = Provider::Github;
     repo.kind = crate::models::RepositoryKind::Map;
     repo.network_plan = toml::from_str(
-        "mainland = 'qingyuqingxue-map-proxy-only'\ninternational = 'github-public'",
+        "mainland = { id = 'qingyuqingxue-map-proxy-only', api = { route = [{ kind = 'proxy', id = 'oc2ghapi-eo' }] } }\ninternational = { id = 'github-public', api = { route = [{ kind = 'official' }] } }",
     )
     .unwrap();
     let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
     for region in ["cn", "global", "cn"] {
         let targets =
             repository_api_targets(&repo, region, official, Some("never-forward-this")).unwrap();
-        assert_eq!(
-            targets.iter().any(|(url, _)| url == official),
-            region == "global"
-        );
+        let urls = targets
+            .iter()
+            .map(|(url, _)| url.as_str())
+            .collect::<Vec<_>>();
+        if region == "cn" {
+            assert_eq!(
+                urls,
+                ["https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2"]
+            );
+        } else {
+            assert_eq!(urls, [official]);
+        }
         for (url, token) in &targets {
             assert_eq!(*token, (url == official).then_some("never-forward-this"));
         }
@@ -378,26 +391,17 @@ fn repository_api_plan_can_exclude_official_without_forwarding_credentials() {
         "https://oc2ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2",
         None,
     );
-    for (selection, expected) in [
-        (
-            "international = 'qingyuqingxue-map-proxy-only'",
-            [cloudflare, edgeone],
-        ),
-        (
-            "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
-            [edgeone, cloudflare],
-        ),
-    ] {
-        repo.network_plan = toml::from_str(selection).unwrap();
-        let targets =
-            repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap();
-        assert_eq!(
-            targets
-                .iter()
-                .map(|(url, token)| (url.as_str(), *token))
-                .collect::<Vec<_>>(),
-            expected,
-            "{selection}"
-        );
-    }
+    repo.network_plan = toml::from_str(
+        "international = { api = { route = [{ kind = 'proxy', id = 'oc2ghapi-edgeone' }, { kind = 'proxy', id = 'oc2ghapi-cloudflare' }] } }",
+    )
+    .unwrap();
+    let targets =
+        repository_api_targets(&repo, "global", official, Some("never-forward-this")).unwrap();
+    assert_eq!(
+        targets
+            .iter()
+            .map(|(url, token)| (url.as_str(), *token))
+            .collect::<Vec<_>>(),
+        [edgeone, cloudflare],
+    );
 }

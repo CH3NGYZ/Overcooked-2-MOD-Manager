@@ -254,7 +254,8 @@ fn plan_repository_file(
     let fixed_route = selected_id
         .filter(|_| {
             requested == Some(ProxyMode::Fixed)
-                && plan.id == "github-mainland"
+                && plan.provider == Provider::Github
+                && matches!(plan.id.as_str(), "github-mainland" | "github-cn")
                 && plan.access == crate::network_policy::Access::Public
         })
         .filter(|_| patch.as_ref().is_none_or(|patch| patch.route.is_none()))
@@ -326,6 +327,8 @@ fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> boo
                 | "git-yylx"
                 | "cors-isteed"
                 | "ghproxy-it"
+                | "oc2gh-release-public-eo"
+                | "oc2gh-release-public-cf"
         ),
         Intent::Raw => matches!(
             id,
@@ -336,6 +339,8 @@ fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> boo
                 | "gh-catmak-raw"
                 | "g-blfrp-raw"
                 | "wget-la-raw"
+                | "oc2gh-raw-eo"
+                | "oc2gh-raw-cf"
         ),
         _ => false,
     }

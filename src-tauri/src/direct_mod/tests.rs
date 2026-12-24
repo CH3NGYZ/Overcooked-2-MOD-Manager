@@ -15,10 +15,13 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
     let server_truncated = truncated.clone();
     listener.set_nonblocking(true).unwrap();
     const SIZE: usize = 9 * 1024 * 1024;
-    const THREADS: u32 = 32;
-    const BLOCK: usize = SIZE / 4 / THREADS as usize;
-    // Serve the real probe and file ranges, including one truncated body.
-    // The downloader must drop the partial attempt and fetch one fresh stream.
+    const THREADS: u32 = 2;
+    const BLOCK: usize = SIZE / 2;
+    const PREFIX: usize = BLOCK / 2;
+    let reporter = Arc::new(archive::DownloadReporter::new("direct test"));
+    let observed = reporter.clone();
+    // A 9 MiB payload is above the probe threshold and starts two equal blocks.
+    // Close the second response after its prefix is written so only its suffix is retried.
     let server = std::thread::spawn(move || {
         let mut workers = Vec::new();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -35,6 +38,7 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
             };
             let recorded = recorded.clone();
             let truncated = server_truncated.clone();
+            let observed = observed.clone();
             workers.push(std::thread::spawn(move || {
                 // Read the request in blocking mode even on Windows.
                 socket.set_nonblocking(false).unwrap();
@@ -91,8 +95,17 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
                 .unwrap();
                 recorded.lock().unwrap().push(range);
                 let bytes: Vec<u8> = (start..=end).map(|index| (index % 251) as u8).collect();
-                if start == BLOCK && !truncated.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                    socket.write_all(&bytes[..bytes.len() / 2]).unwrap();
+                if range == Some((BLOCK, SIZE - 1))
+                    && !truncated.swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    socket.write_all(&bytes[..PREFIX]).unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+                    while !observed.snapshot().segments.iter().any(|segment| {
+                        segment.start == BLOCK as u64 && segment.downloaded == PREFIX as u64
+                    }) {
+                        assert!(std::time::Instant::now() < deadline, "prefix not written");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                 } else if range.is_none() {
                     socket.write_all(&bytes).unwrap();
                 } else {
@@ -107,7 +120,6 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
     });
     let cache = std::env::temp_dir().join(format!("direct-download-{}", uuid::Uuid::new_v4()));
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let reporter = archive::DownloadReporter::new("direct test");
     let path = archive::download_to_temp_with_threads_and_first_byte_timeout(
         &client,
         &url,
@@ -130,16 +142,19 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
             .enumerate()
             .all(|(index, byte)| *byte == (index % 251) as u8)
     );
-    let actual = ranges.lock().unwrap();
+    let mut actual = ranges.lock().unwrap();
     assert_eq!(actual.first(), Some(&Some((0, 0))));
-    assert_eq!(actual.iter().filter(|range| range.is_none()).count(), 1);
-    let truncated = Some((BLOCK, 2 * BLOCK - 1));
+    actual[1..].sort_unstable();
     assert_eq!(
-        actual.iter().filter(|range| **range == truncated).count(),
-        1
+        actual[1..],
+        [
+            Some((0, BLOCK - 1)),
+            Some((BLOCK, SIZE - 1)),
+            Some((BLOCK + PREFIX, SIZE - 1)),
+        ]
     );
     assert_eq!(reporter.transferred(), SIZE as u64);
-    assert!(reporter.snapshot().segments.is_empty());
+    assert!(reporter.snapshot().finished);
     fs::remove_dir_all(cache).unwrap();
 }
 

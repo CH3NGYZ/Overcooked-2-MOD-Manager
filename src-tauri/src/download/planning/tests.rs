@@ -109,10 +109,8 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
             let mainland = plan_pasted_file(&parsed, url_kind, kind, "cn").unwrap();
             let global = plan_pasted_file(&parsed, url_kind, kind, "global").unwrap();
             let direct = (DownloadRoute::Direct, url);
-            let edgeone = format!("https://oc2gh.5882778.xyz{asset_path}");
-            let cloudflare = format!("https://oc2gh.ch3ng.top{asset_path}");
+            let edgeone = format!("https://gh.5882778.xyz{asset_path}");
             let edgeone = (DownloadRoute::Proxy, edgeone.as_str());
-            let cloudflare = (DownloadRoute::Proxy, cloudflare.as_str());
             let mainland_routes = mainland
                 .candidates
                 .iter()
@@ -127,14 +125,14 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
                 mainland_routes[0],
                 (DownloadRoute::Proxy, mainland_first.as_str())
             );
-            assert!(mainland_routes.ends_with(&[edgeone, cloudflare, direct]));
+            assert!(mainland_routes.ends_with(&[edgeone, direct]));
             assert_eq!(
                 global
                     .candidates
                     .iter()
                     .map(|c| (c.route, c.url.as_str()))
                     .collect::<Vec<_>>(),
-                [direct, edgeone, cloudflare]
+                [direct, edgeone]
             );
             let policy = crate::network_policy::NetworkPolicy::active().unwrap();
             let intent = if url_kind == RemoteUrlKind::Raw {
@@ -219,15 +217,32 @@ fn fixed_mode_uses_only_selected_proxy_in_the_typed_route() {
             selected_id,
         )
     };
-    for id in ["oc2gh-release-public-edgeone", "oc2gh-release-public-eo"] {
+    for (id, canonical, host) in [
+        (
+            "oc2gh-release-public-edgeone",
+            "oc2gh-release-public-eo",
+            "oc2gh.5882778.xyz",
+        ),
+        (
+            "oc2gh-release-public-eo",
+            "oc2gh-release-public-eo",
+            "oc2gh.5882778.xyz",
+        ),
+        (
+            "oc2gh-release-public-cloudflare",
+            "oc2gh-release-public-cf",
+            "oc2gh.ch3ng.top",
+        ),
+    ] {
         let selected = plan(Some(id)).unwrap();
         assert_eq!(
             selected.candidates,
             [DownloadCandidate {
                 route: DownloadRoute::Proxy,
-                url: "https://oc2gh.5882778.xyz/example/mod/releases/download/v1/mod.zip".into(),
-                identity: Some(RouteIdentity::registry_id("oc2gh-release-public-eo")),
-            }]
+                url: format!("https://{host}/example/mod/releases/download/v1/mod.zip"),
+                identity: Some(RouteIdentity::registry_id(canonical)),
+            }],
+            "{id}"
         );
     }
     let legacy = plan(Some("ghfast")).unwrap();
@@ -245,6 +260,48 @@ fn fixed_mode_uses_only_selected_proxy_in_the_typed_route() {
             Some("proxy.noGlobalProxy")
         );
     }
+}
+
+#[test]
+fn old_fixed_raw_proxy_keeps_the_selection_without_forwarding_queries() {
+    use crate::models::{NetworkPlanSelection, RepositoryKind};
+    let selection = NetworkPlanSelection::default();
+    let plan = |url, mode, id| {
+        plan_repository_download(
+            &Provider::Github,
+            RepositoryKind::Map,
+            &selection,
+            "cn",
+            url,
+            Some(crate::github_proxies::RawProxyContext {
+                branch: "main",
+                file_path: "maps.toml",
+            }),
+            mode,
+            id,
+        )
+    };
+    let raw = "https://github.com/example/mod/raw/refs/heads/main/maps.toml";
+    let fixed = plan(raw, Some(ProxyMode::Fixed), Some("oc2gh-raw-cloudflare")).unwrap();
+    let [candidate] = fixed.candidates.as_slice() else {
+        panic!("expected only the saved Raw proxy");
+    };
+    assert_eq!(candidate.public_route_id(), Some("oc2gh-raw-cf"));
+    assert_eq!(
+        candidate.url,
+        "https://oc2gh.ch3ng.top/example/mod/raw/refs/heads/main/maps.toml"
+    );
+    let queried = format!("{raw}?token=opaque");
+    assert_eq!(
+        plan(
+            &queried,
+            Some(ProxyMode::Fixed),
+            Some("oc2gh-raw-cloudflare")
+        )
+        .err()
+        .as_deref(),
+        Some("proxy.noGlobalProxy")
+    );
 }
 
 #[test]
@@ -287,16 +344,10 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
             .iter()
             .map(|candidate| (candidate.route, candidate.url.as_str()))
             .collect::<Vec<_>>(),
-        [
-            (
-                DownloadRoute::Proxy,
-                "https://oc2gh.5882778.xyz/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
-            ),
-            (
-                DownloadRoute::Proxy,
-                "https://oc2gh.ch3ng.top/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
-            ),
-        ]
+        [(
+            DownloadRoute::Proxy,
+            "https://gh.5882778.xyz/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
+        )]
     );
     let policy = crate::network_policy::NetworkPolicy::active().unwrap();
     let configured = policy
@@ -342,7 +393,7 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
 }
 
 #[test]
-fn map_source_documents_preserve_proxy_only_order_and_raw_url_encoding() {
+fn map_source_documents_preserve_proxy_only_routes_and_raw_url_encoding() {
     use crate::models::{NetworkPlanSelection, RepositoryKind};
     let selection: NetworkPlanSelection = toml::from_str(
         "mainland = 'qingyuqingxue-map-proxy-only'\ninternational = 'qingyuqingxue-map-proxy-only'",
@@ -375,16 +426,10 @@ fn map_source_documents_preserve_proxy_only_order_and_raw_url_encoding() {
                     .into_iter()
                     .map(|candidate| (candidate.route, candidate.url))
                     .collect::<Vec<_>>(),
-                [
-                    (
-                        DownloadRoute::Proxy,
-                        format!("https://oc2gh.5882778.xyz/{suffix}")
-                    ),
-                    (
-                        DownloadRoute::Proxy,
-                        format!("https://oc2gh.ch3ng.top/{suffix}")
-                    ),
-                ]
+                [(
+                    DownloadRoute::Proxy,
+                    format!("https://gh.5882778.xyz/{suffix}")
+                )]
             );
             assert!(!plan.execution.race);
             assert_eq!(plan.execution.max_parallelism, 1);

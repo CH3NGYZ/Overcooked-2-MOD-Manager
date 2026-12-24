@@ -7,11 +7,7 @@ fn assert_github_framework_plan(url: &str, region: &str) {
     let path = url.strip_prefix("https://github.com").unwrap();
     let edgeone = (
         DownloadRoute::Proxy,
-        format!("https://oc2gh.5882778.xyz{path}"),
-    );
-    let cloudflare = (
-        DownloadRoute::Proxy,
-        format!("https://oc2gh.ch3ng.top{path}"),
+        format!("https://gh.5882778.xyz{path}"),
     );
     let direct = (DownloadRoute::Direct, url.to_string());
     let routes = plan
@@ -32,12 +28,12 @@ fn assert_github_framework_plan(url: &str, region: &str) {
                 format!("https://edgeone.gh-proxy.org/{url}")
             )
         );
-        assert!(routes.ends_with(&[edgeone, cloudflare, direct]));
+        assert!(routes.ends_with(&[edgeone, direct]));
         assert_eq!(ids[0], "edgeone-gh-proxy-org");
-        assert!(ids.ends_with(&["oc2gh-release-public-eo", "oc2gh-release-public-cf"]));
+        assert_eq!(ids.last(), Some(&"gh-release-public-eo"));
     } else {
-        assert_eq!(routes, [direct, edgeone, cloudflare]);
-        assert_eq!(ids, ["oc2gh-release-eo", "oc2gh-release-cf"]);
+        assert_eq!(routes, [direct, edgeone]);
+        assert_eq!(ids, ["gh-release-public-eo"]);
     }
     for candidate in &plan.candidates {
         assert!(candidate.history_identity().is_none());

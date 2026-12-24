@@ -684,7 +684,10 @@ repository = "r"
     let plan = policy
         .resolve(&child.provider, child.kind, "cn", &child.network_plan)
         .unwrap();
-    assert_eq!(plan.id, "github-public");
+    assert_eq!(
+        plan,
+        *policy.plan("github-global", &Provider::Github).unwrap()
+    );
     let parent = toml::from_str("mainland = 'github-public'").unwrap();
     let sparse = text.replace("network_plan.mainland = \"github-public\"\n", "");
     let inherited = parse_document(&sparse, &origin, &parent).unwrap();

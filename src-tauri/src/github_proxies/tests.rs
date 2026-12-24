@@ -36,32 +36,38 @@ fn explicit_empty_manifests_are_valid_but_missing_or_misspelled_fields_are_not()
 fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
     let bundled = bundled_defaults();
     let proxies = &bundled.gitcode_api_proxies;
-    assert_eq!(
-        proxies
-            .iter()
-            .map(|proxy| (proxy.id.as_str(), proxy.name.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("gcapi-public-eo", "gcapi-public-eo"),
-            ("oc2gcapi-eo", "oc2gcapi-eo"),
-            ("oc2gcapi-cf", "oc2gcapi-cf"),
-        ]
-    );
+    let public = proxies.first().unwrap();
+    let public_id = match public.id.as_str() {
+        "gc-api-public-eo" => {
+            assert_eq!(proxies.len(), 1);
+            "gc-api-public-eo"
+        }
+        "gcapi-public-eo" => {
+            assert_eq!(
+                proxies
+                    .iter()
+                    .map(|proxy| proxy.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["gcapi-public-eo", "oc2gcapi-eo", "oc2gcapi-cf"]
+            );
+            "gcapi-public-eo"
+        }
+        other => panic!("unexpected GitCode proxy: {other}"),
+    };
+    assert_eq!(public.name, public_id);
     let official =
         "https://api.atomgit.com/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2";
     assert_eq!(
-        proxy_urls(proxies, official, false, None),
+        proxy_urls(std::slice::from_ref(public), official, false, None),
         [
-            "https://gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2",
-            "https://oc2gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2",
-            "https://oc2gcapi.ch3ng.top/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2"
+            "https://gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2"
         ]
     );
     let mut config = crate::config::default_config();
     config.github_proxies = bundled;
     assert_eq!(
         crate::providers::api_proxies(&config, &crate::models::Provider::Gitcode)[0].id,
-        "gcapi-public-eo"
+        public_id
     );
     let invalid =
         "[[gitcode_api_proxies]]\nid='bad'\nname='Bad'\ntemplate='http://proxy.example/{url}'";

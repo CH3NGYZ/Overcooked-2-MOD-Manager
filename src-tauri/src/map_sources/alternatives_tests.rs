@@ -267,7 +267,9 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
     use crate::repository_sources::{SourceLocation, SourcePackage};
     use serde_json::json;
 
-    const MIRROR_SOURCE_ID: &str = "waitwind-maps";
+    const CURRENT_REGION: &str = "global";
+    const OTHER_REGION: &str = "cn";
+    const MIRROR_SOURCE_ID: &str = "waitwind-maps-gitcode";
 
     fn release(name: &str) -> serde_json::Value {
         let asset = format!("{name}_v1.0.zip");
@@ -292,7 +294,7 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
         crate::releases::parse_release_json(&json!(names.map(release)), &Provider::Github).unwrap();
     let mut homes = Vec::new();
     for (name, release) in names.into_iter().zip(local_releases) {
-        let mut home = map(name, "cn", Some(&format!("fixture.{name}")));
+        let mut home = map(name, CURRENT_REGION, Some(&format!("fixture.{name}")));
         home.source_id = Some(
             if name == "other-source" {
                 "other"
@@ -321,6 +323,7 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
         homes.push(home);
     }
     let mut cfg = config(homes);
+    cfg.region = CURRENT_REGION.into();
     cfg.data_provider = DataProvider::Builtin;
     let before = cfg.clone();
     let cache = crate::release_cache::RepoReleaseCache::default();
@@ -333,7 +336,7 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
     let mut supported_pages = Vec::new();
     for declaration in document.map_sources.iter().filter(|source| {
         source.mode == super::document::MapSourceMode::ReleaseTags
-            && crate::config::normalize_repository_region(source.region.as_deref()) == "global"
+            && crate::config::normalize_repository_region(source.region.as_deref()) == OTHER_REGION
     }) {
         let probe = super::release_tags::declaration_request(declaration);
         // Discovery filters the other region's catalog but uses the configured region's API route.
@@ -341,7 +344,7 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
         cache
             .list_with_expiry(key, Some("directory"), false, || async {
                 let releases = if declaration.id == MIRROR_SOURCE_ID {
-                    assert_eq!(probe.provider, Provider::Github);
+                    assert_eq!(probe.provider, Provider::Gitcode);
                     crate::releases::pagination::collect_release_pages(|page| {
                         supported_pages.push(page);
                         let raw = if page == 1 {
@@ -399,9 +402,9 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
             discovery.apply(&before, &mut cfg, clicked).unwrap(),
             "{clicked}"
         );
-        let mut alternatives = available_maps(&cfg, "cn")
+        let mut alternatives = available_maps(&cfg, CURRENT_REGION)
             .into_iter()
-            .filter(|map| !map_is_available(map, "cn"))
+            .filter(|map| !map_is_available(map, CURRENT_REGION))
             .collect::<Vec<_>>();
         alternatives.sort_by(|a, b| a.level_set_name.cmp(&b.level_set_name));
         assert_eq!(
@@ -434,7 +437,7 @@ async fn manual_bundle_discovery_exposes_matching_siblings_from_the_complete_cac
     let spring = cfg
         .map_repositories
         .iter_mut()
-        .find(|map| map.level_set_name == "spring" && !map_is_available(map, "cn"))
+        .find(|map| map.level_set_name == "spring" && !map_is_available(map, CURRENT_REGION))
         .unwrap();
     spring.name = "Previously discovered spring".into();
     spring.releases_cache_expires_at = Some(expires_at - 1);

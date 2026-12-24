@@ -383,7 +383,7 @@ async fn release_races_two_routes_of_four_ranges_and_keeps_only_the_winner() {
 async fn raw_replaces_an_invalid_racing_route_and_falls_back_to_streaming() {
     download_with_two_ranged_routes(
         "https://raw.githubusercontent.com/example/mod/main/test.dll",
-        "global",
+        "cn", // The mainland Raw plan has a third route for the reserve slot.
         true,
     )
     .await;

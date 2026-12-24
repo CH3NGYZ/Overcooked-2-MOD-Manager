@@ -12,7 +12,19 @@ impl NetworkPolicy {
         if let Some(proxy) = self.proxies.get(id) {
             return Some(proxy.id.as_str());
         }
-        // Existing source and proxy selections may predate the CDN ID rename.
+        // Existing source and proxy selections can reference either registry generation.
+        let public_api_alternate = match id {
+            "ghapi-public-eo" => Some("gh-api-public-eo"),
+            "gtapi-public-eo" => Some("gt-api-public-eo"),
+            "gcapi-public-eo" => Some("gc-api-public-eo"),
+            "gh-api-public-eo" => Some("ghapi-public-eo"),
+            "gt-api-public-eo" => Some("gtapi-public-eo"),
+            "gc-api-public-eo" => Some("gcapi-public-eo"),
+            _ => None,
+        };
+        if let Some(alternate) = public_api_alternate {
+            return self.proxies.get(alternate).map(|proxy| proxy.id.as_str());
+        }
         let (prefix, suffix) = id.rsplit_once('-')?;
         if !matches!(
             prefix,

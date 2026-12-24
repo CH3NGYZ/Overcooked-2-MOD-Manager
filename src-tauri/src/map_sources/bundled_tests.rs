@@ -73,7 +73,16 @@ fn bundled_map_example_resolves_and_parses_its_child_document() {
 fn builtin_map_index_declares_only_sources() {
     let doc = index_document();
     assert!(doc.maps.is_empty(), "索引只声明源，条目在各自源里");
-    assert!(!doc.map_sources.is_empty());
+    assert_eq!(doc.map_sources.last().unwrap().id, "community-maps");
+    for id in [
+        "maps-yeru773-winter",
+        "waitwind-maps",
+        "dandan-maps",
+        "community-maps",
+    ] {
+        let source = declaration(id);
+        assert!(crate::config::normalize_repository_region(source.region.as_deref()).is_empty());
+    }
     let kx = declaration("maps-zhang-kx23-kx");
     assert_eq!(kx.mode, MapSourceMode::Document);
     assert_eq!(kx.url, "maps/maps-zhang-kx23.toml");

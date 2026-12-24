@@ -107,9 +107,14 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         id: proxy.id.clone(),
     };
     policy.proxies.insert(proxy.id.clone(), proxy);
+    let ordinary_plan = policy
+        .plan("github-public", &Provider::Github)
+        .unwrap()
+        .id
+        .clone();
     for (plan_id, route) in [
         (
-            "github-public",
+            ordinary_plan.as_str(),
             vec![PlanStep::Official, proxy_step.clone()],
         ),
         ("qingyuqingxue-map-proxy-only", vec![proxy_step]),

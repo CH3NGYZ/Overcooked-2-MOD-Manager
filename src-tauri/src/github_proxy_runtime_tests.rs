@@ -419,11 +419,20 @@ fn serve_policy(
         .bundled_text()
         .unwrap();
     let mut plans: toml::Value = toml::from_str(bundled).unwrap();
+    let international_id = plans["default_plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|plan| plan["provider"].as_str() == Some("github"))
+        .unwrap()["international"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let international = plans["request_plans"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|plan| plan["id"].as_str() == Some("github-public"))
+        .find(|plan| plan["id"].as_str() == Some(international_id.as_str()))
         .unwrap();
     let release = international["release"].as_table_mut().unwrap();
     release.insert("download_threads".into(), toml::Value::Integer(2));

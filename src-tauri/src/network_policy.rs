@@ -433,12 +433,28 @@ impl NetworkPolicy {
     }
 
     pub(crate) fn plan(&self, id: &str, provider: &Provider) -> Result<&RequestPlan, String> {
-        self.plans
-            .get(id)
-            .or_else(|| {
+        let lookup = |id: &str| {
+            self.plans.get(id).or_else(|| {
                 self.plans
                     .values()
                     .find(|plan| plan.aliases.iter().any(|alias| alias == id))
+            })
+        };
+        lookup(id)
+            .or_else(|| {
+                // Saved source references and older source packages can outlive a rename.
+                if provider != &Provider::Github {
+                    return None;
+                }
+                self.plans.get(match id {
+                    "github-mainland" | "github-mainland-mod" | "github-mainland-map" => {
+                        "github-cn"
+                    }
+                    "github-public" | "github-public-mod" | "github-public-map" => "github-global",
+                    "github-cn" | "github-cn-mod" | "github-cn-map" => "github-mainland",
+                    "github-global" | "github-global-mod" | "github-global-map" => "github-public",
+                    _ => return None,
+                })
             })
             .filter(|plan| &plan.provider == provider)
             .ok_or_else(|| "proxy.validationFailed".into())

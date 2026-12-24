@@ -85,10 +85,11 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
         } else if route.url_template.is_some() {
             return Err("proxy.validationFailed".into());
         }
+        let parallelism_limit = if intent == Intent::Avatar { 5 } else { 3 };
         if route.route.is_empty()
             || route.route.len() > MAX_ROUTE_STEPS
             || !(1..=crate::archive::MAX_SEGMENTS).contains(&threads)
-            || !(1..=3).contains(&route.max_parallelism)
+            || !(1..=parallelism_limit).contains(&route.max_parallelism)
             || (route.race && threads * route.max_parallelism > crate::archive::MAX_SEGMENTS)
             || (intent == Intent::Api && threads != 1)
             || (intent != Intent::Avatar && !route.race && route.max_parallelism != 1)

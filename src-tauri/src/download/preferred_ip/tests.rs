@@ -214,6 +214,34 @@ fn gate_opens_on_five_strictly_fast_ips_or_completion_without_blocking_other_gro
 }
 
 #[test]
+fn shared_ip_counts_once_and_finishes_only_after_each_proxy_probe() {
+    let origin = ("com.example.mirror".into(), 443);
+    let ip = "1.1.1.1".parse().unwrap();
+    let mut state = Active {
+        results: Some(Results::from([
+            (
+                (Intent::Raw, origin.clone()),
+                BTreeMap::from([(ip, Sample::Speed(100))]),
+            ),
+            (
+                (Intent::Api, origin.clone()),
+                BTreeMap::from([(ip, Sample::Pending)]),
+            ),
+        ])),
+        ..Active::default()
+    };
+    assert_eq!((state.status().completed, state.status().total), (0, 1));
+    state
+        .results
+        .as_mut()
+        .unwrap()
+        .get_mut(&(Intent::Api, origin))
+        .unwrap()
+        .insert(ip, Sample::Failed);
+    assert_eq!((state.status().completed, state.status().total), (1, 1));
+}
+
+#[test]
 fn api_and_raw_use_their_own_configured_samples_and_never_gate_unlisted_proxies() {
     let fields = "api_benchmark_url = 'https://com.example.mirror/repos/test/repo/releases?per_page=50&page=1&direction=desc&sort=created'\nraw_benchmark_url = 'https://github.com/test/repo/raw/refs/heads/main/Assets/a.dll'";
     let domains = "preferred_domains = ['dns.example']";

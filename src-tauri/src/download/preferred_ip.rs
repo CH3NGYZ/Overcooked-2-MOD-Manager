@@ -85,19 +85,22 @@ impl Active {
             running: self.running,
             ..Status::default()
         };
+        let mut progress = BTreeMap::new();
         for samples in self.results.iter().flat_map(BTreeMap::values) {
-            status.total += samples.len();
-            for sample in samples.values() {
-                match sample {
-                    Sample::Pending => {}
-                    Sample::Failed => status.completed += 1,
-                    Sample::Speed(speed) => {
-                        status.completed += 1;
-                        status.speeds.push(*speed);
-                    }
+            for (&ip, &sample) in samples {
+                // Shared addresses enter the dialog once, but must finish each applicable probe.
+                let completed = sample != Sample::Pending;
+                progress
+                    .entry(ip)
+                    .and_modify(|done| *done &= completed)
+                    .or_insert(completed);
+                if let Sample::Speed(speed) = sample {
+                    status.speeds.push(speed);
                 }
             }
         }
+        status.total = progress.len();
+        status.completed = progress.values().filter(|&&done| done).count();
         status
             .speeds
             .sort_unstable_by(|left, right| right.cmp(left));

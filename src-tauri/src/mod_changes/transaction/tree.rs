@@ -210,7 +210,11 @@ pub(super) fn apply(
         durable::rename_checked(&target, &backup, false, check::WRITE_BACKUP)?;
     }
     if *after != Fingerprint::Missing {
-        durable::rename(&temporary, &target, false)?;
+        if target_is_data && *before == Fingerprint::Missing {
+            durable::publish_new_data_tree(&temporary, &target)?;
+        } else {
+            durable::rename(&temporary, &target, false)?;
+        }
     }
     Ok(())
 }

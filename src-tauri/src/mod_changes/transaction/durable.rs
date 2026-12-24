@@ -26,6 +26,18 @@ pub(crate) fn rename(source: &Path, target: &Path, replace: bool) -> Result<(), 
     rename_checked(source, target, replace, check::WRITE)
 }
 
+pub(super) fn publish_new_data_tree(source: &Path, target: &Path) -> Result<(), String> {
+    rename_private(source, target, false)
+}
+
+// Both operations publish manager-owned siblings. Live moves and rollback keep
+// their original, immediate failure behavior.
+fn rename_private(source: &Path, target: &Path, replace: bool) -> Result<(), String> {
+    rename_inner(source, target, replace, check::WRITE, true).map_err(|failure| match failure {
+        RenameFailure::Unchanged(error) | RenameFailure::Sync(error) => error,
+    })
+}
+
 pub(super) fn rename_checked(
     source: &Path,
     target: &Path,
@@ -48,6 +60,16 @@ pub(super) fn rename_durable(
     replace: bool,
     stage: &str,
 ) -> Result<(), RenameFailure> {
+    rename_inner(source, target, replace, stage, false)
+}
+
+fn rename_inner(
+    source: &Path,
+    target: &Path,
+    replace: bool,
+    stage: &str,
+    retry_private: bool,
+) -> Result<(), RenameFailure> {
     for path in [source, target] {
         validate_absolute(path)
             .map_err(|error| RenameFailure::Unchanged(check::context(stage, path, &error)))?;
@@ -67,6 +89,7 @@ pub(super) fn rename_durable(
     };
     #[cfg(windows)]
     {
+        use winapi::shared::winerror::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
         use winapi::um::winbase::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW};
         let source_wide = super::paths::windows_path(source);
         let target_wide = super::paths::windows_path(target);
@@ -76,12 +99,39 @@ pub(super) fn rename_durable(
             } else {
                 0
             };
-        if unsafe { MoveFileExW(source_wide.as_ptr(), target_wide.as_ptr(), flags) } == 0 {
-            return Err(write_error(std::io::Error::last_os_error()));
+        let move_file = || {
+            if unsafe { MoveFileExW(source_wide.as_ptr(), target_wide.as_ptr(), flags) } == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        let identities = || private_rename_identities(source, target, replace);
+        let owned = retry_private.then(identities).flatten();
+        let delays = [40, 80, 160, 320, 640];
+        let mut retries = delays.into_iter();
+        loop {
+            let Err(error) = move_file() else { break };
+            if owned.is_none()
+                || !matches!(
+                    error.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                )
+            {
+                return Err(write_error(error));
+            }
+            let Some(delay) = retries.next() else {
+                return Err(write_error(error));
+            };
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            if identities() != owned {
+                return Err(write_error(error));
+            }
         }
     }
     #[cfg(not(windows))]
     {
+        let _ = retry_private;
         if replace {
             fs::rename(source, target).map_err(write_error)?;
         } else {
@@ -103,6 +153,37 @@ pub(super) fn rename_durable(
         sync(target)?;
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn private_rename_identities(
+    source: &Path,
+    target: &Path,
+    replace: bool,
+) -> Option<(
+    crate::file_metadata::FileIdentity,
+    crate::file_metadata::FileIdentity,
+    Option<crate::file_metadata::FileIdentity>,
+)> {
+    use crate::file_metadata::FileIdentity;
+    let parent = source.parent()?;
+    if target.parent()? != parent
+        || validate_absolute(source).is_err()
+        || validate_absolute(target).is_err()
+    {
+        return None;
+    }
+    let parent = FileIdentity::capture_directory(parent).ok()??;
+    let source = if replace {
+        FileIdentity::capture(source).ok()??
+    } else {
+        FileIdentity::capture_directory(source).ok()??
+    };
+    let target = FileIdentity::capture(target).ok()?;
+    if !replace && target.is_some() {
+        return None;
+    }
+    Some((parent, source, target))
 }
 
 #[cfg(target_os = "macos")]
@@ -146,7 +227,7 @@ pub(super) fn write_json(
     output.write_all(&bytes).map_err(write_error)?;
     output.sync_all().map_err(write_error)?;
     drop(output);
-    rename(&temporary, &target, true)
+    rename_private(&temporary, &target, true)
 }
 
 pub(super) fn read_journal(directory: &Path) -> Result<Journal, String> {

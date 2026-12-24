@@ -59,6 +59,67 @@ fn an_interrupted_chain_is_not_replayed_after_publishing_a_recycle_snapshot() {
     assert_eq!(fs::read(target.join("files/info")).unwrap(), b"old map");
 }
 
+#[cfg(windows)]
+#[test]
+fn publishing_new_data_tree_waits_for_a_transient_open_child() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+    use winapi::um::winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let w = Workspace::new();
+    staged(&w, "pending", "files/info", b"old map");
+    let source = w.stage.join("pending");
+    let target = w.stage.join("published");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(source.join("files/info"))
+        .unwrap();
+    assert!(durable::rename(&source, &target, false).is_err());
+    assert!(source.is_dir());
+    assert!(!target.exists());
+    let unlock = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    let result = durable::publish_new_data_tree(&source, &target);
+    unlock.join().unwrap();
+    result.unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read(target.join("files/info")).unwrap(), b"old map");
+
+    staged(&w, "second", "files/info", b"second map");
+    let second = w.stage.join("second");
+    assert!(durable::publish_new_data_tree(&second, &target).is_err());
+    assert_eq!(fs::read(second.join("files/info")).unwrap(), b"second map");
+    assert_eq!(fs::read(target.join("files/info")).unwrap(), b"old map");
+}
+
+#[cfg(windows)]
+#[test]
+fn updating_the_private_journal_waits_for_a_transient_reader() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+    use winapi::um::winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let w = Workspace::new();
+    let target = w.stage.join(durable::JOURNAL_FILE);
+    durable::write_json(&w.stage, durable::JOURNAL_FILE, &"old").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&target)
+        .unwrap();
+    let unlock = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(held);
+    });
+    let result = durable::write_json(&w.stage, durable::JOURNAL_FILE, &"new");
+    unlock.join().unwrap();
+    result.unwrap();
+    assert_eq!(fs::read(target).unwrap(), br#""new""#);
+}
+
 #[test]
 fn copying_a_tree_rejects_a_same_length_source_edit_during_copy() {
     let workspace = Workspace::new();

@@ -417,7 +417,7 @@ pub(super) async fn download_ranges(
                 let chunk = match result {
                     Ok(chunk) => chunk,
                     Err(error) => {
-                        let reason = error.reason(part.cursor > request.start);
+                        let reason = error.reason(part.cursor > request.part_start);
                         let tag = crate::locale_tag::diagnostic_tag(reason);
                         if matches!(error, ReadError::TimedOut | ReadError::Interrupted(_)) && part.retry(now) {
                             log::debug!(

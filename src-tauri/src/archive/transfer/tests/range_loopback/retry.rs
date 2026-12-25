@@ -100,7 +100,9 @@ async fn repeated_body_stalls_preserve_the_checkpoint_after_ten_retries() {
             let (mut retry, range) = accept_with_if_range(&listener, etag);
             assert_eq!(range, Some((cursor, BLOCK)));
             partial_headers_with_etag(&mut retry, cursor, BLOCK, TOTAL, etag);
-            retry.write_all(&data[cursor..cursor + 1]).unwrap();
+            if cursor < PREFIX + 9 {
+                retry.write_all(&data[cursor..cursor + 1]).unwrap();
+            }
             front = retry; // Keep the latest body open until its read deadline.
         }
         (listener, front, data)
@@ -125,7 +127,7 @@ async fn repeated_body_stalls_preserve_the_checkpoint_after_ten_retries() {
     .await
     .unwrap();
     assert_eq!(result.unwrap_err(), "download.rangeStalled");
-    assert_eq!(reporter.transferred(), (RETAINED + 10) as u64);
+    assert_eq!(reporter.transferred(), (RETAINED + 9) as u64);
     let (listener, _last_body, data) = server.join().unwrap();
     assert_no_request(&listener);
 
@@ -133,8 +135,8 @@ async fn repeated_body_stalls_preserve_the_checkpoint_after_ten_retries() {
         let etag = Some(REVISION_ONE);
         probe_with_etag(&listener, &data, etag);
         let (mut missing, range) = accept_with_if_range(&listener, etag);
-        assert_eq!(range, Some((PREFIX + 10, BLOCK)));
-        send_part_with_etag(&mut missing, &data, PREFIX + 10, BLOCK, etag);
+        assert_eq!(range, Some((PREFIX + 9, BLOCK)));
+        send_part_with_etag(&mut missing, &data, PREFIX + 9, BLOCK, etag);
         (listener, data)
     });
     let resumed = DownloadReporter::new("resume after timeout");

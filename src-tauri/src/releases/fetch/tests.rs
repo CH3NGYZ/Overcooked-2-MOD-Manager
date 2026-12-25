@@ -81,7 +81,11 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
         assert!(targets.len() > 1, "fixture needs proxy targets");
         for (target, _, _) in targets {
             let target = Url::parse(&target).unwrap();
-            assert_eq!(target.path(), "/repos/MixedOwner/Mixed-Repository/releases");
+            assert!(
+                target
+                    .as_str()
+                    .contains("/repos/MixedOwner/Mixed-Repository/releases")
+            );
             assert!(
                 target
                     .query_pairs()

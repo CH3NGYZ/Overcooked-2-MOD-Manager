@@ -186,6 +186,7 @@ fn deletion_plan(s: &Session, chef_id: &str) -> Result<(ChefDraft, Vec<u8>), Str
         &draft,
         s.target.supports_custom_default,
         s.target.supports_privacy,
+        s.target.uses_model_hash_identity,
     )?;
     if checked.save_blocking {
         if checked.diagnostics.iter().any(|problem| {
@@ -221,6 +222,7 @@ fn recheck_target(state: &AppState, s: &Session) -> Result<(), String> {
         || selected.enabled != s.target.enabled
         || selected.supports_live_save != s.target.supports_live_save
         || selected.supports_privacy != s.target.supports_privacy
+        || selected.uses_model_hash_identity != s.target.uses_model_hash_identity
         || target::mod_root(&s.game_root, &selected)? != s.mod_root
     {
         return Err("diychef.targetChanged".into());

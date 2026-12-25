@@ -205,8 +205,22 @@ fn rejects_invalid_cloudflare_samples_and_candidates() {
     ] {
         assert!(parse(&[], &config(SAMPLE, domains)).is_err(), "{domains}");
     }
-    let excessive = format!("[{}]", ["'edge.example'"; 9].join(","));
-    assert!(parse(&[], &config(SAMPLE, &excessive)).is_err());
+    let excessive = format!(
+        "[{}]",
+        (1..=9)
+            .map(|index| format!("'edge{index}.example'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let parsed = parse(&[], &config(SAMPLE, &excessive)).unwrap();
+    assert_eq!(
+        parsed
+            .cloudflare_preferred_ip
+            .unwrap()
+            .preferred_domains
+            .len(),
+        9
+    );
 }
 
 #[test]

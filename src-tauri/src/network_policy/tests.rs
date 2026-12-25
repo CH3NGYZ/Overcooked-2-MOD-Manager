@@ -60,6 +60,36 @@ fn avatars_validate_endpoint_intent_and_bounded_parallelism() {
     );
 }
 
+#[test]
+fn preferred_domain_lists_use_all_configured_entries_without_a_count_cap() {
+    let domains = (1..=9)
+        .map(|index| format!("edge{index}.example.com"))
+        .collect::<Vec<_>>();
+    let preference = CloudflarePreferredIp {
+        download_url: "https://sample.example.com/fixture.zip".into(),
+        preferred_domains: domains.clone(),
+        regions: None,
+    };
+    let normalized = validation::cloudflare_preference(preference).unwrap();
+    assert_eq!(normalized.preferred_domains.len(), domains.len());
+
+    let proxy = Proxy {
+        id: "test-release".into(),
+        name: "Test release".into(),
+        provider: Provider::Github,
+        intent: Intent::Release,
+        access: Access::Public,
+        template: "https://proxy.example.com/{url_path}".into(),
+        token_transport: TokenTransport::None,
+        use_cloudflare_preferred_ip: false,
+        preferred_domains: Some(domains),
+        description: String::new(),
+        enabled: true,
+        regions: Vec::new(),
+    };
+    assert!(validation::proxy(&proxy).is_ok());
+}
+
 fn fixture() -> (String, BTreeMap<String, String>, String) {
     let index =
         "schema_version = 1\n[[proxy_sources]]\nid = 'api'\nurl = 'proxies/api.toml'".into();
@@ -101,7 +131,7 @@ fn proxy_step(id: impl Into<String>) -> Step {
     Step::Proxy { id: id.into() }
 }
 
-const MAINLAND_RELEASE_PROXIES: [&str; 10] = [
+const MAINLAND_RELEASE_PROXIES: [&str; 11] = [
     "edgeone-gh-proxy-org",
     "cdn-gh-proxy-org",
     "gh-monlor",
@@ -112,8 +142,9 @@ const MAINLAND_RELEASE_PROXIES: [&str; 10] = [
     "github-ednovas",
     "xget",
     "gh-release-public-eo-cf",
+    "gh-release-public-eo",
 ];
-const MAINLAND_RAW_PROXIES: [&str; 7] = [
+const MAINLAND_RAW_PROXIES: [&str; 8] = [
     "cdn-gh-proxy-raw",
     "hk-gh-proxy-raw",
     "gh-catmak-raw",
@@ -121,6 +152,7 @@ const MAINLAND_RAW_PROXIES: [&str; 7] = [
     "fastly-jsdelivr",
     "g-blfrp-raw",
     "gh-raw-public-eo-cf",
+    "gh-raw-public-eo",
 ];
 
 #[test]
@@ -165,11 +197,21 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         } else {
             api_route
         };
-        assert_eq!(
-            v5_route,
-            [Step::Official, proxy_step(public_id)],
-            "{plan_id}"
-        );
+        let expected_api = if provider == Provider::Github {
+            vec![
+                Step::Official,
+                proxy_step("gh-geekertao-top"),
+                proxy_step(public_id.clone()),
+                proxy_step(format!("{prefix}-api-public-eo")),
+            ]
+        } else {
+            vec![
+                Step::Official,
+                proxy_step(public_id.clone()),
+                proxy_step(format!("{prefix}-api-public-eo")),
+            ]
+        };
+        assert_eq!(v5_route, expected_api, "{plan_id}");
         assert_eq!(plan.api.cache_seconds, Some(60), "{plan_id}");
         assert_eq!(plan.api.max_parallelism, 1);
         assert!(!plan.api.race);
@@ -303,26 +345,50 @@ fn bundled_community_maps_use_official_api_and_public_edgeone_file_routes() {
             }
         );
         assert_eq!(plan.api.cache_seconds, Some(60));
-        for (route, expected, threads) in [
-            (
-                &plan.api,
-                vec![Step::Official, proxy_step("gh-api-public-eo-cf")],
-                1,
-            ),
+        let api_route = if region == "global" {
+            vec![
+                Step::Official,
+                proxy_step("gh-geekertao-top"),
+                proxy_step("gh-api-public-eo-cf"),
+                proxy_step("gh-api-public-eo"),
+            ]
+        } else {
+            vec![
+                Step::Official,
+                proxy_step("gh-api-public-eo-cf"),
+                proxy_step("gh-api-public-eo"),
+            ]
+        };
+        let file_max_parallelism = if region == "cn" { 2 } else { 1 };
+        let file_race = region == "cn";
+        for (route, expected, threads, max_parallelism, race) in [
+            (&plan.api, api_route, 1, 1, false),
             (
                 &plan.release,
-                vec![proxy_step("gh-release-public-eo-cf"), Step::Direct],
+                vec![
+                    proxy_step("gh-release-public-eo-cf"),
+                    proxy_step("gh-release-public-eo"),
+                    Step::Direct,
+                ],
                 16,
+                file_max_parallelism,
+                file_race,
             ),
             (
                 &plan.raw,
-                vec![proxy_step("gh-raw-public-eo-cf"), Step::Direct],
+                vec![
+                    proxy_step("gh-raw-public-eo-cf"),
+                    proxy_step("gh-raw-public-eo"),
+                    Step::Direct,
+                ],
                 16,
+                file_max_parallelism,
+                file_race,
             ),
         ] {
             assert_eq!(route.route, expected, "{region}: {expected:?}");
-            assert_eq!(route.max_parallelism, 1);
-            assert!(!route.race);
+            assert_eq!(route.max_parallelism, max_parallelism);
+            assert_eq!(route.race, race);
             assert_eq!(route.download_threads(), threads);
         }
     }
@@ -522,8 +588,16 @@ fn defaults_are_selected_by_provider_kind_and_region() {
                             .collect::<Vec<_>>(),
                     ),
                     "github-global" => (
-                        vec![Step::Direct, proxy_step("gh-release-public-eo-cf")],
-                        vec![Step::Direct, proxy_step("gh-raw-public-eo-cf")],
+                        vec![
+                            Step::Direct,
+                            proxy_step("gh-release-public-eo-cf"),
+                            proxy_step("gh-release-public-eo"),
+                        ],
+                        vec![
+                            Step::Direct,
+                            proxy_step("gh-raw-public-eo-cf"),
+                            proxy_step("gh-raw-public-eo"),
+                        ],
                     ),
                     _ => (vec![Step::Direct], vec![Step::Direct]),
                 };
@@ -834,15 +908,15 @@ fn explicit_api_routes_keep_published_proxy_ids_after_the_rename() {
         let published = format!("{prefix}-api-public-eo");
         let previous = format!("{prefix}api-public-eo");
         let aliases = [
-            current.clone(),
-            published,
-            previous,
-            format!("oc2{prefix}api-eo"),
-            format!("oc2{prefix}api-edgeone"),
-            format!("oc2{prefix}api-cf"),
-            format!("oc2{prefix}api-cloudflare"),
+            (current.clone(), current.clone()),
+            (published.clone(), published),
+            (previous, current.clone()),
+            (format!("oc2{prefix}api-eo"), current.clone()),
+            (format!("oc2{prefix}api-edgeone"), current.clone()),
+            (format!("oc2{prefix}api-cf"), current.clone()),
+            (format!("oc2{prefix}api-cloudflare"), current.clone()),
         ];
-        for id in aliases {
+        for (id, expected) in aliases {
             let selection = toml::from_str(&format!(
                 "mainland = {{ api = {{ route = [{{kind = 'proxy', id = '{id}'}}] }} }}"
             ))
@@ -850,7 +924,7 @@ fn explicit_api_routes_keep_published_proxy_ids_after_the_rename() {
             let plan = policy
                 .resolve(&provider, RepositoryKind::Mod, "cn", &selection)
                 .unwrap();
-            assert_eq!(plan.api.route, [proxy_step(current.as_str())], "{id}");
+            assert_eq!(plan.api.route, [proxy_step(expected.as_str())], "{id}");
         }
     }
 }

@@ -31,7 +31,7 @@ export function hasChefFilters(filters: ChefFilters): boolean {
 }
 
 /**
- * Finds duplicate custom chef IDs in the complete Resources catalog.
+ * Finds duplicate custom chef IDs for DIYChef versions that still use INFO IDs.
  *
  * This deliberately does not inspect the current draft: a disabled chef still
  * occupies the same game identity and must remain visible as a conflict before
@@ -39,6 +39,7 @@ export function hasChefFilters(filters: ChefFilters): boolean {
  * group.
  */
 export function duplicateChefIdGroups(snapshot: ChefEditorSnapshot): ChefIdentityConflictGroup[] {
+  if (snapshot.target.uses_model_hash_identity === true) return []
   const groups = new Map<number, ChefItem[]>()
   for (const chef of snapshot.chefs) {
     if (chef.source_kind !== 'custom' || chef.custom_id === null || !Number.isFinite(chef.custom_id)) continue

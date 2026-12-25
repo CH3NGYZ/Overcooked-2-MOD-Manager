@@ -24,6 +24,8 @@ pub struct ChefTarget {
     pub supports_live_save: bool,
     #[serde(default)]
     pub supports_privacy: bool,
+    #[serde(default)]
+    pub uses_model_hash_identity: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChefSource {

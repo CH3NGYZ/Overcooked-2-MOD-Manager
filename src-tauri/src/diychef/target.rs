@@ -26,6 +26,11 @@ fn supports_privacy(version: Option<&str>) -> bool {
         _ => false,
     })
 }
+pub(crate) fn uses_model_hash_identity(version: Option<&str>) -> bool {
+    version
+        .and_then(|value| mods::compare_mod_versions(value, "3.1.0"))
+        .is_some_and(|order| order != std::cmp::Ordering::Less)
+}
 pub(crate) fn candidates(mods: &[InstalledMod], generation: u64) -> Vec<ChefTarget> {
     mods::plugin_target::candidates(mods, GUID)
         .into_iter()
@@ -44,6 +49,7 @@ pub(crate) fn candidates(mods: &[InstalledMod], generation: u64) -> Vec<ChefTarg
             supports_custom_default: supports_custom_default(m.version.as_deref()),
             supports_live_save: supports_live_save(m.version.as_deref()),
             supports_privacy: supports_privacy(m.version.as_deref()),
+            uses_model_hash_identity: uses_model_hash_identity(m.version.as_deref()),
         })
         .collect()
 }
@@ -118,6 +124,7 @@ mod tests {
             supports_custom_default: supports_custom_default(v),
             supports_live_save: supports_live_save(v),
             supports_privacy: supports_privacy(v),
+            uses_model_hash_identity: uses_model_hash_identity(v),
         }
     }
     #[test]
@@ -205,6 +212,16 @@ mod tests {
                 .supports_privacy
         );
     }
+    #[test]
+    fn model_hash_identity_replaces_info_ids_from_diychef_3_1() {
+        for version in ["3.1", "3.1.0", "v3.1.0", "3.2.0", "4.0.0-beta.1"] {
+            assert!(uses_model_hash_identity(Some(version)), "{version}");
+        }
+        for version in [None, Some(""), Some("unknown"), Some("3.0.9")] {
+            assert!(!uses_model_hash_identity(version), "{version:?}");
+        }
+    }
+
     #[test]
     fn legacy_target_payloads_default_to_disallowing_live_save() {
         let mut payload = serde_json::to_value(t("target", Some("2.4"), true)).unwrap();

@@ -23,6 +23,7 @@ pub(crate) fn validate(
     draft: &ChefDraft,
     supports_custom_default: bool,
     supports_privacy: bool,
+    uses_model_hash_identity: bool,
 ) -> Result<ChefValidation, String> {
     let projected = prefer::project(draft);
     let draft = &projected;
@@ -87,10 +88,11 @@ pub(crate) fn validate(
                 // either identity. Historical broken entries must not block a
                 // different usable chef that can actually register.
                 if item.resource_state != "invalid" {
-                    let conflict = item
-                        .custom_id
-                        .filter(|_| item.source_kind == "custom")
-                        .is_some_and(|id| ids.insert(id, chef_id).is_some())
+                    let conflict = (!uses_model_hash_identity
+                        && item
+                            .custom_id
+                            .filter(|_| item.source_kind == "custom")
+                            .is_some_and(|id| ids.insert(id, chef_id).is_some()))
                         || heads.insert(&item.head_name, chef_id).is_some();
                     if conflict {
                         diagnostics.push(diagnostic(

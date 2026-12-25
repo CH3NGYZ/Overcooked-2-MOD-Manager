@@ -111,6 +111,8 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
             let direct = (DownloadRoute::Direct, url);
             let edgeone = format!("https://gh.ch3ng.top{asset_path}");
             let edgeone = (DownloadRoute::Proxy, edgeone.as_str());
+            let edgeone_alt = format!("https://gh.5882778.xyz{asset_path}");
+            let edgeone_alt = (DownloadRoute::Proxy, edgeone_alt.as_str());
             let mainland_routes = mainland
                 .candidates
                 .iter()
@@ -125,14 +127,14 @@ fn pasted_urls_use_platform_and_region_defaults_without_forwarding_queries() {
                 mainland_routes[0],
                 (DownloadRoute::Proxy, mainland_first.as_str())
             );
-            assert!(mainland_routes.ends_with(&[edgeone, direct]));
+            assert!(mainland_routes.ends_with(&[edgeone, edgeone_alt, direct]));
             assert_eq!(
                 global
                     .candidates
                     .iter()
                     .map(|c| (c.route, c.url.as_str()))
                     .collect::<Vec<_>>(),
-                [direct, edgeone]
+                [direct, edgeone, edgeone_alt]
             );
             let policy = crate::network_policy::NetworkPolicy::active().unwrap();
             let intent = if url_kind == RemoteUrlKind::Raw {
@@ -349,6 +351,10 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
                 DownloadRoute::Proxy,
                 "https://gh.ch3ng.top/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
             ),
+            (
+                DownloadRoute::Proxy,
+                "https://gh.5882778.xyz/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
+            ),
             (DownloadRoute::Direct, url,),
         ]
     );
@@ -357,8 +363,8 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
         .resolve(&Provider::Github, RepositoryKind::Map, "cn", &selection)
         .unwrap();
     assert_eq!(plan.download_threads, configured.release.download_threads());
-    assert!(!plan.execution.race);
-    assert_eq!(plan.execution.max_parallelism, 1);
+    assert!(plan.execution.race);
+    assert_eq!(plan.execution.max_parallelism, 2);
     let direct = plan_repository_download(
         &Provider::Github,
         RepositoryKind::Map,
@@ -440,11 +446,18 @@ fn map_source_documents_preserve_proxy_only_routes_and_raw_url_encoding() {
                         DownloadRoute::Proxy,
                         format!("https://gh.ch3ng.top/{suffix}"),
                     ),
+                    (
+                        DownloadRoute::Proxy,
+                        format!("https://gh.5882778.xyz/{suffix}"),
+                    ),
                     (DownloadRoute::Direct, url.into()),
                 ]
             );
-            assert!(!plan.execution.race);
-            assert_eq!(plan.execution.max_parallelism, 1);
+            assert_eq!(plan.execution.race, region == "cn");
+            assert_eq!(
+                plan.execution.max_parallelism,
+                if region == "cn" { 2 } else { 1 }
+            );
         }
     }
 }

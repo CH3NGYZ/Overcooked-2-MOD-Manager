@@ -38,8 +38,9 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
     let proxies = &bundled.gitcode_api_proxies;
     let public = proxies.first().unwrap();
     let public_id = "gc-api-public-eo-cf";
-    assert_eq!(proxies.len(), 1);
+    assert_eq!(proxies.len(), 2);
     assert_eq!(public.id, public_id);
+    assert_eq!(proxies[1].id, "gc-api-public-eo");
     assert_eq!(public.name, public_id);
     let official =
         "https://api.atomgit.com/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2";

@@ -75,7 +75,7 @@ fn splits_equally_slow_tails_until_all_sixteen_slots_are_used() {
 }
 
 #[test]
-fn splits_the_same_slow_tail_repeatedly_down_to_one_mib() {
+fn keeps_splitting_a_slow_tail_until_only_32_kib_remains() {
     let now = Instant::now();
     let takeover_used = AtomicBool::new(false);
     let mut schedule = Schedule::new(9 * MIB, 9 * MIB, &takeover_used);
@@ -86,27 +86,94 @@ fn splits_the_same_slow_tail_repeatedly_down_to_one_mib() {
         now,
         QUARTER_MIB,
     );
-    for half in [4 * MIB, 2 * MIB, MIB] {
+
+    let mut donor_end = 9 * MIB;
+    let mut remaining = 8 * MIB;
+    while remaining > MIN_PART_SIZE {
+        let helper_size = if remaining > 2 * MIN_PART_SIZE {
+            remaining / 2
+        } else {
+            MIN_PART_SIZE
+        };
         let work = schedule.next(16, now).unwrap();
         assert_eq!(work.donor, Some(donor));
-        assert_eq!((work.start, work.end), (MIB + half, MIB + 2 * half));
+        assert_eq!((work.start, work.end), (donor_end - helper_size, donor_end));
         schedule.start(&work, now).unwrap();
+        donor_end -= helper_size;
+        remaining -= helper_size;
     }
+
+    assert_eq!(remaining, MIN_PART_SIZE);
     assert_eq!(
         schedule.active[&donor].end - schedule.active[&donor].cursor,
-        MIB
+        MIN_PART_SIZE
     );
     assert!(schedule.next(16, now).is_none());
 }
 
 #[test]
-fn does_not_split_a_quickly_finishing_range() {
+fn splits_remaining_ranges_using_the_32_kib_takeover_floor() {
+    let now = Instant::now();
+
+    for (remaining, expected_helper) in [
+        (50 * KIB, Some(32 * KIB)),
+        (64 * KIB, Some(32 * KIB)),
+        (96 * KIB, Some(48 * KIB)),
+        (32 * KIB, None),
+        (32 * KIB - 1, None),
+    ] {
+        let takeover_used = AtomicBool::new(false);
+        let total = 2 * remaining;
+        let mut schedule = Schedule::new(total, total, &takeover_used);
+        let donor = start_next(&mut schedule, 2, now);
+        progress(
+            schedule.active.get_mut(&donor).unwrap(),
+            remaining,
+            now,
+            KIB,
+        );
+
+        match (expected_helper, schedule.next(2, now)) {
+            (Some(helper_size), Some(work)) => {
+                assert_eq!(work.donor, Some(donor));
+                assert_eq!((work.start, work.end), (total - helper_size, total));
+                assert_eq!(work.end - work.start, helper_size);
+            }
+            (None, None) => {}
+            (expected, actual) => panic!("expected helper {expected:?}, got {actual:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_completed_helper_frees_a_slot_to_split_the_slow_tail_again() {
     let now = Instant::now();
     let takeover_used = AtomicBool::new(false);
-    let mut schedule = Schedule::new(BLOCK, BLOCK, &takeover_used);
-    let donor = start_next(&mut schedule, 16, now);
-    progress(schedule.active.get_mut(&donor).unwrap(), MIB, now, 8 * MIB);
-    assert!(schedule.next(16, now).is_none());
+    let mut schedule = Schedule::new(2 * BLOCK, BLOCK, &takeover_used);
+    let donor = start_next(&mut schedule, 2, now);
+    let peer = start_next(&mut schedule, 2, now);
+    progress(
+        schedule.active.get_mut(&donor).unwrap(),
+        MIB,
+        now,
+        QUARTER_MIB,
+    );
+    schedule.active.get_mut(&peer).unwrap().cursor = 2 * BLOCK;
+    schedule.finish(peer, now + RATE_WINDOW);
+
+    let first = schedule.next(2, now + RATE_WINDOW).unwrap();
+    assert_eq!(first.donor, Some(donor));
+    schedule.start(&first, now + RATE_WINDOW).unwrap();
+    let first_helper = schedule.active.get_mut(&first.start).unwrap();
+    first_helper.cursor = first_helper.end;
+    schedule.finish(first.start, now + 2 * RATE_WINDOW);
+
+    let second = schedule.next(2, now + 2 * RATE_WINDOW).unwrap();
+    assert_eq!(second.donor, Some(donor));
+    assert!(second.start > schedule.active[&donor].cursor);
+    assert_eq!(schedule.active.len(), 1);
+    schedule.start(&second, now + 2 * RATE_WINDOW).unwrap();
+    assert_eq!(schedule.active.len(), 2);
 }
 
 #[test]
@@ -119,7 +186,7 @@ fn stalls_take_over_from_the_cursor_without_another_proactive_request() {
     let (stop, mut stopped) = oneshot::channel();
     let part = schedule.active.get_mut(&donor).unwrap();
     part._stop = Some(stop);
-    progress(part, BLOCK - QUARTER_MIB, now, MIB);
+    progress(part, BLOCK - QUARTER_MIB, now, 0);
     schedule.active.get_mut(&peer).unwrap().cursor = 2 * BLOCK;
     schedule.finish(peer, now + RATE_WINDOW);
     assert!(schedule.next(2, now + RATE_WINDOW).is_none());
@@ -144,6 +211,68 @@ fn stalls_take_over_from_the_cursor_without_another_proactive_request() {
     let segments = schedule.segments(later + ZERO_PROGRESS_RETRY);
     assert_eq!(segments.len(), 1);
     assert_eq!(segments[0].downloaded, 2 * BLOCK);
+}
+
+#[test]
+fn stalled_handoff_leaves_a_suffix_smaller_than_32_kib_to_the_donor() {
+    let now = Instant::now();
+    let takeover_used = AtomicBool::new(false);
+    let mut schedule = Schedule::new(2 * BLOCK, BLOCK, &takeover_used);
+    let donor = start_next(&mut schedule, 2, now);
+    let peer = start_next(&mut schedule, 2, now);
+    progress(
+        schedule.active.get_mut(&donor).unwrap(),
+        BLOCK - (MIN_TAKEOVER_SIZE - 1),
+        now,
+        MIB,
+    );
+    schedule.active.get_mut(&peer).unwrap().cursor = 2 * BLOCK;
+    schedule.finish(peer, now + RATE_WINDOW);
+
+    assert!(schedule.next(2, now + STALLED).is_none());
+}
+
+#[test]
+fn stalled_handoff_takes_over_exactly_32_kib() {
+    let now = Instant::now();
+    let takeover_used = AtomicBool::new(false);
+    let mut schedule = Schedule::new(2 * BLOCK, BLOCK, &takeover_used);
+    let donor = start_next(&mut schedule, 2, now);
+    let peer = start_next(&mut schedule, 2, now);
+    progress(
+        schedule.active.get_mut(&donor).unwrap(),
+        BLOCK - MIN_TAKEOVER_SIZE,
+        now,
+        0,
+    );
+    schedule.active.get_mut(&peer).unwrap().cursor = 2 * BLOCK;
+    schedule.finish(peer, now + RATE_WINDOW);
+
+    let work = schedule.next(2, now + STALLED).unwrap();
+    assert_eq!(work.donor, Some(donor));
+    assert_eq!((work.start, work.end), (BLOCK - MIN_TAKEOVER_SIZE, BLOCK));
+}
+
+#[test]
+fn stalled_handoff_waits_five_seconds_even_after_a_zero_rate_sample() {
+    let now = Instant::now();
+    let takeover_used = AtomicBool::new(false);
+    let mut schedule = Schedule::new(2 * BLOCK, BLOCK, &takeover_used);
+    let donor = start_next(&mut schedule, 2, now);
+    let peer = start_next(&mut schedule, 2, now);
+    progress(
+        schedule.active.get_mut(&donor).unwrap(),
+        BLOCK - MIN_TAKEOVER_SIZE,
+        now,
+        0,
+    );
+    schedule.active.get_mut(&peer).unwrap().cursor = 2 * BLOCK;
+    schedule.finish(peer, now + RATE_WINDOW);
+
+    assert!(schedule.next(2, now + Duration::from_secs(1)).is_none());
+    let work = schedule.next(2, now + STALLED).unwrap();
+    assert_eq!(work.donor, Some(donor));
+    assert_eq!(work.start, BLOCK - MIN_TAKEOVER_SIZE);
 }
 
 #[test]

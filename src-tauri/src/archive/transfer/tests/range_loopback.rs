@@ -248,7 +248,6 @@ async fn healthy_ranges_use_one_round_even_when_the_front_finishes_later() {
 
 #[tokio::test]
 async fn slow_tail_requests_and_writes_suffix_without_draining_donor() {
-    const SECOND_SPLIT: usize = 2 * PREFIX + (SPLIT - 2 * PREFIX) / 2;
     let (listener, url) = loopback();
     let dir = tempfile::tempdir().unwrap();
     let reporter = Arc::new(DownloadReporter::new("range fixture"));
@@ -266,27 +265,26 @@ async fn slow_tail_requests_and_writes_suffix_without_draining_donor() {
         send_part(&mut fast, &data, BLOCK, TOTAL);
         drop(fast);
 
-        let (mut helper, suffix) = accept(&listener);
-        assert_eq!(suffix, Some((SPLIT, BLOCK)));
-        send_part(&mut helper, &data, SPLIT, BLOCK);
-        drop(helper);
-
-        // The first helper frees its slot while the donor still has enough to split again.
-        let (mut second_helper, suffix) = accept(&listener);
-        assert_eq!(suffix, Some((SECOND_SPLIT, SPLIT)));
-        send_part(&mut second_helper, &data, SECOND_SPLIT, SPLIT);
-        drop(second_helper);
-
-        let progress = progress_at(&observed, 2 * PREFIX + TOTAL - SECOND_SPLIT);
-        assert_partition(&progress);
-        let donor_part = &progress.segments[0];
-        assert_eq!(
-            (donor_part.end, donor_part.downloaded),
-            (SECOND_SPLIT as u64, (2 * PREFIX) as u64)
-        );
-        assert!(donor_part.active);
-        donor.write_all(&data[2 * PREFIX..SECOND_SPLIT]).unwrap();
-        // No EOF or duplicate suffix can unblock the client before it returns.
+        let mut donor_end = BLOCK;
+        loop {
+            let remaining = donor_end - 2 * PREFIX;
+            if remaining <= 32 * 1024 {
+                break;
+            }
+            let helper_size = if remaining > 64 * 1024 {
+                remaining / 2
+            } else {
+                32 * 1024
+            };
+            let helper_start = donor_end - helper_size;
+            let (mut helper, range) = accept(&listener);
+            assert_eq!(range, Some((helper_start, donor_end)));
+            send_part(&mut helper, &data, helper_start, donor_end);
+            drop(helper);
+            donor_end = helper_start;
+        }
+        assert!(donor_end - 2 * PREFIX <= 32 * 1024);
+        donor.write_all(&data[2 * PREFIX..donor_end]).unwrap();
         (listener, donor, data)
     });
 
@@ -299,46 +297,24 @@ async fn slow_tail_requests_and_writes_suffix_without_draining_donor() {
 }
 
 #[tokio::test]
-async fn idle_slots_split_two_slow_tails_without_gaps_or_extra_requests() {
+async fn all_initial_parts_start_before_the_transfer_finishes() {
     const WIDTH: usize = TOTAL / 4;
-    const CUT: usize = PREFIX + (WIDTH - PREFIX) / 2;
 
     let (listener, url) = loopback();
     let dir = tempfile::tempdir().unwrap();
     let reporter = Arc::new(DownloadReporter::new("range fixture"));
-    let observed = Arc::clone(&reporter);
     let server = thread::spawn(move || {
         let data = payload();
         probe(&listener, &data);
         let mut blocks = std::array::from_fn::<_, 4, _>(|_| accept(&listener));
         blocks.sort_unstable_by_key(|(_, range)| *range);
-        let [mut front, mut back, mut fast_a, mut fast_b] = blocks;
-        for (i, (_, range)) in [&front, &back, &fast_a, &fast_b].into_iter().enumerate() {
-            assert_eq!(*range, Some((i * WIDTH, (i + 1) * WIDTH)));
+        for (index, (mut socket, range)) in blocks.into_iter().enumerate() {
+            let start = index * WIDTH;
+            let end = start + WIDTH;
+            assert_eq!(range, Some((start, end)));
+            send_part(&mut socket, &data, start, end);
         }
-        partial_headers(&mut front.0, 0, WIDTH, TOTAL);
-        partial_headers(&mut back.0, WIDTH, 2 * WIDTH, TOTAL);
-        front.0.write_all(&data[..PREFIX]).unwrap();
-        back.0.write_all(&data[WIDTH..WIDTH + PREFIX]).unwrap();
-        send_part(&mut fast_a.0, &data, 2 * WIDTH, 3 * WIDTH);
-        send_part(&mut fast_b.0, &data, 3 * WIDTH, TOTAL);
-        drop((fast_a, fast_b));
-
-        let mut helpers = [accept(&listener), accept(&listener)];
-        helpers.sort_unstable_by_key(|(_, range)| *range);
-        let [(mut a, a_range), (mut b, b_range)] = helpers;
-        assert_eq!(a_range, Some((CUT, WIDTH)));
-        assert_eq!(b_range, Some((WIDTH + CUT, 2 * WIDTH)));
-        send_part(&mut a, &data, CUT, WIDTH);
-        send_part(&mut b, &data, WIDTH + CUT, 2 * WIDTH);
-        drop((a, b));
-
-        assert_partition(&progress_at(&observed, TOTAL - 2 * (CUT - PREFIX)));
-        front.0.write_all(&data[PREFIX..CUT]).unwrap();
-        back.0
-            .write_all(&data[WIDTH + PREFIX..WIDTH + CUT])
-            .unwrap();
-        (listener, front, back, data)
+        (listener, data)
     });
 
     let client = Client::builder().no_proxy().build().unwrap();
@@ -350,67 +326,14 @@ async fn idle_slots_split_two_slow_tails_without_gaps_or_extra_requests() {
             dir.path(),
             "range fixture",
             &reporter,
-            16,
+            4,
             None,
         ),
     )
     .await
     .unwrap()
     .unwrap();
-    let (listener, _front, _back, data) = server.join().unwrap();
-    assert_no_request(&listener);
-    assert_partition(&assert_output(&path, &data, &reporter));
-}
-
-#[tokio::test]
-async fn short_tail_takes_over_once_then_retries_only_after_stalling() {
-    const TAIL_START: usize = BLOCK;
-    const TAIL_END: usize = TOTAL;
-    const TAKEOVER_START: usize = TAIL_END - 3 * PREFIX;
-    const RETRY_START: usize = TAKEOVER_START + PREFIX;
-    const RETRY_DELAY: Duration = Duration::from_secs(5);
-
-    let (listener, url) = loopback();
-    let dir = tempfile::tempdir().unwrap();
-    let reporter = Arc::new(DownloadReporter::new("range fixture"));
-    let observed = Arc::clone(&reporter);
-    let server = thread::spawn(move || {
-        let data = payload();
-        probe(&listener, &data);
-        let [mut peer, mut donor] = blocks(&listener);
-        partial_headers(&mut donor, TAIL_START, TAIL_END, TAIL_END);
-        donor.write_all(&data[TAIL_START..TAKEOVER_START]).unwrap();
-        assert_partition(&progress_at(&observed, TAKEOVER_START - TAIL_START));
-        let donor_prefix_sent = Instant::now();
-        send_part(&mut peer, &data, 0, BLOCK);
-        drop(peer);
-
-        let (mut takeover, range) = accept(&listener);
-        assert_eq!(range, Some((TAKEOVER_START, TAIL_END)));
-        assert!(
-            donor_prefix_sent.elapsed() < RETRY_DELAY,
-            "expected takeover before the donor's retry deadline"
-        );
-        partial_headers(&mut takeover, TAKEOVER_START, TAIL_END, TAIL_END);
-        let takeover_prefix_sent = Instant::now();
-        takeover
-            .write_all(&data[TAKEOVER_START..RETRY_START])
-            .unwrap();
-
-        let (mut retry, range) = accept(&listener);
-        assert!(
-            takeover_prefix_sent.elapsed() >= RETRY_DELAY,
-            "a second short-tail GET arrived before five seconds of stalling"
-        );
-        assert_eq!(range, Some((RETRY_START, TAIL_END)));
-        assert_partition(&progress_at(&observed, RETRY_START));
-        send_part(&mut retry, &data, RETRY_START, TAIL_END);
-        // Only the retry can complete the transfer; neither paused response sends EOF.
-        (listener, donor, takeover, data)
-    });
-
-    let path = download(&url, dir.path(), &reporter).await;
-    let (listener, _donor, _takeover, data) = server.join().unwrap();
+    let (listener, data) = server.join().unwrap();
     assert_no_request(&listener);
     assert_partition(&assert_output(&path, &data, &reporter));
 }

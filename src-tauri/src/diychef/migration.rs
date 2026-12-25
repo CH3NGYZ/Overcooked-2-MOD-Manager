@@ -132,6 +132,7 @@ fn recovered_sources(game: &Path, recycle: &Path, generation: u64) -> Vec<Recove
                 continue;
             }
             let enabled = !normalized.ends_with(".disabled");
+            let uses_model_hash_identity = target::uses_model_hash_identity(Some(&version));
             sources.push(RecoveredSource {
                 target: ChefTarget {
                     id: format!("recycle:{}/{}", record.id, relative),
@@ -144,6 +145,7 @@ fn recovered_sources(game: &Path, recycle: &Path, generation: u64) -> Vec<Recove
                     supports_custom_default: false,
                     supports_live_save: false,
                     supports_privacy: false,
+                    uses_model_hash_identity,
                 },
                 record_id: record.id.clone(),
                 plugin_root,

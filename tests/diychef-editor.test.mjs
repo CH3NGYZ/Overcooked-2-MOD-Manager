@@ -51,6 +51,16 @@ test('duplicate custom chef IDs stay visible across enabled and disabled regions
   assert.equal(projected.disabled.find(item => item.chef.id === 'owl')?.identityConflict, true)
 })
 
+test('DIYChef 3.1 uses model identity instead of custom INFO IDs', () => {
+  const { snapshot, state } = fixture([selected('fox')])
+  snapshot.target.uses_model_hash_identity = true
+  for (const item of snapshot.chefs) item.custom_id = item.id === 'fox' || item.id === 'owl' ? 42 : null
+
+  assert.deepEqual(duplicateChefIdGroups(snapshot), [])
+  assert.equal(projectChefs(snapshot, state, unfiltered).enabled[0]?.identityConflict, false)
+  assert.equal(projectChefs(snapshot, state, unfiltered).disabled.find(item => item.chef.id === 'owl')?.identityConflict, false)
+})
+
 test('single custom IDs and native chefs do not produce identity conflicts', () => {
   const { snapshot, state } = fixture([selected('fox')])
   for (const item of snapshot.chefs) item.custom_id = item.id === 'fox' ? 42 : null

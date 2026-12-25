@@ -148,6 +148,7 @@ fn missing_and_initialized_defaults_enable_lobby_switch_without_changing_present
             supports_custom_default: true,
             supports_live_save: false,
             supports_privacy: false,
+            uses_model_hash_identity: false,
         },
         catalog: catalog::read(&root, &mod_root).unwrap(),
         resources_revision: 0,

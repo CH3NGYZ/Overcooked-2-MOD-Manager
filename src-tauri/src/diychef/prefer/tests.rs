@@ -352,7 +352,7 @@ fn privacy_rejects_native_disabled_missing_and_unpersistable_ids() {
         let mut d = base.clone();
         d.private_chef_ids.push(id.into());
         assert!(
-            validation::validate(&doc, &c, &d, true, true).is_err(),
+            validation::validate(&doc, &c, &d, true, true, false).is_err(),
             "{id}"
         );
     }
@@ -360,7 +360,7 @@ fn privacy_rejects_native_disabled_missing_and_unpersistable_ids() {
         let mut d = base.clone();
         d.private_hat_ids.push(id.into());
         assert!(
-            validation::validate(&doc, &c, &d, true, true).is_err(),
+            validation::validate(&doc, &c, &d, true, true, false).is_err(),
             "{id}"
         );
     }
@@ -379,7 +379,7 @@ fn unsupported_and_duplicate_rows_are_discarded_on_explicit_save() {
     assert!(changes.is_empty());
     assert_eq!(bytes, b"Chef_Beard\r\n\r\nLOBBYSWITCHCHEF=TRUE\r\n");
     assert!(
-        !validation::validate(&doc, &c, &d, false, false)
+        !validation::validate(&doc, &c, &d, false, false, false)
             .unwrap()
             .save_blocking
     );
@@ -473,7 +473,7 @@ fn empty_and_forged_unknown_refs_block() {
     let mut d = draft(&doc, &c);
     d.entries.clear();
     assert!(
-        validation::validate(&doc, &c, &d, false, false)
+        validation::validate(&doc, &c, &d, false, false, false)
             .unwrap()
             .save_blocking
     );
@@ -488,7 +488,7 @@ fn empty_and_forged_unknown_refs_block() {
             hat_id: "hat:".into(),
         },
     });
-    assert!(validation::validate(&doc, &c, &d, false, false).is_err());
+    assert!(validation::validate(&doc, &c, &d, false, false, false).is_err());
 }
 
 #[test]
@@ -769,7 +769,7 @@ fn native_is_the_physical_first_line_after_leading_blanks_and_switches() {
             let mut d = draft(&doc, &c);
             d.lobby_switch = lobby;
             assert!(
-                !validation::validate(&doc, &c, &d, false, false)
+                !validation::validate(&doc, &c, &d, false, false, false)
                     .unwrap()
                     .save_blocking
             );

@@ -70,6 +70,7 @@ fn target(generation: u64) -> ChefTarget {
         supports_custom_default: true,
         supports_live_save: false,
         supports_privacy: false,
+        uses_model_hash_identity: false,
     }
 }
 

@@ -197,6 +197,7 @@ pub(crate) fn view(s: &Session) -> Result<ChefEditorSnapshot, String> {
         &draft,
         s.target.supports_custom_default,
         s.target.supports_privacy,
+        s.target.uses_model_hash_identity,
     )?
     .diagnostics;
     Ok(ChefEditorSnapshot {
@@ -233,6 +234,7 @@ pub(crate) fn validate(
         d,
         s.target.supports_custom_default,
         s.target.supports_privacy,
+        s.target.uses_model_hash_identity,
     )
 }
 #[derive(Clone, Debug)]

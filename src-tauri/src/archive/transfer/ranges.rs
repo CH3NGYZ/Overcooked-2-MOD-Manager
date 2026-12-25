@@ -15,15 +15,16 @@ use tokio::time::Instant;
 mod request;
 
 const MIB: u64 = 1024 * 1024;
+const KIB: u64 = 1024;
 pub(super) const MIN_BLOCK_SIZE: u64 = 4 * MIB;
-const MIN_SPLIT_HALF: u64 = MIB;
-const STALLED: Duration = Duration::from_secs(2);
+const MIN_PART_SIZE: u64 = 32 * KIB;
+const MIN_TAKEOVER_SIZE: u64 = MIN_PART_SIZE;
+const STALLED: Duration = Duration::from_secs(5);
 const ZERO_PROGRESS_RETRY: Duration = Duration::from_secs(5);
 const MAX_PART_RETRIES: u8 = 10;
 const RATE_WINDOW: Duration = Duration::from_secs(1);
 const RATE_MAX_AGE: Duration = Duration::from_secs(5);
 const HELPER_STARTUP_SECONDS: f64 = 0.5;
-const MIN_SAVING_SECONDS: f64 = 1.0;
 const TICK: Duration = Duration::from_millis(225);
 
 struct Part {
@@ -176,24 +177,33 @@ impl<'a> Schedule<'a> {
         for (&donor, part) in &self.active {
             let Some(rate) = part.rate(now) else { continue };
             let remaining = part.end - part.cursor;
-            let (keep, eta) =
-                if rate == 0 && remaining > 0 && can_take_over && part.retries < MAX_PART_RETRIES {
-                    let quiet = now.duration_since(part.last_write.unwrap());
-                    // Without a takeover, the ordinary retry will pick up this suffix.
-                    let retry_wait = ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64();
-                    (
-                        0,
-                        retry_wait + HELPER_STARTUP_SECONDS + remaining as f64 / helper_rate,
-                    )
-                } else if rate > 0 && remaining >= 2 * MIN_SPLIT_HALF {
-                    (remaining / 2, remaining as f64 / rate as f64)
-                } else {
+            let (keep, eta) = if rate == 0
+                && remaining >= MIN_TAKEOVER_SIZE
+                && can_take_over
+                && part.retries < MAX_PART_RETRIES
+            {
+                let quiet = now.duration_since(part.last_write.unwrap());
+                if quiet < STALLED {
                     continue;
+                }
+                // Without a takeover, the ordinary retry will pick up this suffix.
+                let retry_wait = ZERO_PROGRESS_RETRY.saturating_sub(quiet).as_secs_f64();
+                (
+                    0,
+                    retry_wait + HELPER_STARTUP_SECONDS + remaining as f64 / helper_rate,
+                )
+            } else if rate > 0 && remaining > MIN_PART_SIZE {
+                let helper_size = if remaining > 2 * MIN_PART_SIZE {
+                    remaining / 2
+                } else {
+                    MIN_PART_SIZE
                 };
-            let helper_eta = HELPER_STARTUP_SECONDS + (remaining - keep) as f64 / helper_rate;
-            let donor_eta = keep as f64 / rate.max(1) as f64;
-            // Several tails can be equally slow; judge each before filling the idle slots.
-            if eta > longest && eta - helper_eta.max(donor_eta) >= MIN_SAVING_SECONDS {
+                (remaining - helper_size, remaining as f64 / rate as f64)
+            } else {
+                continue;
+            };
+            // Several tails can be equally slow; fill one idle slot from the slowest range.
+            if eta > longest {
                 longest = eta;
                 slowest = Some(Assignment {
                     start: part.cursor + keep,

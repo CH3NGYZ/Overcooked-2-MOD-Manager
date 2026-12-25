@@ -53,7 +53,6 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
             && !parsed.domain().is_some_and(dns_name))
         || (proxy.use_cloudflare_preferred_ip
             && (proxy.access != Access::Public || proxy.intent == Intent::Avatar))
-        || preferred.len() > 8
         || preferred.iter().any(|host| !dns_name(host))
         || (proxy.intent != Intent::Api && proxy.token_transport != TokenTransport::None)
         || (proxy.intent == Intent::Api
@@ -97,7 +96,7 @@ pub(super) fn cloudflare_preference(
 ) -> Result<CloudflarePreferredIp, String> {
     let url = public_sample(&preference.download_url)?;
     if url.port().is_some()
-        || !(1..=8).contains(&preference.preferred_domains.len())
+        || preference.preferred_domains.is_empty()
         || preference
             .preferred_domains
             .iter()

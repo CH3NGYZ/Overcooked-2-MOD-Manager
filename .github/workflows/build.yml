@@ -185,7 +185,7 @@ jobs:
 
       - name: Upload package-test artifacts
         if: inputs.mode == 'test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: package-test-${{ matrix.target }}
           path: src-tauri/target/verification/package-test/artifacts/
@@ -195,7 +195,7 @@ jobs:
 
       - name: Upload package-test build diagnostics
         if: always() && inputs.mode == 'test'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: package-build-log-${{ matrix.target }}
           path: src-tauri/target/verification/package-test/tauri-build.log
@@ -268,7 +268,7 @@ jobs:
         id: cache-upload
         if: steps.cache-snapshot.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.cache.outputs.name }}
           path: ${{ steps.cache.outputs.path }}/
@@ -326,7 +326,7 @@ jobs:
         env:
           OC2_CI_SIGNING_MODE: ${{ inputs.signing || 'configured' }}
         run: node scripts/ci-packages.mjs verify src-tauri/target/verification/package-test/downloads
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: three-platform-package-summary
           path: src-tauri/target/verification/package-test/summary/

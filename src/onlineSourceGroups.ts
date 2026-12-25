@@ -1,21 +1,30 @@
 import { mapSourceCardKey, mapSourceKeys } from './mapSourceIdentity.ts'
-import { boundMapSourceId, exactMapSourceMatches } from './mapVersion.ts'
-import { matchesRepositoryIdentity } from './modStatus.ts'
+import { boundMapSourceId, exactMapSourceMatches, mapVersionRef } from './mapVersion.ts'
+import { compareVersions, matchesRepositoryIdentity, parseVersion } from './modStatus.ts'
 import { allowsCrossRegionChoice, modRepositoryIsAvailable, repositoryGroupKey } from './repositoryAvailability.ts'
-import { mapVersionTime, modVersionTime, type OnlineVersionTime } from './onlineReleaseTime.ts'
-import type { InstalledMod, LevelSetInfo, MapInfo, ModRepository, PublicConfig } from './types'
+import { mapVersionTime, modVersionTime, onlineModRelease, type OnlineVersionTime } from './onlineReleaseTime.ts'
+import type { InstalledMod, LevelSetInfo, MapInfo, ModRepository, Provider, PublicConfig } from './types'
 
 export interface OnlineGroup<T> {
   key: string
   anchor: T
+  preferred: T
   members: T[]
   installed: T[]
   time: OnlineVersionTime | null
 }
 
+type OnlineSource = { id: string; provider: Provider; source_id?: string | null }
+const providerRank: Record<Provider, number> = { gitcode: 0, gitee: 1, github: 2 }
+const communitySources = new Set([
+  'gitcode-community', 'gitee-community', 'github-community',
+  'gitcode-map-community', 'gitee-map-community', 'github-map-community',
+])
+
 /** An anchor owns the directory position. Selection never changes the group or its sort key. */
-function groupsFor<T extends { id: string }>(items: readonly T[], keyOf: (item: T) => string | undefined,
-  current: (item: T) => boolean, installed: (item: T) => boolean, timeOf: (item: T) => OnlineVersionTime | null) {
+function groupsFor<T extends OnlineSource>(items: readonly T[], keyOf: (item: T) => string | undefined,
+  current: (item: T) => boolean, installed: (item: T) => boolean, timeOf: (item: T) => OnlineVersionTime | null,
+  versionOf: (item: T) => string | undefined) {
   const buckets = new Map<string, T[]>()
   for (const item of items) {
     const key = keyOf(item) ?? `single:${item.id}`
@@ -32,13 +41,23 @@ function groupsFor<T extends { id: string }>(items: readonly T[], keyOf: (item: 
       const candidate = timeOf(member)
       if (candidate && (!time || candidate.timestamp > time.timestamp)) time = candidate
     }
-    groups.push({ key, anchor, members, installed: members.filter(installed), time })
+    const ranked = members.map(member => {
+      const version = versionOf(member)
+      return { member, version: parseVersion(version) ? version : undefined }
+    }).sort((left, right) => {
+      if (!left.version || !right.version) return Number(!!right.version) - Number(!!left.version)
+      return (compareVersions(right.version, left.version) ?? 0)
+        || providerRank[left.member.provider] - providerRank[right.member.provider]
+        || Number(communitySources.has(left.member.source_id ?? '')) - Number(communitySources.has(right.member.source_id ?? ''))
+    })
+    groups.push({ key, anchor, preferred: ranked[0]?.version ? ranked[0].member : anchor,
+      members: ranked.map(({ member }) => member), installed: members.filter(installed), time })
   }
   return groups
 }
 
 export function selectedSource<T extends { id: string }>(group: OnlineGroup<T>, selectedId?: string): T {
-  return group.members.find(member => member.id === selectedId) ?? group.installed[0] ?? group.anchor
+  return group.members.find(member => member.id === selectedId) ?? group.preferred
 }
 
 export function onlineModGroups(visible: readonly ModRepository[], config: Pick<PublicConfig, 'repositories' | 'repository_sources' | 'platform' | 'region'> | null | undefined,
@@ -64,7 +83,11 @@ export function onlineModGroups(visible: readonly ModRepository[], config: Pick<
   }) ?? []
   const installed = (repo: ModRepository) => mods.some(mod => !mod.is_dependency && !mod.release_companion &&
     (mod.repository_binding ? matchesRepositoryIdentity(repo, mod.repository_binding) : mod.repository_id === repo.id))
-  return groupsFor([...visible, ...extra], repositoryGroupKey, repo => current.has(repo.id), installed, modVersionTime)
+  return groupsFor([...visible, ...extra], repositoryGroupKey, repo => current.has(repo.id), installed, modVersionTime,
+    repo => {
+      const release = onlineModRelease(repo)
+      return parseVersion(release?.tag_name) ? release?.tag_name : release?.version
+    })
 }
 
 /** Explicit IDs stay separate; legacy sources join only unambiguous identities. */
@@ -73,7 +96,10 @@ export function onlineMapGroups(maps: readonly MapInfo[], sets: readonly LevelSe
   const keyOf = mapSourceKeys(enabled)
   const installed = (map: MapInfo) => sets.some(set => !set.error && boundMapSourceId(set) === map.id
     && exactMapSourceMatches(set, map))
-  const groups = groupsFor(enabled, keyOf, map => !map.region_alternative, installed, mapVersionTime)
+  const groups = groupsFor(enabled, keyOf, map => !map.region_alternative, installed, mapVersionTime, map => {
+    const tag = mapVersionRef(map).tag
+    return parseVersion(tag) ? tag : map.asset_versions?.at(-1)?.mapset_version || tag
+  })
   for (const group of groups) group.key = mapSourceCardKey(group.anchor, group.key)
   return groups
 }

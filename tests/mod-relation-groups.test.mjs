@@ -266,7 +266,12 @@ test('详情表只渲染目标、关系、要求、状态四列', () => {
   const row = table.match(/<tr v-for="row in rows"[^>]*>[\s\S]*?<\/tr>/)?.[0] ?? ''
   assert.match(row, /<th scope="row"[^>]*>[\s\S]*?{{ row\.name \|\| '-' }}[\s\S]*?<\/th>/)
   assert.doesNotMatch(row, /relationGroupColumn|row\.group|installByDefault|relationOptional|relationDefault/)
-  assert.match(row, /<td class="dep-kind">[\s\S]*?kindLabel\(row\)[\s\S]*?dep-required-mark[\s\S]*?<\/td>/)
+  assert.match(row, /<span class="dep-kind-label">{{ kindLabel\(row\) }}<span[^>]*\s+class="dep-required-mark"[^>]*>\*<\/span><\/span>/)
+  assert.match(table, /\.dep-kind-label\s*\{\s*white-space:\s*nowrap/)
+  assert.equal([...table.matchAll(/<th scope="col" class="oc2-table-fit"/g)].length, 3)
+  assert.match(table, /\.dep-name-text\s*\{[^}]*min-inline-size:\s*12ch[^}]*text-overflow:\s*ellipsis/)
+  assert.match(table, /\.dep-table tr > :not\(:first-child\)\s*\{[^}]*text-align:\s*center/)
+  assert.match(table, /\.dep-verdict\s*\{[^}]*justify-items:\s*center/)
   assert.match(row, /<td class="dep-req"[^>]*>[\s\S]*?row\.requirement[\s\S]*?lineLabel\(row\.line\)[\s\S]*?<\/td>/)
   assert.match(row, /@click="clickStatus\(row, \$event\)"/)
   assert.doesNotMatch(table, /rowgroup|rowspan|expandedGroups|toggleGroup|dep-member/)

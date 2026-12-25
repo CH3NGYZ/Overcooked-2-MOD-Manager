@@ -27,7 +27,7 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
     let config = state.config.load_or_default();
     let manifest_dir = state.config.manifests_dir();
 
-    let mut mods_updated = 0usize;
+    let mut manifest_updates = Vec::new();
     for mut manifest in archive::read_manifests(&manifest_dir) {
         if manifest.is_manual() {
             continue;
@@ -48,14 +48,7 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
             continue;
         }
         manifest.relations = relations;
-        match archive::write_manifest(&manifest_dir, &manifest) {
-            Ok(()) => mods_updated += 1,
-            Err(error) => log::warn!(
-                "同步 MOD 依赖快照失败：仓库={}，原因={}",
-                manifest.repository_id,
-                error
-            ),
-        }
+        manifest_updates.push(manifest);
     }
 
     /*
@@ -132,6 +125,26 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
             .keys()
             .filter(|id| !entries.contains_key(*id))
             .count();
+    let mut protected_paths = manifest_updates
+        .iter()
+        .map(|manifest| manifest_dir.join(format!("{}.toml", manifest.repository_id)))
+        .collect::<Vec<_>>();
+    if changed > 0 {
+        protected_paths.push(manifest_dir.join("map-relations.json"));
+    }
+    crate::mod_changes::guard::protect_recovery_material(state, &protected_paths)?;
+
+    let mut mods_updated = 0usize;
+    for manifest in manifest_updates {
+        match archive::write_manifest(&manifest_dir, &manifest) {
+            Ok(()) => mods_updated += 1,
+            Err(error) => log::warn!(
+                "同步 MOD 依赖快照失败：仓库={}，原因={}",
+                manifest.repository_id,
+                error
+            ),
+        }
+    }
     let mut maps_updated = 0usize;
     if changed > 0 {
         let snapshots = MapRelationSnapshots {

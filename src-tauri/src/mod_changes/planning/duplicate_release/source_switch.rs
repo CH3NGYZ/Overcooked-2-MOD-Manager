@@ -47,6 +47,12 @@ pub(in crate::mod_changes::planning) fn attach_dependencies(
                     .installed_mods
                     .iter()
                     .any(|item| item.replacement_repository_id.as_deref() == Some(repo.id.as_str()))
+                || request.roots.iter().any(|root| {
+                    root.enabled
+                        && root.member_key.is_none()
+                        && root.candidate_id.is_some()
+                        && root.node_id.strip_prefix("mod:") == Some(repo.id.as_str())
+                })
         })
         .map(|repo| repo.id.clone())
         .collect::<Vec<_>>();

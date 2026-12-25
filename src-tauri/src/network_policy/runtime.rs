@@ -12,6 +12,48 @@ impl NetworkPolicy {
         if let Some(proxy) = self.proxies.get(id) {
             return Some(proxy.id.as_str());
         }
+        let merged_public_proxy = match id {
+            "gh-api-public-eo"
+            | "ghapi-public-eo"
+            | "oc2ghapi-eo"
+            | "oc2ghapi-edgeone"
+            | "gh-api-public-cf"
+            | "ghapi-public-cf"
+            | "oc2ghapi-cf"
+            | "oc2ghapi-cloudflare" => "gh-api-public-eo-cf",
+            "gt-api-public-eo"
+            | "gtapi-public-eo"
+            | "oc2gtapi-eo"
+            | "oc2gtapi-edgeone"
+            | "gt-api-public-cf"
+            | "gtapi-public-cf"
+            | "oc2gtapi-cf"
+            | "oc2gtapi-cloudflare" => "gt-api-public-eo-cf",
+            "gc-api-public-eo"
+            | "gcapi-public-eo"
+            | "oc2gcapi-eo"
+            | "oc2gcapi-edgeone"
+            | "gc-api-public-cf"
+            | "gcapi-public-cf"
+            | "oc2gcapi-cf"
+            | "oc2gcapi-cloudflare" => "gc-api-public-eo-cf",
+            "gh-release-public-eo"
+            | "gh-release-public-cf"
+            | "oc2gh-release-public-eo"
+            | "oc2gh-release-public-edgeone"
+            | "oc2gh-release-public-cf"
+            | "oc2gh-release-public-cloudflare" => "gh-release-public-eo-cf",
+            "gh-raw-public-eo"
+            | "gh-raw-public-cf"
+            | "oc2gh-raw-eo"
+            | "oc2gh-raw-edgeone"
+            | "oc2gh-raw-cf"
+            | "oc2gh-raw-cloudflare" => "gh-raw-public-eo-cf",
+            _ => return None,
+        };
+        if let Some(proxy) = self.proxies.get(merged_public_proxy) {
+            return Some(proxy.id.as_str());
+        }
         // Existing source and proxy selections can reference either registry generation.
         let public_api_alternate = match id {
             "ghapi-public-eo" => Some("gh-api-public-eo"),

@@ -52,6 +52,70 @@ fn retry(workspace: &Workspace, entry: &RecoveryEntry) -> Result<RecoveryReport,
 }
 
 #[test]
+fn failed_recovery_does_not_persist_a_recovery_error() {
+    let workspace = Workspace::new();
+    let directory = interrupted(&workspace);
+    let id = directory.file_name().unwrap().to_str().unwrap().to_owned();
+    workspace.write("a.dll", b"external edit");
+
+    let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+    assert_eq!(report.blocked, [id.clone()]);
+    let journal = durable::read_journal(&directory).unwrap();
+    assert_eq!(journal.state, JournalState::Applying);
+    assert!(journal.recovery_error.is_none());
+    assert_eq!(workspace.read("a.dll"), b"external edit");
+
+    workspace.write("a.dll", b"new");
+    assert_eq!(
+        recover_all(&workspace.journal_root, &workspace.roots)
+            .unwrap()
+            .recovered,
+        [id]
+    );
+    assert_eq!(workspace.read("a.dll"), b"old");
+    assert!(!directory.exists());
+}
+
+#[test]
+fn recovery_stops_before_later_transactions_after_the_first_failure() {
+    let workspace = Workspace::new();
+    workspace.write("first.dll", b"old");
+    workspace.write("second.dll", b"old");
+    let mut transactions = [
+        (
+            "first.dll",
+            workspace.prepare(vec![workspace.file("first.dll", Some(b"new"))]),
+        ),
+        (
+            "second.dll",
+            workspace.prepare(vec![workspace.file("second.dll", Some(b"new"))]),
+        ),
+    ];
+    transactions.sort_by(|(_, left), (_, right)| left.id().cmp(right.id()));
+    for (_, pending) in &mut transactions {
+        pending.journal.state = JournalState::Applying;
+        pending.persist().unwrap();
+        pending.apply_record(0, || {}).unwrap();
+    }
+    let first_id = transactions[0].1.id().to_owned();
+    let first_directory = transactions[0].1.directory.clone();
+    workspace.write(transactions[0].0, b"external edit");
+    let later_target = transactions[1].0;
+    let later_journal = transactions[1].1.directory.join(JOURNAL_FILE);
+    let later_bytes = fs::read(&later_journal).unwrap();
+    drop(transactions);
+
+    let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
+    assert_eq!(report.blocked, [first_id]);
+    assert!(report.recovered.is_empty());
+    assert_eq!(workspace.read(later_target), b"new");
+    assert_eq!(fs::read(later_journal).unwrap(), later_bytes);
+    let journal = durable::read_journal(&first_directory).unwrap();
+    assert_eq!(journal.state, JournalState::Applying);
+    assert!(journal.recovery_error.is_none());
+}
+
+#[test]
 fn application_and_latest_recovery_errors_stay_separate() {
     let workspace = Workspace::new();
     workspace.write("a.dll", b"old");
@@ -80,7 +144,7 @@ fn application_and_latest_recovery_errors_stay_separate() {
     assert_eq!(report.blocked, [entry.id]);
     let entry = get(&workspace);
     assert_eq!(entry.application_error.as_deref(), Some(application));
-    assert!(entry.recovery_error.unwrap().starts_with(check::TARGET));
+    assert!(entry.recovery_error.unwrap().starts_with(check::BACKUP));
     assert_eq!(workspace.read("a.dll"), b"unrelated edit");
 }
 
@@ -113,12 +177,7 @@ fn paused_retry_is_persistent_across_reads_and_only_success_cleans() {
     );
     let failed = get(&workspace);
     assert_eq!(failed.state, RecoveryDecisionState::Paused);
-    assert!(
-        failed
-            .recovery_error
-            .unwrap_or_default()
-            .starts_with(check::BACKUP)
-    );
+    assert!(failed.recovery_error.is_none());
     let report = recover_all(&workspace.journal_root, &workspace.roots).unwrap();
     assert_eq!(report.deferred, [paused.id.clone()]);
     assert_eq!(workspace.read("a.dll"), b"new");
@@ -159,14 +218,7 @@ fn failed_final_cleanup_preserves_pause_and_never_replaces_an_existing_directory
         .find(|entry| entry.id == paused.id)
         .unwrap();
     assert_eq!(pending.state, RecoveryDecisionState::Paused);
-    assert!(pending.recovery_error.is_some());
-    assert_eq!(
-        recover_all(&workspace.journal_root, &workspace.roots)
-            .unwrap()
-            .deferred,
-        [paused.id.clone()]
-    );
-
+    assert!(pending.recovery_error.is_none());
     fs::remove_file(&marker).unwrap();
     fs::remove_dir(&collision).unwrap();
     assert_eq!(retry(&workspace, &pending).unwrap().cleaned, [paused.id]);
@@ -587,7 +639,7 @@ fn legacy_v2_error_is_not_reclassified_and_validation_does_not_upgrade_v2() {
     let failed = get(&workspace);
     assert_eq!(failed.legacy_error, entry.legacy_error);
     assert!(failed.application_error.is_none());
-    assert!(failed.recovery_error.is_some());
+    assert!(failed.recovery_error.is_none());
     assert_eq!(workspace.read("a.dll"), b"external edit");
 }
 

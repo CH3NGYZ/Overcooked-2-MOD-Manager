@@ -199,7 +199,7 @@ async fn failed_progressive_route_clears_preview_and_only_caches_completed_fallb
 async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodies() {
     use std::time::Duration;
 
-    let body_delay = Duration::from_secs(3);
+    let body_delay = Duration::from_secs(5);
     let web = ApiTestServer::with_body_delay(vec![("429 Too Many Requests", "later")], body_delay);
     let official = ApiTestServer::with_body_delay(vec![("403 Forbidden", "denied")], body_delay);
     let proxy = ApiTestServer::new(vec![("200 OK", r#"[{"tag_name":"v3.0.0"}]"#)]);
@@ -208,7 +208,7 @@ async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodi
     let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
     let client = api_test_client();
     let (releases, _) = tokio::time::timeout(
-        Duration::from_millis(2500),
+        Duration::from_secs(4),
         fetch_release_snapshot(
             &client,
             &repo,

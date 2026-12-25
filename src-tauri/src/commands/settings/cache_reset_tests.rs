@@ -55,37 +55,76 @@ fn cache_reset_preserves_all_compression_materials_and_resets_release_completene
 }
 
 #[test]
-fn cache_reset_keeps_files_and_config_when_journal_recovery_is_required() {
+fn cache_reset_continues_after_a_known_automatic_recovery_failure() {
+    use crate::mod_changes::transaction::{
+        self, FileChange, Fingerprint, Mutation, RootKind, StagedFile, TransactionPath,
+        TransactionRoots,
+    };
+
     let temporary = tempfile::tempdir().unwrap();
-    let data = temporary.path().join("data");
+    let root = fs::canonicalize(temporary.path()).unwrap();
+    let data = root.join("data");
+    let game = root.join("game");
+    let target = game.join("BepInEx/plugins/fixture.dll");
+    fs::create_dir_all(game.join("BepInEx/core")).unwrap();
+    fs::create_dir_all(game.join("BepInEx/plugins")).unwrap();
+    fs::write(game.join("BepInEx/core/BepInEx.dll"), b"loader").unwrap();
+    fs::write(&target, b"installed").unwrap();
     let state = AppState::with_config(ConfigService::for_test(data.clone()));
     let mut config = crate::config::default_config();
-    config.game.path = temporary
-        .path()
-        .join("missing-game")
-        .to_string_lossy()
-        .into_owned();
+    config.game.path = game.to_string_lossy().into_owned();
     config.ui_zoom = 1.5;
     state.config.save(&config).unwrap();
-    let config_before = fs::read(state.config.config_path()).unwrap();
     let cache = state.config.cache_dir();
     fs::create_dir_all(&cache).unwrap();
-    let cached = cache.join("must-survive.download");
+    let cached = cache.join("pending-data.download");
     fs::write(&cached, b"pending data").unwrap();
-    let journal = data
-        .join("mod-change-transactions")
-        .join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir_all(&journal).unwrap();
-    fs::write(journal.join("journal.json"), b"interrupted journal").unwrap();
+    let source = data.join("replacement.dll");
+    fs::write(&source, b"replacement").unwrap();
+    let transaction_root = state.config.mod_change_transactions_dir();
+    let pending = transaction::prepare(
+        &transaction_root,
+        &TransactionRoots {
+            game_root: game,
+            data_root: data,
+        },
+        vec![Mutation::File(FileChange {
+            target: TransactionPath {
+                root: RootKind::Game,
+                relative: "BepInEx/plugins/fixture.dll".into(),
+            },
+            source: Some(StagedFile::capture(source).unwrap()),
+            expected: Fingerprint::capture(&target).unwrap(),
+            require_single_link: false,
+        })],
+    )
+    .unwrap();
+    drop(pending);
+    let directory = fs::read_dir(&transaction_root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let journal_path = directory.join("journal.json");
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    journal["state"] = "applying".into();
+    journal["records"][0]["phase"] = "applied".into();
+    fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+    fs::write(&target, b"external edit").unwrap();
 
+    assert!(reset_ui_in(&state).unwrap().ok);
+
+    assert!(!cached.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"external edit");
     assert_eq!(
-        reset_ui_in(&state).unwrap_err(),
-        "modChanges.recoveryRequired"
+        state.config.load().unwrap().ui_zoom,
+        crate::config::default_ui_zoom()
     );
-
-    assert_eq!(fs::read(&cached).unwrap(), b"pending data");
-    assert_eq!(fs::read(state.config.config_path()).unwrap(), config_before);
-    assert!(journal.join("journal.json").exists());
+    assert!(journal_path.exists());
+    assert!(directory.join("before/0").is_file());
+    assert!(directory.join("after/0").is_file());
 }
 
 #[cfg(windows)]

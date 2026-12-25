@@ -206,7 +206,7 @@ impl PreparedTransaction {
                     .any(|record| record.phase == RecordPhase::Applied)
                     || self.journal.created_directory_count != 0;
                 self.journal.application_error = Some(error.clone());
-                if let Err(restore_error) = self.rollback() {
+                if let Err(restore_error) = self.rollback_after_apply_failure() {
                     self.record_recovery_error(&restore_error);
                     let stage = if entered_live_write || applied {
                         "rollback_failed"

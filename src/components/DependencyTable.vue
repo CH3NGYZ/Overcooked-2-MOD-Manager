@@ -100,9 +100,8 @@ function lineLabel(line: DependencyRow['line']): string {
               <span class="dep-name-text">{{ row.name || '-' }}</span>
             </th>
             <td class="dep-kind">
-              <span class="dep-kind-label">{{ kindLabel(row) }}</span>
-              <span v-if="row.kind === 'requires' && !row.optional"
-                class="dep-required-mark" aria-hidden="true">*</span>
+              <span class="dep-kind-label">{{ kindLabel(row) }}<span v-if="row.kind === 'requires' && !row.optional"
+                class="dep-required-mark" aria-hidden="true">*</span></span>
             </td>
             <td class="dep-req" :title="row.requirement">
               <span class="mono">{{ row.requirement || '-' }}</span>
@@ -154,8 +153,10 @@ function lineLabel(line: DependencyRow['line']): string {
   white-space: nowrap;
 }
 
+.dep-table thead th:first-child { text-align: start; }
 .dep-table tr > :not(:first-child) {
   border-inline-start: 1px solid var(--oc2-table-line);
+  text-align: center;
 }
 
 .dep-kind,
@@ -163,11 +164,7 @@ function lineLabel(line: DependencyRow['line']): string {
   color: var(--oc2-text-3);
 }
 
-.dep-kind { text-align: center; }
-.dep-kind-label,
-.dep-kind .dep-line { white-space: nowrap; }
-
-.dep-kind-label { display: inline-block; }
+.dep-kind-label { white-space: nowrap; }
 
 .dep-req .mono {
   display: inline-block;
@@ -199,7 +196,7 @@ function lineLabel(line: DependencyRow['line']): string {
 
 .dep-verdict {
   display: grid;
-  justify-items: start;
+  justify-items: center;
   gap: 2px;
 }
 

@@ -486,6 +486,7 @@ impl NetworkPolicy {
                     }
                     "github-public" | "github-public-mod" | "github-public-map" => "github-global",
                     "github-cn" | "github-cn-mod" | "github-cn-map" => "github-mainland",
+                    "qingyuqingxue-map-proxy-only" => "qingyuqingxue-map-cn",
                     "github-global" | "github-global-mod" | "github-global-map" => "github-public",
                     _ => return None,
                 })

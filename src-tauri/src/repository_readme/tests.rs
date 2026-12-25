@@ -262,9 +262,9 @@ fn readme_plan_expands_the_repository_raw_override_with_the_exact_branch() {
         assert_eq!(candidate.route, DownloadRoute::Proxy);
         assert_eq!(
             candidate.url,
-            "https://oc2gh.5882778.xyz/acme/mod/raw/refs/heads/release/1.x/README.md"
+            "https://gh.ch3ng.top/acme/mod/raw/refs/heads/release/1.x/README.md"
         );
-        assert_eq!(candidate.public_route_id(), Some("oc2gh-raw-eo"));
+        assert_eq!(candidate.public_route_id(), Some("gh-raw-public-eo-cf"));
         assert!(!plan.execution.race);
         assert_eq!(plan.execution.max_parallelism, 1);
     }

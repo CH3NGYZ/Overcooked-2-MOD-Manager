@@ -228,7 +228,7 @@ pub(super) fn write_repair(
     progress.phase(PREPARE, "restore_data");
     let preparation_time = transaction::time_phase(op, "diy_prepare_data");
     verify_target(state, initial)?;
-    guard::check_unscoped_write(state)?;
+    guard::ensure_recovered(state)?;
     let roots = &initial.roots;
     let old = &initial.trees;
     let new_plugins = staged.game_root.join(mods::file_state::PLUGINS_DIR);
@@ -245,7 +245,7 @@ pub(super) fn write_repair(
     verify_backup()?;
     {
         let _prune_time = transaction::time_phase(op, "diy_prune_old_backups");
-        storage::prune_repair_backups(&backup.path, &roots.game_root)?;
+        storage::prune_repair_backups(state, &backup.path, &roots.game_root)?;
     }
     let mut manifest_changes = manifests::mutations(roots, staged_data, &backup.path, op)?;
     let mut consumed = Vec::new();

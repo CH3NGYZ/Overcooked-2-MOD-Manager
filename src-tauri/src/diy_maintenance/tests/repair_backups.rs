@@ -1,7 +1,10 @@
 use super::*;
 use crate::mod_changes::{
     session::SessionLease,
-    transaction::{Mutation, RootKind, TransactionPath, TreeChange},
+    transaction::{
+        FileChange, Fingerprint, Mutation, RootKind, StagedFile, TransactionPath, TransactionRoots,
+        TreeChange,
+    },
 };
 
 fn older_backup(state: &AppState, game: &Path) -> PathBuf {
@@ -82,7 +85,7 @@ fn incomplete_current_backup_cannot_authorize_pruning() {
         storage::REPAIR_BACKUP_MARKER,
         b"interrupted write",
     );
-    let error = storage::prune_repair_backups(&current, &fixture.game).unwrap_err();
+    let error = storage::prune_repair_backups(&fixture.state, &current, &fixture.game).unwrap_err();
     assert_eq!(
         crate::locale_tag::diagnostic_tag(&error),
         "modChanges.writeInstallBackup"
@@ -92,7 +95,7 @@ fn incomplete_current_backup_cannot_authorize_pruning() {
 }
 
 #[test]
-fn pending_recovery_protects_an_old_backup() {
+fn failed_recovery_protects_an_old_backup_from_pruning() {
     let fixture = fixture();
     old_framework(&fixture);
     let state = &fixture.state;
@@ -100,32 +103,56 @@ fn pending_recovery_protects_an_old_backup() {
     let initial = preflight(state, &request_for(state, false, false)).unwrap();
     let progress = Reporter::new(|_| {});
     let backup = backup_plugins(state, &initial, &progress).unwrap();
-    let relative = inventory::relative(&initial.roots.data_root, &old).unwrap();
-    let _pending = transaction::prepare(
+    let target = old.join("plugins/old.dll");
+    let relative = inventory::relative(&initial.roots.data_root, &target).unwrap();
+    let pending = transaction::prepare(
         &state.config.mod_change_transactions_dir(),
         &initial.roots,
-        vec![Mutation::Tree(TreeChange {
+        vec![Mutation::File(FileChange {
             target: TransactionPath {
                 root: RootKind::Data,
                 relative,
             },
             source: None,
-            expected: Fingerprint::capture(&old).unwrap(),
+            expected: Fingerprint::capture(&target).unwrap(),
+            require_single_link: false,
         })],
     )
     .unwrap();
+    let transaction_directory = state
+        .config
+        .mod_change_transactions_dir()
+        .join(pending.id());
+    let failure = pending
+        .apply_checked(
+            || false,
+            || Ok(()),
+            || {
+                fs::write(&target, b"external edit").unwrap();
+                Err("modChanges.targetChanged".into())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert!(transaction::needs_recovery(&failure));
+
     let operation = uuid::Uuid::new_v4().to_string();
-    let result = write_repair(
-        state,
-        &initial,
-        &fixture.staged,
-        &backup,
-        &progress,
-        &operation,
+    assert_eq!(
+        write_repair(
+            state,
+            &initial,
+            &fixture.staged,
+            &backup,
+            &progress,
+            &operation,
+        )
+        .unwrap_err(),
+        "modChanges.recoveryMaterialProtected"
     );
-    assert_eq!(result.unwrap_err(), "modChanges.recoveryRequired");
-    assert!(old.join("plugins/old.dll").is_file());
+
+    assert_eq!(fs::read(&target).unwrap(), b"external edit");
     assert!(old.join(storage::REPAIR_BACKUP_MARKER).is_file());
+    assert!(transaction_directory.join("before/0").is_file());
     assert!(fixture.game.join(OLD).exists());
     assert!(!fixture.game.join(NEW).exists());
 }

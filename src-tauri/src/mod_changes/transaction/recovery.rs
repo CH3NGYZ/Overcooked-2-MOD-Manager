@@ -6,6 +6,14 @@ pub(super) const CLEANED_PREFIX: &str = ".cleaned-";
 
 impl PreparedTransaction {
     pub(super) fn rollback(&mut self) -> Result<(), String> {
+        self.rollback_inner(false)
+    }
+
+    pub(super) fn rollback_after_apply_failure(&mut self) -> Result<(), String> {
+        self.rollback_inner(true)
+    }
+
+    fn rollback_inner(&mut self, continue_after_guarded_failure: bool) -> Result<(), String> {
         if self.journal.state == JournalState::Prepared {
             // The initial validation can fail because the user changed a target. Pending
             // operations never owned that target and must not attempt to restore it.
@@ -13,8 +21,6 @@ impl PreparedTransaction {
             self.persist()?;
             return self.cleanup();
         }
-        self.journal.state = JournalState::RecoveryRequired;
-        self.persist()?;
         let mut blocked = None;
         for index in (0..self.journal.records.len()).rev() {
             if matches!(
@@ -42,7 +48,9 @@ impl PreparedTransaction {
                     "rollback_record",
                     &error,
                 );
-                if self.journal.records[index].operation.guards_original() {
+                if continue_after_guarded_failure
+                    && self.journal.records[index].operation.guards_original()
+                {
                     blocked.get_or_insert(error);
                     continue;
                 }
@@ -58,6 +66,9 @@ impl PreparedTransaction {
                     error,
                 );
             })?;
+        }
+        if let Some(error) = blocked {
+            return Err(error);
         }
         for parent in self.journal.created_directories[..self.journal.created_directory_count]
             .iter()
@@ -83,9 +94,6 @@ impl PreparedTransaction {
                     return Err(paths::io_error(error));
                 }
             }
-        }
-        if let Some(error) = blocked {
-            return Err(error);
         }
         self.journal.state = JournalState::Cleaned;
         self.persist()?;

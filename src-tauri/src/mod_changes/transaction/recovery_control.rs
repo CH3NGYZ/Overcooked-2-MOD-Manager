@@ -353,8 +353,13 @@ pub(crate) fn recover_all(
         if record.entry.archived {
             continue;
         }
-        match record.entry.state {
-            RecoveryDecisionState::Automatic => recover(record, &mut report),
+        let state = record.entry.state;
+        match state {
+            RecoveryDecisionState::Automatic => {
+                if !recover(record, &mut report) {
+                    break;
+                }
+            }
             RecoveryDecisionState::Paused => report.deferred.push(record.entry.id),
             RecoveryDecisionState::Abandoned => report.blocked.push(record.entry.id),
         }
@@ -382,7 +387,7 @@ pub(crate) fn retry_recovery(
     Ok(report)
 }
 
-fn recover(record: RecoveryRecord, report: &mut RecoveryReport) {
+fn recover(record: RecoveryRecord, report: &mut RecoveryReport) -> bool {
     let RecoveryRecord {
         directory,
         entry: RecoveryEntry { id, .. },
@@ -407,15 +412,19 @@ fn recover(record: RecoveryRecord, report: &mut RecoveryReport) {
             } else {
                 pending.rollback()
             };
-            result
-                .map(|()| cleanup)
-                .inspect_err(|error| pending.record_recovery_error(error))
+            result.map(|()| cleanup)
         }
         (_, error) => Err(error.unwrap_or_else(|| paths::INVALID.into())),
     };
     match result {
-        Ok(true) => report.cleaned.push(id.clone()),
-        Ok(false) => report.recovered.push(id.clone()),
+        Ok(true) => {
+            report.cleaned.push(id.clone());
+            true
+        }
+        Ok(false) => {
+            report.recovered.push(id.clone());
+            true
+        }
         Err(error) => {
             log::error!(
                 "批次 {:?} 恢复被阻止，保留恢复材料：记录={:?}，原因={:?}",
@@ -424,6 +433,7 @@ fn recover(record: RecoveryRecord, report: &mut RecoveryReport) {
                 crate::locale_tag::diagnostic_tag(&error)
             );
             report.blocked.push(id.clone());
+            false
         }
     }
 }

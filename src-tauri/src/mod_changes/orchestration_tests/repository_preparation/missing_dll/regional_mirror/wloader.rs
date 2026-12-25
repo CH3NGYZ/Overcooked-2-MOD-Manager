@@ -426,3 +426,85 @@ async fn wloader_split_mirror_cannot_adopt_an_unclaimed_incoming_path() {
     assert_eq!(test.server.request_count(), test.part_count);
     assert_eq!(test.snapshot(), before);
 }
+
+#[tokio::test]
+async fn wloader_gitcode_to_github_same_card_reclaims_the_same_manifest_and_path() {
+    let mut test = WLoaderFixture::new(false);
+    let state = &test.fixture.state;
+    let mut config = state.config.load().unwrap();
+    let previous = config
+        .repositories
+        .iter_mut()
+        .find(|repo| repo.id == test.old.repository_id)
+        .unwrap();
+    previous.provider = Provider::Gitcode;
+    previous.username = "CH3NGYZ".into();
+    previous.repository_group = Some("wloader-three-way".into());
+    previous.cross_region_for = Some("cn".into());
+    let target = config
+        .repositories
+        .iter_mut()
+        .find(|repo| repo.id == test.next_id)
+        .unwrap();
+    target.repository_group = Some("wloader-three-way".into());
+    target.cross_region_for = Some("cn".into());
+    let mut gitee = wloader_repository(true);
+    gitee.id = "wloader-gitee-extra".into();
+    gitee.repository_group = Some("wloader-three-way".into());
+    gitee.cross_region_for = Some("cn".into());
+    config.repositories.push(gitee);
+    let mut consumer = repository(
+        "WLoaderConsumer",
+        "fixture.wloader-consumer",
+        &["1.0.0"],
+        vec![requires(RUNTIME_WLOADER_GUID, ">=4.2.0,<5")],
+    );
+    consumer.install_target = "BepInEx/plugins".into();
+    config.repositories.push(consumer);
+    let binding = test.old.repository_binding.as_mut().unwrap();
+    binding.provider = Provider::Gitcode;
+    binding.owner = "CH3NGYZ".into();
+    state
+        .config
+        .save_with_selection(&mut config, Some("global"), None)
+        .unwrap();
+    test.write_old(&test.old);
+    install(
+        &test.fixture,
+        "WLoaderConsumer",
+        "fixture.wloader-consumer",
+        "1.0.0",
+        true,
+    );
+    let plan = test.plan_switch();
+    assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+    let outcome = preparation::prepare(state.clone(), plan.plan_id, |_| {}).await;
+    assert!(
+        outcome.manifest_overwrite.is_none(),
+        "{:?}",
+        outcome.manifest_overwrite
+    );
+    let ready = prepared_plan(outcome, &test.next.tag);
+    let mut session = take(&test.fixture, &ready);
+    execution::commit(state, &mut session, |_| {}).unwrap();
+
+    assert_eq!(test.server.request_count(), test.part_count);
+    let manifests = archive::read_manifests(&state.config.manifests_dir());
+    assert_eq!(manifests.len(), 2, "{manifests:?}");
+    let installed = manifests
+        .iter()
+        .find(|manifest| manifest.repository_id == test.next_id)
+        .unwrap();
+    assert_eq!(installed.repository_binding.as_ref(), Some(&test.next));
+    assert_eq!(
+        installed.files.iter().cloned().collect::<BTreeSet<_>>(),
+        test.old.files.iter().cloned().collect()
+    );
+    assert!(manifests.iter().any(|manifest| {
+        manifest.repository_id == "WLoaderConsumer" && manifest.release_tag == "v1.0.0"
+    }));
+    assert_eq!(
+        fs::read(test.fixture.game.join(game_path(CORE))).unwrap(),
+        test.files[0].1
+    );
+}

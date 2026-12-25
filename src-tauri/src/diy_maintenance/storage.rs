@@ -1,8 +1,12 @@
 use crate::{
+    app_state::AppState,
     file_check,
     file_metadata::FileIdentity,
     framework::ensure_copy_paths_disjoint,
-    mod_changes::transaction::{self, Fingerprint},
+    mod_changes::{
+        guard,
+        transaction::{self, Fingerprint},
+    },
     mods::file_state::PLUGINS_DIR,
 };
 use std::{
@@ -272,7 +276,11 @@ fn has_repair_backup_mark(path: &Path, game: &FileIdentity) -> bool {
         && actual == expected
 }
 
-pub(super) fn prune_repair_backups(current: &Path, game: &Path) -> Result<(), String> {
+pub(super) fn prune_repair_backups(
+    state: &AppState,
+    current: &Path,
+    game: &Path,
+) -> Result<(), String> {
     let group = repair_backup_group(current)?;
     let game = directory_identity(game)?;
     if !has_repair_backup_mark(current, &game) {
@@ -297,6 +305,7 @@ pub(super) fn prune_repair_backups(current: &Path, game: &Path) -> Result<(), St
         {
             continue;
         }
+        guard::protect_recovery_material(state, std::slice::from_ref(&path))?;
         let Some(children) = read_directory(&path)? else {
             continue;
         };

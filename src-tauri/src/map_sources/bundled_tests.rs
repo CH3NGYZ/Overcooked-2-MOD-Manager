@@ -73,7 +73,11 @@ fn bundled_map_example_resolves_and_parses_its_child_document() {
 fn builtin_map_index_declares_only_sources() {
     let doc = index_document();
     assert!(doc.maps.is_empty(), "索引只声明源，条目在各自源里");
-    assert_eq!(doc.map_sources.last().unwrap().id, "community-maps");
+    assert!(
+        doc.map_sources
+            .iter()
+            .any(|source| source.id == "community-maps")
+    );
     for id in [
         "maps-yeru773-winter",
         "waitwind-maps",

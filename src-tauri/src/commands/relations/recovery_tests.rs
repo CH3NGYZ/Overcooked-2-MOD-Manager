@@ -8,7 +8,7 @@ use crate::models::{Provider, RelationKind, RepositoryRelation};
 use std::fs;
 
 #[test]
-fn dependency_snapshot_sync_keeps_manifests_when_an_applying_journal_cannot_recover() {
+fn dependency_snapshot_sync_preserves_manifests_when_recovery_conflicts_with_its_path() {
     let temporary = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(temporary.path()).unwrap();
     let game = root.join("game");
@@ -101,8 +101,8 @@ fn dependency_snapshot_sync_keeps_manifests_when_an_applying_journal_cannot_reco
     let config_before = fs::read(state.config.config_path()).unwrap();
 
     assert_eq!(
-        sync_dependency_snapshots_in(&state).err().as_deref(),
-        Some("modChanges.recoveryRequired")
+        sync_dependency_snapshots_in(&state).unwrap_err(),
+        "modChanges.recoveryMaterialProtected"
     );
 
     assert_eq!(fs::read(&target).unwrap(), edited);

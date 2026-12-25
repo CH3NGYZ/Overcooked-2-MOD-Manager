@@ -130,7 +130,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
             ordinary_plan.as_str(),
             vec![PlanStep::Official, proxy_step.clone()],
         ),
-        ("qingyuqingxue-map-proxy-only", vec![proxy_step]),
+        ("qingyuqingxue-map-cn", vec![proxy_step]),
     ] {
         policy.plans.get_mut(plan_id).unwrap().api.route = route;
     }

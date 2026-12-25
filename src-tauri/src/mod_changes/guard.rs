@@ -54,15 +54,16 @@ pub(crate) fn list(state: &AppState) -> Result<Vec<RecoveryEntry>, String> {
 }
 
 fn can_plan(entry: &RecoveryEntry) -> bool {
-    entry.archived || entry.state == RecoveryDecisionState::Paused && entry.scope_known
+    entry.archived || entry.scope_known && entry.state != RecoveryDecisionState::Abandoned
 }
 
 fn blocks_unscoped_write(entry: &RecoveryEntry) -> bool {
-    !entry.archived
-        || entry
-            .paths
-            .iter()
-            .any(|path| path.kind != transaction::RecoveryPathKind::Journal)
+    !entry.archived && (entry.state != RecoveryDecisionState::Automatic || !entry.scope_known)
+        || entry.archived
+            && entry
+                .paths
+                .iter()
+                .any(|path| path.kind != transaction::RecoveryPathKind::Journal)
 }
 
 pub(super) fn records_for_plan(
@@ -77,7 +78,7 @@ pub(super) fn records_for_plan(
     Ok(entries)
 }
 
-/// Call while holding operation, including the eventual write.
+/// Call while holding operation. Failed automatic recovery is retried without a global gate.
 pub(crate) fn check_unscoped_write(state: &AppState) -> Result<(), String> {
     // Journal protection does not depend on the selected game. Avoid loading a
     // configuration here: loading can repair or migrate it even on rejection.
@@ -91,16 +92,23 @@ pub(crate) fn check_unscoped_write(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn protect_recovery_material(
+    state: &AppState,
+    paths: &[std::path::PathBuf],
+) -> Result<(), String> {
+    super::recovery_scope::protect_unscoped_writes(state, paths)
+}
+
 /// Call while holding operation. Known pauses/archives only allow planning;
 /// committing requires an independent, fresh path check.
 pub(super) fn ensure_plannable(state: &AppState) -> Result<bool, String> {
-    let recovered = try_automatic(state).map_err(gate_error)?;
+    let recovered = try_automatic(state)?;
     records_for_plan(state, None)?;
     Ok(recovered)
 }
 
 pub(crate) fn ensure_recovered(state: &AppState) -> Result<bool, String> {
-    let recovered = try_automatic(state).map_err(gate_error)?;
+    let recovered = try_automatic(state)?;
     check_unscoped_write(state)?;
     Ok(recovered)
 }
@@ -151,9 +159,6 @@ pub(crate) fn try_automatic(state: &AppState) -> Result<bool, String> {
     let report = recover_files(state, &roots, || {
         transaction::recover_all(&state.config.mod_change_transactions_dir(), &roots)
     })?;
-    if !report.blocked.is_empty() {
-        return Err(REQUIRED.into());
-    }
     Ok(!report.recovered.is_empty() || !report.cleaned.is_empty())
 }
 

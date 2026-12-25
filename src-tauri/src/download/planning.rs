@@ -329,6 +329,7 @@ fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> boo
                 | "ghproxy-it"
                 | "oc2gh-release-public-eo"
                 | "oc2gh-release-public-cf"
+                | "gh-release-public-eo-cf"
         ),
         Intent::Raw => matches!(
             id,
@@ -341,6 +342,7 @@ fn former_mainland_proxy(id: &str, intent: crate::network_policy::Intent) -> boo
                 | "wget-la-raw"
                 | "oc2gh-raw-eo"
                 | "oc2gh-raw-cf"
+                | "gh-raw-public-eo-cf"
         ),
         _ => false,
     }

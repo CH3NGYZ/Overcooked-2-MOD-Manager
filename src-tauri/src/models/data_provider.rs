@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn cloudflare_entry_matches_the_registered_raw_proxy_even_outside_default_routes() {
         let policy = crate::network_policy::NetworkPolicy::bundled().unwrap();
-        let cloudflare = policy.proxies["oc2gh-raw-cf"].legacy_entry();
+        let cloudflare = policy.proxies["oc2gh-release-cf"].legacy_entry();
         let github_document = DataProvider::Github.document("mods.toml");
         let cloudflare_document = DataProvider::Cloudflare.document("mods.toml");
         assert_eq!(

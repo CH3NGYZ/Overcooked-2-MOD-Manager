@@ -99,6 +99,29 @@ fn conflict_token(session: &PlanSession) -> String {
 }
 
 #[test]
+fn failed_automatic_recovery_does_not_gate_an_unrelated_install() {
+    let fixture = recovery_fixture();
+    let directory = interrupt(&fixture);
+    write(&fixture.game.join(TARGET), b"external edit");
+    let before = recovery(&fixture.state, &directory);
+    let recovery_error = before.recovery_error.clone();
+    let target = fingerprint(&fixture.game.join(TARGET));
+
+    let mut session = plan(&fixture, "two", "v1.0.0");
+    guard::check_unscoped_write(&fixture.state).unwrap();
+    execution::commit_with_recovery(&fixture.state, &mut session, None, |_| {}).unwrap();
+
+    assert_eq!(fingerprint(&fixture.game.join(TARGET)), target);
+    assert_eq!(
+        fs::read(fixture.game.join(OTHER)).unwrap(),
+        mods::plugin_blob("fixture-two", "two", "1.0.0")
+    );
+    let after = recovery(&fixture.state, &directory);
+    assert_eq!(after.state, RecoveryDecisionState::Automatic);
+    assert_eq!(after.recovery_error, recovery_error);
+}
+
+#[test]
 fn paused_transaction_survives_new_state_and_only_retry_restores_and_cleans() {
     let fixture = recovery_fixture();
     let original = fingerprint(&fixture.game.join(TARGET));

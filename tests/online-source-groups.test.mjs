@@ -103,9 +103,9 @@ test('binding wins over replacement/possible IDs; grouped time uses all members,
   const groups = modGroups(config, [mod])
   const group = groups[1]
   assert.deepEqual(ids(group.installed), ['global'])
-  assert.equal(selectedSource(group), foreign)
-  assert.equal(selectedSource(group, current.id), current)
-  assert.equal(selectedSource(group, 'stale'), foreign)
+  assert.equal(selectedSource(group), current)
+  assert.equal(selectedSource(group, foreign.id), foreign)
+  assert.equal(selectedSource(group, 'stale'), current)
   assert.equal(selectedSource(modGroups(config, [{ repository_ids: ['global'] }])[1]), current)
   for (const item of [current, foreign]) {
     const rows = sortOnlineModsByTime([other, item], target => groups.find(g => g.members.includes(target)))
@@ -113,6 +113,37 @@ test('binding wins over replacement/possible IDs; grouped time uses all members,
     assert.equal(rows[0].time.timestamp, Date.parse('2026-12-01'))
     assert.equal(onlineModRelease(rows[0].repo).tag_name, item === current ? 'v2.0' : 'v1.0')
   }
+})
+
+test('a GitHub installation does not override a newer Gitee release or the same-version provider preference', () => {
+  const gitcode = repo('gitcode')
+  const github = mirror({ cached_releases: [release('v2.0', '2026-01-01')] })
+  for (const [tag, expected] of [['v2.1-beta.1', 'gitee'], ['v2.0-fix.1', 'gitcode'], ['v2.0', 'gitcode']]) {
+    const gitee = repo('gitee', { provider: 'gitee', cached_releases: [release(tag, '2026-01-01')] })
+    const installed = [{ repository_id: github.id }]
+    const [both] = modGroups(configFor([gitee, github, gitcode]), installed)
+    const [withoutGitCode] = modGroups(configFor([github, gitee]), installed)
+    assert.equal(selectedSource(both).id, expected)
+    assert.equal(selectedSource(withoutGitCode), tag === 'v2.0-fix.1' ? github : gitee)
+    assert.deepEqual(both.installed, [github])
+    assert.equal(selectedSource(both, github.id), github)
+  }
+})
+
+test('map sources sort by version and prefer the author over the same-platform community discovery', () => {
+  const github = map('foreign', { provider: 'github', latest_tag: 'v1.2.3-fix.1', region_alternative: true })
+  const community = map('discovered', { source_id: 'gitee-map-community', latest_tag: 'v1.2.4-beta.1' })
+  const author = map('author', { latest_tag: '1.2.4-beta1' })
+  const gitcode = map('gitcode', { provider: 'gitcode', latest_tag: 'v1.2.3-fix.1' })
+  const unknown = map('unknown', { latest_tag: 'nightly' })
+  const declaredVersion = map('declared', { latest_tag: 'release-42', asset_versions: [{ mapset_version: '1.2.5', info_version: '3.0' }] })
+  const [group] = onlineMapGroups([unknown, community, github, gitcode, author, declaredVersion], [local])
+  assert.deepEqual(ids(group.members), ['declared', 'author', 'discovered', 'gitcode', 'foreign', 'unknown'])
+  assert.equal(selectedSource(group), declaredVersion)
+  assert.equal(selectedSource(group, author.id), author)
+  assert.equal(selectedSource(group, github.id), github)
+  assert.deepEqual(group.installed, [github])
+  assert.equal(group.anchor, unknown)
 })
 
 test('mapid is ASCII-insensitive; conflicting identities and ambiguous triples never bridge distinct mapids', () => {
@@ -131,15 +162,15 @@ test('mapid is ASCII-insensitive; conflicting identities and ambiguous triples n
   assert.deepEqual(members(onlineMapGroups([legacy, map('old')], [])), [['legacy', 'old']])
 })
 
-test('installed map or local anchor by default; no orphan or disabled alternative; browsing does not rebind or infer a release update', () => {
+test('falls back to the current-region map when versions cannot be compared, without rebinding the installed source', () => {
   const other = map('foreign', { region_alternative: true, latest_package_uploaded_at: 100 })
   const here = map('here', { latest_package_uploaded_at: 200 })
   const rows = [other, here, map('disabled', { enabled: false })]
   const [group] = onlineMapGroups(rows, [local])
   assert.deepEqual(ids(group.members), ['foreign', 'here'])
-  assert.equal(selectedSource(group), other)
+  assert.equal(selectedSource(group), here)
   assert.equal(selectedSource(onlineMapGroups(rows, [])[0]), here)
-  assert.equal(selectedSource(group, 'here'), here)
+  assert.equal(selectedSource(group, 'foreign'), other)
   assert.equal(group.time.timestamp, 200)
   assert.equal(mapCardActionLabel(here, [local], rows), 'mapVersion.switchSource')
   assert.equal(mapCardSwitchTarget(here, [local]), local)
@@ -171,12 +202,12 @@ test('searches any member once, resolves late focus in collapsed directories and
   assert.deepEqual(ids(cards.visible.value), ['here'])
   const choice = cards.sourceChoice(current)
   assert.equal(choice.options.length, 2)
-  assert.match(choice.options[0].label, /Gitee.*r1.*here/)
-  assert.match(choice.options[1].label, /GitHub.*v14.*foreign/)
+  assert.match(choice.options[0].label, /GitHub.*v14.*foreign/)
+  assert.match(choice.options[1].label, /Gitee.*r1.*here/)
   catalog.value = [current, { ...foreign, latest_tag: 'v15' }]
   await nextTick()
   assert.equal(cards.visible.value[0], current)
-  assert.match(cards.sourceChoice(current).options[1].label, /v15/)
+  assert.match(cards.sourceChoice(current).options[0].label, /v15/)
   query.value = 'no match'
   assert.deepEqual(cards.visible.value, [])
   query.value = ''

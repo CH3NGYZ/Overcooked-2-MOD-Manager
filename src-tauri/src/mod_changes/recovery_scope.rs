@@ -249,6 +249,29 @@ fn read_paths(
     Ok(())
 }
 
+pub(super) fn protect_unscoped_writes(state: &AppState, paths: &[PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let writes = paths
+        .iter()
+        .map(|path| Location::read(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    for record in guard::list(state)? {
+        for affected in record
+            .paths
+            .iter()
+            .filter(|affected| affected.kind != RecoveryPathKind::Journal)
+        {
+            let recovery_path = Location::read(&affected.path)?;
+            if writes.iter().any(|write| write.overlaps(&recovery_path)) {
+                return Err(MATERIAL_PROTECTED.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn review(
     state: &AppState,
     session: &PlanSession,

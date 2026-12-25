@@ -317,21 +317,21 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
     let official = "https://api.github.com/repos/a/b/releases?per_page=100&page=2";
     let mut policy = NetworkPolicy::shared().unwrap().clone();
     let plan_id = policy
-        .plan("github-public", &Provider::Github)
+        .plan("github-global", &Provider::Github)
         .unwrap()
         .id
         .clone();
     let plan = policy.plans.get_mut(&plan_id).unwrap();
     plan.api.route = vec![
         Step::Proxy {
-            id: "oc2ghapi-eo".into(),
+            id: "gh-api-public-eo-cf".into(),
         },
         Step::Proxy {
             id: "fixture-preferred-api".into(),
         },
         Step::Official,
     ];
-    let proxy = policy.proxies.get_mut("oc2ghapi-eo").unwrap();
+    let proxy = policy.proxies.get_mut("gh-api-public-eo-cf").unwrap();
     proxy.template = "https://alternate.example/{url_path}".into();
     proxy.use_cloudflare_preferred_ip = false;
     let mut sibling = proxy.clone();
@@ -346,7 +346,7 @@ fn default_repository_api_plan_respects_the_snapshot_order_and_registry() {
                     (
                         "https://alternate.example/repos/a/b/releases?per_page=100&page=2".into(),
                         None,
-                        Some("oc2ghapi-eo".into()),
+                        Some("gh-api-public-eo-cf".into()),
                     ),
                     (official.into(), token, None),
                 ]
@@ -361,7 +361,7 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
     repo.provider = Provider::Github;
     repo.kind = crate::models::RepositoryKind::Map;
     repo.network_plan = toml::from_str(
-        "mainland = { id = 'qingyuqingxue-map-proxy-only', api = { route = [{ kind = 'proxy', id = 'oc2ghapi-eo' }] } }\ninternational = { id = 'github-public', api = { route = [{ kind = 'official' }] } }",
+        "mainland = { id = 'qingyuqingxue-map-cn', api = { route = [{ kind = 'proxy', id = 'gh-api-public-eo-cf' }] } }\ninternational = { id = 'github-global', api = { route = [{ kind = 'official' }] } }",
     )
     .unwrap();
     let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";
@@ -375,7 +375,7 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
         if region == "cn" {
             assert_eq!(
                 urls,
-                ["https://oc2ghapi.5882778.xyz/repos/user/repo/releases?per_page=100&page=2"]
+                ["https://ghapi.ch3ng.top/repos/user/repo/releases?per_page=100&page=2"]
             );
         } else {
             assert_eq!(urls, [official]);
@@ -384,7 +384,7 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
             assert_eq!(*token, (url == official).then_some("never-forward-this"));
             assert_eq!(
                 proxy_id.as_deref(),
-                (url != official).then_some("oc2ghapi-eo")
+                (url != official).then_some("gh-api-public-eo-cf")
             );
         }
     }

@@ -151,7 +151,7 @@ fn clear_reports_a_poisoned_operation_lock() {
 }
 
 #[test]
-fn clear_leaves_an_automatic_transaction_and_its_files_untouched() {
+fn clear_removes_cache_without_changing_an_automatic_transaction() {
     let temp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(temp.path()).unwrap();
     let state = fixture(&root);
@@ -195,16 +195,14 @@ fn clear_leaves_an_automatic_transaction_and_its_files_untouched() {
         transaction::RecoveryDecisionState::Automatic
     );
 
-    assert_eq!(
-        clear_cache_in(&state).unwrap_err(),
-        "modChanges.recoveryRequired"
-    );
+    let usage = clear_cache_in(&state).unwrap();
     let after = guard::list(&state).unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].revision, before[0].revision);
     assert_eq!(fs::read(&target).unwrap(), b"installed");
     assert_eq!(fs::read(state.config.config_path()).unwrap(), config_before);
-    assert_usage(&cache, 4, true);
+    assert!(!cache.join("pending-cache").exists());
+    assert_eq!(usage, CacheUsage::default());
 }
 
 #[test]

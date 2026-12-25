@@ -37,30 +37,16 @@ fn gitcode_api_proxy_keeps_api_path_and_pagination_in_its_own_group() {
     let bundled = bundled_defaults();
     let proxies = &bundled.gitcode_api_proxies;
     let public = proxies.first().unwrap();
-    let public_id = match public.id.as_str() {
-        "gc-api-public-eo" => {
-            assert_eq!(proxies.len(), 1);
-            "gc-api-public-eo"
-        }
-        "gcapi-public-eo" => {
-            assert_eq!(
-                proxies
-                    .iter()
-                    .map(|proxy| proxy.id.as_str())
-                    .collect::<Vec<_>>(),
-                ["gcapi-public-eo", "oc2gcapi-eo", "oc2gcapi-cf"]
-            );
-            "gcapi-public-eo"
-        }
-        other => panic!("unexpected GitCode proxy: {other}"),
-    };
+    let public_id = "gc-api-public-eo-cf";
+    assert_eq!(proxies.len(), 1);
+    assert_eq!(public.id, public_id);
     assert_eq!(public.name, public_id);
     let official =
         "https://api.atomgit.com/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2";
     assert_eq!(
         proxy_urls(std::slice::from_ref(public), official, false, None),
         [
-            "https://gcapi.5882778.xyz/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2"
+            "https://gcapi.ch3ng.top/api/v5/repos/CH3NGY2/OC2-Map-Bundle/releases?per_page=100&page=2"
         ]
     );
     let mut config = crate::config::default_config();
@@ -292,28 +278,16 @@ fn bundled_url_path_proxies_render_one_slash_and_request_each_target_once() {
     let bundled = crate::network_policy::NetworkPolicy::bundled().unwrap();
     for (id, target, is_raw, expected) in [
         (
-            "oc2gh-release-cf",
+            "gh-release-public-eo-cf",
             "https://github.com/acme/tool/releases/download/v1/tool.zip",
             false,
-            "https://oc2gh.ch3ng.top/acme/tool/releases/download/v1/tool.zip",
+            "https://gh.ch3ng.top/acme/tool/releases/download/v1/tool.zip",
         ),
         (
-            "oc2gh-raw-cf",
+            "gh-raw-public-eo-cf",
             "https://github.com/acme/tool/raw/refs/heads/main/bin/tool.dll",
             true,
-            "https://oc2gh.ch3ng.top/acme/tool/raw/refs/heads/main/bin/tool.dll",
-        ),
-        (
-            "oc2gh-release-eo",
-            "https://github.com/acme/tool/releases/download/v1/tool.zip",
-            false,
-            "https://oc2gh.5882778.xyz/acme/tool/releases/download/v1/tool.zip",
-        ),
-        (
-            "oc2gh-raw-eo",
-            "https://raw.githubusercontent.com/acme/tool/refs/heads/main/bin/tool.dll?download=1",
-            true,
-            "https://oc2gh.5882778.xyz/acme/tool/raw/refs/heads/main/bin/tool.dll?download=1",
+            "https://gh.ch3ng.top/acme/tool/raw/refs/heads/main/bin/tool.dll",
         ),
     ] {
         let source = bundled.proxies[id].legacy_entry();

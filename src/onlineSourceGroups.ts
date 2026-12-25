@@ -17,6 +17,7 @@ export interface OnlineGroup<T> {
 type OnlineSource = { id: string; provider: Provider; source_id?: string | null }
 const providerRank: Record<Provider, number> = { gitcode: 0, gitee: 1, github: 2 }
 const communitySources = new Set([
+  'community-maps',
   'gitcode-community', 'gitee-community', 'github-community',
   'gitcode-map-community', 'gitee-map-community', 'github-map-community',
 ])

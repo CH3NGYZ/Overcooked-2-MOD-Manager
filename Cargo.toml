@@ -1,0 +1,4 @@
+[workspace]
+members = ["src-tauri"]
+exclude = ["tools/oc2-info"]
+resolver = "3"

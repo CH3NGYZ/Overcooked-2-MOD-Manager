@@ -73,7 +73,7 @@ export function main(args = process.argv.slice(2)) {
   }
   const requiredKeys = buildUpdateKeys(args, target)
   runTauri(args)
-  const targetRoot = resolve(process.env.CARGO_TARGET_DIR || 'src-tauri/target')
+  const targetRoot = resolve(process.env.CARGO_TARGET_DIR || 'target')
   const artifacts = updateFiles(join(targetRoot, target, 'release/bundle'), target, version, requiredKeys)
   for (const [key, asset] of artifacts) {
     // Bind every supported Windows/macOS update package to this release version.

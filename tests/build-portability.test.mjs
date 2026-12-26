@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { BUILD_KEYS, PLATFORM_KEYS, RELEASE_OWNER, RELEASE_REPO, updateAssetKey } from '../scripts/release-lib.mjs'
+import { BUILD_KEYS, PLATFORM_KEYS, RELEASE_OWNER, RELEASE_REPO, readProject, updateAssetKey } from '../scripts/release-lib.mjs'
 import { buildUpdateKeys, updateFiles } from '../scripts/build-release.mjs'
 import { BuildCacheAPI, cacheContext, cacheKeyPrefix, hydrateCache, snapshotCache } from '../scripts/build-cache.mjs'
 
@@ -13,6 +13,16 @@ test('Cargo config does not require an unprovisioned local compiler wrapper', ()
   const config = source('src-tauri/.cargo/config.toml')
   const active = config.split('\n').filter(line => !line.trimStart().startsWith('#')).join('\n')
   assert.doesNotMatch(active, /^\s*rustc(?:-workspace)?-wrapper\s*=\s*["'][^"']+["']/m)
+})
+
+test('release validation and compiler caching use the desktop workspace', () => {
+  const root = process.cwd()
+  assert.equal(readProject(root).version, JSON.parse(source('package.json')).version)
+  const target = 'x86_64-pc-windows-msvc'
+  const { scopes } = cacheContext({ root, target })
+  assert.equal(scopes.release, join(root, 'target', target, 'release'))
+  assert.equal(scopes.hostRelease, join(root, 'target', 'release'))
+  assert.equal(scopes.debug, join(root, 'target', 'debug'))
 })
 
 test('proxy fixture explicitly restores blocking socket IO with bounded reads and writes', () => {

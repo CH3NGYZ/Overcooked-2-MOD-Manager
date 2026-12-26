@@ -5,9 +5,26 @@ edition = "2024"
 rust-version = "1.91"
 publish = false
 
+[features]
+visual-check = ["gpui-kit/test-support"]
+
+[[example]]
+name = "visual-check"
+required-features = ["visual-check"]
+
 [dependencies]
 async-channel = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+gpui-kit = { version = "1.1", default-features = false, features = ["gpui-pre", "component", "assets", "inspector"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+markdown = "1"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 percent-encoding = "2"
 regex = "1"
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sys-locale = "0.3"
+url = "2"

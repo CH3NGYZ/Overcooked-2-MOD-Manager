@@ -1,0 +1,75 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 196" width="880" height="392" fill="none">
+  <defs>
+    <linearGradient id="pot" x1="0" y1="0" x2="0.9" y2="1">
+      <stop stop-color="#ffe793"/>
+      <stop offset=".52" stop-color="#ffbb42"/>
+      <stop offset="1" stop-color="#f57937"/>
+    </linearGradient>
+    <linearGradient id="steam" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fff3db" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#fff3db" stop-opacity=".8"/>
+    </linearGradient>
+    <path id="star" d="M0-10Q1-1 9 0 1 1 0 10-1 1-9 0-1-1 0-10Z"/>
+  </defs>
+  <ellipse cx="227" cy="179" rx="117" ry="8" fill="#281c20" opacity=".2"/>
+  <circle cx="234" cy="109" r="99" fill="#ffbf70" opacity=".075"/>
+  <g stroke="#ffbf70" opacity=".24" stroke-width="1.5">
+    <path d="M37 144C75 80 282 30 393 74S246 214 76 176" stroke-dasharray="4 7"/>
+    <path d="M111 22C163 6 303 34 373 132"/>
+  </g>
+  <g fill="#ffc265">
+    <use xlink:href="#star" x="75" y="103"/>
+    <use xlink:href="#star" x="273" y="28"/>
+    <use xlink:href="#star" x="374" y="109"/>
+    <circle cx="30" cy="117" r="2"/>
+    <circle cx="167" cy="34" r="3"/>
+    <circle cx="389" cy="48" r="3"/>
+    <circle cx="331" cy="146" r="2.5"/>
+  </g>
+  <g stroke="url(#steam)" stroke-width="5" stroke-linecap="round">
+    <path d="M210 91C235 72 177 56 208 19"/>
+    <path d="M248 86C267 64 232 59 242 37"/>
+    <path d="M180 90Q159 73 176 60"/>
+  </g>
+  <g stroke="#35262a" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+    <!-- A tomato, carrot, basil and sliced mushroom. -->
+    <g transform="translate(124 64) rotate(-19)">
+      <path d="M0-16C-13-23-29-11-21 7-14 24 11 24 20 9 29-7 17-22 0-16Z" fill="#ff6759"/>
+      <path d="M-12-6Q-18-2-14 5" stroke="#ffb99a" stroke-width="4"/>
+      <path d="M0-15Q-9-22-17-17L-7-13-11-7 0-10 11-6 9-12 17-15Q10-20 3-17L6-24" fill="#83c375" stroke-width="2.5"/>
+    </g>
+    <g transform="translate(333 54) rotate(41)">
+      <path d="M-4-10Q-31-36-9-26C-14-48 3-43 2-28 16-47 25-34 10-20 23-24 20-13 6-10Z" fill="#89ce87"/>
+      <path d="M-15-6Q-17-16 2-16 18-16 15-5 13 9 2 36 0 41-4 36Z" fill="#ff963f"/>
+      <path d="m-11-4 8 2m13 7-6-1m-12 9 5 1" stroke="#c55530" stroke-width="2.5"/>
+    </g>
+    <g transform="translate(360 148) rotate(20)">
+      <path d="M-6-5Q-6 3-11 10C-14 20 12 20 9 12Q5 4 6-5Z" fill="#f8ddbd"/>
+      <path d="M-20 0C-25-10-12-22 1-22 15-22 25-11 21-1 18 5 13 2 0 1-10 1-17 6-20 0Z" fill="#ecb279"/>
+      <path d="M-11-9Q-7-15 0-15" stroke="#fff2ce"/>
+    </g>
+    <g fill="#89ce87">
+      <path d="M143 151Q109 159 101 128Q134 124 143 151Z"/>
+      <path d="M143 151L118 139" stroke-width="2"/>
+      <path d="M276 85Q274 60 297 60Q299 82 276 85Z"/>
+      <path d="M276 85L288 70" stroke-width="2"/>
+    </g>
+    <!-- Enamel stockpot with a rolled rim and two loop handles. -->
+    <path d="M169 119H134Q126 126 137 132H169M287 119H319Q329 126 317 132H285" stroke-width="5" fill="#d58946"/>
+    <path d="M156 104H297L290 150Q287 177 262 177H190Q164 177 162 151Z" fill="url(#pot)" stroke-width="4"/>
+    <path d="M167 154Q174 164 194 164H258Q277 164 290 138L287 154Q283 174 262 174H191Q171 174 167 154Z" fill="#dd632f" opacity=".6" stroke="none"/>
+    <path d="M175 127L177 144M182 153l2 2" stroke-width="6" stroke="#fff0bc"/>
+    <path d="M151 105Q151 94 164 94H288Q302 94 302 105T289 116H164Q151 116 151 105Z" fill="#ffc44e" stroke-width="4"/>
+    <path d="M161 102H286" stroke="#fff0bc" stroke-width="4"/>
+    <g fill="#624042" stroke-width="2">
+      <circle cx="191" cy="130" r="3"/>
+      <circle cx="262" cy="130" r="3"/>
+    </g>
+    <g transform="translate(220 66) rotate(-12)">
+      <rect x="-17" y="-41" width="34" height="15" rx="7" fill="#584143"/>
+      <path d="M-55-5Q-49-29 0-29T55-5Z" fill="url(#pot)"/>
+      <path d="M-36-14q13-8 30-8" stroke="#fff0bc" stroke-width="4"/>
+      <rect x="-65" y="-8" width="130" height="12" rx="6" fill="#ffbb44"/>
+    </g>
+  </g>
+</svg>

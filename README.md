@@ -16,7 +16,8 @@ Install MODs, explore custom maps, customize your chefs, and keep your setup org
 
 </div>
 
-![Overview in English](assets/readme/overview-en.webp)
+![](<assets/readme/mods-en.webp>)
+[查看原图](<assets/readme/mods-en.webp>)
 
 ## Download & get started
 
@@ -72,13 +73,21 @@ Colorful names, DIYChef customization, and custom maps use their corresponding g
 
 ## Screenshots
 
-Captured from the **2.5.13 frontend** in English using the built-in tutorial sample data. The screenshots show the current interface with a consistent dark theme.
+These screenshots show the [GPUI interface](src-gpui/README.md#window-previews) in **2.6.9** on Windows. The catalogs use public repository data. Available titles, versions and download counts vary by region and over time.
 
-| Installed MODs | Custom-map catalog |
+| MODs by source and category | Custom maps in light mode |
 | --- | --- |
-| [![Installed MODs in English](assets/readme/mods-en.webp)](assets/readme/mods-en.webp) | [![Custom-map catalog in English](assets/readme/maps-en.webp)](assets/readme/maps-en.webp) |
-| **DIYChef Settings** | **Colorful names** |
-| [![DIYChef Settings in English](assets/readme/diychef-en.webp)](assets/readme/diychef-en.webp) | [![Colorful names in English](assets/readme/rename-en.webp)](assets/readme/rename-en.webp) |
+| ![](<assets/readme/groups-en.webp>) | ![](<assets/readme/maps-en.webp>) |
+| [查看原图](<assets/readme/groups-en.webp>) | [查看原图](<assets/readme/maps-en.webp>) |
+
+| MOD dependencies and conflicts | Map requirements and release notes |
+| --- | --- |
+| ![](<assets/readme/dependencies-en.webp>) | ![](<assets/readme/map-release-en.webp>) |
+| [查看原图](<assets/readme/dependencies-en.webp>) | [查看原图](<assets/readme/map-release-en.webp>) |
+
+## Building the desktop app
+
+The [Cargo workspace](Cargo.toml) builds the GPUI interface in [src-gpui](src-gpui/) and the manager host in [src-tauri](src-tauri/). The [native development guide](src-gpui/README.md) covers Windows and macOS setup, running the full application and trying the interface offline.
 
 ## Sources & feedback
 

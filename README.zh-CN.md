@@ -16,7 +16,8 @@
 
 </div>
 
-![中文总览界面](assets/readme/overview-zh-CN.webp)
+![](<assets/readme/mods-zh-CN.webp>)
+[查看原图](<assets/readme/mods-zh-CN.webp>)
 
 ## 下载与开始使用
 
@@ -72,13 +73,21 @@
 
 ## 界面预览
 
-使用 **2.5.13 当前前端**重新拍摄，界面语言为简体中文，列表使用内置教程示例数据，统一采用深色主题。
+以下是 **2.6.9** 在 Windows 上的 [GPUI 原生界面](src-gpui/README.md#window-previews)。内容来自内置仓库源，可用条目、版本和下载量会随地区和时间变化。
 
-| 本地 MOD 管理 | 自制地图下载 |
+| 按来源和分类浏览 MOD | 地图安装（浅色主题） |
 | --- | --- |
-| [![中文 MOD 管理界面](assets/readme/mods-zh-CN.webp)](assets/readme/mods-zh-CN.webp) | [![中文地图下载界面](assets/readme/maps-zh-CN.webp)](assets/readme/maps-zh-CN.webp) |
-| **暖暖设置** | **多彩名** |
-| [![中文暖暖设置界面](assets/readme/diychef-zh-CN.webp)](assets/readme/diychef-zh-CN.webp) | [![中文多彩名界面](assets/readme/rename-zh-CN.webp)](assets/readme/rename-zh-CN.webp) |
+| ![](<assets/readme/groups-zh-CN.webp>) | ![](<assets/readme/maps-zh-CN.webp>) |
+| [查看原图](<assets/readme/groups-zh-CN.webp>) | [查看原图](<assets/readme/maps-zh-CN.webp>) |
+
+| MOD 依赖与冲突 | 地图依赖与更新日志 |
+| --- | --- |
+| ![](<assets/readme/dependencies-zh-CN.webp>) | ![](<assets/readme/map-release-zh-CN.webp>) |
+| [查看原图](<assets/readme/dependencies-zh-CN.webp>) | [查看原图](<assets/readme/map-release-zh-CN.webp>) |
+
+## 从源码运行
+
+[Cargo 工作区](Cargo.toml) 包含两个并列的目录。默认桌面界面在 [src-gpui](src-gpui/)，管理器宿主在 [src-tauri](src-tauri/)。[原生界面开发指南](src-gpui/README.md) 介绍了 Windows 和 macOS 的环境配置、完整程序启动方式与离线交互预览。
 
 ## 仓库源与反馈
 

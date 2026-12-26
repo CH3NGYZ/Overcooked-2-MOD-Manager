@@ -80,7 +80,9 @@ impl Manager {
         let width = (f32::from(size.width) * 0.94).min(1220.);
         let narrow = width / self.zoom() < 720.;
         let sidebar = (width * 0.22).clamp(176., 240.);
-        let content_width = width - if narrow { 0. } else { sidebar } - self.zoom() * 36.;
+        let padding = window.rem_size() * 1.25;
+        let content_width =
+            width - if narrow { 0. } else { sidebar } - f32::from(padding * 2. + px(2.));
         let mut actions = self.row();
         if !preview.notice.is_empty() {
             actions = actions.child(self.sub(&preview.notice));
@@ -140,7 +142,7 @@ impl Manager {
                     .border_b_1()
                     .border_color(rgb(p.line))
             });
-        let mut detail = self.column().w_full().p_5();
+        let mut detail = self.column().w_full().p(padding);
         for error in &preview.errors {
             detail = detail.child(self.sub(error).text_color(rgb(p.danger)));
         }
@@ -201,16 +203,22 @@ impl Manager {
         let stacked = width / self.zoom() < 600.;
         let mut body = self
             .column()
-            .gap_4()
+            .gap_3()
             .child(self.heading(&p.sheet.title).text_lg());
-        let mut overview = div()
+        let mut photo = div()
             .flex()
-            .items_start()
-            .gap_5()
-            .w_full()
-            .when(stacked, |row| row.flex_col());
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(rgb(palette.tile))
+            .w(relative(if stacked { 1. } else { 0.3 }))
+            .h(px(
+                (width * if stacked { 0.45 } else { 0.18 }).clamp(120., 260.)
+            ));
         if let Some(image) = &p.sheet.image {
-            let photo = self
+            let open = self
                 .clickable(cx, |ui, _, _| {
                     if let Some(preview) = &mut ui.preview {
                         preview.zoomed = true;
@@ -218,16 +226,7 @@ impl Manager {
                 })
                 .debug_selector(|| "level-cover".into())
                 .relative()
-                .flex_shrink_0()
-                .overflow_hidden()
-                .w(if stacked {
-                    relative(1.)
-                } else {
-                    relative(0.42)
-                })
-                .h(px(
-                    (width * if stacked { 0.45 } else { 0.24 }).clamp(140., 260.)
-                ))
+                .size_full()
                 .child(
                     img(image.clone())
                         .size_full()
@@ -243,19 +242,46 @@ impl Manager {
                         .bg(rgba(0x101116a8))
                         .child(glyph("zoom-in", 0xffffff)),
                 );
-            overview = overview.child(photo);
-        } else if p.loading == 0 {
-            body = body.child(self.sub("levelPreview.missing"));
+            photo = photo.child(open);
+        } else {
+            photo = photo.p_2().text_center().child(self.sub(if p.loading == 0 {
+                "levelPreview.missing"
+            } else {
+                "levelPreview.loading"
+            }));
         }
-        let mut facts = self
-            .column()
-            .gap_1()
+        let mut facts = div()
+            .grid()
+            .grid_cols(if width / self.zoom() >= 820. { 2 } else { 1 })
+            .min_w_0()
             .when(stacked, |el| el.w_full())
-            .when(!stacked, |el| el.flex_1());
+            .when(!stacked, |el| el.flex_1())
+            .border_t_1()
+            .border_l_1()
+            .border_color(rgb(palette.line));
         for (label, value) in &p.sheet.facts {
-            facts = facts.child(self.fact_row(label, value));
+            facts = facts.child(
+                self.fact_row(label, value)
+                    .items_center()
+                    .min_w_0()
+                    .min_h_9()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_r_1()
+                    .border_color(rgb(palette.line)),
+            );
         }
-        body = body.child(overview.child(facts));
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .w_full()
+                .when(stacked, |row| row.flex_col())
+                .child(photo)
+                .child(facts),
+        );
         let dependencies = list(&p.current()["dependencies"]);
         let more = dependencies.len() > 4;
         let limit = if p.bundles_expanded {

@@ -15,6 +15,41 @@ fn draw(visual: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn zoom_scales_the_root_and_keeps_the_toolbar_on_screen(cx: &mut TestAppContext) {
+    let desktop = Desktop::new(cx);
+    desktop.overview_fixture(cx);
+    desktop.update(cx, |ui, w, c| ui.navigate(Page::OnlineMaps, w, c));
+    for zoom in [0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.] {
+        desktop.update(cx, |ui, _, c| {
+            ui.prefs.locale = "de".into();
+            ui.data.get_mut("config").unwrap()["ui_zoom"] = json!(zoom);
+            c.notify();
+        });
+        let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+        draw(&mut visual);
+        visual.update(|window, _| {
+            assert_eq!(window.rem_size(), px(16. * zoom));
+            assert_eq!(window.viewport_size(), size(px(1280.), px(720.)));
+        });
+        let control = visual.debug_bounds("nav.uiScale").unwrap();
+        assert_eq!(control.size.height, px(36. * zoom));
+        for target in [
+            "nav.language",
+            "nav.theme",
+            "nav.accent",
+            "catalog-install",
+            "online-card",
+        ] {
+            let bounds = visual.debug_bounds(target).unwrap();
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= px(1280.),
+                "{zoom} {target} {bounds:?}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn a_single_scroll_reaches_the_last_mod_or_map(cx: &mut TestAppContext) {
     let desktop = Desktop::new(cx);
     desktop.overview_fixture(cx);

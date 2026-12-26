@@ -238,8 +238,8 @@ impl Manager {
             .flex_shrink_0()
             .w_full()
             .px_5()
-            .py_3()
-            .when(compact, |row| row.gap_0().px_2().py_2())
+            .py_2()
+            .when(compact, |row| row.gap_0().px_2())
             .bg(rgb(p.rail))
             .border_b_1()
             .border_color(rgb(p.line))
@@ -402,6 +402,12 @@ impl Manager {
             )
     }
 
+    // The web layout has a 16px root and a 14px body. In GPUI those are
+    // one rem and text_sm respectively. The platform already applies DPI.
+    pub(super) fn rem_size(&self) -> Pixels {
+        px(16. * self.zoom())
+    }
+
     pub(super) fn zoom(&self) -> f32 {
         let value = self
             .settings_edits
@@ -489,7 +495,7 @@ impl Manager {
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.button_id.set(0);
-        window.set_rem_size(px(14. * self.zoom()));
+        window.set_rem_size(self.rem_size());
         if let Some(target) = &self.onboarding.target {
             target.reset();
         }
@@ -514,7 +520,7 @@ impl Render for Manager {
             .gap_0()
             .bg(rgb(p.body))
             .text_color(rgb(p.text))
-            .text_base();
+            .text_sm();
         if self.updates.locked {
             self.close_menu(window, cx);
             self.close_popup(window, cx);
@@ -546,12 +552,13 @@ impl Render for Manager {
         } else {
             204. * scale
         };
-        let width = viewport - rail - 42. * scale;
+        let padding = window.rem_size() * 1.5;
+        let width = viewport - rail - f32::from(padding * 2.);
         let listing = matches!(
             self.page,
             Page::LocalMods | Page::LocalMaps | Page::OnlineMods | Page::OnlineMaps
         );
-        let mut page = self.column().gap_5().p_6().w_full().when(
+        let mut page = self.column().gap_5().p(padding).w_full().when(
             !listing && !matches!(self.page, Page::Rename | Page::Chefs),
             |page| {
                 page.child(

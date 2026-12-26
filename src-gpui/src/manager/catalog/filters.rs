@@ -174,7 +174,7 @@ impl Manager {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(24.5 * self.zoom() + 14.))
+                        .h(self.rem_size() * 1.75 + px(14.))
                         .overflow_x_scrollbar()
                         .id("filter-scopes")
                         .child(line),

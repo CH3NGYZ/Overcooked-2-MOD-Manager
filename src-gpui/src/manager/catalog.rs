@@ -514,19 +514,25 @@ impl Manager {
         let columns = if local {
             1
         } else {
-            ((width / (360. * self.zoom().max(0.75))).floor() as usize).clamp(1, 4)
+            ((width / (360. * self.zoom().max(0.75))).floor() as u16).clamp(1, 4)
         };
-        let mut grid = self.row().items_start().gap_3().w_full();
-        let mut tiles = 0;
+        let grid = |tiles: Vec<Div>| {
+            div()
+                .grid()
+                .grid_cols(columns)
+                .items_start()
+                .gap_3()
+                .w_full()
+                .children(tiles)
+        };
+        let mut tiles = Vec::new();
         let mut last = None;
         let mut closed = false;
         for (group, item, _, _, bundle) in rows {
             if grouped {
                 if last != Some(group) {
-                    if tiles > 0 {
-                        page = page.child(grid);
-                        grid = self.row().items_start().gap_3().w_full();
-                        tiles = 0;
+                    if !tiles.is_empty() {
+                        page = page.child(grid(std::mem::take(&mut tiles)));
                     }
                     page = page.children(groups.headings(self, group, last, filtering, cx));
                     last = Some(group);
@@ -543,22 +549,14 @@ impl Manager {
             } else {
                 self.catalog_card(item, local, map, None, cx)
             };
-            if local || columns == 1 {
-                if tiles > 0 {
-                    page = page.child(grid);
-                    grid = self.row().items_start().gap_3().w_full();
-                    tiles = 0;
-                }
+            if columns == 1 {
                 page = page.child(card.w_full());
             } else {
-                let gap = 10.5 * self.zoom();
-                let available = width - gap * (columns - 1) as f32 - 2.;
-                grid = grid.child(card.w(px((available / columns as f32).floor())));
-                tiles += 1;
+                tiles.push(card);
             }
         }
-        if tiles > 0 {
-            page = page.child(grid);
+        if !tiles.is_empty() {
+            page = page.child(grid(tiles));
         }
         page.when(map, |page| {
             page.tutorial_target(

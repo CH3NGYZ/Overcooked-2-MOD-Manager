@@ -167,8 +167,10 @@ impl Manager {
                 below,
             )
         };
-        let max_height = desired.min(available - px(12. + 7. * scale)).max(px(36.));
-        let scrollable = px(33. * scale * menu.choices.len() as f32) > max_height;
+        let padding = window.rem_size() * 0.25;
+        let row_height = window.rem_size() * 2.25;
+        let max_height = desired.min(available - px(12.) - padding * 2.).max(px(36.));
+        let scrollable = row_height * menu.choices.len() as f32 > max_height;
         let mut rows = self
             .column()
             .gap_0()
@@ -200,7 +202,7 @@ impl Manager {
                 .px_3()
                 .py_1()
                 .when(scrollable, |row| row.pr(px(21.)))
-                .min_h_9()
+                .min_h(row_height)
                 .text_sm()
                 .flex_shrink_0()
                 .when(focused, |row| row.bg(rgb(p.tile)))
@@ -243,7 +245,7 @@ impl Manager {
         };
         let panel = self
             .card()
-            .p_1()
+            .p(padding)
             .gap_1()
             .shadow_lg()
             .w(px(width * scale)

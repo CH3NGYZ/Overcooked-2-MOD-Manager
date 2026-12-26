@@ -196,6 +196,7 @@ impl Manager {
             .id(SharedString::from(format!("chef-{id}")))
             .debug_selector(|| format!("chef-{id}"))
             .w(rems(9.25))
+            .h(px(218. * self.zoom()))
             .gap_1()
             .p_2()
             .border_1()
@@ -230,7 +231,8 @@ impl Manager {
             .child(top);
         let view = div()
             .w_full()
-            .h(rems(8.15))
+            .flex_1()
+            .min_h_0()
             .flex()
             .justify_center()
             .items_center();
@@ -443,7 +445,7 @@ impl Manager {
                 ui.search.update(c, |v, c| v.set_value("", w, c));
             }));
         }
-        let mut grid = self.column().gap_5();
+        let mut grid = self.column().gap_3();
         if items.is_empty() {
             grid = grid.child(
                 self.card()

@@ -32,6 +32,7 @@ fn without_record_select_the_other_mirror(test: &WLoaderFixture) {
     );
     service.save(&config).unwrap();
     fs::remove_file(service.manifests_dir().join(format!("{old_id}.toml"))).unwrap();
+    test.fixture.wait_for_external_edit();
     write(
         &test
             .fixture

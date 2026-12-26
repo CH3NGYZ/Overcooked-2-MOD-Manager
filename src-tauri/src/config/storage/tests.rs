@@ -1,19 +1,32 @@
 use super::*;
 use std::sync::{Arc, Barrier, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn assert_no_transaction_files(root: &Path) {
-    let leftovers = fs::read_dir(root)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.extension().is_some_and(|extension| extension == "tmp")
-                || path
-                    .file_name()
-                    .is_some_and(|name| name == "config.previous.toml")
-        })
-        .collect::<Vec<_>>();
-    assert!(leftovers.is_empty(), "transaction leftovers: {leftovers:?}");
+    // Directory enumeration can briefly show CONFIG.PREVIOUS.TOML.tmp on
+    // Windows after remove_file returns. Only recheck the directory, never
+    // repeat a save or delete anything left behind by the transaction.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        let leftovers = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.extension().is_some_and(|extension| extension == "tmp")
+                    || path
+                        .file_name()
+                        .is_some_and(|name| name == PREVIOUS_CONFIG_FILE)
+            })
+            .collect::<Vec<_>>();
+        if leftovers.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "transaction leftovers: {leftovers:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
@@ -136,7 +149,6 @@ fn corrupt_config_recovery_can_save_inside_the_read_transaction() {
 mod windows {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
-    use std::time::Instant;
 
     fn open_without_delete_sharing(path: &Path) -> fs::File {
         fs::OpenOptions::new()

@@ -118,6 +118,7 @@ async fn moved_guid_recognizes_a_disabled_and_renamed_dll() {
     let f = &test.fixture;
     let disabled = "BepInEx/plugins/Renamed.dll.disabled";
     fs::rename(f.game.join(CURRENT), f.game.join(disabled)).unwrap();
+    test.fixture.wait_for_external_edit();
     let mut record = test.old_record();
     record.files = vec![mods::disabled_dll_file(TARGET)];
     test.write_record(&record);

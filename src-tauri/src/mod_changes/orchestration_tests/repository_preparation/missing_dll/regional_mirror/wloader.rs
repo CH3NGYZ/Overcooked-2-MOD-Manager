@@ -71,6 +71,10 @@ impl WLoaderFixture {
     }
 
     fn with_helper(china: bool, incoming_helper: &str) -> Self {
+        Self::installed(china, incoming_helper, false)
+    }
+
+    fn installed(china: bool, incoming_helper: &str, disabled_core: bool) -> Self {
         let mut loader = PE.to_vec();
         loader.extend(mods::plugin_blob(
             RUNTIME_WLOADER_GUID,
@@ -159,7 +163,13 @@ impl WLoaderFixture {
         old.repository_binding =
             ModRepositoryBinding::from_release(&wloader_repository(!china), old_tag);
         for (path, contents) in &files {
-            write(&fixture.game.join(path), contents);
+            // Keep the manifest's logical name, but create the initial on-disk
+            // layout before taking any inventory snapshots.
+            if disabled_core && path == &core_member {
+                write(&fixture.game.join(mods::disabled_dll_file(path)), contents);
+            } else {
+                write(&fixture.game.join(path), contents);
+            }
         }
         let test = Self {
             fixture,
@@ -373,11 +383,10 @@ async fn wloader_split_mirror_can_recover_an_install_with_only_the_old_manifest_
 
 #[tokio::test]
 async fn wloader_split_mirror_preserves_a_disabled_core_dll() {
-    let test = WLoaderFixture::new(true);
+    let test = WLoaderFixture::installed(true, HELPER, true);
     let core = game_path(CORE);
     let disabled = mods::disabled_dll_file(&core);
     let physical = test.fixture.game.join(&disabled);
-    fs::rename(test.fixture.game.join(&core), &physical).unwrap();
     let before = test.snapshot();
     let identity = FileIdentity::capture(&physical).unwrap().unwrap();
 

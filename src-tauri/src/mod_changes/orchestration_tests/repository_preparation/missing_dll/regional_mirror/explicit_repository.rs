@@ -242,6 +242,7 @@ async fn explicit_official_switch_names_the_target_in_a_three_way_group() {
 async fn explicit_repository_first_install_uses_its_note_and_not_the_default_inventory() {
     let test = grouped();
     fs::remove_file(test.manifest(GLOBAL_ID)).unwrap();
+    test.fixture.wait_for_external_edit();
     let state = &test.fixture.state;
     assert_eq!(
         install_notes::preview(state, CN_ID).unwrap().unwrap().id,
@@ -267,6 +268,7 @@ async fn explicit_repository_first_install_uses_its_note_and_not_the_default_inv
 fn explicit_repository_requires_an_exact_root_and_never_supplies_an_unselected_dependency() {
     let test = grouped();
     fs::remove_file(test.manifest(GLOBAL_ID)).unwrap();
+    test.fixture.wait_for_external_edit();
     let state = &test.fixture.state;
     let mut config = state.config.load().unwrap();
     let root = repository(

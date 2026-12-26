@@ -17,6 +17,7 @@ async fn same_release_source_can_reinstall_into_a_new_version_directory() {
     record.files = vec![PREVIOUS.into()];
     test.write_record(&record);
     fs::remove_file(&previous).unwrap();
+    test.fixture.wait_for_external_edit();
     let before = test.fingerprints();
 
     let ready = prepared_plan(test.prepare().await, TAG);

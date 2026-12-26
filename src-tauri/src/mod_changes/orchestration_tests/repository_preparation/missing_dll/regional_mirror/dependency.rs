@@ -49,8 +49,22 @@ struct RegionalDependency {
     request: PlanRequest,
 }
 
+// Build the installed state directly. Planning should see a settled tree,
+// including a manifest whose primary is disabled or no longer on disk.
+#[derive(Clone, Copy)]
+enum InstalledDlls {
+    Enabled,
+    PrimaryDisabled,
+    ResourcesOnly,
+    Relocated(&'static str),
+}
+
 impl RegionalDependency {
     fn new(china: bool, requirement: &str) -> Self {
+        Self::with_dlls(china, requirement, InstalledDlls::Enabled)
+    }
+
+    fn with_dlls(china: bool, requirement: &str, installed: InstalledDlls) -> Self {
         let region = if china { "cn" } else { "global" };
         let (incoming_id, old_id) = if china {
             (CN_ID, GLOBAL_ID)
@@ -94,20 +108,24 @@ impl RegionalDependency {
 
         let mut old_primary = PE.to_vec();
         old_primary.extend(mods::plugin_blob(GUID, REPO, "1.0.0"));
+        let primary = match installed {
+            InstalledDlls::Relocated(path) => path,
+            _ => PRIMARY,
+        };
         let files =
-            [PRIMARY, COMPANION, RESOURCE, OLD_ONLY].map(|path| format!("{PLUGINS}/{path}"));
-        for (path, contents) in files.iter().zip([
-            old_primary.as_slice(),
-            &companion,
-            b"old resource",
-            b"old-only resource",
-        ]) {
-            write(&fixture.game.join(path), contents);
+            [primary, COMPANION, RESOURCE, OLD_ONLY].map(|path| format!("{PLUGINS}/{path}"));
+        let plugins = fixture.game.join(PLUGINS);
+        if !matches!(installed, InstalledDlls::ResourcesOnly) {
+            let target = match installed {
+                InstalledDlls::PrimaryDisabled => plugins.join(mods::disabled_dll_file(primary)),
+                _ => plugins.join(primary),
+            };
+            write(&target, &old_primary);
+            write(&plugins.join(COMPANION), &companion);
         }
-        write(
-            &fixture.game.join(format!("{PLUGINS}/{UNRELATED}")),
-            b"user data",
-        );
+        write(&plugins.join(RESOURCE), b"old resource");
+        write(&plugins.join(OLD_ONLY), b"old-only resource");
+        write(&plugins.join(UNRELATED), b"user data");
         let mut old = archive::new_manifest(
             old_id,
             OLD_TAG,
@@ -304,12 +322,9 @@ async fn map_upgrade_switches_generic_dependency_to_current_region_after_confirm
 async fn map_upgrade_recovers_regional_manifest_when_only_owned_resources_remain() {
     const FOREIGN: &str = "3bacf782-c615-4c46-930f-ed9cad9ae034";
     const FOREIGN_PATH: &str = "BepInEx/plugins/RegionalFixture/foreign.dat";
-    let test = RegionalDependency::new(true, ">=2.0.0");
+    let test = RegionalDependency::with_dlls(true, ">=2.0.0", InstalledDlls::ResourcesOnly);
     let state = &test.fixture.state;
     let game = &test.fixture.game;
-    for dll in [PRIMARY, COMPANION] {
-        fs::remove_file(game.join(PLUGINS).join(dll)).unwrap();
-    }
     write(&game.join(FOREIGN_PATH), b"independent package data");
     let directory = state.config.manifests_dir();
     archive::write_manifest(
@@ -349,12 +364,13 @@ async fn map_upgrade_recovers_regional_manifest_when_only_owned_resources_remain
 
 #[tokio::test]
 async fn map_upgrade_activates_the_new_release_when_the_old_primary_was_disabled() {
-    let test = RegionalDependency::new(false, ">=2.0.0");
+    let test = RegionalDependency::with_dlls(false, ">=2.0.0", InstalledDlls::PrimaryDisabled);
     let state = &test.fixture.state;
     let game = &test.fixture.game;
     let primary = format!("{PLUGINS}/{PRIMARY}");
     let disabled = game.join(mods::disabled_dll_file(&primary));
-    fs::rename(game.join(&primary), &disabled).unwrap();
+    assert!(disabled.is_file());
+    assert!(!game.join(&primary).exists());
     let before = test.snapshot();
     let ready = test.ready_map_upgrade().await;
     assert_eq!(test.snapshot(), before);
@@ -446,23 +462,12 @@ async fn map_upgrade_does_not_overwrite_a_registered_external_map_resource() {
 
 #[tokio::test]
 async fn map_upgrade_retires_a_managed_old_dll_at_another_path() {
-    let test = RegionalDependency::new(false, ">=2.0.0");
-    let old = format!("{PLUGINS}/RegionalFixture/legacy/Fixture.dll");
-    let current = format!("{PLUGINS}/{PRIMARY}");
+    const LEGACY: &str = "RegionalFixture/legacy/Fixture.dll";
+    let test = RegionalDependency::with_dlls(false, ">=2.0.0", InstalledDlls::Relocated(LEGACY));
+    let old = format!("{PLUGINS}/{LEGACY}");
     let state = &test.fixture.state;
     let game = &test.fixture.game;
-    fs::create_dir_all(game.join(&old).parent().unwrap()).unwrap();
-    fs::rename(game.join(&current), game.join(&old)).unwrap();
-    let directory = state.config.manifests_dir();
-    let mut manifest = archive::read_manifest(&directory, test.old_id).unwrap();
-    manifest
-        .files
-        .iter_mut()
-        .find(|file| **file == current)
-        .unwrap()
-        .clone_from(&old);
-    archive::write_manifest(&directory, &manifest).unwrap();
-
+    assert!(game.join(&old).is_file());
     let before = test.snapshot();
     let ready = test.ready_map_upgrade().await;
     assert_eq!(test.snapshot(), before);

@@ -71,6 +71,23 @@ struct Captures {
     directory: PathBuf,
 }
 
+// Text antialiasing can produce hundreds of isolated blue or green pixels.
+// Look for a continuous strip of the fixture color after the texture upload.
+fn painted(image: &image::RgbaImage, matches: impl Fn(u8, u8, u8) -> bool) -> bool {
+    image.rows().any(|mut row| {
+        let mut run = 0;
+        row.any(|pixel| {
+            let [r, g, b, _] = pixel.0;
+            run = if matches(r, g, b) { run + 1 } else { 0 };
+            run >= 12
+        })
+    })
+}
+
+fn blue_shell(r: u8, g: u8, b: u8) -> bool {
+    b > 135 && g > 80 && b.saturating_sub(r) > 90
+}
+
 impl Captures {
     async fn wait_for(&self, cx: &mut AsyncApp, ready: impl Fn(&Manager) -> bool) {
         for _ in 0..100 {
@@ -226,21 +243,8 @@ impl Captures {
         // Asset loading, rasterization and the GPUI upload finish separately.
         // Wait for the sample robot's blue shell on the left side of the fitting dialog.
         self.wait_for(cx, |ui| ui.chef.portrait_ready()).await;
-        self.save_when(cx, "ChefPreview", 100, |image| {
-            image
-                .enumerate_pixels()
-                .filter(|(x, _, pixel)| {
-                    let [r, g, b, _] = pixel.0;
-                    *x > image.width() / 4
-                        && *x < image.width() / 2
-                        && b > 135
-                        && g > 80
-                        && b.saturating_sub(r) > 90
-                })
-                .nth(149)
-                .is_some()
-        })
-        .await;
+        self.save_when(cx, "ChefPreview", 100, |image| painted(image, blue_shell))
+            .await;
     }
 
     async fn pages(&self, cx: &mut AsyncApp) {
@@ -295,8 +299,19 @@ impl Captures {
                 self.overview(cx).await;
                 continue;
             }
-            let delay = if page == Page::Chefs { 1600 } else { 300 };
-            self.save(cx, &format!("{page:?}"), delay).await;
+            if page == Page::Chefs {
+                // The blue and green chefs are in separate scroll sections.
+                self.save_when(cx, "Chefs", 300, |image| {
+                    painted(image, blue_shell)
+                        && painted(image, |r, g, b| {
+                            g > 110 && g.saturating_sub(r) > 55 && g.saturating_sub(b) > 15
+                        })
+                })
+                .await;
+                self.chef_preview(cx).await;
+                continue;
+            }
+            self.save(cx, &format!("{page:?}"), 300).await;
             if page == Page::Settings {
                 self.update(cx, |ui, _, _| {
                     ui.prefs.locale = "zh-CN".into();
@@ -346,9 +361,6 @@ impl Captures {
                 self.save(cx, "ModDetails", 300).await;
                 self.update(cx, |ui, _, _| ui.detail.install = true);
                 self.save(cx, "ModInstall", 300).await;
-            }
-            if page == Page::Chefs {
-                self.chef_preview(cx).await;
             }
             if page == Page::Tools {
                 self.window
@@ -506,7 +518,13 @@ impl Captures {
             ui.expand_package(None);
             ui.levels(json!({"dir_name":"winter","enabled":true}), w, c);
         });
-        self.save(cx, "Preview", 850).await;
+        // Wait for both the blue kitchen floor and the green salad icon.
+        self.save_when(cx, "Preview", 300, |image| {
+            painted(image, |r, g, b| {
+                b > 190 && g > 135 && b.saturating_sub(r) > 55
+            }) && painted(image, |r, g, b| g > 130 && g.saturating_sub(r.max(b)) > 60)
+        })
+        .await;
         self.update(cx, |ui, _, _| ui.preview.as_mut().unwrap().recipe = Some(0));
         self.save(cx, "Recipe", 300).await;
         self.update(cx, |ui, _, _| ui.select_level(1));

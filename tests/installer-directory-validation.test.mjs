@@ -71,17 +71,13 @@ const makensis = join(process.env.LOCALAPPDATA ?? '', 'tauri', 'NSIS', 'makensis
 const csc = join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
 const nativeProbeAvailable = process.platform === 'win32' && existsSync(makensis) && existsSync(csc)
 
-test('MSI uses the custom fixed destination template, not the upstream directory picker flow', () => {
-  const template = JSON.parse(source('src-tauri/tauri.conf.json')).bundle.windows.wix.template
-  assert.equal(template, 'wix/main.wxs')
-  const wix = source(`src-tauri/${template}`)
-  assert.match(wix, /InstallScope="perMachine"/)
-  assert.match(wix, /ComponentSearch[^>]+Guid="{{path_component_guid}}" Type="file"/)
-  assert.match(wix, /<AppSearch>0<\/AppSearch>/)
-  assert.match(wix, /Action="KeepRegisteredDirectory" Value="\[OC2PRIORINSTALLDIR\]"[\s\S]*?Action="SetDefaultDirectory" Value="\[\$\(var.PlatformProgramFilesFolder\)\]{{product_name}}/)
-  assert.match(wix, /Action="SetDefaultDirectory"[^]*?Before="CostFinalize" Sequence="execute">NOT OC2PRIORINSTALLDIR AND NOT Installed/)
-  assert.match(wix, /Dialog="WelcomeDlg" Control="Next"[^>]+Value="VerifyReadyDlg" Order="3"/)
-  assert.match(wix, /Dialog="VerifyReadyDlg" Control="Back"[^>]+Value="WelcomeDlg" Order="4"/)
+test('release bundles keep NSIS and macOS arm64 while Store MSIX stays independent', () => {
+  const config = JSON.parse(source('src-tauri/tauri.conf.json'))
+  assert.deepEqual(config.bundle.targets, ['nsis', 'app', 'dmg'])
+  assert.equal(config.bundle.windows.wix, undefined)
+  assert.ok(config.bundle.windows.nsis)
+  assert.match(source('scripts/package-msix.ps1'), /OC2ModManager_\$\{Version\}_x64\.msix/)
+  assert.match(source('scripts/release.mjs'), /uploadStoreMsix/)
 })
 
 test('NSIS resolves real PE identity and clears only the confirmed fixed fresh-install directory', {

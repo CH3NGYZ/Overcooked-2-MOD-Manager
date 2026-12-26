@@ -178,7 +178,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.signing == 'configured' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.signing == 'configured' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
-          node scripts/build-release.mjs build --target ${{ matrix.target }} 2>&1 | tee src-tauri/target/verification/package-test/tauri-build.log
+          node scripts/build-release.mjs build --target ${{ matrix.target }} --bundles ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'nsis' || 'app,dmg' }} 2>&1 | tee src-tauri/target/verification/package-test/tauri-build.log
           node scripts/ci-packages.mjs collect ${{ matrix.target }}
 
       - name: Upload package-test artifacts

@@ -37,6 +37,7 @@ test('the release workflow builds only Windows x64 and macOS arm64', () => {
   const capabilities = JSON.parse(source('src-tauri/capabilities/default.json'))
   assert.deepEqual(capabilities.platforms.slice().sort(), ['macOS', 'windows'])
   assert.match(workflow, /--bundles \$\{\{ matrix\.target == 'x86_64-pc-windows-msvc' && 'nsis' \|\| 'app,dmg' \}\}/)
+  assert.match(build, /node scripts\/build-release\.mjs build --target \$\{\{ matrix\.target \}\} --bundles \$\{\{ matrix\.target == 'x86_64-pc-windows-msvc' && 'nsis' \|\| 'app,dmg' \}\}/)
   assert.match(workflow, /Attach unsigned Microsoft Store MSIX to the release draft/)
   assert.match(workflow, /scripts\/package-msix\.ps1/)
   assert.match(workflow, /scripts\/release\.mjs msix \$env:RELEASE_ID \$package/)

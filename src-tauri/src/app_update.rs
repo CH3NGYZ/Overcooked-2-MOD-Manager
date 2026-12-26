@@ -82,12 +82,10 @@ impl UpdateTarget {
             ("windows", "x86_64", "exe") => ["x64", "x86_64", "amd64"]
                 .iter()
                 .any(|arch| name == format!("{prefix}{arch}-setup.exe")),
-            ("darwin", "aarch64", "app") => ["aarch64", "arm64"]
-                .iter()
-                .any(|arch| {
-                    name == format!("oc2modmanager_{arch}.app.tar.gz")
-                        || name == format!("{prefix}{arch}.app.tar.gz")
-                }),
+            ("darwin", "aarch64", "app") => ["aarch64", "arm64"].iter().any(|arch| {
+                name == format!("oc2modmanager_{arch}.app.tar.gz")
+                    || name == format!("{prefix}{arch}.app.tar.gz")
+            }),
             _ => false,
         }
     }

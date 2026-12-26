@@ -34,7 +34,10 @@ fn selects_only_windows_x64_nsis_and_macos_arm64_app_archives() {
         (mac, "OC2ModManager_1.2.0_aarch64.dmg"),
         (mac, "OC2ModManager.app.tar.gz"),
     ] {
-        assert!(!selected.matches_name(name, &version), "wrong package: {name}");
+        assert!(
+            !selected.matches_name(name, &version),
+            "wrong package: {name}"
+        );
     }
     assert!(!windows.matches_name("OC2ModManager_1.2.1_x64-setup.exe", &version));
 }

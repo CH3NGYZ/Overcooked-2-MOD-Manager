@@ -291,10 +291,7 @@ fn each_supported_release_format_is_selected_from_json_without_api_size_or_diges
         let route = direct(provider.clone());
         let github = provider == Provider::Github;
         let document = fixture(provider);
-        for (os, arch, kind) in [
-            ("windows", "x86_64", "exe"),
-            ("macos", "aarch64", "app"),
-        ] {
+        for (os, arch, kind) in [("windows", "x86_64", "exe"), ("macos", "aarch64", "app")] {
             let target = super::UpdateTarget::from_parts(os, arch, Some(kind)).unwrap();
             let info = inspect_installer_manifest(
                 &route,

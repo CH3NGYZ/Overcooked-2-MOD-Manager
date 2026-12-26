@@ -5,7 +5,7 @@ use crate::file_check;
 use std::{
     fs,
     fs::{File, OpenOptions},
-    io::{BufReader, Read, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -20,6 +20,39 @@ pub(super) fn sync_parent(path: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+pub(crate) fn remove_empty_directory(path: &Path) -> Result<(), String> {
+    remove_empty_directory_with(path, || fs::remove_dir(path))
+}
+
+// A just-unlinked child can remain visible until its last handle closes.
+// Only retry the empty-directory operation on the same validated directory.
+// Never repeat the walk or remove files that appeared after the inventory.
+pub(super) fn remove_empty_directory_with(
+    path: &Path,
+    mut remove: impl FnMut() -> io::Result<()>,
+) -> Result<(), String> {
+    use crate::file_metadata::FileIdentity;
+    use std::time::Duration;
+
+    let io_error = |error| super::paths::io_at(path, "private_cleanup_rmdir", error);
+    let identity = FileIdentity::capture_directory(path).ok().flatten();
+    let mut result = remove();
+    for delay in [1, 4, 16, 32] {
+        if identity.is_none()
+            || !matches!(&result, Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(delay));
+        validate_absolute(path)?;
+        if FileIdentity::capture_directory(path).map_err(io_error)? != identity {
+            return Err(super::paths::UNSAFE.into());
+        }
+        result = remove();
+    }
+    result.map_err(io_error)
 }
 
 pub(crate) fn rename(source: &Path, target: &Path, replace: bool) -> Result<(), String> {

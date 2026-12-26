@@ -1,4 +1,4 @@
-use super::delete::remove_entry_directory;
+use super::delete::{Payload, remove_entry_directory};
 use super::errors::UNSAFE_PATH;
 use super::errors::io_error;
 use super::errors::{log_failure, log_path};
@@ -215,7 +215,7 @@ pub(super) fn stage_with_related_manifests(
             &directory,
             &error,
         );
-        let _ = remove_entry_directory(&directory).inspect_err(|error| {
+        let _ = remove_entry_directory(&directory, Payload::Vacated).inspect_err(|error| {
             failed("清理未完成的回收记录目录", &directory, error);
         });
         return Err(error);
@@ -299,7 +299,7 @@ pub(super) fn stage_with_related_manifests(
                 .is_ok();
         }
         if files_rolled_back && manifest_rolled_back {
-            let cleaned = remove_entry_directory(&directory)
+            let cleaned = remove_entry_directory(&directory, Payload::Vacated)
                 .inspect_err(|error| {
                     failed("回滚后清理回收目录", &directory, error);
                 })

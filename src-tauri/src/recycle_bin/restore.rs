@@ -1,4 +1,4 @@
-use super::delete::remove_entry_directory;
+use super::delete::{Payload, remove_entry_directory};
 use super::errors::{VERIFY_FILES, WRITE_RESTORED_FILE, io_error, log_failure, log_path};
 use super::file_io::matches_fingerprint;
 use super::file_io::move_tracked;
@@ -227,7 +227,7 @@ pub fn restore(
         return Err(error);
     }
     // The restored journal is hidden if cleanup fails; recovered files are never deleted.
-    if let Err(error) = remove_entry_directory(&directory) {
+    if let Err(error) = remove_entry_directory(&directory, Payload::Vacated) {
         failed(
             "清理已恢复的回收目录（已恢复文件保持原位）",
             &directory,

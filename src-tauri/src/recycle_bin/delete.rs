@@ -10,16 +10,37 @@ use super::selection::recycle_package;
 use super::selection::recycle_selected_mod;
 use super::selection::recycle_unmanaged;
 use crate::archive;
+use crate::mod_changes::transaction::remove_empty_directory;
 use std::fs;
 use std::path::Path;
 
+pub(super) enum Payload {
+    Purge,
+    Vacated,
+}
+
 // Walk without following links, and validate the entire tree before deleting any file.
 // Metadata paths are never used for permanent deletion: only the UUID-owned directory.
-pub(super) fn remove_entry_directory(directory: &Path) -> Result<(), String> {
+pub(super) fn remove_entry_directory(directory: &Path, payload: Payload) -> Result<(), String> {
     validate_absolute_path(directory)?;
+    let record = directory.join("record.json");
+    let manifest = directory.join("manifest.toml");
+    let is_journal = |path: &Path| path == record || path == manifest;
     let mut children = Vec::new();
     for entry in walkdir::WalkDir::new(directory).follow_links(false) {
         let entry = entry.map_err(io_error)?;
+        // After undoing the moves we own only the empty directories. A stale
+        // name can disappear between enumeration and metadata lookup. A real
+        // file must block cleanup and leave the journal intact.
+        if matches!(payload, Payload::Vacated)
+            && entry.file_type().is_file()
+            && !is_journal(entry.path())
+        {
+            if entry.depth() == 1 {
+                return Err(UNSAFE_PATH.into());
+            }
+            continue;
+        }
         let metadata = fs::symlink_metadata(entry.path()).map_err(io_error)?;
         if is_link(&metadata) {
             return Err(UNSAFE_PATH.into());
@@ -28,14 +49,10 @@ pub(super) fn remove_entry_directory(directory: &Path) -> Result<(), String> {
     }
     children.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
     // Journal and snapshot stay until all staged payload files were removed successfully.
-    children.sort_by_key(|(path, _)| {
-        path == &directory.join("record.json")
-            || path == &directory.join("manifest.toml")
-            || path == directory
-    });
+    children.sort_by_key(|(path, _)| is_journal(path) || path == directory);
     for (path, is_directory) in children {
         if is_directory {
-            fs::remove_dir(path).map_err(io_error)?;
+            remove_empty_directory(&path)?;
         } else {
             archive::clear_readonly(&path).map_err(io_error)?;
             fs::remove_file(path).map_err(io_error)?;
@@ -53,7 +70,7 @@ pub fn delete(root: &Path, id: &str) -> Result<(), String> {
         id,
         record.files.len()
     );
-    remove_entry_directory(&directory)?;
+    remove_entry_directory(&directory, Payload::Purge)?;
     log::info!("彻底删除回收站 MOD 完成：ID={}", id);
     Ok(())
 }

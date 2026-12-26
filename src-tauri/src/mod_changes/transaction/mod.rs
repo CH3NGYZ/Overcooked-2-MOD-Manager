@@ -21,7 +21,7 @@ mod volume;
 pub(crate) use check::needs_recovery;
 pub(crate) use diagnostics::time_phase;
 pub(crate) use direct_tree::is_map_tree_path;
-pub(crate) use durable::{copy_verified, rename as durable_rename};
+pub(crate) use durable::{copy_verified, remove_empty_directory, rename as durable_rename};
 pub(crate) use engine::RecordProgress;
 pub(super) use paths::is_link;
 pub(crate) use paths::{has_single_link, key as path_key};

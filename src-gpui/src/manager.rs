@@ -38,6 +38,7 @@ mod imports;
 mod interaction_tests;
 mod levels;
 mod menu;
+mod notifications;
 mod onboarding;
 mod overview;
 mod popup;
@@ -138,8 +139,9 @@ pub(crate) struct Manager {
     prefs_dirty: bool,
     settings_edits: settings::Edits,
     exit_after_save: Option<exit::Exit>,
+    window_active: bool,
+    notifications: notifications::Notifications,
     status: String,
-    status_timeout: Option<Task<()>>,
     transfer: Option<downloads::Transfer>,
     error: bool,
     button_id: Cell<usize>,
@@ -219,7 +221,8 @@ impl Manager {
         })
         .detach();
         cx.observe_window_activation(window, |ui, window, _| {
-            if window.is_window_active()
+            ui.window_active = window.is_window_active();
+            if ui.window_active
                 && !ui.updates.locked
                 && ui.data.contains_key("game")
                 && !ui.busy("refresh_game_state")
@@ -299,8 +302,9 @@ impl Manager {
             prefs_dirty: false,
             settings_edits: Default::default(),
             exit_after_save: None,
+            window_active: window.is_window_active(),
+            notifications: Default::default(),
             status: String::new(),
-            status_timeout: None,
             transfer: None,
             error: false,
             button_id: Cell::new(0),
@@ -365,25 +369,33 @@ impl Manager {
         args: Value,
         callback: impl FnOnce(&mut Self, Result<Value, String>, &mut Window, &mut Cx) + 'static,
     ) -> u64 {
+        if let Some(id) = self.submit(command, args, Box::new(callback)) {
+            return id;
+        }
+        // The host pipe is closed. Keep this error local.
+        self.report_in_app("common.action.retry", true);
+        self.next
+    }
+
+    fn submit(&mut self, command: &'static str, args: Value, callback: Completion) -> Option<u64> {
         self.next += 1;
         let id = self.next;
-        self.pending.insert(
-            id,
-            Pending {
-                command,
-                callback: Box::new(callback),
-                progress: Value::Null,
-            },
-        );
         if !(self.out)(Request {
             id,
             command: command.into(),
             args,
         }) {
-            self.pending.remove(&id);
-            self.report("common.action.retry", true);
+            return None;
         }
-        id
+        self.pending.insert(
+            id,
+            Pending {
+                command,
+                callback,
+                progress: Value::Null,
+            },
+        );
+        Some(id)
     }
 
     fn busy(&self, command: &str) -> bool {
@@ -590,12 +602,6 @@ impl Manager {
                 _ => {}
             },
         }
-    }
-
-    fn report(&mut self, message: &str, error: bool) {
-        self.status_timeout = None;
-        self.status = crate::locale::backend_message(&self.prefs.locale, message);
-        self.error = error;
     }
 
     fn perform(&mut self, command: &'static str, args: Value) {

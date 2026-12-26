@@ -581,6 +581,121 @@ fn dialog_padding_blocks_the_backdrop_and_choice_rows_fire_once(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn system_notification_receipts_control_the_in_app_fallback(cx: &mut TestAppContext) {
+    let desktop = Desktop::with_notification_reply(cx, None);
+    desktop.update(cx, |_, w, _| w.activate_window());
+    cx.run_until_parked();
+    desktop.overview_fixture(cx);
+    let visible = |cx: &mut TestAppContext| {
+        let mut visual = gpui_kit::VisualTestContext::from_window(desktop.window.into(), cx);
+        visual.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        visual.debug_bounds("notification").is_some()
+    };
+    for (foreground, reply, fallback) in [
+        (true, Ok(json!("unavailable")), true),
+        (true, Ok(json!("accepted")), false),
+        (false, Ok(json!("failed")), true),
+        (false, Ok(json!("indeterminate")), false),
+        (false, Err("common.commandInterrupted".into()), false),
+    ] {
+        if !foreground {
+            gpui_kit::VisualTestContext::from_window(desktop.window.into(), cx).deactivate_window();
+        }
+        desktop.update(cx, |ui, w, c| {
+            assert_eq!(w.is_window_active(), foreground);
+            ui.report("tools.cacheCleared", false);
+            c.notify();
+        });
+        let request = desktop.request("show_system_notification");
+        desktop.update(cx, |ui, _, _| {
+            assert_eq!(request.args["foreground"], foreground);
+            assert_eq!(request.args["body"], ui.tr("tools.cacheCleared"));
+            assert_ne!(request.args["body"], "tools.cacheCleared");
+        });
+        assert!(!visible(cx));
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: request.id,
+                    result: reply,
+                },
+                w,
+                c,
+            );
+            c.notify();
+        });
+        assert_eq!(visible(cx), fallback);
+        assert!(desktop.requests.try_recv().is_err());
+    }
+}
+
+#[gpui_kit::test]
+fn stale_or_unsent_notifications_cannot_hide_a_later_error(cx: &mut TestAppContext) {
+    let desktop = Desktop::with_notification_reply(cx, None);
+    desktop.overview_fixture(cx);
+    desktop.update(cx, |ui, _, _| {
+        ui.report("Kitchen", false);
+        ui.report("Kitchen", true);
+    });
+    let old = desktop.request("show_system_notification");
+    desktop.answer(cx, "show_system_notification", json!("failed"));
+    desktop.update(cx, |ui, w, c| {
+        ui.receive(
+            Message::Reply {
+                id: old.id,
+                result: Ok(json!("accepted")),
+            },
+            w,
+            c,
+        );
+        assert!(ui.error && !ui.busy("show_system_notification"));
+        assert_eq!(ui.status, "Kitchen");
+        ui.updates.locked = true;
+        ui.report("Update", true);
+        assert!(!ui.busy("show_system_notification"));
+        assert_eq!(ui.status, "Update");
+        ui.updates.locked = false;
+        ui.out = Box::new(|_| false);
+        ui.report("Offline", true);
+        assert!(!ui.busy("show_system_notification"));
+        assert_eq!(ui.status, "Offline");
+        ui.load("get_maps");
+        assert_eq!(ui.status, ui.tr("common.action.retry"));
+        assert!(!ui.busy("show_system_notification"));
+    });
+    assert!(desktop.requests.try_recv().is_err());
+}
+
+#[gpui_kit::test]
+fn hovering_keeps_a_local_notification_open_until_the_pointer_leaves(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let desktop = Desktop::new(cx);
+    desktop.overview_fixture(cx);
+    desktop.update(cx, |ui, _, c| {
+        ui.report_in_app("Saved", false);
+        c.notify();
+    });
+    let mut visual = gpui_kit::VisualTestContext::from_window(desktop.window.into(), cx);
+    visual.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
+    let message = visual.debug_bounds("notification").unwrap();
+    visual.simulate_mouse_move(message.center(), None, Default::default());
+    visual.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    desktop.update(cx, |ui, _, _| assert_eq!(ui.status, "Saved"));
+    let mut visual = gpui_kit::VisualTestContext::from_window(desktop.window.into(), cx);
+    visual.simulate_mouse_move(Default::default(), None, Default::default());
+    visual.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(4));
+    desktop.update(cx, |ui, _, _| assert!(ui.status.is_empty()));
+}
+
+#[gpui_kit::test]
 fn notifications_do_not_shift_targets_or_expire_a_newer_message(cx: &mut TestAppContext) {
     use std::time::Duration;
     let desktop = Desktop::new(cx);

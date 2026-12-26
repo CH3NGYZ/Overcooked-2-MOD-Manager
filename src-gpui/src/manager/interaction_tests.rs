@@ -25,16 +25,33 @@ pub(super) struct Desktop {
 
 impl Desktop {
     pub(super) fn new(cx: &mut TestAppContext) -> Self {
+        Self::with_notification_reply(cx, Some("unavailable"))
+    }
+
+    fn with_notification_reply(cx: &mut TestAppContext, reply: Option<&'static str>) -> Self {
         cx.update(gpui_kit::init);
         let (out, requests) = mpsc::channel();
         let (connection, messages) = async_channel::unbounded();
+        let sender = connection.clone();
         let mut manager = None;
         let window = cx.open_window(size(px(1280.), px(720.)), |w, c| {
             let view = c.new(|c| {
                 Manager::with_client(
                     w,
                     c,
-                    Box::new(move |request| out.send(request).is_ok()),
+                    Box::new(move |request| {
+                        if request.command == "show_system_notification"
+                            && let Some(result) = reply
+                        {
+                            return sender
+                                .try_send(Message::Reply {
+                                    id: request.id,
+                                    result: Ok(json!(result)),
+                                })
+                                .is_ok();
+                        }
+                        out.send(request).is_ok()
+                    }),
                     messages,
                     |a, b| Some(a.cmp(b)),
                 )

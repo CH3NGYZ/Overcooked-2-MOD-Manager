@@ -57,6 +57,7 @@ fn example_plan(prepared: bool) -> Value {
 
 fn reply(command: &str, args: &Value) -> Value {
     match command {
+        "show_system_notification" => json!("unavailable"),
         "native_catalog" => {
             let mut config = reply("get_dashboard", args)["config"].take();
             config["tutorial_watched_steps"] = json!(utilities::all_steps().collect::<Vec<_>>());

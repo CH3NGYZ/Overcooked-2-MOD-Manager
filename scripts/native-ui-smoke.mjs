@@ -47,6 +47,7 @@ async function run(scenario) {
     native_preferences: { preferences: scenario === 'language' ? null : { locale: 'en', mode: 'dark' },
       development: false, version: 'fixture' },
     get_install_language: 'en',
+    show_system_notification: 'unavailable',
     get_app_distribution: scenario === 'store' ? 'microsoft_store' : 'standalone',
     check_app_update: scenario === 'blocked' ? { ...current, all_failed: true }
       : scenario === 'staging' ? { ...current, update: offer } : current,

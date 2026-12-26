@@ -99,8 +99,10 @@ impl Install {
             Value::Null,
             move |ui, result, _, _| {
                 match result {
-                    Err(error) => ui.report(&error, true),
-                    Ok(result) if !yes(&result["ok"]) => ui.report(text(&result["message"]), true),
+                    Err(error) => ui.report_in_app(&error, true),
+                    Ok(result) if !yes(&result["ok"]) => {
+                        ui.report_in_app(text(&result["message"]), true)
+                    }
                     Ok(_) => {}
                 }
                 if text(&ui.data("game")["path"]) == self.path
@@ -172,7 +174,7 @@ impl Manager {
         }
         if self.data("config").is_null() || self.data("game").is_null() {
             self.reload();
-            self.report("common.loading", false);
+            self.report_in_app("common.loading", false);
             return;
         }
         let install = Install::current(self);

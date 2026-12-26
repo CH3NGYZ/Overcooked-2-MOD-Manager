@@ -492,7 +492,12 @@ impl Manager {
                 }
                 ui.changes.plan = Value::Null;
                 ui.cancel_dialog();
-                ui.report(text(&outcome["message"]), !yes(&outcome["ok"]));
+                let message = text(&outcome["message"]);
+                if message == "modChanges.transactionApplyFailed" {
+                    ui.report_in_app(message, true);
+                } else {
+                    ui.report(message, !yes(&outcome["ok"]));
+                }
                 ui.reload();
             },
         );

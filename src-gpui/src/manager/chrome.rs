@@ -417,64 +417,6 @@ impl Manager {
         (value.clamp(0.5, 2.) * 4. - 0.5).ceil() / 4.
     }
 
-    fn notification(&mut self, cx: &mut Cx) -> Option<Stateful<Div>> {
-        if self.status.is_empty() {
-            return None;
-        }
-        // A new report drops the old timer. Even two identical messages each
-        // get their own display time. Errors stay until explicitly dismissed.
-        if !self.error && self.status_timeout.is_none() {
-            self.status_timeout = Some(cx.spawn(async move |ui, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(4))
-                    .await;
-                let _ = ui.update(cx, |ui, c| {
-                    ui.status.clear();
-                    c.notify();
-                });
-            }));
-        }
-        let p = self.palette();
-        let (icon, color) = if self.error {
-            ("circle-alert", p.danger)
-        } else {
-            ("circle-check", self.positive())
-        };
-        Some(
-            self.row()
-                .id("notification")
-                .occlude()
-                .debug_selector(|| "notification".into())
-                .absolute()
-                .right_5()
-                .bottom_5()
-                .max_w(relative(0.85))
-                .flex_nowrap()
-                .bg(rgb(p.card))
-                .border_1()
-                .border_color(rgb(p.line))
-                .rounded_xl()
-                .shadow_lg()
-                .p_2()
-                .pl_4()
-                .gap_3()
-                .child(glyph(icon, color).size_5())
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(rems(34.))
-                        .max_h(rems(7.))
-                        .overflow_y_scrollbar()
-                        .id("notification-body")
-                        .child(div().text_sm().child(self.status.clone())),
-                )
-                .child(
-                    self.tool("x", "nav.close", cx, |ui, _, _| ui.status.clear())
-                        .debug_selector(|| "notification-close".into()),
-                ),
-        )
-    }
-
     fn content(&self, width: f32, cx: &Cx) -> Div {
         match self.page {
             Page::Overview => self.overview(width, cx),

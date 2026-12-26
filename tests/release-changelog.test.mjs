@@ -146,8 +146,8 @@ function signedFixture({ failHistory = false, corruptPackage = false, corruptSig
   const assets = []
   const downloads = new Map()
   for (const [index, name] of [
-    `OC2ModManager_${version}_x64-setup.exe`, `OC2ModManager_${version}_x64_en-US.msi`,
-    'OC2ModManager_aarch64.app.tar.gz', 'OC2ModManager_x64.app.tar.gz',
+    `OC2ModManager_${version}_x64-setup.exe`,
+    'OC2ModManager_aarch64.app.tar.gz',
   ].entries()) {
     const id = index * 2 + 1
     const bytes = Buffer.from(`signed package ${index}`)
@@ -185,7 +185,7 @@ test('real manifest aggregation verifies all signed packages before adding Relea
   const fixture = signedFixture()
   fixture.assets.push({ id: 100, name: `OC2ModManager_${fixture.version}_x64.msix`, size: 1024 })
   const result = await aggregateManifest(fixture.github, fixture.release, fixture.assets, fixture.version, fixture.publicKey)
-  assert.equal(Object.keys(result.platforms).length, 4)
+  assert.equal(Object.keys(result.platforms).length, 2)
   assert.deepEqual(Object.keys(result.platforms).sort(), [...PLATFORM_KEYS].sort())
   assert.doesNotMatch(serializeUpdateManifest(result).toString('utf8'), /\.msix/)
   assert.equal(result.notes, fixture.release.body)

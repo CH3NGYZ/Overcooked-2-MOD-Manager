@@ -25,12 +25,8 @@ pub(crate) struct UpdateTarget {
 impl UpdateTarget {
     pub(crate) fn current() -> Result<Self, String> {
         distribution::require_standalone()?;
-        // 只有两种安装包形态参与自动更新：Windows 的 NSIS / MSI 与 macOS 的 .app。
-        // DEB / RPM / AppImage 随 Linux 支持一起移除，落到 `_ => None` 后由
-        // `from_parts` 拒绝，不会尝试下载一个本项目不再产出的包。
         let bundle = match bundle_type() {
             Some(BundleType::Nsis) => Some("exe"),
-            Some(BundleType::Msi) => Some("msi"),
             Some(BundleType::App) => Some("app"),
             _ => None,
         };
@@ -38,15 +34,10 @@ impl UpdateTarget {
     }
 
     pub(crate) fn from_parts(os: &str, arch: &str, bundle: Option<&str>) -> Result<Self, String> {
-        let arch = match arch {
-            "x86_64" => "x86_64",
-            "aarch64" => "aarch64",
-            _ => return Err("update.platformUnsupported".into()),
-        };
-        let (os, kind) = match (os, bundle) {
-            ("windows", Some("msi")) => ("windows", "msi"),
-            ("windows", None | Some("exe")) => ("windows", "exe"),
-            ("macos", None | Some("app")) => ("darwin", "app"),
+        let (os, arch, kind) = match (os, arch, bundle) {
+            ("windows", "x86_64", None | Some("exe")) => ("windows", "x86_64", "exe"),
+            ("macos", "aarch64", None | Some("app")) => ("darwin", "aarch64", "app"),
+            ("windows" | "macos", _, _) => return Err("update.platformUnsupported".into()),
             _ => return Err("update.formatUnsupported".into()),
         };
         Ok(Self { os, arch, kind })
@@ -69,8 +60,7 @@ impl UpdateTarget {
         // be writable now. The installer validates the actual destination at handoff.
         match (self.os, self.kind, bundle_type()) {
             #[cfg(windows)]
-            ("windows", "exe", Some(BundleType::Nsis))
-            | ("windows", "msi", Some(BundleType::Msi)) => staged::windows::install_mode(self.kind),
+            ("windows", "exe", Some(BundleType::Nsis)) => staged::windows::install_mode(self.kind),
             ("darwin", "app", Some(BundleType::App))
                 if std::env::current_exe()
                     .ok()
@@ -88,30 +78,16 @@ impl UpdateTarget {
         }
         let name = name.to_ascii_lowercase();
         let prefix = format!("oc2modmanager_{version}_").to_ascii_lowercase();
-        let arches: &[&str] = match self.arch {
-            "x86_64" => &["x64", "x86_64", "amd64"],
-            "aarch64" => &["aarch64", "arm64"],
-            _ => return false,
-        };
-        match (self.os, self.kind) {
-            ("windows", "exe") => arches
+        match (self.os, self.arch, self.kind) {
+            ("windows", "x86_64", "exe") => ["x64", "x86_64", "amd64"]
                 .iter()
                 .any(|arch| name == format!("{prefix}{arch}-setup.exe")),
-            ("windows", "msi") => arches.iter().any(|arch| {
-                name.strip_prefix(&format!("{prefix}{arch}_"))
-                    .and_then(|value| value.strip_suffix(".msi"))
-                    .is_some_and(|locale| {
-                        let bytes = locale.as_bytes();
-                        bytes.len() == 5
-                            && bytes[2] == b'-'
-                            && bytes[..2].iter().all(u8::is_ascii_alphabetic)
-                            && bytes[3..].iter().all(u8::is_ascii_alphabetic)
-                    })
-            }),
-            ("darwin", "app") => arches.iter().any(|arch| {
-                name == format!("oc2modmanager_{arch}.app.tar.gz")
-                    || name == format!("{prefix}{arch}.app.tar.gz")
-            }),
+            ("darwin", "aarch64", "app") => ["aarch64", "arm64"]
+                .iter()
+                .any(|arch| {
+                    name == format!("oc2modmanager_{arch}.app.tar.gz")
+                        || name == format!("{prefix}{arch}.app.tar.gz")
+                }),
             _ => false,
         }
     }

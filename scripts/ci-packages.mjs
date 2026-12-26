@@ -90,9 +90,7 @@ function checkedFileName(name) {
 }
 
 function macInstaller(target, version) {
-  return target.endsWith('apple-darwin')
-    ? `OC2ModManager_${version}_${target.startsWith('aarch64') ? 'aarch64' : 'x64'}.dmg`
-    : undefined
+  return target === 'aarch64-apple-darwin' ? `OC2ModManager_${version}_aarch64.dmg` : undefined
 }
 
 function fileRecord(path, name) {
@@ -144,7 +142,7 @@ export function verifyPackageTests(downloads, root = process.cwd(), commit = pro
     const report = JSON.parse(readFileSync(join(path, reportName), 'utf8'))
     if (report.schemaVersion !== 1 || report.testOnly !== true || report.version !== version
       || report.commit !== commit || !BUILD_KEYS[report.target] || seenTargets.has(report.target)) {
-      throw new Error('Package-test reports must cover the same version/commit and three distinct targets')
+      throw new Error('Package-test reports must cover the same version/commit and distinct supported targets')
     }
     if (report.signingMode !== signingMode || (signingMode === 'configured' && report.publicKey !== publicKey)) {
       throw new Error('Package-test signing mode or public key differs from the repository configuration')

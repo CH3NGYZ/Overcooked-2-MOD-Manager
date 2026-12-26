@@ -34,9 +34,7 @@ fn fixture(provider: Provider) -> serde_json::Value {
     };
     let platforms = [
         ("windows-x86_64-nsis", "OC2ModManager_9.0.0_x64-setup.exe"),
-        ("windows-x86_64-msi", "OC2ModManager_9.0.0_x64_en-US.msi"),
         ("darwin-aarch64-app", "OC2ModManager_aarch64.app.tar.gz"),
-        ("darwin-x86_64-app", "OC2ModManager_x64.app.tar.gz"),
     ]
     .into_iter()
     .map(|(key, name)| {
@@ -288,16 +286,14 @@ fn a_saved_release_proxy_cannot_remove_direct_or_change_the_official_path() {
 }
 
 #[test]
-fn each_released_format_is_selected_from_json_without_api_size_or_digest() {
+fn each_supported_release_format_is_selected_from_json_without_api_size_or_digest() {
     for provider in INSTALLER_PROVIDERS {
         let route = direct(provider.clone());
         let github = provider == Provider::Github;
         let document = fixture(provider);
         for (os, arch, kind) in [
             ("windows", "x86_64", "exe"),
-            ("windows", "x86_64", "msi"),
             ("macos", "aarch64", "app"),
-            ("macos", "x86_64", "app"),
         ] {
             let target = super::UpdateTarget::from_parts(os, arch, Some(kind)).unwrap();
             let info = inspect_installer_manifest(

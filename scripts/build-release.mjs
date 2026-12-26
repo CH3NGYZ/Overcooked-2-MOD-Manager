@@ -12,11 +12,11 @@ export function buildUpdateKeys(args, target) {
   const values = args.slice(index + 1)
   const end = values.findIndex(value => value.startsWith('-'))
   const bundles = values.slice(0, end < 0 ? undefined : end).flatMap(value => value.split(','))
-  const supported = [...keys.map(key => key.split('-').at(-1)), ...(target.endsWith('apple-darwin') ? ['dmg'] : []), 'all']
+  const supported = target === 'x86_64-pc-windows-msvc' ? ['nsis'] : ['app', 'dmg']
   if (!bundles.length || bundles.some(bundle => !supported.includes(bundle))) {
     throw new Error(`Unsupported updater bundle selection for ${target}`)
   }
-  const selected = keys.filter(key => bundles.includes('all') || bundles.includes(key.split('-').at(-1)))
+  const selected = keys.filter(() => bundles.includes(target === 'x86_64-pc-windows-msvc' ? 'nsis' : 'app'))
   if (!selected.length) throw new Error('A signed release build must include an updater bundle')
   return selected
 }
@@ -27,9 +27,8 @@ export function updateFiles(bundleRoot, target, version, requiredKeys = BUILD_KE
     throw new Error(`Unsupported release build target or updater formats: ${target}`)
   }
   const assets = []
-  // 只扫描本项目还会产出的包目录：Windows 的 NSIS/MSI 与 macOS 的 .app。
-  // Linux 的 appimage/deb/rpm 目录随发布目标一起移除。
-  for (const directory of ['nsis', 'msi', 'macos']) {
+  // 只扫描本项目还会产出的 NSIS 与 macOS app updater archive。
+  for (const directory of ['nsis', 'macos']) {
     let entries
     try { entries = readdirSync(join(bundleRoot, directory), { withFileTypes: true }) }
     catch (error) { if (error.code === 'ENOENT') continue; throw error }
@@ -82,10 +81,9 @@ export function main(args = process.argv.slice(2)) {
     verifyUpdateSignature(readFileSync(asset.path), signature, publicKey, version)
     console.log(`Verified signed release target: ${key} (${basename(asset.path)})`)
   }
-  if (target.endsWith('apple-darwin') && (args.indexOf('--bundles') < 0
-    || args.slice(args.indexOf('--bundles') + 1).some(value => value.split(',').some(bundle => ['all', 'dmg'].includes(bundle))))) {
-    const arch = target.startsWith('aarch64') ? 'aarch64' : 'x64'
-    const dmg = join(targetRoot, target, `release/bundle/dmg/OC2ModManager_${version}_${arch}.dmg`)
+  if (target === 'aarch64-apple-darwin' && args.includes('--bundles')
+    && args.slice(args.indexOf('--bundles') + 1).some(value => value.split(',').includes('dmg'))) {
+    const dmg = join(targetRoot, target, `release/bundle/dmg/OC2ModManager_${version}_aarch64.dmg`)
     if (statSync(dmg).size <= 0) throw new Error('The macOS installer DMG is missing or empty')
   }
 }

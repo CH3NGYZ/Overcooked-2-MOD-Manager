@@ -1,12 +1,15 @@
 //! The manager shell serves local UI. Dedicated verification/download windows own their own rules.
 use tauri::{
-    App, AppHandle, Emitter, Manager, Runtime, WebviewWindowBuilder, utils::config::FrontendDist,
+    AppHandle, Emitter, Manager, Runtime, WebviewWindowBuilder, utils::config::FrontendDist,
 };
 use url::Url;
 
 const LABEL: &str = "main";
 
 pub(crate) fn request_quit<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    if crate::gpui_host::active(app) {
+        return app.emit("app-quit-requested", ());
+    }
     app.get_webview_window(LABEL)
         .ok_or(tauri::Error::WindowNotFound)?
         .emit("app-quit-requested", ())
@@ -48,7 +51,7 @@ fn allows_navigation(app: &Url, target: &Url) -> bool {
         && target.password().is_none()
 }
 
-pub(crate) fn create<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
+pub(crate) fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let config = app.config();
     let window = config
         .app

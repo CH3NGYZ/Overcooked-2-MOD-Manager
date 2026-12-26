@@ -1,4 +1,4 @@
-//! Extend Tao's delegate for the native Quit actions that bypass window close.
+//! Extend each desktop process's delegate for Quit actions that bypass window close.
 //! AppKit caches which delegate methods exist, so reattach the same instance
 //! after adding the optional selector.
 
@@ -14,11 +14,21 @@ type ShouldTerminate =
     extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply;
 
 pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
-    let main_thread = MainThreadMarker::new()
-        .ok_or_else(|| std::io::Error::other("macOS quit hook requires the main thread"))?;
     if APP.get().is_some() {
         return Ok(());
     }
+    install_hook(should_terminate)?;
+    let _ = APP.set(app.clone());
+    Ok(())
+}
+
+pub(crate) fn install_renderer() -> tauri::Result<()> {
+    install_hook(renderer_should_terminate)
+}
+
+fn install_hook(handler: ShouldTerminate) -> tauri::Result<()> {
+    let main_thread = MainThreadMarker::new()
+        .ok_or_else(|| std::io::Error::other("macOS quit hook requires the main thread"))?;
     let native_app = NSApp(main_thread);
     let delegate = native_app
         .delegate()
@@ -38,7 +48,7 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
             ffi::class_addMethod(
                 std::ptr::from_ref(class).cast_mut(),
                 selector,
-                std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
+                std::mem::transmute::<ShouldTerminate, Imp>(handler),
                 method.types,
             )
         }
@@ -46,10 +56,21 @@ pub(crate) fn install(app: &AppHandle) -> tauri::Result<()> {
     {
         return Err(std::io::Error::other("cannot register the macOS quit hook").into());
     }
-    let _ = APP.set(app.clone());
     native_app.setDelegate(None);
     native_app.setDelegate(Some(&delegate));
     Ok(())
+}
+
+extern "C-unwind" fn renderer_should_terminate(
+    _delegate: &AnyObject,
+    _selector: Sel,
+    _sender: &NSApplication,
+) -> NSApplicationTerminateReply {
+    if oc2_native::intercept_quit() {
+        NSApplicationTerminateReply::TerminateCancel
+    } else {
+        NSApplicationTerminateReply::TerminateNow
+    }
 }
 
 extern "C-unwind" fn should_terminate(

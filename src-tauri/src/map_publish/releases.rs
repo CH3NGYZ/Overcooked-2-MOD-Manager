@@ -175,7 +175,7 @@ pub async fn list_publish_releases(
     Ok(result)
 }
 
-fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), String> {
+pub(crate) fn validate_publish_relations(metadata: &MapPublishMetadata) -> Result<(), String> {
     let invalid = || "mapPublish.invalidRelations".to_string();
     if metadata
         .mapid

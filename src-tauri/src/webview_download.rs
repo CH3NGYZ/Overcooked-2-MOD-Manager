@@ -341,7 +341,9 @@ pub(crate) async fn download<R: Runtime>(
     app: &AppHandle<R>,
     request: Request,
 ) -> Result<Vec<u8>, String> {
-    if MAIN_CLOSED.load(Ordering::Acquire) || app.get_webview_window("main").is_none() {
+    if MAIN_CLOSED.load(Ordering::Acquire)
+        || (!crate::gpui_host::active(app) && app.get_webview_window("main").is_none())
+    {
         return Err(CANCELLED.into());
     }
     let policy = Arc::new(Policy::new(&request)?);
@@ -424,7 +426,9 @@ pub(crate) async fn download<R: Runtime>(
         .build()
         .map_err(|_| FAILED)?;
     guard.window = Some(window);
-    if MAIN_CLOSED.load(Ordering::Acquire) || app.get_webview_window("main").is_none() {
+    if MAIN_CLOSED.load(Ordering::Acquire)
+        || (!crate::gpui_host::active(app) && app.get_webview_window("main").is_none())
+    {
         return Err(CANCELLED.into());
     }
     let closed = state.clone();

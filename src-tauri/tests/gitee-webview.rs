@@ -1,5 +1,21 @@
 #![cfg(target_os = "windows")]
 
+// The isolated loopback harness does not start the manager's DNS service.
+// This is the same path as production with no WebView proxy configured.
+mod dns {
+    pub fn with_webview_proxy<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+        builder: tauri::WebviewWindowBuilder<'a, R, M>,
+    ) -> tauri::WebviewWindowBuilder<'a, R, M> {
+        builder
+    }
+}
+
+mod gpui_host {
+    pub fn active<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> bool {
+        false
+    }
+}
+
 #[path = "gitee-webview/archive.rs"]
 mod archive;
 #[path = "../src/gitee_webview.rs"]
@@ -285,6 +301,24 @@ async fn verify_windows(app: &AppHandle, directory: &Path, live: bool) -> Result
         },
     )?;
     let window = discovery_window(app);
+    // A fresh WebView2 profile can still be starting its renderer. Measure the
+    // short interaction deadline from a loaded challenge, not process creation.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let ready = evaluate(
+                &window,
+                "location.pathname === '/waiting' && document.readyState === 'complete'",
+            )
+            .await;
+            if ready.as_deref() == Ok("true") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "local verification challenge did not finish loading")?;
+    assert!(!window.is_visible().unwrap());
     let read = browser.read_page(waiting.clone(), false);
     let shown = async {
         for _ in 0..50 {
@@ -296,7 +330,10 @@ async fn verify_windows(app: &AppHandle, directory: &Path, live: bool) -> Result
         panic!("verification that needs interaction must become visible");
     };
     let (timeout, _) = tokio::join!(read, shown);
-    assert!(timeout.is_err());
+    assert_eq!(
+        timeout.as_deref().unwrap_err(),
+        "community.giteeVerifyTimeout"
+    );
     drop(browser);
     assert_closed(app).await;
 
@@ -456,7 +493,7 @@ fn run_native_validation(archive_download: bool) {
         })
         .invoke_handler(tauri::generate_handler![privileged_probe])
         .setup(move |app| {
-            main_webview::create(app)?;
+            main_webview::create(app.handle())?;
             assert_eq!(app.path().app_local_data_dir()?, directory.join("profile"));
             assert!(!app.get_webview_window("main").unwrap().is_visible()?);
             let handle = app.handle().clone();

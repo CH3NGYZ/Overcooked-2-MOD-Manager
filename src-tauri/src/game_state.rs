@@ -27,7 +27,7 @@ pub(crate) fn start_observer(app: AppHandle) {
         let mut failures = 0_u32;
         loop {
             interval.tick().await;
-            if app.get_webview_window("main").is_none() {
+            if !crate::gpui_host::active(&app) && app.get_webview_window("main").is_none() {
                 break;
             }
             let handle = app.clone();

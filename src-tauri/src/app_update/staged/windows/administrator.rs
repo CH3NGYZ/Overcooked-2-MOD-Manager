@@ -83,8 +83,12 @@ pub(in crate::app_update) fn confirm(
     version: &str,
     destination: &Path,
 ) -> Result<bool, String> {
-    let window = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
-    let owner = window.hwnd().map_err(refused)?;
+    let owner = if crate::gpui_host::active(app) {
+        std::ptr::null_mut()
+    } else {
+        let window = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
+        window.hwnd().map_err(refused)?.0.cast()
+    };
     let source = std::env::current_exe().map_err(refused)?;
     let mut body = native_message("adminInstallConfirm", locale)
         .replace("{version}", version)
@@ -93,7 +97,7 @@ pub(in crate::app_update) fn confirm(
         body.push_str("\n\n");
         body.push_str(&repair_message(locale, version, &source, destination));
     }
-    ask(owner.0.cast(), &body)
+    ask(owner, &body)
 }
 
 pub(super) fn confirm_repair(

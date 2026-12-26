@@ -39,6 +39,7 @@ mod gitee_community;
 mod gitee_webview;
 mod github_proxies;
 mod github_proxy_runtime;
+mod gpui_host;
 mod http_diagnostics;
 mod http_user_agent;
 mod install_guard;
@@ -100,6 +101,19 @@ macro_rules! audited_handler {
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(oc2_native::protocol::RENDERER_ARG.as_ref()) {
+        oc2_native::run(crate::releases::compare_release_versions, || {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = app_update::staged::mac_quit::install_renderer() {
+                eprintln!("无法为 GPUI 注册 macOS 退出处理：{error}");
+            }
+        });
+        return;
+    }
+    #[cfg(debug_assertions)]
+    let classic = std::env::args_os().any(|arg| arg == "--web-ui");
+    #[cfg(not(debug_assertions))]
+    let classic = false;
     #[cfg(windows)]
     app_update::staged::windows::run_if_requested();
     install_guard::run_if_requested();
@@ -119,6 +133,7 @@ pub fn run() {
     };
     #[cfg(target_os = "macos")]
     let skip_legacy_migration = _data_session.skip_legacy_migration;
+    let settings_reset = _data_session.completed_reset_token.is_some();
     let data_startup = _data_session.startup_diagnostics.clone();
     let data_operation_completed = _data_session.completed_operation_diagnostics.clone();
     let data_operation_failure = _data_session.failure_diagnostics.clone();
@@ -142,7 +157,13 @@ pub fn run() {
         manager_data::webview_reset_script(_data_session.completed_reset_token, context.config());
     let mut builder = tauri::Builder::default()
         .append_invoke_initialization_script(preference_reset)
-        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if gpui_host::active(app) {
+                let _ = app.emit("manager-activate", ());
+            } else {
+                present_startup_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             if window.label() == "main" {
@@ -185,6 +206,14 @@ pub fn run() {
                 user_paths::migrate_legacy_root()
             };
             let data_root = user_paths::root()?;
+            if !settings_reset
+                && config::existing_config_path(&data_root)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                app.manage(gpui_host::PreviousInstall);
+            }
             let logs_directory = user_paths::logs_dir()?;
             let history_target = commands::logs::start(&logs_directory, &data_root)?;
             app.handle().plugin(
@@ -228,7 +257,20 @@ pub fn run() {
                 .asset_watch
                 .sync(app.handle(), &state.config.load_or_default().developer);
             download::preferred_ip::start(app.handle().clone(), proxy_config.clone());
-            main_webview::create(app)?;
+            let classic = classic
+                || match gpui_host::start(app.handle()) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        log::error!("无法启动 GPUI 窗口，尝试打开兼容界面：{error}");
+                        true
+                    }
+                };
+            if classic {
+                main_webview::create(app.handle())?;
+            } else {
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
             let mut recovery_changes = state.mod_change_recovery_events.subscribe();
             let mut latest = *recovery_changes.borrow_and_update();
             let recovery_events = app.handle().clone();
@@ -292,8 +334,10 @@ pub fn run() {
                     crate::file_check::log_path(&logs_directory)
                 );
             }
-            set_initial_window_size(app);
-            present_startup_window(app);
+            if classic {
+                set_initial_window_size(app.handle());
+                present_startup_window(app.handle());
+            }
             game_state::start_observer(app.handle().clone());
             Ok(())
         })
@@ -495,15 +539,28 @@ pub fn run() {
             } = event
             {
                 api.prevent_exit();
-                let _ = main_webview::request_quit(app);
+                // Tao emits this when its last verification/download window
+                // closes. The manager window belongs to a separate GPUI loop.
+                if !gpui_host::active(app) {
+                    let _ = main_webview::request_quit(app);
+                }
             }
         });
+}
+
+fn request_guarded_exit(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = commands::system::exit_app(app.clone(), app.state()).await {
+            log::error!("Unable to shut down after a window failure: {error}");
+            manager_data::show_startup_error(&error);
+        }
+    });
 }
 
 /// Start the manager at 80% of the current monitor's work area while keeping
 /// the configured 1280x720 minimum. This runs once during startup; later UI
 /// zoom changes are handled inside the webview and never resize the window.
-fn set_initial_window_size<R: tauri::Runtime>(app: &tauri::App<R>) {
+fn set_initial_window_size<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("Unable to find the main window while applying startup size");
         return;
@@ -531,7 +588,7 @@ fn set_initial_window_size<R: tauri::Runtime>(app: &tauri::App<R>) {
 /// Bring the manager to the foreground once during startup without changing
 /// its normal z-order. `show` and `set_focus` only request foreground focus;
 /// the window is never made always-on-top.
-fn present_startup_window<R: tauri::Runtime>(app: &tauri::App<R>) {
+fn present_startup_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         log::warn!("Unable to find the main window while presenting it at startup");
         return;

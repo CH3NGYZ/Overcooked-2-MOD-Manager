@@ -1,5 +1,5 @@
 import type { TutorialContext, TutorialStep } from './types'
-import { diyChefDemoIds } from './demoDiyChef'
+import { diyChefDemoIds } from './demoDiyChefIds.ts'
 
 const PAGE = '[data-tutorial="diychef-page"]'
 const HAT_DIALOG = '[data-tutorial="diychef-hat-dialog"]'

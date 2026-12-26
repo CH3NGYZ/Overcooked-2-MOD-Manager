@@ -1,13 +1,13 @@
 import type { TutorialSection } from './types'
-import { chromeSteps } from './steps.chrome'
-import { sidebarNavSteps } from './steps.navigation'
-import { overviewSteps } from './steps.overview'
-import { modsLocalSteps, modsOnlineSteps } from './steps.mods'
-import { settingsSteps } from './steps.settings'
-import { sponsorSteps, toolsSteps } from './steps.tools'
-import { diyChefSteps } from './steps.diychef'
-import { mapsOnlineSteps, levelsSteps } from './steps.maps'
-import { renameSteps } from './steps.rename'
+import { chromeSteps } from './steps.chrome.ts'
+import { sidebarNavSteps } from './steps.navigation.ts'
+import { overviewSteps } from './steps.overview.ts'
+import { modsLocalSteps, modsOnlineSteps } from './steps.mods.ts'
+import { settingsSteps } from './steps.settings.ts'
+import { sponsorSteps, toolsSteps } from './steps.tools.ts'
+import { diyChefSteps } from './steps.diychef.ts'
+import { mapsOnlineSteps, levelsSteps } from './steps.maps.ts'
+import { renameSteps } from './steps.rename.ts'
 
 /**
  * 内置教程的全部步骤，顺序即播放顺序。

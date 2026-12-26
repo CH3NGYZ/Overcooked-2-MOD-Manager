@@ -2,11 +2,11 @@ import { computed } from 'vue'
 import { t } from '../i18n'
 import type { ChefEditorSnapshot, ChefItem } from '../diychef/types'
 import { DEMO_ID_PREFIX, demoActive } from './demo'
+import { diyChefDemoIds } from './demoDiyChefIds.ts'
+
+export { diyChefDemoIds }
 
 const SESSION_ID = `${DEMO_ID_PREFIX}diychef.session`
-export const diyChefDemoIds = {
-  blackCat: 'native:Chef_Black_cat', fox: 'custom:00-Fox', racoon: 'native:Chef_Racoon',
-} as const
 
 /** Keep recognizing an outgoing demo component after the shared tutorial flag clears. */
 export function isDiyChefDemoSession(sessionId: string): boolean {

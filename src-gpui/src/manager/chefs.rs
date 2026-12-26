@@ -2,6 +2,8 @@ mod fitting;
 mod grid;
 mod selection;
 mod session;
+#[cfg(all(test, feature = "visual-check"))]
+mod session_tests;
 
 use super::*;
 use chef_draft::{Draft, usable};

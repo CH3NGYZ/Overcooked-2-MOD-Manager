@@ -5,6 +5,8 @@ use controls::{Dialog, glyph};
 
 mod account;
 mod editor;
+#[cfg(all(test, feature = "visual-check"))]
+mod interaction_tests;
 mod permission;
 mod relations;
 mod versions;

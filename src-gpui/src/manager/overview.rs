@@ -509,3 +509,36 @@ impl Manager {
             )
     }
 }
+
+#[cfg(all(test, feature = "visual-check"))]
+mod tests {
+    use super::json;
+    use crate::manager::interaction_tests::Desktop;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn overview_counts_enabled_files_but_updates_and_failures_only_once_per_package(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        desktop.update(cx, |ui,_,_| {
+            let local = [
+                json!({"dll_file":"main","enabled":true,"package_id":"pkg","update_available":true}),
+                json!({"dll_file":"other","enabled":false,"package_id":"pkg","update_available":true}),
+                json!({"dll_file":"tool","enabled":true,"is_dependency":true,"update_available":true})
+            ];
+            let counts = ui.local_counts(&local,false);
+            assert_eq!((counts.enabled,counts.total,counts.updates),(2,3,1));
+            ui.data.insert("config",json!({
+                "alternatives":{"a":["a","b"],"b":["a","b"]},
+                "repositories":[{"id":"a","last_error":"x"},{"id":"b","last_error":"x"},{"id":"c"},{"id":"d","enabled":false}]}));
+            ui.reindex(false);
+            let mods = ui.online_counts(&ui.data("config")["repositories"],false);
+            assert_eq!((mods.count,mods.failed),(Some(2),1));
+            let maps = ui.online_counts(&json!([{"id":"a","map_identity":"one"},{"id":"b","map_identity":"one"},{"id":"c","region_alternative":true}]),true);
+            assert_eq!(maps.count,Some(1));
+            assert!(!maps.complete);
+            assert!(ui.online_counts(&json!([]),true).count.is_none());
+        });
+    }
+}

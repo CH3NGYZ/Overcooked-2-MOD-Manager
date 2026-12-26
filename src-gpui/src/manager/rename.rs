@@ -429,3 +429,98 @@ mod tests {
         assert_eq!(encode(&draft), "<color=#0000ff>A<size=50>B</size>C</color>");
     }
 }
+
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod interaction {
+    use super::{Draft, PALETTE, Page, color_code};
+    use crate::manager::interaction_tests::Desktop;
+    use gpui_kit::{TestAppContext, rgb};
+
+    #[gpui_kit::test]
+    fn drag_selects_characters_and_a_palette_click_never_reuses_a_cleared_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        desktop.overview_fixture(cx);
+        desktop.update(cx, |ui, w, c| {
+            ui.navigate(Page::Rename, w, c);
+            ui.name.edit(Draft::new("Chef".into()));
+        });
+        desktop.drag_between(cx, "name-char-2", "name-char-0");
+        desktop.click_at(cx, "name-color-ffa339", 0.5, 0.5);
+        desktop.update(cx, |ui, _, _| {
+            assert_eq!(ui.name.code, "<color=#ffa339>Che</color>f")
+        });
+        desktop.click_at(cx, "name-preview", 0.90, 0.50);
+        desktop.click_at(cx, "name-color-ff0000", 0.5, 0.5);
+        desktop.update(cx, |ui, _, _| {
+            assert!(ui.name.selection.is_none());
+            assert_eq!(ui.name.code, "<color=#ffa339>Che</color>f");
+            assert!(ui.error);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn size_gestures_use_the_original_selection_and_reset_without_rounding_colors(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        desktop.overview_fixture(cx);
+        desktop.update(cx, |ui, w, c| {
+            ui.navigate(Page::Rename, w, c);
+            let mut draft = Draft::new("AB😀".into());
+            draft.styles[0].size = 64;
+            ui.name.edit(draft);
+            ui.name.select(Some((0, 1)), w, c);
+            ui.size_name(17, false, w, c);
+            assert_eq!(ui.name.draft.as_ref().unwrap().styles[0].size, 71);
+            ui.size_name(-3, false, w, c);
+            assert_eq!(ui.name.delta.read(c).value().as_str(), "-3");
+            ui.size_name(-3, true, w, c);
+            let draft = ui.name.draft.as_ref().unwrap();
+            assert_eq!(
+                draft.styles.iter().map(|s| s.size).collect::<Vec<_>>(),
+                vec![61, 32, 35]
+            );
+            assert_eq!(ui.name.delta.read(c).value().as_str(), "0");
+            assert!(ui.name.baseline.is_none());
+            for color in PALETTE {
+                assert_eq!(color_code(rgb(color).into()), color);
+            }
+            ui.name.picker.update(c, |picker, c| {
+                picker.select_color(rgb(0x129abc).into(), w, c)
+            });
+        });
+        desktop.update(cx, |ui, _, _| {
+            let draft = ui.name.draft.as_ref().unwrap();
+            assert_eq!(draft.styles[0].color, 0x129abc);
+            assert_eq!(draft.styles[1].color, 0x129abc);
+            assert_eq!(draft.styles[2].color, 0);
+        });
+        desktop.click_at(cx, "name-size-slider", 0.75, 0.5);
+        desktop.update(cx, |ui, _, c| {
+            assert!(ui.name.draft.as_ref().unwrap().styles[1].size > 32);
+            assert_eq!(ui.name.slider.read(c).value().start(), 0.);
+            assert!(ui.name.baseline.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn clicking_a_history_row_restores_its_styles_without_submitting(cx: &mut TestAppContext) {
+        let desktop = Desktop::new(cx);
+        desktop.overview_fixture(cx);
+        desktop.update(cx, |ui, w, c| {
+            ui.navigate(Page::Rename, w, c);
+            let mut draft = Draft::new("厨师".into());
+            draft.styles[0].color = 0x235699;
+            ui.prefs.names.push(draft);
+        });
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.click_at(cx, "name-history-entry", 0.04, 0.4);
+        desktop.update(cx, |ui, _, _| {
+            assert_eq!(ui.name.code, "<color=#235699>厨</color>师");
+            assert!(ui.name.selection.is_none());
+        });
+        assert!(desktop.requests.try_recv().is_err());
+    }
+}

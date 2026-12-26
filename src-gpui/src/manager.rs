@@ -34,6 +34,8 @@ mod forms;
 mod framework;
 mod game;
 mod imports;
+#[cfg(all(test, feature = "visual-check"))]
+mod interaction_tests;
 mod levels;
 mod menu;
 mod onboarding;

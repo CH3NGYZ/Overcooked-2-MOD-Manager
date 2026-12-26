@@ -290,3 +290,68 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "visual-check"))]
+mod interaction_tests {
+    use super::{ATTENTION, Message, Page, json};
+    use crate::manager::interaction_tests::Desktop;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn changing_a_release_while_evaluating_discards_partial_runtime_evidence(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, _, _| {
+            ui.updates.locked = false;
+            ui.data.insert(
+                "get_local_mods",
+                json!({"mods":[{"dll_file":"a.dll","enabled":true}]}),
+            );
+            ui.data.insert(
+                "get_maps",
+                json!([{"id":"one","latest_tag":"v1"},{"id":"two","latest_tag":"v2"}]),
+            );
+            ui.reindex(true);
+            ui.page = Page::OnlineMaps;
+            ui.expand_package(Some("one".into()));
+            assert!(!ui.applying());
+            ui.expand_package(Some("two".into()));
+        });
+        let first = desktop.request("evaluate_mod_changes");
+        assert_eq!(first.args["subjects"], json!([{"map_id":"one","tag":"v1"}]));
+        assert!(desktop.requests.try_recv().is_err());
+        let snapshot = json!({"nodes":[{"node_id":"mod","kind":"mod","dll_files":["a.dll"]}],
+            "evaluations":[{"node_id":"mod","enabled":true,"runtime":[{"state":"missing"}]}]});
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: first.id,
+                    result: Ok(snapshot.clone()),
+                },
+                w,
+                c,
+            );
+            assert_eq!(ui.relation_label(&json!({"dll_file":"a.dll"}), false), None);
+        });
+        let next = desktop.request("evaluate_mod_changes");
+        assert_eq!(next.args["subjects"], json!([{"map_id":"two","tag":"v2"}]));
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: next.id,
+                    result: Ok(snapshot),
+                },
+                w,
+                c,
+            );
+            assert_eq!(
+                ui.relation_label(&json!({"dll_file":"a.dll"}), false),
+                Some(ATTENTION)
+            );
+            ui.load("get_local_mods");
+            assert_eq!(ui.relation_label(&json!({"dll_file":"a.dll"}), false), None);
+        });
+    }
+}

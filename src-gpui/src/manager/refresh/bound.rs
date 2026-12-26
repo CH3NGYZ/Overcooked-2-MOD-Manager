@@ -138,3 +138,83 @@ impl Manager {
         self.report(&parts.join(" · "), failed > 0);
     }
 }
+
+#[cfg(all(test, feature = "visual-check"))]
+mod tests {
+    use super::{Value, json};
+    use crate::manager::{Message, interaction_tests::Desktop};
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn installed_check_uses_fresh_bindings_and_ignores_companions(cx: &mut TestAppContext) {
+        let desktop = Desktop::new(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, _, _| {
+            ui.updates.locked = false;
+            ui.data.insert(
+                "get_local_mods",
+                json!({"mods":[{"repository_id":"retired"}]}),
+            );
+            ui.check_installed(false);
+        });
+        desktop.answer(cx,"native_refresh_sources",json!({
+            "catalog":{"repositories":[{"id":"a","enabled":true,"download_mode":"release"},{"id":"b","enabled":true,"download_mode":"release"}]},
+            "targets":["a","b"]
+        }));
+        desktop.answer(cx,"rebind_local_mods",json!([
+            {"repository_id":"a","release_companion":true},{"repository_id":"a","is_dependency":true},
+            {"repository_id":"b"},{"repository_id":"b"}]));
+        let request = desktop.request("refresh_mod_repository");
+        assert_eq!(request.args, json!({"repository_id":"b","force":false}));
+        assert!(desktop.requests.try_recv().is_err());
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: request.id,
+                    result: Ok(json!({})),
+                },
+                w,
+                c,
+            )
+        });
+        let log = desktop.request("write_frontend_log");
+        assert_eq!(log.args["level"], "info");
+        assert_eq!(
+            log.args["message"],
+            "检查更新：匹配到 1 个仓库（已安装 MOD 共 4 个）"
+        );
+        desktop.request("native_catalog");
+        desktop.request("sync_dependency_snapshots");
+    }
+
+    #[gpui_kit::test]
+    fn installed_maps_only_refresh_verified_sources_and_pinned_regional_alternatives(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, _, _| {
+            ui.updates.locked = false;
+            ui.data.insert(
+                "get_level_sets",
+                json!([{"path":"set","installed_repository_id":"pin"}]),
+            );
+            ui.check_installed(true);
+        });
+        desktop.answer(cx,"refresh_map_sources",json!({"nodes":[],"maps":[
+            {"id":"a"},{"id":"b","release_derived":true},{"id":"c","region_alternative":true},{"id":"pin","region_alternative":true},{"id":"irrelevant"}
+        ]}));
+        desktop.answer(
+            cx,
+            "native_map_status",
+            json!({"set":{"choices":["a","b","c","pin"]}}),
+        );
+        let targets = [
+            desktop.request("refresh_map_releases"),
+            desktop.request("refresh_map_releases"),
+        ]
+        .map(|request| request.args["map_id"].clone());
+        assert_eq!(targets, [Value::from("pin"), Value::from("a")]);
+        assert!(desktop.requests.try_recv().is_err());
+    }
+}

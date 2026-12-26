@@ -2,6 +2,9 @@ use super::*;
 
 mod picker;
 
+#[cfg(all(test, feature = "visual-check"))]
+mod interaction_tests;
+
 impl Manager {
     pub(super) fn receive_drop(
         &mut self,

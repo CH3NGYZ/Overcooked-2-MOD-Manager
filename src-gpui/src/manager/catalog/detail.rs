@@ -655,4 +655,31 @@ mod tests {
         repo["source_id"] = json!("dev-local-file");
         assert!(binding(&repo).is_none());
     }
+
+    #[cfg(feature = "visual-check")]
+    #[gpui_kit::test]
+    fn only_a_unique_host_verified_map_switch_proposes_a_replacement(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let desktop = crate::manager::interaction_tests::Desktop::new(cx);
+        desktop.update(cx, |ui, _, _| {
+            ui.data
+                .insert("get_level_sets", json!([{"map_id":"old","path":"a"}]));
+            let target = json!({"id":"new"});
+            assert!(ui.map_switch_path(&target).is_none());
+            ui.data.insert(
+                "map_status",
+                json!({"a":{"choices":["old","new"]},"b":{"choices":["new"]}}),
+            );
+            assert_eq!(ui.map_switch_path(&target).as_deref(), Some("a"));
+            assert!(ui.map_switch_path(&json!({"id":"old"})).is_none());
+            ui.data
+                .get_mut("get_level_sets")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":"b","map_id":"old"}));
+            assert!(ui.map_switch_path(&target).is_none());
+        });
+    }
 }

@@ -4,6 +4,8 @@ use install::Runtime;
 
 mod guide;
 mod install;
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod interaction_tests;
 
 pub(super) fn size_text(value: &Value) -> String {
     let bytes = value.as_u64().unwrap_or_default();

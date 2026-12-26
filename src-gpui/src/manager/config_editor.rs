@@ -139,3 +139,97 @@ impl Manager {
         }
     }
 }
+
+#[cfg(all(test, feature = "visual-check"))]
+mod tests {
+    use super::{DialogKind, Message, Value, json};
+    use crate::manager::interaction_tests::Desktop;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn save_failure_keeps_the_editor_and_success_advances_its_revision(cx: &mut TestAppContext) {
+        let desktop = Desktop::new(cx);
+        desktop.boot(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, _, _| {
+            ui.edit_config(Some("plugins/Chef.dll".into()))
+        });
+        desktop.answer(
+            cx,
+            "read_mod_config",
+            json!({"file_name":"Chef.cfg","revision":"r1","content":"flag = true"}),
+        );
+        desktop.update(cx, |ui, w, c| {
+            ui.config_editor
+                .as_ref()
+                .unwrap()
+                .input
+                .update(c, |input, c| input.set_value("flag = false", w, c));
+        });
+        desktop.choose(cx, "common.action.save");
+        let write = desktop.request("save_mod_config");
+        assert_eq!(
+            write.args,
+            json!({"dll_file":"plugins/Chef.dll","revision":"r1","content":"flag = false"})
+        );
+        desktop.update(cx, |ui, w, c| {
+            assert!(!ui.can_dismiss());
+            ui.receive(
+                Message::Reply {
+                    id: write.id,
+                    result: Err("config.writeFailedReason?reason=busy".into()),
+                },
+                w,
+                c,
+            );
+            assert!(ui.config_dirty(c));
+            assert!(ui.dialog.as_ref().unwrap().body.contains("busy"));
+            ui.quit(w, c);
+            assert!(ui.dialog.as_ref().unwrap().kind == DialogKind::DiscardConfig);
+            ui.dismiss(w, c);
+            assert!(ui.config_dirty(c));
+        });
+        desktop.choose(cx, "common.action.save");
+        desktop.answer(
+            cx,
+            "save_mod_config",
+            json!({"revision":"r2","content":"flag = false"}),
+        );
+        desktop.update(cx, |ui, w, c| {
+            assert!(!ui.config_dirty(c));
+            assert_eq!(ui.config_editor.as_ref().unwrap().revision, "r2");
+            ui.dismiss(w, c);
+            assert!(ui.config_editor.is_none());
+        });
+        assert!(desktop.requests.try_recv().is_err());
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_read_cannot_replace_a_newer_bepinex_editor(cx: &mut TestAppContext) {
+        let desktop = Desktop::new(cx);
+        desktop.boot(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, w, c| {
+            ui.edit_config(Some("example.dll".into()));
+            ui.dismiss(w, c);
+            ui.edit_config(None);
+        });
+        let previous = desktop.request("read_mod_config");
+        desktop.answer(
+            cx,
+            "read_bepinex_config",
+            json!({"file_name":"BepInEx.cfg","content":"[General]","revision":"v"}),
+        );
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: previous.id,
+                    result: Ok(Value::Null),
+                },
+                w,
+                c,
+            );
+            assert_eq!(ui.dialog.as_ref().unwrap().title, "BepInEx.cfg");
+        });
+    }
+}

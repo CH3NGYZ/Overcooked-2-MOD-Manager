@@ -149,3 +149,51 @@ impl Manager {
         )
     }
 }
+
+#[cfg(all(test, feature = "visual-check"))]
+mod tests {
+    use super::{Message, Page, TestAppContext, json};
+    use crate::manager::interaction_tests::Desktop;
+
+    #[gpui_kit::test]
+    fn proxy_address_is_visible_and_enabling_requires_a_separate_action(cx: &mut TestAppContext) {
+        let desktop = Desktop::new(cx);
+        desktop.boot(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, w, c| {
+            ui.page = Page::Settings;
+            ui.data.insert(
+                "config",
+                json!({"network":{"proxy_url":"127.0.0.1:7890","proxy_enabled":false}}),
+            );
+            ui.prepare_proxy_field(w, c);
+            let input = ui.settings_edits.proxy.as_ref().unwrap().input.clone();
+            assert!(!input.read(c).presentation().is_masked());
+            assert_eq!(input.read(c).value().as_str(), "127.0.0.1:7890");
+            input.update(c, |s, c| s.set_value("127.0.0.1:8888", w, c));
+            ui.save_proxy(None, c);
+        });
+        let saved = desktop.request("save_settings");
+        assert_eq!(saved.args["patch"], json!({"proxy_url":"127.0.0.1:8888"}));
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: saved.id,
+                    result: Ok(
+                        json!({"network":{"proxy_url":"127.0.0.1:8888","proxy_enabled":false}}),
+                    ),
+                },
+                w,
+                c,
+            );
+            let input = ui.settings_edits.proxy.as_ref().unwrap().input.clone();
+            input.update(c, |s, c| s.set_value("invalid", w, c));
+            ui.save_proxy(Some(false), c);
+        });
+        desktop.request("native_catalog");
+        assert_eq!(
+            desktop.request("save_settings").args["patch"],
+            json!({"proxy_enabled":false})
+        );
+    }
+}

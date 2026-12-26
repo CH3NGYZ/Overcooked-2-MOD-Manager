@@ -1,6 +1,8 @@
 use super::*;
 use framework::size_text;
 
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod interaction_tests;
 mod progress;
 mod race;
 mod transfer;

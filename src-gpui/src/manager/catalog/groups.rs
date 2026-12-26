@@ -457,3 +457,67 @@ impl Manager {
         )
     }
 }
+
+#[cfg(all(test, feature = "visual-check"))]
+mod tests {
+    use super::{Groups, json};
+    use crate::manager::interaction_tests::Desktop;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn source_identity_and_declared_order_survive_translations_and_repeated_labels(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        desktop.boot(cx);
+        desktop.update(cx,|ui,_,_|{
+            ui.data.insert("config",json!({"repository_sources":[
+                {"id":"root", "nickname":"Base"},
+                {"id":"second", "parent_id":"root", "nickname":"Second"},
+                {"id":"first", "nickname":"First"}
+            ]}));
+            let a=json!({"source_id":"first","group":"Common","group_i18n":{"en":"Tools","ja":"道具"}});
+            let b=json!({"source_id":"second","group":"Common"});
+            let mut groups=Groups::new(ui,false,false);
+            let first=groups.insert(ui,&a);
+            let other=groups.insert(ui,&b);
+            assert_ne!(first,other);
+            assert_eq!(groups.insert(ui,&json!({"source_id":"first","group":"  common "})),first);
+            assert!(groups.entries[other].matches("source:root"));
+            assert!(groups.entries[other].order < groups.entries[first].order);
+            assert_eq!(groups.entries[first].name,"Tools");
+            let key=groups.entries[first].key.clone();
+            ui.prefs.locale="ja".into();
+            let mut translated=Groups::new(ui,false,false);
+            let index=translated.insert(ui,&a);
+            assert_eq!(translated.entries[index].key,key);
+            assert_eq!(translated.entries[index].name,"道具");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_cyclic_parent_chain_cannot_block_browsing_or_trigger_another_tree_fetch(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        desktop.boot(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        desktop.update(cx, |ui, _, _| {
+            ui.refresh.map_tree.nodes = vec![
+                json!({"id":"a","parent_id":"b"}),
+                json!({"id":"b","parent_id":"a"}),
+            ];
+            let mut groups = Groups::new(ui, true, false);
+            let item = json!({"id":"map","source_id":"a"});
+            let index = groups.insert(ui, &item);
+            assert_eq!(groups.entries[index].sources.len(), 2);
+            groups.add_target(index, &item);
+            groups.add_target(index, &item);
+            ui.refresh_group(true, groups.entries[index].targets.clone());
+        });
+        let request = desktop.request("refresh_map_releases");
+        assert_eq!(request.args["map_id"], "map");
+        assert_eq!(request.args["force"], true);
+        assert!(desktop.requests.try_recv().is_err());
+    }
+}

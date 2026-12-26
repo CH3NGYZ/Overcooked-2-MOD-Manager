@@ -1,5 +1,7 @@
 //! The inventory, plan and prepared files always belong to the host. Never
 //! synthesize a DLL identity from a row number, search result or display name.
+#[cfg(all(test, feature = "visual-check"))]
+mod interaction_tests;
 mod manifest;
 mod review;
 

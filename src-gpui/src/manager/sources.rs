@@ -3,6 +3,8 @@ use controls::{Dialog, glyph};
 
 mod developer;
 mod editor;
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod interaction_tests;
 use std::collections::HashSet;
 
 /// Keep siblings in declaration order, even when a later document appends

@@ -619,6 +619,67 @@ impl Manager {
     }
 }
 
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod interaction_tests {
+    use crate::manager::{Page, interaction_tests::Desktop, json};
+    use gpui_kit::{TestAppContext, VisualTestContext, px};
+    #[gpui_kit::test]
+    fn title_bar_progress_never_moves_catalog_controls_or_intercepts_its_actions(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = Desktop::new(cx);
+        desktop.overview_fixture(cx);
+        desktop.update(cx, |ui, w, c| {
+            ui.navigate(Page::OnlineMods, w, c);
+            ui.prefs.locale = "zh-CN".into();
+            ui.data
+                .insert("get_preferred_ip_status", json!({"configured":true}));
+        });
+        for (zoom, language) in [(1.0, "zh-CN"), (1.25, "de"), (2.0, "en")] {
+            let draw = |cx: &mut TestAppContext, progress| {
+                desktop.update(cx, |ui, _, c| {
+                    ui.data.get_mut("config").unwrap()["ui_zoom"] = json!(zoom);
+                    ui.prefs.locale = language.into();
+                    ui.refresh.sample_progress(progress);
+                    ui.refresh.errors[1].clear();
+                    if progress {
+                        ui.refresh.errors[1]
+                            .push(("Snow".into(), "download.firstByteTimeout".into()));
+                    }
+                    c.notify();
+                });
+                let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+                visual.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                });
+                let sort = visual.debug_bounds("catalog-sort").unwrap();
+                if progress {
+                    let badge = visual.debug_bounds("catalog-progress-0").unwrap();
+                    let errors = visual.debug_bounds("catalog-errors-1").unwrap();
+                    let toolbar = visual.debug_bounds("toolbar-Announcements").unwrap();
+                    assert!(
+                        badge.size.width > px(8.) && badge.bottom() <= sort.top(),
+                        "{zoom} {badge:?} {sort:?}"
+                    );
+                    assert!(
+                        badge.right() <= errors.left() && errors.right() <= toolbar.left(),
+                        "{zoom} {badge:?} {errors:?} {toolbar:?}"
+                    );
+                    assert!(visual.debug_bounds("nav.accent").unwrap().right() <= px(1280.));
+                }
+                sort
+            };
+            assert_eq!(draw(cx, false), draw(cx, true));
+        }
+        desktop.click_at(cx, "catalog-errors-1", 0.5, 0.5);
+        desktop.update(cx, |ui, _, _| {
+            assert!(ui.dialog.as_ref().unwrap().body.contains("Snow"));
+            assert_eq!(ui.page, Page::OnlineMods);
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{json, map_targets, prioritize};

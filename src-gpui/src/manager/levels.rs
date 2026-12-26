@@ -4,6 +4,8 @@ use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 mod cards;
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod interaction_tests;
 mod recipes;
 mod screenshot;
 mod view;

@@ -505,6 +505,25 @@ impl Manager {
 mod tests {
     use super::{Index, Value, json, list};
 
+    #[cfg(feature = "visual-check")]
+    #[gpui_kit::test]
+    fn card_note_follows_the_active_language_and_catalog(cx: &mut gpui_kit::TestAppContext) {
+        let desktop = crate::manager::interaction_tests::Desktop::new(cx);
+        desktop.update(cx, |ui, _, _| {
+            let map = json!({"id":"kitchen","release_derived":true,"note":"Original",
+                "latest_release":{"body":"## 简体中文\n**新菜谱**\n## English\nNew recipes"}});
+            ui.prefs.locale = "zh-CN".into();
+            assert_eq!(ui.card_note(&map, true).as_str(), "新菜谱");
+            ui.prefs.locale = "en".into();
+            assert_eq!(ui.card_note(&map, true).as_str(), "New recipes");
+            let updated = json!({"id":"kitchen","note":"Updated\n\n**description**"});
+            ui.data.insert("get_maps", json!([updated]));
+            ui.reindex(true);
+            assert_eq!(ui.card_note(&updated, true).as_str(), "Updated description");
+            assert_eq!(updated["note"], "Updated\n\n**description**");
+        });
+    }
+
     #[test]
     fn unique_map_ids_and_complete_legacy_triples_share_one_card() {
         let map = json!({"id":"b","mapid":"alpha","author":"a","level_set_name":"X","level_set_name_zh":"甲","latest_tag":"v2"});

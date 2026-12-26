@@ -359,3 +359,107 @@ impl Manager {
         page
     }
 }
+
+#[cfg(all(test, feature = "visual-check", debug_assertions))]
+mod tests {
+    use super::{BIN, DialogKind, Message, Panel, interaction_tests::Desktop, json};
+    use gpui_kit::TestAppContext;
+
+    fn fixture(cx: &mut TestAppContext) -> Desktop {
+        let desktop = Desktop::new(cx);
+        desktop.overview_fixture(cx);
+        desktop.update(cx, |ui, w, c| ui.open_tool(Panel::Recycle, w, c));
+        desktop.answer(
+            cx,
+            BIN,
+            json!([{
+                "name":"Old", "id":"entry-1","files":["Old.dll","Old.cfg"],"file_count":2,
+                "deleted_at":"2026-04-18T12:20:39Z","size_bytes":500000,"game_path":"Kitchen"
+            }]),
+        );
+        desktop
+    }
+
+    #[gpui_kit::test]
+    fn recycle_entry_expands_in_place_and_inner_actions_do_not_toggle_it(cx: &mut TestAppContext) {
+        let desktop = fixture(cx);
+        desktop.click_at(cx, "recycle-entry", 0.01, 0.15);
+        desktop.click_at(cx, "recycle-delete", 0.93, 0.5);
+        desktop.update(cx, |ui, _, _| {
+            assert!(ui.recycle_files.contains("entry-1"));
+            let dialog = ui.dialog.as_ref().unwrap();
+            assert!(dialog.kind == DialogKind::Destructive);
+            assert!(dialog.body.contains("Old"));
+        });
+        desktop.click_at(cx, "dialog-cancel", 0.5, 0.5);
+        assert!(desktop.requests.try_recv().is_err());
+        desktop.click_at(cx, "recycle-restore", 0.15, 0.5);
+        assert_eq!(
+            desktop.request("restore_recycled_mod").args,
+            json!({"id":"entry-1"})
+        );
+        desktop.update(cx, |ui, _, _| assert!(ui.recycle_files.contains("entry-1")));
+        desktop.click_at(cx, "recycle-restore", 0.15, 0.5);
+        assert!(desktop.requests.try_recv().is_err());
+    }
+
+    #[gpui_kit::test]
+    fn clearing_requires_the_same_entries_and_failed_deletions_are_read_back(
+        cx: &mut TestAppContext,
+    ) {
+        let desktop = fixture(cx);
+        desktop.click_at(cx, "recycle-clear", 0.5, 0.5);
+        desktop.update(cx, |ui, _, _| {
+            ui.data.get_mut(BIN).unwrap()[0]["id"] = json!("entry-2");
+        });
+        desktop.click_at(cx, "dialog-action-0", 0.5, 0.5);
+        assert!(desktop.requests.try_recv().is_err());
+        desktop.update(cx, |ui, _, _| assert!(ui.error));
+        desktop.click_at(cx, "recycle-delete", 0.5, 0.5);
+        desktop.click_at(cx, "dialog-action-0", 0.5, 0.5);
+        let delete = desktop.request("delete_recycled_mod");
+        assert_eq!(delete.args["id"], "entry-2");
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: delete.id,
+                    result: Err("file in use".into()),
+                },
+                w,
+                c,
+            );
+            assert!(ui.error);
+        });
+        desktop.request(BIN);
+    }
+
+    #[gpui_kit::test]
+    fn cache_cleanup_refreshes_after_a_partial_error(cx: &mut TestAppContext) {
+        let desktop = Desktop::new(cx);
+        desktop.overview_fixture(cx);
+        desktop.update(cx, |ui, w, c| ui.open_tool(Panel::Cache, w, c));
+        desktop.answer(
+            cx,
+            "get_cache_usage",
+            json!({"bytes":1500000000, "clearable":true}),
+        );
+        desktop.click_at(cx, "cache-clear", 0.5, 0.5);
+        desktop.click_at(cx, "dialog-action-0", 0.5, 0.5);
+        let request = desktop.request("clear_cache");
+        desktop.update(cx, |ui, w, c| {
+            ui.receive(
+                Message::Reply {
+                    id: request.id,
+                    result: Err("partial".into()),
+                },
+                w,
+                c,
+            );
+            assert_eq!(ui.status, "partial");
+        });
+        desktop.answer(cx, "get_cache_usage", json!({"bytes":42, "clearable":true}));
+        desktop.update(cx, |ui, _, _| {
+            assert_eq!(ui.data("get_cache_usage")["bytes"], 42)
+        });
+    }
+}

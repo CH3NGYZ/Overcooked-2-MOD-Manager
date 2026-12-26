@@ -299,6 +299,8 @@ impl RenderOnce for Reader {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "visual-check")]
+    use super::{AppContext, Engine, STANDARD, TestAppContext, Value, json};
     use super::{Figures, diagram};
 
     #[test]
@@ -339,5 +341,34 @@ mod tests {
         assert_ne!(image.bytes(), dark.images[key].bytes());
         assert!(image::load_from_memory(image.bytes()).unwrap().width() > 50);
         assert!(diagram(&"a".repeat(20_000), false).is_none());
+    }
+
+    #[cfg(feature = "visual-check")]
+    #[gpui_kit::test]
+    fn closing_the_document_stops_follow_up_requests(cx: &mut TestAppContext) {
+        use crate::manager::interaction_tests::Desktop;
+        let desktop = Desktop::new(cx);
+        desktop.boot(cx);
+        while desktop.requests.try_recv().is_ok() {}
+        let mut state = None;
+        desktop.update(cx, |ui, _, c| {
+            let figures = c.new(|_| Figures::prepare(
+                "![](https://img.example.org/a) ![](https://img.example.org/b) ![](https://img.example.org/c)".into(), false));
+            assert!(desktop.requests.try_recv().is_err());
+            figures.update(c, |figures, c| figures.next(ui, c));
+            state = Some(figures);
+        });
+        desktop.answer(
+            cx,
+            "native_document_image",
+            json!(STANDARD.encode(crate::ICON)),
+        );
+        desktop.update(cx, |_, _, c| {
+            let figures = state.take().unwrap();
+            assert_eq!(figures.read(c).images.len(), 1);
+            assert!(figures.read(c).loading);
+        });
+        desktop.answer(cx, "native_document_image", Value::Null);
+        assert!(desktop.requests.try_recv().is_err());
     }
 }

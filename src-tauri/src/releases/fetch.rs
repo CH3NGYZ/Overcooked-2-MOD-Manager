@@ -445,6 +445,9 @@ async fn fetch_releases_on_route(
                 &official,
                 request_targets,
                 cache_seconds,
+                route.is_private()
+                    && repo.provider == Provider::Github
+                    && repo.kind == crate::models::RepositoryKind::Map,
                 observer.map(|_| page_size),
             )
             .await
@@ -486,6 +489,7 @@ async fn fetch_releases_from_targets(
             .api
             .cache_seconds
             .unwrap_or(300),
+        false,
         None,
     )
     .await
@@ -498,6 +502,7 @@ async fn fetch_releases_from_targets_with_expiry(
     official: &str,
     request_targets: ApiTargets<'_>,
     cache_seconds: u32,
+    private_assets: bool,
     progressive_page_size: Option<u32>,
 ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let mut last_error = None;
@@ -519,6 +524,7 @@ async fn fetch_releases_from_targets_with_expiry(
             .with_proxy_id(proxy_id.as_deref())
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds)
+            .with_private_assets(private_assets)
             .with_progressive_page(progressive_page_size);
         match fetch_release_api_with_retries(client, target).await {
             Ok((mut releases, received, expires_at)) => {

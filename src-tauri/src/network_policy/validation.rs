@@ -199,7 +199,9 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
                     let proxy = snapshot.proxies.get(id).ok_or("proxy.validationFailed")?;
                     if proxy.provider != plan.provider
                         || proxy.intent != intent
-                        || (plan.access == Access::Private && proxy.access != Access::Private)
+                        || (plan.access == Access::Private
+                            && intent != Intent::Avatar
+                            && proxy.access != Access::Private)
                         || !proxy.enabled
                     {
                         return Err("proxy.validationFailed".into());

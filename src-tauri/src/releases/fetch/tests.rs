@@ -100,6 +100,40 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
     }
 }
 
+#[test]
+fn private_qingyu_api_route_uses_anonymous_ghapi_targets_only() {
+    use crate::models::RepositoryKind;
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Github;
+    repo.username = "QingyuQingxue".into();
+    repo.repository = "OC2-Map-Bundle".into();
+    repo.kind = RepositoryKind::Map;
+    repo.network_plan = toml::from_str("mainland = 'qingyuqingxue-map-private-cn'").unwrap();
+
+    let route = RepositoryApiRoute::resolve(&repo, "cn").unwrap();
+    assert!(route.is_private());
+    let official = release_page_url(&repo, 1, 10).unwrap();
+    let targets = route
+        .targets(&official, Some("client-token-must-not-be-forwarded"))
+        .unwrap();
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].1, None);
+    assert_eq!(targets[0].2.as_deref(), Some("gh-api-qingyu-private-eo-cf"));
+    assert_eq!(targets[1].1, None);
+    assert_eq!(targets[1].2.as_deref(), Some("gh-api-qingyu-private-eo"));
+    let primary = Url::parse(&targets[0].0).unwrap();
+    let expected_primary_host = ["ghapi", "ch3ng", "top"].join(".");
+    assert_eq!(primary.host_str(), Some(expected_primary_host.as_str()));
+    let backup = Url::parse(&targets[1].0).unwrap();
+    assert_eq!(backup.host_str(), Some("ghapi.5882778.xyz"));
+    for target in [primary, backup] {
+        assert_eq!(
+            target.path(),
+            "/repos/QingyuQingxue/OC2-Map-Bundle/releases"
+        );
+    }
+}
+
 #[tokio::test]
 async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() {
     use crate::models::{PlanStep, RepositoryKind};
@@ -134,7 +168,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
             ordinary_plan.as_str(),
             vec![PlanStep::Official, proxy_step.clone()],
         ),
-        ("qingyuqingxue-map-cn", vec![proxy_step]),
+        ("github-cn", vec![proxy_step]),
     ] {
         policy.plans.get_mut(plan_id).unwrap().api.route = route;
     }
@@ -185,8 +219,7 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         .unwrap();
         assert!(Arc::ptr_eq(&ordinary, &shared));
 
-        map_repo.network_plan =
-            toml::from_str("mainland = 'qingyuqingxue-map-proxy-only'").unwrap();
+        map_repo.network_plan = toml::from_str("mainland = 'github-cn'").unwrap();
         let proxy_only = release_cache_key_for_test(&map_repo, "cn", Some("fixture-a"));
         assert_ne!(authenticated, proxy_only);
         assert_eq!(

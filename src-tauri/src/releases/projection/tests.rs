@@ -132,6 +132,34 @@ fn release_asset_created_at_is_preserved() {
 }
 
 #[test]
+fn private_github_release_assets_use_the_binary_api_endpoint() {
+    let value = serde_json::json!([{
+        "tag_name": "v1.0.0",
+        "assets": [{
+            "name": "map.zip",
+            "url": "https://api.github.com/repos/owner/repo/releases/assets/123",
+            "browser_download_url": "https://github.com/owner/repo/releases/download/v1.0.0/map.zip"
+        }]
+    }]);
+    let public = parse_release_json(&value, &Provider::Github).unwrap();
+    assert_eq!(
+        public[0].assets[0].download_url,
+        "https://github.com/owner/repo/releases/download/v1.0.0/map.zip"
+    );
+    let private = parse_release_json_with_private_assets(&value, &Provider::Github, true).unwrap();
+    assert_eq!(
+        private[0].assets[0].download_url,
+        "https://api.github.com/repos/owner/repo/releases/assets/123"
+    );
+    let other_provider =
+        parse_release_json_with_private_assets(&value, &Provider::Gitee, true).unwrap();
+    assert_eq!(
+        other_provider[0].assets[0].download_url,
+        "https://github.com/owner/repo/releases/download/v1.0.0/map.zip"
+    );
+}
+
+#[test]
 fn explicit_beta_tag_keeps_its_version_and_channel_when_platform_flag_is_false() {
     for provider in [Provider::Github, Provider::Gitee, Provider::Gitcode] {
         for tag in ["v2.0.0-beta.3", "2.0-beta.3"] {

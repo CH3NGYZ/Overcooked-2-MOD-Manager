@@ -55,6 +55,34 @@ fn delayed_server(
     (url, worker)
 }
 
+#[test]
+fn github_asset_api_requests_accept_binary_on_direct_and_proxy_urls() {
+    let client = Client::new();
+    for url in [
+        "https://api.github.com/repos/owner/repo/releases/assets/123",
+        "https://ghapi.ch3ng.top/repos/owner/repo/releases/assets/123",
+        "https://ghapi.5882778.xyz/repos/owner/repo/releases/assets/123",
+    ] {
+        let request = identity_get(&client, url).build().unwrap();
+        assert_eq!(
+            request.headers().get(header::ACCEPT).unwrap(),
+            "application/octet-stream"
+        );
+    }
+    let regular_download = identity_get(
+        &client,
+        "https://ghapi.ch3ng.top/owner/repo/releases/download/v1/map.zip",
+    )
+    .build()
+    .unwrap();
+    assert_ne!(
+        regular_download.headers().get(header::ACCEPT),
+        Some(&header::HeaderValue::from_static(
+            "application/octet-stream"
+        ))
+    );
+}
+
 #[tokio::test]
 async fn headers_and_first_payload_share_one_deadline_and_cleanup() {
     let (url, worker) = delayed_server(

@@ -1,5 +1,5 @@
 use super::super::{
-    FIRST_BYTE_TIMEOUT_ERROR, RangeProbe, checkpoint, http_status, preferred_ip,
+    FIRST_BYTE_TIMEOUT_ERROR, RangeProbe, checkpoint, http_status, identity_get, preferred_ip,
     send_before_first_byte_deadline, validate_partial,
 };
 use bytes::Bytes;
@@ -66,13 +66,10 @@ impl<'a> RangeRequest<'a> {
         probe: &RangeProbe,
     ) -> Result<Option<Bytes>, ReadError> {
         if self.response.is_none() {
-            let mut request = client
-                .get(url)
-                .header(header::ACCEPT_ENCODING, "identity")
-                .header(
-                    header::RANGE,
-                    format!("bytes={}-{}", self.start, self.end - 1),
-                );
+            let mut request = identity_get(client, url).header(
+                header::RANGE,
+                format!("bytes={}-{}", self.start, self.end - 1),
+            );
             if let Some(etag) = &probe.etag {
                 request = request.header(header::IF_RANGE, etag.clone());
             }

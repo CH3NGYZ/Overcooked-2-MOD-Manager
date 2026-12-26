@@ -90,6 +90,15 @@ pub fn parse_release_json(
     value: &Value,
     provider: &Provider,
 ) -> Result<Vec<ReleaseInfo>, ReleaseError> {
+    parse_release_json_with_private_assets(value, provider, false)
+}
+
+pub(crate) fn parse_release_json_with_private_assets(
+    value: &Value,
+    provider: &Provider,
+    private: bool,
+) -> Result<Vec<ReleaseInfo>, ReleaseError> {
+    let use_api_asset_url = private && *provider == Provider::Github;
     let owned;
     let array = if let Some(array) = value.as_array() {
         array
@@ -147,17 +156,28 @@ pub fn parse_release_json(
                     return None;
                 }
                 let name = asset.get("name").and_then(Value::as_str)?.to_string();
-                let download_url = [
-                    "browser_download_url",
-                    "browserDownloadUrl",
-                    "download_url",
-                    "downloadUrl",
-                    "url",
-                ]
-                .iter()
-                .filter_map(|key| asset.get(*key).and_then(Value::as_str))
-                .find(|url| !url.trim().is_empty())?
-                .to_string();
+                let download_fields = if use_api_asset_url {
+                    [
+                        "url",
+                        "browser_download_url",
+                        "browserDownloadUrl",
+                        "download_url",
+                        "downloadUrl",
+                    ]
+                } else {
+                    [
+                        "browser_download_url",
+                        "browserDownloadUrl",
+                        "download_url",
+                        "downloadUrl",
+                        "url",
+                    ]
+                };
+                let download_url = download_fields
+                    .iter()
+                    .filter_map(|key| asset.get(*key).and_then(Value::as_str))
+                    .find(|url| !url.trim().is_empty())?
+                    .to_string();
                 let digest = ["digest", "sha256"]
                     .iter()
                     .filter_map(|key| asset.get(*key).and_then(Value::as_str))

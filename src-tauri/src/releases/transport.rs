@@ -1,10 +1,11 @@
 use super::error::ReleaseError;
 use super::error::release_error_kind;
+#[cfg(test)]
 use super::projection::parse_release_json;
 use crate::api_scheduler::{ApiInFlight, ApiRequestExt};
 use crate::models::Provider;
 use crate::models::{ReleaseInfo, RepositoryKind};
-use crate::network_policy::{NetworkPolicy, Step};
+use crate::network_policy::{Access, NetworkPolicy, Step};
 use reqwest::Client;
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -41,6 +42,7 @@ pub(super) type ApiTargets<'a> = Vec<(String, Option<&'a str>, Option<String>)>;
 pub(super) struct RepositoryApiRoute {
     policy: std::sync::Arc<NetworkPolicy>,
     steps: Vec<Step>,
+    access: Access,
     cache_seconds: u32,
 }
 
@@ -56,12 +58,17 @@ impl RepositoryApiRoute {
         Ok(Self {
             policy,
             steps: plan.api.route,
+            access: plan.access,
             cache_seconds: plan.api.cache_seconds.unwrap_or(DEFAULT_API_CACHE_SECONDS),
         })
     }
 
     pub(super) fn cache_seconds(&self) -> u32 {
         self.cache_seconds
+    }
+
+    pub(super) fn is_private(&self) -> bool {
+        self.access == Access::Private
     }
 
     pub(super) fn prefers_web(&self, release_listing: bool) -> bool {
@@ -117,6 +124,7 @@ pub(super) struct RepositoryApiTarget<'a> {
     kind: RepositoryKind,
     attempts: usize,
     progressive_page_size: Option<u32>,
+    private_assets: bool,
     web: bool,
     proxy_id: Option<&'a str>,
 }
@@ -131,6 +139,7 @@ impl<'a> RepositoryApiTarget<'a> {
             kind: RepositoryKind::Mod,
             attempts: REPOSITORY_API_ATTEMPTS,
             progressive_page_size: None,
+            private_assets: false,
             web: false,
             proxy_id: None,
         }
@@ -162,6 +171,11 @@ impl<'a> RepositoryApiTarget<'a> {
         self
     }
 
+    pub(super) fn with_private_assets(mut self, private: bool) -> Self {
+        self.private_assets = private;
+        self
+    }
+
     pub(super) fn with_cache_seconds(mut self, cache_seconds: u32) -> Self {
         self.cache_seconds = cache_seconds;
         self
@@ -174,6 +188,7 @@ pub(super) async fn fetch_release_api_with_retries(
 ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
     let provider = target.provider;
     let page_size = target.progressive_page_size;
+    let private_assets = target.private_assets;
     fetch_api_with_retries(client, target, |value| {
         let count = value
             .as_array()
@@ -182,7 +197,14 @@ pub(super) async fn fetch_release_api_with_retries(
         if page_size.is_some_and(|size| count > size as usize) {
             return Err(ReleaseError::Json("source.releaseResponseInvalid".into()));
         }
-        Ok((parse_release_json(&value, provider)?, count))
+        Ok((
+            super::projection::parse_release_json_with_private_assets(
+                &value,
+                provider,
+                private_assets,
+            )?,
+            count,
+        ))
     })
     .await
     .map(|((releases, count), expires_at)| (releases, count, expires_at))

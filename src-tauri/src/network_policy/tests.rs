@@ -58,6 +58,20 @@ fn avatars_validate_endpoint_intent_and_bounded_parallelism() {
         validation::plan(&policy, &bad).is_err(),
         "Gitee must remain direct-only"
     );
+    policy
+        .proxies
+        .get_mut("cors-isteed-avatar")
+        .unwrap()
+        .provider = Provider::Github;
+
+    let mut private = policy
+        .plan("qingyuqingxue-map-private-cn", &Provider::Github)
+        .unwrap()
+        .clone();
+    private.avatars = plan.avatars.clone();
+    assert!(validation::plan(&policy, &private).is_ok());
+    private.api.route = vec![proxy_step("gh-api-public-eo-cf")];
+    assert!(validation::plan(&policy, &private).is_err());
 }
 
 #[test]
@@ -320,7 +334,7 @@ fn gitcode_webapi_is_default_only_for_public_api_routes_and_respects_explicit_v5
 }
 
 #[test]
-fn bundled_community_maps_use_official_api_and_public_edgeone_file_routes() {
+fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
     let snapshot = NetworkPolicy::bundled().unwrap();
     let maps = crate::repository_sources::SourceLocation::parse("maps.toml").unwrap();
     let index: toml::Value = toml::from_str(maps.bundled_text().unwrap()).unwrap();
@@ -339,36 +353,26 @@ fn bundled_community_maps_use_official_api_and_public_edgeone_file_routes() {
         assert_eq!(
             plan.id,
             if region == "cn" {
-                "qingyuqingxue-map-cn"
+                "qingyuqingxue-map-private-cn"
             } else {
-                "qingyuqingxue-map-global"
+                "qingyuqingxue-map-private-global"
             }
         );
+        assert_eq!(plan.access, Access::Private);
         assert_eq!(plan.api.cache_seconds, Some(60));
-        let api_route = if region == "global" {
-            vec![
-                Step::Official,
-                proxy_step("gh-geekertao-top"),
-                proxy_step("gh-api-public-eo-cf"),
-                proxy_step("gh-api-public-eo"),
-            ]
-        } else {
-            vec![
-                Step::Official,
-                proxy_step("gh-api-public-eo-cf"),
-                proxy_step("gh-api-public-eo"),
-            ]
-        };
-        let file_max_parallelism = if region == "cn" { 2 } else { 1 };
-        let file_race = region == "cn";
+        let api_route = vec![
+            proxy_step("gh-api-qingyu-private-eo-cf"),
+            proxy_step("gh-api-qingyu-private-eo"),
+        ];
+        let file_max_parallelism = 1;
+        let file_race = false;
         for (route, expected, threads, max_parallelism, race) in [
             (&plan.api, api_route, 1, 1, false),
             (
                 &plan.release,
                 vec![
-                    proxy_step("gh-release-public-eo-cf"),
-                    proxy_step("gh-release-public-eo"),
-                    Step::Direct,
+                    proxy_step("gh-release-qingyu-private-eo-cf"),
+                    proxy_step("gh-release-qingyu-private-eo"),
                 ],
                 16,
                 file_max_parallelism,
@@ -376,12 +380,8 @@ fn bundled_community_maps_use_official_api_and_public_edgeone_file_routes() {
             ),
             (
                 &plan.raw,
-                vec![
-                    proxy_step("gh-raw-public-eo-cf"),
-                    proxy_step("gh-raw-public-eo"),
-                    Step::Direct,
-                ],
-                16,
+                vec![Step::Direct],
+                1,
                 file_max_parallelism,
                 file_race,
             ),
@@ -391,6 +391,18 @@ fn bundled_community_maps_use_official_api_and_public_edgeone_file_routes() {
             assert_eq!(route.race, race);
             assert_eq!(route.download_threads(), threads);
         }
+        let avatars = plan.avatars.as_ref().unwrap();
+        assert_eq!(
+            avatars.route,
+            [
+                Step::Direct,
+                proxy_step("cdn-akaere-avatar"),
+                proxy_step("cors-isteed-avatar"),
+                proxy_step("ghp-keleyaa-avatar"),
+                proxy_step("cdn-crashmc-avatar"),
+            ]
+        );
+        assert_eq!(avatars.max_parallelism, 5);
     }
     assert!(sources.iter().all(|source| {
         source.get("url").and_then(toml::Value::as_str) != Some("maps/maps-qingyuqingxue.toml")

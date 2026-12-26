@@ -325,11 +325,11 @@ fn old_fixed_proxy_cannot_escape_a_repository_route_override() {
 }
 
 #[test]
-fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escaping() {
+fn private_repository_plan_uses_both_qingyu_edgeone_asset_routes_in_order() {
     use crate::models::{NetworkPlanSelection, RepositoryKind};
     let selection: NetworkPlanSelection =
-        toml::from_str("mainland = 'qingyuqingxue-map-cn'").unwrap();
-    let url = "https://github.com/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip";
+        toml::from_str("mainland = 'qingyuqingxue-map-private-cn'").unwrap();
+    let url = "https://api.github.com/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976";
     let plan = plan_repository_download(
         &Provider::Github,
         RepositoryKind::Map,
@@ -349,13 +349,12 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
         [
             (
                 DownloadRoute::Proxy,
-                "https://gh.ch3ng.top/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
+                "https://ghapi.ch3ng.top/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976",
             ),
             (
                 DownloadRoute::Proxy,
-                "https://gh.5882778.xyz/QingyuQingxue/OC2-Map-Bundle/releases/download/test/map.zip",
+                "https://ghapi.5882778.xyz/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976",
             ),
-            (DownloadRoute::Direct, url,),
         ]
     );
     let policy = crate::network_policy::NetworkPolicy::active().unwrap();
@@ -363,8 +362,8 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
         .resolve(&Provider::Github, RepositoryKind::Map, "cn", &selection)
         .unwrap();
     assert_eq!(plan.download_threads, configured.release.download_threads());
-    assert!(plan.execution.race);
-    assert_eq!(plan.execution.max_parallelism, 2);
+    assert!(!plan.execution.race);
+    assert_eq!(plan.execution.max_parallelism, 1);
     let direct = plan_repository_download(
         &Provider::Github,
         RepositoryKind::Map,
@@ -374,16 +373,8 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
         None,
         Some(ProxyMode::Direct),
         None,
-    )
-    .unwrap();
-    assert_eq!(
-        direct.candidates,
-        [DownloadCandidate {
-            route: DownloadRoute::Direct,
-            url: url.into(),
-            identity: None,
-        }]
     );
+    assert_eq!(direct.err().as_deref(), Some("proxy.noGlobalProxy"));
     let selection: NetworkPlanSelection = toml::from_str(
         "international = { raw = { download_threads = 8, route = [{ kind = 'direct' }], race = false, max_parallelism = 1 } }",
     )
@@ -408,10 +399,10 @@ fn repository_plan_materializes_threads_routes_and_explicit_choice_without_escap
 }
 
 #[test]
-fn map_source_documents_preserve_proxy_only_routes_and_raw_url_encoding() {
+fn private_map_source_documents_use_configured_release_and_direct_raw_routes() {
     use crate::models::{NetworkPlanSelection, RepositoryKind};
     let selection: NetworkPlanSelection = toml::from_str(
-        "mainland = 'qingyuqingxue-map-cn'\ninternational = 'qingyuqingxue-map-global'",
+        "mainland = 'qingyuqingxue-map-private-cn'\ninternational = 'qingyuqingxue-map-private-global'",
     )
     .unwrap();
     for region in ["cn", "global"] {
@@ -436,28 +427,29 @@ fn map_source_documents_preserve_proxy_only_routes_and_raw_url_encoding() {
                 is_raw,
             )
             .unwrap();
+            let expected = if is_raw {
+                vec![(DownloadRoute::Direct, url.to_string())]
+            } else {
+                vec![
+                    (
+                        DownloadRoute::Proxy,
+                        format!("https://ghapi.ch3ng.top/{suffix}"),
+                    ),
+                    (
+                        DownloadRoute::Proxy,
+                        format!("https://ghapi.5882778.xyz/{suffix}"),
+                    ),
+                ]
+            };
             assert_eq!(
                 plan.candidates
                     .into_iter()
                     .map(|candidate| (candidate.route, candidate.url))
                     .collect::<Vec<_>>(),
-                [
-                    (
-                        DownloadRoute::Proxy,
-                        format!("https://gh.ch3ng.top/{suffix}"),
-                    ),
-                    (
-                        DownloadRoute::Proxy,
-                        format!("https://gh.5882778.xyz/{suffix}"),
-                    ),
-                    (DownloadRoute::Direct, url.into()),
-                ]
+                expected
             );
-            assert_eq!(plan.execution.race, region == "cn");
-            assert_eq!(
-                plan.execution.max_parallelism,
-                if region == "cn" { 2 } else { 1 }
-            );
+            assert!(!plan.execution.race);
+            assert_eq!(plan.execution.max_parallelism, 1);
         }
     }
 }
@@ -465,7 +457,7 @@ fn map_source_documents_preserve_proxy_only_routes_and_raw_url_encoding() {
 #[test]
 fn repository_document_queries_stay_on_explicit_direct_routes() {
     use crate::models::{NetworkPlanSelection, RepositoryKind};
-    let proxy_only = toml::from_str("mainland = 'qingyuqingxue-map-cn'").unwrap();
+    let proxy_only = toml::from_str("mainland = 'qingyuqingxue-map-private-cn'").unwrap();
     for (is_raw, url) in [
         (
             true,
@@ -495,23 +487,26 @@ fn repository_document_queries_stay_on_explicit_direct_routes() {
                 }]
             );
         }
-        let direct = plan_source_document(
+        let private = plan_source_document(
             &Provider::Github,
             RepositoryKind::Map,
             &proxy_only,
             "cn",
             url,
             is_raw,
-        )
-        .unwrap();
-        assert_eq!(
-            direct.candidates,
-            [DownloadCandidate {
-                route: DownloadRoute::Direct,
-                url: url.into(),
-                identity: None,
-            }]
         );
+        if is_raw {
+            assert_eq!(
+                private.unwrap().candidates,
+                [DownloadCandidate {
+                    route: DownloadRoute::Direct,
+                    url: url.into(),
+                    identity: None,
+                }]
+            );
+        } else {
+            assert_eq!(private.err().as_deref(), Some("proxy.noGlobalProxy"));
+        }
     }
     let fixed = plan_repository_download(
         &Provider::Github,

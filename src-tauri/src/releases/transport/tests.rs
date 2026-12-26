@@ -271,6 +271,23 @@ async fn release_api_non_rate_limit_failures_try_three_times() {
 }
 
 #[tokio::test]
+async fn private_github_asset_projection_keeps_the_api_asset_url() {
+    let server = ApiTestServer::new(vec![(
+        "200 OK",
+        r#"[{"tag_name":"v1.0.0","assets":[{"name":"map.zip","url":"https://api.github.com/repos/owner/repo/releases/assets/123","browser_download_url":"https://github.com/owner/repo/releases/download/v1.0.0/map.zip"}]}]"#,
+    )]);
+    let target =
+        RepositoryApiTarget::new(&server.url, &Provider::Github, None).with_private_assets(true);
+    let (releases, _, _) = fetch_release_api_with_retries(&api_test_client(), target)
+        .await
+        .unwrap();
+    assert_eq!(
+        releases[0].assets[0].download_url,
+        "https://api.github.com/repos/owner/repo/releases/assets/123"
+    );
+}
+
+#[tokio::test]
 async fn release_api_429_stops_retries_on_the_current_target() {
     let server = ApiTestServer::new(vec![("429 Too Many Requests", ""); 3]);
     let target = RepositoryApiTarget::new(&server.url, &Provider::Github, None);
@@ -361,7 +378,7 @@ fn repository_api_plan_uses_the_requested_region_for_each_call() {
     repo.provider = Provider::Github;
     repo.kind = crate::models::RepositoryKind::Map;
     repo.network_plan = toml::from_str(
-        "mainland = { id = 'qingyuqingxue-map-cn', api = { route = [{ kind = 'proxy', id = 'gh-api-public-eo-cf' }] } }\ninternational = { id = 'github-global', api = { route = [{ kind = 'official' }] } }",
+        "mainland = { id = 'github-cn', api = { route = [{ kind = 'proxy', id = 'gh-api-public-eo-cf' }] } }\ninternational = { id = 'github-global', api = { route = [{ kind = 'official' }] } }",
     )
     .unwrap();
     let official = "https://api.github.com/repos/user/repo/releases?per_page=100&page=2";

@@ -237,7 +237,30 @@ async fn acquire_slot(budget: Option<&Semaphore>) -> Option<tokio::sync::Semapho
 }
 
 fn identity_get(client: &Client, url: &str) -> reqwest::RequestBuilder {
-    client.get(url).header(header::ACCEPT_ENCODING, "identity")
+    let request = client.get(url).header(header::ACCEPT_ENCODING, "identity");
+    if is_github_release_asset_api_url(url) {
+        request.header(header::ACCEPT, "application/octet-stream")
+    } else {
+        request
+    }
+}
+
+fn is_github_release_asset_api_url(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let Some(mut segments) = url.path_segments() else {
+        return false;
+    };
+    segments.next() == Some("repos")
+        && segments.next().is_some_and(|owner| !owner.is_empty())
+        && segments.next().is_some_and(|repo| !repo.is_empty())
+        && segments.next() == Some("releases")
+        && segments.next() == Some("assets")
+        && segments
+            .next()
+            .is_some_and(|asset_id| asset_id.parse::<u64>().is_ok())
+        && segments.next().is_none()
 }
 
 fn check_cancelled() -> Result<(), String> {

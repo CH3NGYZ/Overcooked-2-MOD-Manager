@@ -224,16 +224,38 @@ fn rejects_invalid_cloudflare_samples_and_candidates() {
 }
 
 #[test]
-fn cloudflare_opt_in_is_for_public_api_or_file_routes_with_dns_hosts() {
-    let file = entry("test", "github", "release", "com.example.mirror", OPT_IN);
+fn cloudflare_opt_in_supports_private_api_or_file_routes_with_dns_hosts() {
+    let private_release = entry(
+        "private-release",
+        "github",
+        "release",
+        "com.example.mirror",
+        OPT_IN,
+    )
+    .replace("access = 'public'", "access = 'private'");
+    let private_api = entry("private-api", "github", "api", "com.example.api", OPT_IN)
+        .replace("access = 'public'", "access = 'private'");
+    let policy = parse(
+        &[private_release.clone(), private_api],
+        &config(SAMPLE, "['edge.example']"),
+    )
+    .unwrap();
+    let preference = Preference::from_policy(&policy, "global").unwrap();
+    assert!(preference.allows(
+        &("com.example.mirror".into(), 443),
+        "private-release",
+        false
+    ));
+    assert!(preference.allows(&("com.example.api".into(), 443), "private-api", true));
+    assert!(!preference.allows(&("com.example.mirror".into(), 443), "private-release", true));
+    assert!(!preference.allows(&("com.example.api".into(), 443), "private-api", false));
     for invalid in [
-        file.replace("access = 'public'", "access = 'private'"),
-        file.replace("intent = 'release'", "intent = 'avatar'"),
-        file.replace("com.example.mirror", "127.0.0.1"),
+        private_release.replace("intent = 'release'", "intent = 'avatar'"),
+        private_release.replace("com.example.mirror", "127.0.0.1"),
     ] {
         assert!(parse(&[invalid], &config(SAMPLE, "['edge.example']")).is_err());
     }
-    let no_sample = parse(&[file], INDEX).unwrap();
+    let no_sample = parse(&[private_release], INDEX).unwrap();
     assert!(Preference::from_policy(&no_sample, "global").is_none());
 }
 

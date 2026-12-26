@@ -334,6 +334,19 @@ fn gitcode_webapi_is_default_only_for_public_api_routes_and_respects_explicit_v5
 }
 
 #[test]
+fn bundled_private_map_proxies_can_opt_into_cloudflare_preferred_ip() {
+    let policy = NetworkPolicy::bundled().unwrap();
+    for id in [
+        "gh-api-qingyu-private-eo-cf",
+        "gh-release-qingyu-private-eo-cf",
+    ] {
+        let proxy = &policy.proxies[id];
+        assert_eq!(proxy.access, Access::Private, "{id}");
+        assert!(proxy.use_cloudflare_preferred_ip, "{id}");
+    }
+}
+
+#[test]
 fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
     let snapshot = NetworkPolicy::bundled().unwrap();
     let maps = crate::repository_sources::SourceLocation::parse("maps.toml").unwrap();

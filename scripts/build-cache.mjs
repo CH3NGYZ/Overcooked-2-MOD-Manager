@@ -94,7 +94,7 @@ function accepted(scope, path, legacy = false) {
   if (['npm', 'crates', 'index', 'sources'].includes(scope)) return true
   const [directory, name] = path.split('/')
   // Old Actions caches could include build/app and binaries named after the product.
-  const appOutput = legacy ? /^(lib)?app[-_.]/ : /^(?:lib)?(?:app|OC2ModManager)(?:$|[-_.])/i
+  const appOutput = legacy ? /^(lib)?app[-_.]/ : /^(?:lib)?(?:app|OC2ModManager|oc2[-_]native)(?:$|[-_.])/i
   return ['deps', 'build', '.fingerprint'].includes(directory) && name
     && !appOutput.test(name) && !path.endsWith('.lock')
 }

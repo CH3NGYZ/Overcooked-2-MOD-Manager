@@ -535,7 +535,6 @@ impl Render for Manager {
             }
             return content;
         }
-        self.load_visible_thumbnails(cx);
         self.prepare_proxy_field(window, cx);
         let viewport = f32::from(window.viewport_size().width);
         let scale = self.zoom();

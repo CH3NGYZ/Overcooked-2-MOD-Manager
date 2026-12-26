@@ -312,7 +312,7 @@ impl Manager {
         });
     }
 
-    fn chef_controls(&self, cx: &Cx) -> Div {
+    fn chef_controls(&self, all: Rc<[String]>, cx: &Cx) -> Div {
         let chef = &self.chef;
         let snapshot = &chef.snapshot;
         let mut row = self
@@ -363,7 +363,6 @@ impl Manager {
         if chef.read_only() {
             return row;
         }
-        let all = chef.ordered_ids(chef.selected.is_empty());
         for enabled in [true, false] {
             let targets = all.clone();
             let label = match (enabled, chef.selected.is_empty()) {
@@ -384,7 +383,7 @@ impl Manager {
         row = row
             .child(
                 self.action_button("shirt", "diychef.bulkChangeHat", cx, move |ui, w, c| {
-                    ui.try_hats(all.clone(), w, c);
+                    ui.try_hats(all.to_vec(), w, c);
                 }),
             )
             .child(
@@ -437,7 +436,17 @@ impl Manager {
     pub(super) fn chefs(&self, cx: &Cx) -> Div {
         let chef = &self.chef;
         let snap = &chef.snapshot;
-        let mut page = self.column().child(self.chef_controls(cx));
+        // The toolbar and drag handles operate on the same ordered selection,
+        // even when a filter hides some of the chefs.
+        let items = chef.ordered_chefs();
+        let targets: Rc<[String]> = items
+            .iter()
+            .filter(|(item, _)| usable(item))
+            .map(|(item, _)| text(&item["id"]))
+            .filter(|id| chef.selected.is_empty() || chef.selected.contains(*id))
+            .map(str::to_owned)
+            .collect();
+        let mut page = self.column().child(self.chef_controls(targets.clone(), cx));
         if chef.empty() {
             return page.child(self.sub(if self.busy("open_diychef_editor") {
                 "diychef.loading"
@@ -458,7 +467,7 @@ impl Manager {
                     }),
             );
         }
-        let mut left = self.chef_grid(cx);
+        let mut left = self.chef_grid(&items, &targets, cx);
         for row in list(&snap["document_rows"]) {
             let id = text(&row["row_id"]).to_owned();
             if matches!(

@@ -15,8 +15,6 @@ mod releases;
 use catalog_status::bound_map;
 use std::collections::BTreeSet;
 
-const PAGE_SIZE: usize = 40;
-
 pub(super) fn binding_matches(binding: &Value, repo: &Value) -> bool {
     !binding.is_null()
         && repo["provider"] == binding["provider"]
@@ -315,8 +313,6 @@ impl Manager {
                 });
             }
         }
-        let pages = rows.len().div_ceil(PAGE_SIZE).max(1);
-        let current = self.page_number.min(pages - 1);
         let p = self.palette();
         let filters = self
             .status_filters(&counts, cx)
@@ -327,7 +323,7 @@ impl Manager {
                         ui.filter.clear();
                         ui.catalog_scope.clear();
                         ui.search.update(c, |s, c| s.set_value("", w, c));
-                        ui.set_page_number(0);
+                        ui.scroll_to_top();
                     })
                     .debug_selector(|| "clear-filters".into()),
                 )
@@ -446,7 +442,7 @@ impl Manager {
                 self.action_button("arrow-up-down", sort_label, cx, move |ui, _, _| {
                     ui.prefs.sort_modes[usize::from(map)] =
                         if by_time { "name" } else { "time" }.into();
-                    ui.set_page_number(0);
+                    ui.scroll_to_top();
                     ui.save_prefs();
                 })
                 .debug_selector(|| "catalog-sort".into()),
@@ -476,16 +472,6 @@ impl Manager {
                     ui.choices("nav.modInstall", choices);
                 }));
             }
-        }
-        if pages > 1 {
-            bar = bar
-                .child(self.button("‹", cx, move |ui, _, _| {
-                    ui.set_page_number(current.saturating_sub(1))
-                }))
-                .child(self.sub(&format!("{} / {pages}", current + 1)))
-                .child(self.button("›", cx, move |ui, _, _| {
-                    ui.set_page_number((current + 1).min(pages - 1))
-                }));
         }
         bar = bar.child(
             self.primary_button(
@@ -534,9 +520,7 @@ impl Manager {
         let mut tiles = 0;
         let mut last = None;
         let mut closed = false;
-        for (group, item, _, _, bundle) in
-            rows.into_iter().skip(current * PAGE_SIZE).take(PAGE_SIZE)
-        {
+        for (group, item, _, _, bundle) in rows {
             if grouped {
                 if last != Some(group) {
                     if tiles > 0 {

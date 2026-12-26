@@ -15,6 +15,68 @@ fn draw(visual: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn a_single_scroll_reaches_the_last_mod_or_map(cx: &mut TestAppContext) {
+    let desktop = Desktop::new(cx);
+    desktop.overview_fixture(cx);
+    for page in [
+        Page::OnlineMods,
+        Page::OnlineMaps,
+        Page::LocalMods,
+        Page::LocalMaps,
+    ] {
+        let mut handle = ScrollHandle::new();
+        desktop.update(cx, |ui, w, c| {
+            // 85 leaves the last item in the first column for any grid width.
+            let entries = (0..85)
+                .map(|i| {
+                    let key = format!("item-{i:02}");
+                    let mut item = json!({"name":key,"enabled":true});
+                    item[match page {
+                        Page::LocalMaps => "dir_name",
+                        Page::LocalMods => "dll_file",
+                        _ => "id",
+                    }] = json!(key);
+                    item
+                })
+                .collect::<Value>();
+            match page {
+                Page::LocalMaps => {
+                    ui.data.insert("get_level_sets", entries);
+                }
+                Page::LocalMods => ui.data.get_mut("get_local_mods").unwrap()["mods"] = entries,
+                Page::OnlineMaps => {
+                    ui.data.insert("get_maps", entries);
+                }
+                _ => ui.data.get_mut("config").unwrap()["repositories"] = entries,
+            }
+            ui.prefs.sort_modes = ["time".into(), "time".into()];
+            ui.reindex(page == Page::OnlineMaps);
+            ui.navigate(page, w, c);
+            handle = ui.page_scroll.clone();
+        });
+        let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+        draw(&mut visual);
+        assert_eq!(handle.offset().y, px(0.));
+        let online = matches!(page, Page::OnlineMods | Page::OnlineMaps);
+        let selector = if online { "online-card" } else { "managed-row" };
+        let height = visual.debug_bounds(selector).unwrap().size.height;
+        handle.set_offset(point(px(0.), -handle.max_offset().y));
+        draw(&mut visual);
+        let viewport = handle.bounds();
+        let target = point(
+            viewport.left() + px(32.),
+            viewport.bottom() - px(24.) - height / 2.,
+        );
+        visual.simulate_mouse_move(target, None, Default::default());
+        visual.simulate_click(target, Default::default());
+        visual.run_until_parked();
+        desktop.update(cx, |ui, _, _| {
+            assert_eq!(ui.expanded.as_deref(), Some("item-84"), "{page:?}");
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn install_footer_stays_in_the_drawer_with_long_rules_and_release_notes(cx: &mut TestAppContext) {
     let desktop = Desktop::new(cx);
     desktop.overview_fixture(cx);

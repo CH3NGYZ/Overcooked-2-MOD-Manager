@@ -108,7 +108,7 @@ impl Manager {
             let chip = self
                 .button_base(cx, move |ui, _, _| {
                     ui.filter = if active { String::new() } else { mode.clone() };
-                    ui.set_page_number(0);
+                    ui.scroll_to_top();
                 })
                 .debug_selector(move || selector)
                 .aria_label(label.clone())
@@ -148,7 +148,7 @@ impl Manager {
             let chip = self
                 .clickable(cx, move |ui, _, _| {
                     ui.catalog_scope = if active { String::new() } else { key.clone() };
-                    ui.set_page_number(0);
+                    ui.scroll_to_top();
                 })
                 .debug_selector(move || selector)
                 .aria_label(name.clone())

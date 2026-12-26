@@ -155,7 +155,6 @@ pub(crate) struct Manager {
     detail: catalog::Detail,
     cards: catalog::Expansion,
     recycle_files: std::collections::HashSet<String>,
-    page_number: usize,
     name: rename::Editor,
     chef: chefs::Editor,
     preview: Option<levels::Preview>,
@@ -267,7 +266,7 @@ impl Manager {
         cx.subscribe(&search, |ui, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 if ui.page != Page::Publish {
-                    ui.set_page_number(0);
+                    ui.scroll_to_top();
                 }
                 if ui.page == Page::Chefs {
                     ui.chef.clear_selected();
@@ -317,7 +316,6 @@ impl Manager {
             detail: Default::default(),
             cards: Default::default(),
             recycle_files: Default::default(),
-            page_number: 0,
             name: rename::Editor::new(window, cx),
             chef: chefs::Editor::default(),
             preview: None,
@@ -649,8 +647,7 @@ impl Manager {
         );
     }
 
-    fn set_page_number(&mut self, index: usize) {
-        self.page_number = index;
+    fn scroll_to_top(&self) {
         self.page_scroll.set_offset(Point::default());
     }
 
@@ -699,7 +696,7 @@ impl Manager {
         self.filter.clear();
         self.catalog_scope.clear();
         self.expand_package(None);
-        self.set_page_number(0);
+        self.scroll_to_top();
         self.dialog = None;
         let placeholder = self.tr(if page == Page::Publish {
             "mapPublish.searchRepository"

@@ -1,11 +1,11 @@
 use super::*;
 use base64::Engine;
 
-const PAGE_SIZE: usize = 40;
+const THUMBNAIL_CACHE_SIZE: usize = 80;
 
 #[derive(Clone)]
 struct DragChef {
-    ids: Vec<String>,
+    ids: Rc<[String]>,
     label: String,
     preview: Option<Arc<Image>>,
 }
@@ -41,49 +41,7 @@ pub(super) struct Grid {
 }
 
 impl Manager {
-    fn visible_chefs(&self, cx: &Cx) -> (Vec<&Value>, usize, usize) {
-        let query = self.search.read(cx).value().to_lowercase();
-        let mut items = list(&self.chef.snapshot["chefs"])
-            .iter()
-            .filter(|item| {
-                let id = text(&item["id"]);
-                let enabled = self.chef.draft.position(id).is_some();
-                let included = match self.filter.as_str() {
-                    "native" | "custom" => item["source_kind"] == self.filter,
-                    "enabled" => enabled,
-                    "disabled" => !enabled,
-                    _ => true,
-                };
-                included
-                    && (query.is_empty()
-                        || ["display_name", "name", "id"]
-                            .iter()
-                            .any(|field| text(&item[*field]).to_lowercase().contains(&query)))
-            })
-            .collect::<Vec<_>>();
-        items.sort_by_key(|item| {
-            (
-                self.chef
-                    .draft
-                    .position(text(&item["id"]))
-                    .unwrap_or(usize::MAX),
-                item["source_kind"] != "custom",
-            )
-        });
-        let pages = items.len().div_ceil(PAGE_SIZE).max(1);
-        let page = self.page_number.min(pages - 1);
-        (
-            items
-                .into_iter()
-                .skip(page * PAGE_SIZE)
-                .take(PAGE_SIZE)
-                .collect(),
-            page,
-            pages,
-        )
-    }
-
-    pub(in crate::manager) fn load_visible_thumbnails(&mut self, cx: &Cx) {
+    fn load_visible_thumbnails(&mut self) {
         const JOB: &str = "native_chef_thumbnail";
         if self.chef.empty() || self.chef.stale || self.updates.locked || self.page != Page::Chefs {
             return;
@@ -97,15 +55,11 @@ impl Manager {
             return;
         }
         let session = self.chef.snapshot["session_id"].clone();
-        let (visible, _, _) = self.visible_chefs(cx);
-        let ids = visible
-            .iter()
-            .filter(|item| usable(item))
-            .map(|item| text(&item["id"]).to_owned())
-            .collect::<Vec<_>>();
+        let ids = self.chef.selection.thumbnail_ids(self.page_scroll.bounds());
         let tiles = &mut self.chef.grid.tiles;
-        if tiles.len() > PAGE_SIZE * 2 {
-            tiles.retain(|id, tile| tile.loading || ids.contains(id));
+        if tiles.len() > THUMBNAIL_CACHE_SIZE {
+            let nearby = ids.iter().collect::<std::collections::HashSet<_>>();
+            tiles.retain(|id, tile| tile.loading || nearby.contains(id));
         }
         let mut slots = limit - count;
         for id in ids {
@@ -162,18 +116,23 @@ impl Manager {
         }
     }
 
-    fn chef_tile(&self, item: &Value, cx: &Cx) -> Stateful<Div> {
+    fn chef_tile(
+        &self,
+        item: &Value,
+        pos: Option<usize>,
+        selected_ids: &Rc<[String]>,
+        cx: &Cx,
+    ) -> Stateful<Div> {
         let p = self.palette();
         let id = text(&item["id"]).to_owned();
-        let pos = self.chef.draft.position(&id);
         let selected = self.chef.selected.contains(&id);
         let tile = self.chef.grid.tiles.get(&id);
         let picture = tile.and_then(|tile| tile.picture.clone());
         let name = text(&item["display_name"]).to_owned();
         let ids = if selected {
-            self.chef.ordered_ids(false)
+            selected_ids.clone()
         } else {
-            vec![id.clone()]
+            Rc::from([id.clone()])
         };
         let drag = DragChef {
             label: if ids.len() > 1 {
@@ -406,9 +365,30 @@ impl Manager {
             }))
     }
 
-    pub(super) fn chef_grid(&self, cx: &Cx) -> Div {
-        let (items, page, pages) = self.visible_chefs(cx);
-        let all = list(&self.chef.snapshot["chefs"]);
+    pub(super) fn chef_grid(
+        &self,
+        all: &[(&Value, Option<usize>)],
+        selected_ids: &Rc<[String]>,
+        cx: &Cx,
+    ) -> Div {
+        let matches = |item: &Value, pos: Option<usize>, filter: &str| match filter {
+            "native" | "custom" => item["source_kind"] == filter,
+            "enabled" => pos.is_some(),
+            "disabled" => pos.is_none(),
+            _ => true,
+        };
+        let query = self.search.read(cx).value().to_lowercase();
+        let items = all
+            .iter()
+            .copied()
+            .filter(|(item, pos)| {
+                matches(item, *pos, &self.filter)
+                    && (query.is_empty()
+                        || ["display_name", "name", "id"]
+                            .iter()
+                            .any(|field| text(&item[*field]).to_lowercase().contains(&query)))
+            })
+            .collect::<Vec<_>>();
         let p = self.palette();
         let mut bar = self.row().child(
             div().w_56().child(
@@ -425,11 +405,7 @@ impl Manager {
         ] {
             let count = all
                 .iter()
-                .filter(|item| match filter {
-                    "enabled" => self.chef.draft.position(text(&item["id"])).is_some(),
-                    "disabled" => self.chef.draft.position(text(&item["id"])).is_none(),
-                    _ => item["source_kind"] == filter,
-                })
+                .filter(|(item, pos)| matches(item, *pos, filter))
                 .count();
             let active = self.filter == filter;
             let label = format!("{}  {count}", self.tr(tag));
@@ -441,7 +417,7 @@ impl Manager {
                     } else {
                         filter.into()
                     };
-                    ui.set_page_number(0);
+                    ui.scroll_to_top();
                 })
                 .aria_label(label.clone())
                 .aria_selected(active)
@@ -459,23 +435,13 @@ impl Manager {
                 .child(label),
             );
         }
-        if !self.filter.is_empty() || !self.search.read(cx).value().is_empty() {
+        if !self.filter.is_empty() || !query.is_empty() {
             bar = bar.child(self.tool("x", "diychef.clearFilters", cx, |ui, w, c| {
                 ui.chef.clear_selected();
                 ui.filter.clear();
-                ui.set_page_number(0);
+                ui.scroll_to_top();
                 ui.search.update(c, |v, c| v.set_value("", w, c));
             }));
-        }
-        if pages > 1 {
-            bar = bar
-                .child(self.button("‹", cx, move |ui, _, _| {
-                    ui.set_page_number(page.saturating_sub(1))
-                }))
-                .child(self.sub(&format!("{} / {pages}", page + 1)))
-                .child(self.button("›", cx, move |ui, _, _| {
-                    ui.set_page_number((page + 1).min(pages - 1))
-                }));
         }
         let mut grid = self.column().gap_5();
         if items.is_empty() {
@@ -490,15 +456,16 @@ impl Manager {
             let mut cards = self.row().gap_3();
             let mut ids = vec![];
             let mut count = 0;
-            for item in &items {
-                if self.chef.draft.position(text(&item["id"])).is_some() != enabled {
+            for &(item, pos) in &items {
+                if pos.is_some() != enabled {
                     continue;
                 }
                 ids.push(usable(item).then(|| text(&item["id"]).to_owned()));
-                cards = cards.child(self.chef_tile(item, cx));
+                cards = cards.child(self.chef_tile(item, pos, selected_ids, cx));
                 count += 1;
             }
-            if count == 0 && (!self.filter.is_empty() || !self.search.read(cx).value().is_empty()) {
+            if count == 0 && (!self.filter.is_empty() || !query.is_empty()) {
+                self.chef.selection.clear_section(enabled);
                 continue;
             }
             let label = if enabled {
@@ -529,8 +496,17 @@ impl Manager {
                     .child(self.chef.selection.measure(cards, enabled, ids)),
             );
         }
+        // Both sections report their tile positions during prepaint. Schedule
+        // previews after layout so a scroll or a filter uses the new viewport.
+        let manager = cx.weak_entity();
         self.column().child(bar).child(
             self.chef_selection_area(grid, cx)
+                .on_children_prepainted(move |_, _, cx| {
+                    let manager = manager.clone();
+                    cx.defer(move |cx| {
+                        let _ = manager.update(cx, |ui, _| ui.load_visible_thumbnails());
+                    });
+                })
                 .tutorial_target(self, "diychef-drag"),
         )
     }

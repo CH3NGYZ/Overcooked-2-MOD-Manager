@@ -307,3 +307,80 @@ fn chef_context_delete_must_still_refer_to_the_same_editor_after_confirmation(
             .any(|req| req.command == "delete_diychef_resource")
     );
 }
+
+#[cfg(debug_assertions)]
+#[gpui_kit::test]
+fn scrolling_a_long_grid_preserves_selection_and_prioritizes_visible_chefs(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{ScrollHandle, VisualTestContext, point, px};
+
+    let desktop = editor(cx, false);
+    let mut current = snapshot("present", "baseline");
+    current["chefs"] = (0..92)
+        .map(|i| {
+            let id = format!("cook-{i:02}");
+            json!({"id":id,"display_name":id,"source_kind":"native","resource_state":"valid"})
+        })
+        .collect();
+    current["selection"]["entries"] = (0..91)
+        .map(|i| {
+            json!({
+                "entry_id":format!("entry-{i}"),
+                "chef_ref":{"kind":"known","chef_id":format!("cook-{i:02}")},
+                "hat_ref":{"kind":"known","hat_id":"hat:"}
+            })
+        })
+        .collect();
+    desktop.answer(
+        cx,
+        "open_diychef_editor",
+        json!({"status":"ready","snapshot":current}),
+    );
+    let mut handle = ScrollHandle::new();
+    desktop.update(cx, |ui, _, _| handle = ui.page_scroll.clone());
+    desktop.click_at(cx, "chef-select-cook-00", 0.5, 0.5);
+    let first = desktop
+        .requests
+        .try_iter()
+        .filter(|r| r.command == "native_chef_thumbnail")
+        .collect::<Vec<_>>();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].args["chef_id"], "cook-00");
+
+    handle.set_offset(point(px(0.), -handle.max_offset().y));
+    let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+    visual.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
+    let last = visual.debug_bounds("chef-cook-91").unwrap();
+    assert!(handle.bounds().contains(&last.center()));
+    desktop.update(cx, |ui, w, c| {
+        for request in first {
+            ui.receive(
+                Message::Reply {
+                    id: request.id,
+                    result: Ok(Value::Null),
+                },
+                w,
+                c,
+            );
+        }
+        ui.chef.toggle_selection("cook-91", true);
+        assert_eq!(ui.chef.selected.len(), 92);
+        ui.chef.clear_selected();
+        c.notify();
+    });
+    desktop.click_at(cx, "chef-toggle-cook-91", 0.5, 0.5);
+    let next = desktop.request("native_chef_thumbnail");
+    assert!(next.args["chef_id"].as_str().unwrap() >= "cook-40");
+    desktop.update(cx, |ui, _, _| {
+        assert_eq!(ui.chef.draft.position("cook-91"), Some(91));
+    });
+    desktop.drag_between(cx, "chef-cook-90", "chef-cook-91");
+    desktop.update(cx, |ui, _, _| {
+        assert_eq!(ui.chef.draft.position("cook-90"), Some(91));
+        assert_eq!(ui.chef.draft.position("cook-91"), Some(90));
+    });
+}

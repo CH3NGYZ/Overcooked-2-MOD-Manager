@@ -44,6 +44,28 @@ impl Selection {
         })
     }
 
+    pub(super) fn clear_section(&self, enabled: bool) {
+        self.rows.borrow_mut()[usize::from(!enabled)].clear();
+    }
+
+    // Reuse the hit-test bounds. Load visible chefs first, then one row on
+    // either side so short scrolls do not flash empty portraits.
+    pub(super) fn thumbnail_ids(&self, viewport: Bounds<Pixels>) -> Vec<String> {
+        let mut visible = Vec::new();
+        let mut nearby = Vec::new();
+        for (id, tile) in self.rows.borrow().iter().flatten() {
+            if tile.intersects(&viewport) {
+                visible.push(id.clone());
+            } else if tile.top() < viewport.bottom() + tile.size.height
+                && tile.bottom() > viewport.top() - tile.size.height
+            {
+                nearby.push(id.clone());
+            }
+        }
+        visible.extend(nearby);
+        visible
+    }
+
     pub(super) fn after(&self, target: &str, position: Point<Pixels>) -> bool {
         self.rows
             .borrow()
@@ -120,18 +142,19 @@ impl Editor {
 
     /// Existing entries follow the draft order. Newly enabled custom chefs
     /// precede native ones, as in the disabled section.
-    pub(super) fn ordered_ids(&self, all: bool) -> Vec<String> {
-        let mut ids = list(&self.snapshot["chefs"])
+    pub(super) fn ordered_chefs(&self) -> Vec<(&Value, Option<usize>)> {
+        let mut positions = HashMap::with_capacity(self.draft.entries.len());
+        for (index, entry) in self.draft.entries.iter().enumerate() {
+            positions.entry(entry.id()).or_insert(index);
+        }
+        let mut items = list(&self.snapshot["chefs"])
             .iter()
-            .filter(|v| usable(v) && (all || self.selected.contains(text(&v["id"]))))
+            .map(|item| (item, positions.get(text(&item["id"])).copied()))
             .collect::<Vec<_>>();
-        ids.sort_by_key(|v| {
-            (
-                self.draft.position(text(&v["id"])).unwrap_or(usize::MAX),
-                v["source_kind"] != "custom",
-            )
+        items.sort_by_key(|(item, pos)| {
+            (pos.unwrap_or(usize::MAX), item["source_kind"] != "custom")
         });
-        ids.into_iter().map(|v| text(&v["id"]).to_owned()).collect()
+        items
     }
 }
 

@@ -252,8 +252,7 @@ impl<'a> Groups<'a> {
         }
     }
 
-    // One folded branch consumes one slot, regardless of the number of
-    // repositories hidden inside it. Do not page through invisible children.
+    // Keep a single heading for a folded branch, including its nested sources.
     pub fn folded<'b>(&'b self, ui: &Manager, index: usize) -> Option<&'b str> {
         let closed = ui.prefs.collapsed.get(ui.page.label())?;
         let group = &self.entries[index];

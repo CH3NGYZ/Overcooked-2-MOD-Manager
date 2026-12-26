@@ -54,6 +54,12 @@ fn wloader_repository(china: bool) -> ModRepositoryConfig {
     repo
 }
 
+enum InstalledLayout {
+    Enabled,
+    DisabledCore,
+    ManifestOnly,
+}
+
 struct WLoaderFixture {
     fixture: Fixture,
     server: Server,
@@ -71,10 +77,10 @@ impl WLoaderFixture {
     }
 
     fn with_helper(china: bool, incoming_helper: &str) -> Self {
-        Self::installed(china, incoming_helper, false)
+        Self::installed(china, incoming_helper, InstalledLayout::Enabled)
     }
 
-    fn installed(china: bool, incoming_helper: &str, disabled_core: bool) -> Self {
+    fn installed(china: bool, incoming_helper: &str, layout: InstalledLayout) -> Self {
         let mut loader = PE.to_vec();
         loader.extend(mods::plugin_blob(
             RUNTIME_WLOADER_GUID,
@@ -165,10 +171,14 @@ impl WLoaderFixture {
         for (path, contents) in &files {
             // Keep the manifest's logical name, but create the initial on-disk
             // layout before taking any inventory snapshots.
-            if disabled_core && path == &core_member {
-                write(&fixture.game.join(mods::disabled_dll_file(path)), contents);
-            } else {
-                write(&fixture.game.join(path), contents);
+            match layout {
+                InstalledLayout::ManifestOnly => {
+                    fs::create_dir_all(fixture.game.join(path).parent().unwrap()).unwrap();
+                }
+                InstalledLayout::DisabledCore if path == &core_member => {
+                    write(&fixture.game.join(mods::disabled_dll_file(path)), contents);
+                }
+                _ => write(&fixture.game.join(path), contents),
             }
         }
         let test = Self {
@@ -366,9 +376,9 @@ async fn assert_wloader_relocation(incoming_helper: &str, unknown_resource: bool
 
 #[tokio::test]
 async fn wloader_split_mirror_can_recover_an_install_with_only_the_old_manifest_left() {
-    let test = WLoaderFixture::new(true);
+    let test = WLoaderFixture::installed(true, HELPER, InstalledLayout::ManifestOnly);
     for (path, _) in &test.files {
-        fs::remove_file(test.fixture.game.join(path)).unwrap();
+        assert!(!test.fixture.game.join(path).exists());
     }
 
     let ready = test.ready_switch().await;
@@ -383,7 +393,7 @@ async fn wloader_split_mirror_can_recover_an_install_with_only_the_old_manifest_
 
 #[tokio::test]
 async fn wloader_split_mirror_preserves_a_disabled_core_dll() {
-    let test = WLoaderFixture::installed(true, HELPER, true);
+    let test = WLoaderFixture::installed(true, HELPER, InstalledLayout::DisabledCore);
     let core = game_path(CORE);
     let disabled = mods::disabled_dll_file(&core);
     let physical = test.fixture.game.join(&disabled);

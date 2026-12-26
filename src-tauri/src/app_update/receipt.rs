@@ -430,7 +430,8 @@ fn cleanup(attempt: Attempt, lock: File, keep_directions: bool) {
         remove(LOCK)?;
         remove(OUTCOME)?;
         remove(ATTEMPT)?;
-        fs::remove_dir(&attempt.work).map_err(receipt_error)
+        crate::mod_changes::transaction::remove_empty_directory(&attempt.work)
+            .map_err(receipt_error)
     })();
     if let Err(error) = result {
         log::warn!(

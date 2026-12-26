@@ -1,0 +1,113 @@
+name: Native desktop
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: GPUI (${{ matrix.target }})
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+          - platform: macos-15-intel
+            target: x86_64-apple-darwin
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Check native formatting
+        run: cargo fmt --all -- --check
+
+      - name: Verify native command and locale coverage
+        run: node --test tests/native-ui-contract.test.mjs
+
+      - name: Lint the native interface and its test harness
+        run: cargo clippy --manifest-path src-gpui/Cargo.toml --locked --features visual-check --all-targets --target ${{ matrix.target }} -- -D warnings
+
+      - name: Test the native interface
+        run: cargo test --manifest-path src-gpui/Cargo.toml --locked --features visual-check --lib --target ${{ matrix.target }} -- --test-threads=1
+
+      - name: Link the desktop application
+        run: cargo build --locked -p app --bin app --target ${{ matrix.target }}
+
+      # Some virtual Macs have no Metal device. Always link the app and run
+      # the in-memory tests above, even without a window server or GPU.
+      - name: Check for a macOS graphics session
+        id: graphics
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          available=$(xcrun swift -e '
+            import CoreGraphics
+            import Metal
+            let hasDisplay = CGDisplayIsActive(CGMainDisplayID()) != 0
+            print(hasDisplay && MTLCreateSystemDefaultDevice() != nil)
+          ')
+          echo "available=$available" >> "$GITHUB_OUTPUT"
+          if [[ "$available" != true ]]; then
+            echo "No active Metal display. Skipping only the live window checks." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Test the macOS renderer and capture sample windows
+        if: steps.graphics.outputs.available == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          node scripts/native-ui-smoke.mjs "target/${{ matrix.target }}/debug/app"
+          cargo run --manifest-path src-gpui/Cargo.toml --locked --features visual-check --example visual-check --target ${{ matrix.target }} -- "$RUNNER_TEMP/native-captures"
+
+      - name: Save the macOS sample windows
+        if: steps.graphics.outputs.available == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-captures-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-captures/*.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Link the isolated WebView2 test
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p app --test gitee-webview --no-run --target ${{ matrix.target }}
+
+      - name: Test the manager on the same platform
+        shell: bash
+        run: |
+          mkdir -p target/verification/tmp
+          export TEMP="$PWD/target/verification/tmp"
+          export TMP="$TEMP"
+          export TMPDIR="$TEMP"
+          # Range-download fixtures enforce short per-stream timeouts. Keep
+          # unrelated disk-heavy transactions out of their timing window.
+          cargo test --locked -p app --lib --jobs 1 --target ${{ matrix.target }} -- --test-threads=1

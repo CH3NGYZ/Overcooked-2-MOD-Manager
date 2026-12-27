@@ -117,20 +117,20 @@ fn private_qingyu_api_route_uses_configured_anonymous_proxy_targets() {
         .targets(&official, Some("client-token-must-not-be-forwarded"))
         .unwrap();
     let expected = [
-        ("gh-api-qingyu-private-eo-cf", "ghapi.ch3ng.top"),
-        ("gh-api-qingyu-private-eo", "ghapi.5882778.xyz"),
+        ("gh-api-qingyu-private-eo-cf", "https://ghapi.ch3ng.top/"),
+        ("gh-api-qingyu-private-eo", "https://ghapi.5882778.xyz/"),
         (
             "gh-api-qingyu-private-cf",
-            "qingxue-private-map-bundle-api.ch3ng.top",
+            "https://qingxue-private-map-bundle-api.ch3ng.top/",
         ),
     ];
     assert_eq!(targets.len(), expected.len());
     let official = Url::parse(&official).unwrap();
-    for ((url, token, proxy_id), (id, host)) in targets.into_iter().zip(expected) {
+    for ((url, token, proxy_id), (id, base)) in targets.into_iter().zip(expected) {
         assert_eq!(token, None);
         assert_eq!(proxy_id.as_deref(), Some(id));
         let target = Url::parse(&url).unwrap();
-        assert_eq!(target.host_str(), Some(host));
+        assert_eq!(target.origin(), Url::parse(base).unwrap().origin());
         assert_eq!(
             target.path(),
             "/repos/QingyuQingxue/OC2-Map-Bundle/releases"

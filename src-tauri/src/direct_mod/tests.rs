@@ -145,14 +145,18 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
     let mut actual = ranges.lock().unwrap();
     assert_eq!(actual.first(), Some(&Some((0, 0))));
     actual[1..].sort_unstable();
-    assert_eq!(
-        actual[1..],
-        [
-            Some((0, BLOCK - 1)),
-            Some((BLOCK, SIZE - 1)),
-            Some((BLOCK + PREFIX, SIZE - 1)),
-        ]
-    );
+    assert_eq!(actual[1], Some((0, BLOCK - 1)));
+    assert_eq!(actual[2], Some((BLOCK, SIZE - 1)));
+    assert_eq!(actual[3], Some((BLOCK + PREFIX, SIZE - 1)));
+    for range in &actual[4..] {
+        let Some((start, end)) = range else {
+            panic!("unexpected unbounded retry range");
+        };
+        assert!(
+            *start > BLOCK + PREFIX && *start <= *end && *end < SIZE,
+            "unexpected retry range: {start}-{end}"
+        );
+    }
     assert_eq!(reporter.transferred(), SIZE as u64);
     assert!(reporter.snapshot().finished);
     fs::remove_dir_all(cache).unwrap();

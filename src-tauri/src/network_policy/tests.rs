@@ -377,9 +377,9 @@ fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
         assert_eq!(plan.access, Access::Private);
         assert_eq!(plan.api.cache_seconds, Some(60));
         let api_route = vec![
+            proxy_step("gh-api-qingyu-private-cf"),
             proxy_step("gh-api-qingyu-private-eo-cf"),
             proxy_step("gh-api-qingyu-private-eo"),
-            proxy_step("gh-api-qingyu-private-cf"),
         ];
         let file_max_parallelism = 1;
         let file_race = false;

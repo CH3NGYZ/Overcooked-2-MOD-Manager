@@ -135,14 +135,13 @@ for (const error of ['modChanges.recoveryRequired', 'modChanges.recoveryChanged'
   })
 }
 
-test('exact install, upgrade, RAW and ordinary dependency repair apply without review', async () => {
+test('legacy workflow package requests without an explicit install intent retain their prior behavior', async () => {
   const dependencies = [dependency('mod:transitive', 'mod:dependency', 'enable'), dependency('mod:dependency', 'mod:owner')]
   const raw = { roots: [{ ...request.roots[0], candidate_id: 'raw:owner' }] }
   for (const [intent, rootActions] of [
     [request, [rootInstall]],
     [request, [{ ...rootInstall, kind: 'upgrade', from_candidate_id: 'installed:owner' }]],
     [raw, [{ ...rootInstall, to_candidate_id: 'raw:owner' }]],
-    [{ repair_dependencies_of: 'mod:owner' }, []],
   ]) {
     const f = fixture({ prepare: async () => plan('verified', { prepared: true, actions: [...rootActions, ...dependencies],
       impacts: ['mod:owner', 'mod:dependency', 'mod:transitive'] }) })
@@ -167,14 +166,14 @@ test('repair from a conflict action asks for confirmation even if the prepared p
     await tick()
     assert.equal(f.state.phase, 'reconfirming')
     assert.deepEqual(f.calls, [['plan', intent]])
-    if (confirm) await f.confirm()
+    if (confirm) await f.confirm('plan-1')
     else await f.cancel()
     assert.deepEqual(f.calls, [['plan', intent], [confirm ? 'execute' : 'cancel', 'plan-1']])
     assert.equal((await pending)?.ok, confirm ? true : undefined)
   }
 })
 
-test('routine repairs can reach a missing dependency through an unchanged compatible provider', async () => {
+test('repair through an unchanged provider still confirms the prepared missing dependency', async () => {
   const final = plan('verified', {
     prepared: true,
     actions: [dependency('mod:missing', 'mod:bridge')],
@@ -182,7 +181,13 @@ test('routine repairs can reach a missing dependency through an unchanged compat
     impacts: ['mod:owner', 'mod:missing'],
   })
   const f = fixture({ prepare: async () => final })
-  assert.equal((await f.run({ repair_dependencies_of: 'mod:owner' })).ok, true)
+  const intent = { repair_dependencies_of: 'mod:owner' }
+  const pending = f.run(intent)
+  await tick()
+  assert.equal(f.state.phase, 'reconfirming')
+  assert.deepEqual(f.calls, [['plan', intent]])
+  await f.confirm('verified')
+  assert.equal((await pending).ok, true)
   assert.deepEqual(f.calls.at(-1), ['execute', 'verified'])
 })
 

@@ -4,7 +4,6 @@ import { pickI18n, t } from '../i18n'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { cachedInstallRelease } from '../repositoryAssets'
 import { useModChanges } from '../modChanges/store'
-import { api } from '../services/tauri'
 import { installedModReleaseTag, packageReleaseNotes } from '../packageReleaseNotes'
 import { useDashboard } from './useDashboardStore'
 import type { ModRepository } from '../types'
@@ -32,15 +31,12 @@ export function useModRepositoryPreview(options: ModRepositoryPreviewOptions = {
         name: pickI18n(repo.name_i18n, repo.name), installedTag,
         releases: release ? packageReleaseNotes(repo.cached_releases, release, installedTag) : [],
       }
-      const hasNote = repo.note?.trim() || Object.values(repo.note_i18n ?? {}).some(note => note.trim())
-      const reviewed = await changes.reviewPackage(selected, hasNote ? () => api.previewModInstallNote(repo.id) : undefined)
-      if (reviewed === null || options.gameBlocked?.()) return
-      const result = await changes.run({ roots: [{
+      const result = await changes.runInstall({ roots: [{
         node_id: `mod:${repo.id}`,
         candidate_id: raw ? `raw:${repo.id}` : `release:${repo.id}:${release!.tag_name}`,
         enabled: true,
         ...(assetName ? { asset_name: assetName } : {}),
-      }] }, reviewed)
+      }] }, selected)
       if (!result) return
       if (result.message) message.success(translateBackendMessage(result.message))
     } catch (reason) {

@@ -60,7 +60,7 @@ import { useLevelSetScan } from '../composables/useLevelSetScan'
 import type { MapInfo, ModRepository } from '../types'
 import { demoActive, withDemoConfig, withDemoGame, withDemoLevelSets, withDemoMaps, withDemoMapSourceNodes, withDemoMods } from '../tutorial/demo'
 import { useMapReleaseDetail } from '../composables/useMapReleaseDetail'
-import { cachedInstallRelease } from '../repositoryAssets'
+import { cachedInstallRelease, mapReleaseAssets } from '../repositoryAssets'
 import { sortMapTreeEntries } from '../mapSorting'
 import { useOnlineSortMode } from '../composables/useOnlineSortMode'
 import { compareMapVersionTimes, recentAccentMix } from '../onlineReleaseTime'
@@ -542,11 +542,18 @@ function refreshDetail() {
   if (map) void refresh(map)
 }
 
-/** 主按钮点击：刷新保持原动作，其余先打开下载安装详情。 */
+/** 唯一版本和资产直接准备；有选择的仍交给现有详情抽屉。 */
 function runAction(map: MapInfo) {
   if (mapCardAction(map, sets.value, maps.value) === 'refresh') {
     void refresh(map)
     return
+  }
+  if (!demoActive.value && map.cached_releases.length === 1) {
+    const release = cachedInstallRelease(map.cached_releases, map.latest_tag)
+    if (release) {
+      const [asset, alternative] = mapReleaseAssets(map, release)
+      if (asset?.download_url && !alternative) { void install(map, release.tag_name, asset.name); return }
+    }
   }
   openDetail(map.id, 'install')
 }

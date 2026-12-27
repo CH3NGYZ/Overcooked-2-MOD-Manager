@@ -1,4 +1,4 @@
-import type { AssetRule, ReleaseAsset, ReleaseInfo } from './types'
+import type { AssetRule, MapInfo, ReleaseAsset, ReleaseInfo } from './types'
 
 /** Downloads only select an existing snapshot; a missing explicit/pinned version never falls back. */
 export function cachedInstallRelease(
@@ -63,6 +63,12 @@ export function matchedReleaseAssets(
   if (!release) return []
   return release.assets.filter((asset) =>
     !!asset.download_url.trim() && rules.some((rule) => assetMatches(asset.name, rule)))
+}
+
+export function mapReleaseAssets(map: Pick<MapInfo, 'shared_release_notes' | 'asset_rules'>, release: ReleaseInfo): ReleaseAsset[] {
+  if (map.shared_release_notes) return release.assets.slice(0, 1)
+  const matched = matchedReleaseAssets(release, map.asset_rules ?? [])
+  return matched.length ? matched : release.assets.filter(asset => !!asset.download_url)
 }
 
 /**

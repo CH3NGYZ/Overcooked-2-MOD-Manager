@@ -16,15 +16,16 @@ registerHooks({
   load(url, context, next) {
     const fixture = (source) => ({ format: 'module', shortCircuit: true, source })
     if (url === 'fixture:download-dialog') return fixture(`
+      export const NSelect = 'NSelect'
       export const useDialog = () => ({warning: options => {
         globalThis.__cachedDownload.dialogs.push(options)
         options.onPositiveClick()
       }})`)
     if (url.endsWith('/src/modChanges/store.ts')) return fixture(`export const useModChanges=()=>({
-      reviewPackage: (release, loadNote) => globalThis.__cachedDownload.review(release, loadNote),
-      run: async (request, reviewed) => {
+      ensureAvailable: () => {},
+      runInstall: async (request, release) => {
         globalThis.__cachedDownload.plans.push(request)
-        globalThis.__cachedDownload.acknowledged.push(reviewed)
+        globalThis.__cachedDownload.releases.push(release)
         return {ok:true,message:''}
       },
     })`)
@@ -37,7 +38,6 @@ registerHooks({
         state.calls.push([key, ...args])
         if (key === 'stageMapRelease') return state.stage(...args)
         if (key === 'discardMapSource') return Promise.resolve()
-        if (key === 'previewModInstallNote') return Promise.resolve(state.note)
         throw new Error('Unexpected API: ' + key)
       }})`)
     if (url.endsWith('/src/useNotify.ts')) return fixture(`
@@ -79,8 +79,7 @@ const map = (overrides = {}) => ({
 })
 function reset() {
   globalThis.__cachedDownload = {
-    calls: [], plans: [], errors: [], dialogs: [], maps: [], mods: [], sets: [], reviews: [], acknowledged: [], note: null,
-    async review(release, loadNote) { this.reviews.push(release); await loadNote?.(); return [] },
+    calls: [], plans: [], errors: [], dialogs: [], maps: [], mods: [], sets: [], releases: [],
     stage: async () => ({ staged: false, path: 'fixture.zip', sets: [] }),
   }
   downloadTaskState.running = null
@@ -246,44 +245,34 @@ test('MOD selection freezes the exact cached root version and asset in one batch
   }
 })
 
-test('MOD forwards a reviewed first-install note to the exact plan and rechecks the running-game gate', async () => {
+test('MOD forwards history for the exact selected plan, and a running game prevents planning', async () => {
   const state = reset()
   const source = repo({ note: 'Read before installing', cached_releases: [release('v3.0'), release('v2.0', { body: 'Selected notes' })] })
-  state.note = { id: source.id, name: source.name, note: source.note }
-  const read = [{ id: source.id, name: source.name, text: source.note }]
   const busy = []
   let gameRunning = false
-  state.review = async (selected, loadNote) => {
-    assert.equal(state.plans.length, 0)
-    assert.equal(selected.releases.at(-1).tag, 'v2.0')
-    assert.equal(await loadNote(), state.note)
-    return read
-  }
   const flow = useModRepositoryPreview({ gameBlocked: () => gameRunning, onBusyChange: (id, on) => busy.push([id, on]) })
   await flow.previewModRepository(source, 'v2.0', 'chosen.zip')
-  assert.deepEqual(state.acknowledged, [read])
+  assert.equal(state.releases[0].releases.at(-1).tag, 'v2.0')
+  assert.equal(state.releases[0].releases.at(-1).body, 'Selected notes')
   assert.equal(state.plans[0].roots[0].candidate_id, 'release:mod:v2.0')
-  assert.deepEqual(state.calls, [['previewModInstallNote', 'mod']])
-  state.review = async () => { gameRunning = true; return read }
+  assert.deepEqual(state.calls, [])
+  gameRunning = true
   await flow.previewModRepository(source, 'v2.0')
   assert.equal(state.plans.length, 1)
-  assert.deepEqual(busy, [['mod', true], ['mod', false], ['mod', true], ['mod', false]])
+  assert.deepEqual(busy, [['mod', true], ['mod', false]])
 })
 
-test('cancelling either online review produces no download task, staging or plan', async () => {
+test('online map forwards release history with the staged plan, not as a download gate', async () => {
   const state = reset()
-  let reviewed = 0
-  state.review = async () => { reviewed += 1; return null }
-  state.maps = [map()]
-  await useModRepositoryPreview().previewModRepository(repo())
+  state.maps = [map({ cached_releases: [release('v2.0', { body: 'Map changes' })] })]
+  state.stage = async () => ({ staged: true, path: 'cache.zip', sets: [{ dir_name: 'Map' }], download_id: 'receipt' })
   const maps = useLevelSetImport()
-  assert.equal(await maps.installRelease('map', 'v2.0', 'chosen.zip'), false)
+  assert.equal(await maps.installRelease('map', 'v2.0', 'package.zip'), true)
   assert.equal(maps.importing.value, false)
-  assert.equal(reviewed, 2)
+  assert.equal(state.releases[0].releases.at(-1).body, 'Map changes')
   assert.equal(downloadTaskState.running, null)
-  assert.equal(downloadTaskState.failure, null)
-  assert.deepEqual(state.calls, [])
-  assert.deepEqual(state.plans, [])
+  assert.deepEqual(state.calls.map(([command]) => command), ['stageMapRelease', 'discardMapSource'])
+  assert.equal(state.plans[0].map_import.download_id, 'receipt')
 })
 
 test('both map pages reject missing cached versions before staging their exact selected tag', () => {

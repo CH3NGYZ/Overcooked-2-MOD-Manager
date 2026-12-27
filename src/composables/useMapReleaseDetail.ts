@@ -4,7 +4,7 @@ import { mapDependencyRows } from '../dependencyRows'
 import { pickI18n, t } from '../i18n'
 import { mapRelations } from '../levelSetStatus'
 import { isPrereleaseVersion, formatVersion } from '../modStatus'
-import { matchedReleaseAssets } from '../repositoryAssets'
+import { mapReleaseAssets } from '../repositoryAssets'
 import type { InstalledMod, MapInfo, ReleaseInfo, ModRepository } from '../types'
 
 interface UseMapReleaseDetailOptions {
@@ -53,10 +53,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
   }))
   const assets = computed(() => {
     const current = release.value
-    if (!current) return []
-    if (map.value?.shared_release_notes) return current.assets.slice(0, 1)
-    const matched = matchedReleaseAssets(current, map.value?.asset_rules ?? [])
-    return matched.length ? matched : current.assets.filter((asset) => !!asset.download_url)
+    return current && map.value ? mapReleaseAssets(map.value, current) : []
   })
   const asset = computed(() =>
     assets.value.find((entry) => entry.name === selectedAssetName.value)

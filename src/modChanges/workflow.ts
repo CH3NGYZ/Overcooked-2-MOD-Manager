@@ -7,6 +7,8 @@ export interface ChangeWorkflowState {
   plan: ChangePlan | null
   error: unknown
   silent?: boolean
+  installation?: boolean
+  installationRecoveryApproved?: boolean
   applyReview?: 'prepared' | 'changed'
   noteOnlyReview?: boolean
   manifestOverwrite?: ManifestOverwriteOffer
@@ -24,6 +26,10 @@ function needsReview(plan: ChangePlan) {
 
 export function needsRecoveryApproval(plan?: { recovery_conflicts?: readonly unknown[]; recovery_approval?: string } | null) {
   return !!(plan?.recovery_conflicts?.length || plan?.recovery_approval)
+}
+
+export function hasScopedRecoveryApproval(plan?: { recovery_approval?: string; recovery_conflicts?: readonly { paths: readonly string[] }[] } | null) {
+  return !!plan?.recovery_approval && !!plan.recovery_conflicts?.length && plan.recovery_conflicts.every(conflict => conflict.paths.length > 0)
 }
 
 export function recoveryBlockedPlan(plan?: { status: string; blockers: readonly { code: string; message?: string }[] } | null) {
@@ -134,24 +140,34 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
   let historicalOverwrite: ManifestOverwriteOffer | undefined
   let targetScope: ChangePlan['replan_scope']
   let automaticReplanUsed = false
+  let installation = false
+  let preparationSettled: Promise<void> | undefined
+  let approvedRecovery: { planId: string; proof: string } | undefined
 
-  function update(state: ChangeWorkflowState | null) { current = state; publish(state) }
+  function update(state: ChangeWorkflowState | null) {
+    if (state?.phase !== 'reconfirming' || state.plan?.plan_id !== approvedRecovery?.planId
+      || state.plan?.recovery_approval !== approvedRecovery?.proof) approvedRecovery = undefined
+    current = state && installation ? { ...state, installation: true, installationRecoveryApproved: !!approvedRecovery } : state
+    publish(current)
+  }
   function finish(value: ChangeExecutionResult | null) {
     const resolve = settle
     settle = undefined
     originalRequest = undefined
     historicalOverwrite = undefined
     targetScope = undefined
+    installation = false
     update(null)
     resolve?.(value)
   }
 
-  async function run(request: ChangeRequest, requireReview = false): Promise<ChangeExecutionResult | null> {
+  async function run(request: ChangeRequest, requireReview = false, install = false): Promise<ChangeExecutionResult | null> {
     if (current) throw new Error('modChanges.busy')
     ensureOperationsAllowed()
     // IPC input is JSON data and may contain Vue proxies; detach it before retry.
     const submitted = JSON.parse(JSON.stringify(request)) as ChangeRequest
     originalRequest = submitted
+    installation = install
     automaticReplanUsed = false
     const mine = ++generation
     const result = new Promise<ChangeExecutionResult | null>((resolve) => { settle = resolve })
@@ -177,7 +193,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
         return
       }
       targetScope ??= plan.replan_scope
-      if (plan.status === 'ready' && (isPackageRequest(request) || manifestOverwrite)) {
+      if (plan.status === 'ready' && (installation || isPackageRequest(request) || manifestOverwrite)) {
         await apply(plan, 'package', undefined, requireReview, previous, manifestOverwrite)
       } else if (!requireReview && request.toggle_scope && canApplyToggle(request, plan)) await apply(plan, 'toggle')
       else if (plan.prepared && needsRecoveryApproval(plan)) update({ phase: 'reconfirming', plan, error: null, applyReview: 'prepared' })
@@ -201,11 +217,25 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
       ensureOperationsAllowed()
       let prepared = plan
       if (!plan.prepared) {
-        update({ phase: 'preparing', plan, error: null, silent })
-        preparing = true
-        prepared = await backend.prepare(plan.plan_id)
-        preparing = false
-        if (mine !== generation) { await backend.cancel(prepared.plan_id).catch(() => undefined); return }
+        let complete!: () => void
+        preparationSettled = new Promise<void>(resolve => { complete = resolve })
+        try {
+          update({ phase: 'preparing', plan, error: null, silent })
+          preparing = true
+          prepared = await backend.prepare(initialPlanId)
+          preparing = false
+          if (mine !== generation) {
+            await backend.cancel(prepared.plan_id).catch(() => undefined)
+            return
+          }
+        } catch (error) {
+          if (mine === generation) throw error
+          if (preparing) await backend.cancel(initialPlanId).catch(() => undefined)
+          return
+        } finally {
+          preparationSettled = undefined
+          complete()
+        }
       }
       const changed = prepared.plan_id !== initialPlanId || (mode === 'toggle' && !canApplyToggle(request, prepared))
       plan = prepared
@@ -216,6 +246,14 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
       }
       if (!prepared.prepared) throw new Error('modChanges.notPrepared')
       const hasPackages = prepared.actions.some(isPackageAction)
+      // Resolve only becomes an installation when the verified repair needs
+      // packages. The existing enable-only and no-op paths stay unchanged.
+      installation ||= !!request.repair_dependencies_of && hasPackages
+      if (installation && !applyReview) {
+        update({ phase: 'reconfirming', plan: prepared, error: null,
+          applyReview: previous ? 'changed' : 'prepared', manifestOverwrite })
+        return
+      }
       if (!applyReview && hasPackages) {
         update({ phase: 'prepared', plan: prepared, error: null })
         await backend.presentPrepared?.()
@@ -264,12 +302,16 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     }
   }
 
-  async function confirm() {
+  async function confirm(planId?: string) {
     const state = current
-    if (state?.plan && (state.phase === 'confirming' || state.phase === 'reconfirming')
-      && !(state.plan.prepared && needsRecoveryApproval(state.plan))) {
-      await apply(state.plan, undefined, state.applyReview, false, undefined, state.manifestOverwrite)
-    }
+    const plan = state?.plan
+    if (!plan || (state.phase !== 'confirming' && state.phase !== 'reconfirming')) return
+    if (installation && (planId === undefined || state.phase !== 'reconfirming' || !state.applyReview
+      || plan.plan_id !== planId || !plan.prepared)) return
+    const approval = installation && approvedRecovery?.planId === plan.plan_id && approvedRecovery.proof === plan.recovery_approval
+      ? approvedRecovery.proof : undefined
+    if (plan.prepared && needsRecoveryApproval(plan) && !approval) return
+    await apply(plan, undefined, state.applyReview, false, undefined, state.manifestOverwrite, approval)
   }
 
   async function confirmRecovery(planId: string, approval: string) {
@@ -277,14 +319,31 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     const plan = state?.plan
     if (state?.phase !== 'reconfirming' || !state.applyReview || plan?.status !== 'ready' || !plan.prepared
       || !approval || plan.plan_id !== planId || plan.recovery_approval !== approval) return
+    if (installation) {
+      if (!hasScopedRecoveryApproval(plan)) return
+      // This only authorizes the explicitly reviewed recovery impact. The
+      // prepared installation still needs its own final confirmation.
+      approvedRecovery = { planId, proof: approval }
+      update(state)
+      return
+    }
     await apply(plan, undefined, state.applyReview, false, undefined, state.manifestOverwrite, approval)
   }
 
   function invalidateRecoveryApproval() {
     const state = current
-    if ((state?.phase === 'confirming' || state?.phase === 'reconfirming') && needsRecoveryApproval(state.plan)) {
+    if ((state?.phase === 'confirming' || state?.phase === 'reconfirming') && (installation || needsRecoveryApproval(state.plan))) {
       update({ phase: 'failed', plan: state.plan, error: 'modChanges.targetChanged' })
     }
+  }
+
+  /** Invalidate now; return only the in-flight preparation and its plan cleanup, not the UI result. */
+  function cancelPreparation() {
+    if (current?.phase !== 'preparing') return
+    const settled = preparationSettled
+    generation += 1
+    finish(null)
+    return settled
   }
 
   async function cancel() {
@@ -298,7 +357,8 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
   /** A failure is replanned and reviewed; it never blindly retries a commit. */
   async function retry() {
     if (!current || !originalRequest || isChangePlanLocked(current.phase)
-      || (current.phase !== 'failed' && !recoveryBlockedPlan(current.plan) && !missingRecoveryApproval(current.plan))) return
+      || (current.phase !== 'failed' && !recoveryBlockedPlan(current.plan) && !missingRecoveryApproval(current.plan)
+        && !(installation && needsRecoveryApproval(current.plan)))) return
     historicalOverwrite = undefined
     await planRequest(originalRequest, ++generation, current.plan ?? undefined, true)
   }
@@ -320,7 +380,7 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     await planRequest(request, ++generation, state.plan ?? undefined, true, review)
   }
 
-  return { run, confirm, confirmRecovery, invalidateRecoveryApproval, cancel, retry, forceOverwriteManifest }
+  return { run, confirm, confirmRecovery, invalidateRecoveryApproval, cancel, cancelPreparation, retry, forceOverwriteManifest }
 }
 
 export function missingRecoveryApproval(plan?: { prepared: boolean; recovery_conflicts?: readonly unknown[]; recovery_approval?: string } | null) {

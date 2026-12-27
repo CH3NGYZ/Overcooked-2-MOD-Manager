@@ -12,11 +12,12 @@ import ChangeEvidenceList from './ChangeEvidenceList.vue'
 import ChangeRecoveryPanel from './ChangeRecoveryPanel.vue'
 import { changeErrorEvidence, formatEvidenceRepository, providerEvidenceAdvice, providerRows } from './evidence'
 import PackageReviewDialog from './PackageReviewDialog.vue'
+import InstallReleaseHistory from './InstallReleaseHistory.vue'
 import { changePlanLabels, preparationCompletion } from './presentation'
 import { activeDownloadProgress } from '../downloadTask'
 import { appUpdateBlocksOperations } from '../appUpdateState'
 import { isPackageAction } from './types'
-import { isChangePlanLocked, missingRecoveryApproval, needsRecoveryApproval, recoveryBlockedPlan } from './workflow'
+import { hasScopedRecoveryApproval, isChangePlanLocked, missingRecoveryApproval, needsRecoveryApproval, recoveryBlockedPlan } from './workflow'
 import { openTransactionRecovery, showTransactionRecovery, transactionRecoveryUnavailable } from './transactionRecovery'
 import { isTransactionRecoveryError } from './transactionRecoveryTypes'
 import TransactionConflictConfirmation from './TransactionConflictConfirmation.vue'
@@ -33,13 +34,22 @@ const currentProgress = computed(() => (state.value?.phase === 'preparing'
 const completion = computed(() => preparationCompletion(preparation.value))
 const working = computed(() => ['planning', 'preparing', 'executing'].includes(state.value?.phase ?? ''))
 const completedPreparation = computed(() => state.value?.phase === 'prepared')
-const canCancel = computed(() => !isChangePlanLocked(state.value?.phase))
+const installation = computed(() => !!state.value?.installation)
+const preparedInstall = computed(() => installation.value && !!plan.value?.prepared && plan.value.status === 'ready')
+const installConfirmation = computed(() => {
+  const id = preparedInstall.value ? plan.value!.plan_id : undefined
+  return (event?: MouseEvent) => { if (id && (event?.detail ?? 0) <= 1) void changes.confirm(id) }
+})
+const canCancel = computed(() => !isChangePlanLocked(state.value?.phase) && !changes.cancellingDownload.value)
 const applyReview = computed(() => state.value?.applyReview)
 const manifestOverwrite = computed(() => state.value?.manifestOverwrite)
 const recoveryReview = computed(() => state.value?.phase === 'reconfirming' && plan.value?.prepared
   && plan.value.status === 'ready' && needsRecoveryApproval(plan.value))
 const recoveryBlocked = computed(() => recoveryBlockedPlan(plan.value))
-const recoveryProofMissing = computed(() => missingRecoveryApproval(plan.value))
+const recoveryProofMissing = computed(() => missingRecoveryApproval(plan.value)
+  || installation.value && recoveryReview.value && !hasScopedRecoveryApproval(plan.value))
+const pendingRecoveryReview = computed(() => recoveryReview.value && !state.value?.installationRecoveryApproved)
+const installRecovery = computed(() => installation.value && pendingRecoveryReview.value)
 const recoveryEntry = computed(() => needsRecoveryApproval(plan.value) || recoveryBlocked.value
   || isTransactionRecoveryError(backendPayloadOf(state.value?.error)?.tag))
 const offerOverwrite = computed(() => state.value?.phase === 'failed' && !!manifestOverwrite.value && !recoveryEntry.value)
@@ -88,6 +98,7 @@ const error = computed(() => {
 const failureEvidence = computed(() => changeErrorEvidence(state.value?.phase === 'failed' ? state.value.error : undefined))
 const nextStep = computed(() => providerEvidenceAdvice(failureEvidence.value.providers))
 const phase = computed(() => {
+  if (changes.cancellingDownload.value) return t('download.cancelling')
   if (state.value?.phase === 'preparing' && preparation.value) return t(`modChanges.preparation.${preparation.value.stage}`)
   if (plan.value && plan.value.status !== 'ready') return t('modChanges.phase.failed')
   if (completedPreparation.value) return t('modChanges.preparation.ready')
@@ -137,11 +148,11 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
   <PackageReviewDialog v-if="packageReview" preflight :show="packageReview.show"
     :release="packageReview.release" :notes="packageReviewNotes"
     @continue="changes.closePackageReview" @cancel="changes.closePackageReview(null)" @after-leave="changes.finishPackageReview" />
-  <PackageReviewDialog v-else-if="installNotes.length && plan" :key="plan.plan_id" :review-key="plan.plan_id"
+  <PackageReviewDialog v-else-if="installNotes.length && plan && !installRecovery && !recoveryBlocked" :key="plan.plan_id" :review-key="plan.plan_id"
     :notes="installNotes" :apply-on-read="!!state?.noteOnlyReview"
     @continue="notes => changes.acceptInstallNotes(notes, plan!.plan_id, !!state?.noteOnlyReview)" @cancel="changes.cancel" />
   <AppModal v-else :key="applyReview ? 'apply-review' : 'prepare-review'"
-    :show="!!state && !state.silent" :title="t(overwriteReview ? 'modChanges.manifestOverwrite.confirm' : applyReview ? 'modChanges.applyTitle' : 'modChanges.title')" :z-index="2599" max-width="90%" max-height="90%"
+    :show="changes.cancellingDownload.value || !!state && !state.silent" :title="t(overwriteReview ? 'modChanges.manifestOverwrite.confirm' : applyReview ? 'modChanges.applyTitle' : 'modChanges.title')" :z-index="2599" max-width="90%" max-height="90%"
     :closable="canCancel" :mask-closable="false" :auto-focus="!applyReview" card-class="mod-changes-modal"
     @update:show="(show: boolean) => { if (!show) void changes.cancel() }">
     <template #header-extra>
@@ -249,7 +260,8 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
         </li>
       </ul>
       <ChangePlanDetails v-if="plan && names" :plan="plan" :progress="currentProgress" :execution="changes.execution" :names="names"
-        :preparation-complete="completedPreparation" />
+        :preparation-complete="completedPreparation || preparedInstall" />
+      <InstallReleaseHistory v-if="preparedInstall && changes.installRelease.value" :release="changes.installRelease.value" />
       <details v-if="plan?.provider_choices?.length" class="provider-choices" :open="plan.status !== 'ready'" data-provider-choices>
         <summary>{{ t('modChanges.evidence.compare') }}</summary>
         <p v-if="plan.status !== 'ready'" class="diagnostic-note">{{ t('modChanges.evidence.checkPlanned') }}</p>
@@ -269,7 +281,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
             <p>{{ t(state.phase === 'planning' ? 'modChanges.progress.planning' : 'modChanges.progress.preparing') }}</p>
           </template>
         </section>
-        <div ref="buttons" class="plan-buttons">
+        <div v-if="!changes.cancellingDownload.value" ref="buttons" class="plan-buttons">
           <NButton v-if="showDownloadFallback"
             :disabled="!changes.canCancelDownload.value" @click="changes.cancelPreparationDownload">{{ t('common.cancelDownload') }}</NButton>
           <NButton data-plan-action="cancel" :disabled="!canCancel" @click="changes.cancel">{{ t('common.action.cancel') }}</NButton>
@@ -278,10 +290,13 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
             @click="changes.forceOverwriteManifest(selectedManifests)">{{ t(manifestConflicts.length ? 'modChanges.manifestOverwrite.forceAction' : 'modChanges.manifestOverwrite.action') }}</NButton>
           <NButton v-else-if="state?.phase === 'failed' || recoveryBlocked || recoveryProofMissing" data-plan-action="retry" type="primary"
             @click="changes.retry">{{ t('modChanges.retry') }}</NButton>
-          <TransactionConflictConfirmation v-else-if="recoveryReview && plan && !showTransactionRecovery"
-            :plan="plan" @approve="changes.confirmRecovery" />
-          <NButton v-else data-plan-action="confirm" :type="overwriteReview || backupPaths.length || unverifiedOverwrite ? 'warning' : 'primary'" :disabled="working || completedPreparation || plan?.status !== 'ready' || recoveryReview"
-            @click="changes.confirm">{{ t(confirmLabel) }}</NButton>
+          <TransactionConflictConfirmation v-else-if="pendingRecoveryReview && plan && !showTransactionRecovery"
+            :plan="plan" :acknowledge-only="installation" @approve="changes.confirmRecovery" />
+          <NButton v-else-if="installation && preparedInstall && state?.phase === 'reconfirming' && !pendingRecoveryReview && !showTransactionRecovery"
+            data-plan-action="confirm" :type="overwriteReview || overwriteGroups.length ? 'warning' : 'primary'"
+            @click="installConfirmation">{{ t('modChanges.confirmInstall') }}</NButton>
+          <NButton v-else-if="!installation" data-plan-action="confirm" :type="overwriteReview || backupPaths.length || unverifiedOverwrite ? 'warning' : 'primary'" :disabled="working || completedPreparation || plan?.status !== 'ready' || recoveryReview"
+            @click="changes.confirm()">{{ t(confirmLabel) }}</NButton>
         </div>
       </div>
     </template>

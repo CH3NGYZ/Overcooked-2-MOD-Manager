@@ -47,6 +47,7 @@ import {
 import type { ModRepository, RepositorySource } from '../types'
 import { demoActive, withDemoConfig, withDemoMods, withDemoRepositories, withDemoSources } from '../tutorial/demo'
 import { onlineModRelease, recentAccentMix, sortOnlineModsByTime } from '../onlineReleaseTime'
+import { cachedInstallRelease, matchedReleaseAssets } from '../repositoryAssets'
 import { onlineModGroups } from '../onlineSourceGroups'
 import { useOnlineSourceCards } from '../composables/useOnlineSourceCards'
 import { useOnlineTimeClock } from '../composables/useOnlineTimeClock'
@@ -179,7 +180,16 @@ function runCardAction(repo: ModRepository) {
     return
   }
   const { replacement, updateTag } = statusOf(repo)
-  if (!replacement || updateTag) openDetail(repo.id, 'install', updateTag)
+  if ((replacement && !updateTag) || installing.value[repo.id]) return
+  if (!demoActive.value) {
+    if (repo.download_mode === 'repository_file') { void previewModRepository(repo); return }
+    const release = cachedInstallRelease(repo.cached_releases, updateTag, repo.pinned_version, repo.asset_rules)
+    if (release && (updateTag || repo.pinned_version || repo.cached_releases.length === 1)) {
+      const [asset, alternative] = matchedReleaseAssets(release, repo.asset_rules)
+      if (asset && !alternative) { void previewModRepository(repo, release.tag_name, asset.name); return }
+    }
+  }
+  openDetail(repo.id, 'install', updateTag)
 }
 
 /** 卡片的主按钮（给共享卡片组件用）。 */

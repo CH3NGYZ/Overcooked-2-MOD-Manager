@@ -14,12 +14,13 @@
  *
  * 调用方传入来源，两页直接读共享关卡集列表。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref } from 'vue'
+import { NSelect, useDialog } from 'naive-ui'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { pickI18n, t } from '../i18n'
 import { api, watchLevelSetZipProgress } from '../services/tauri'
 import { useNotify } from '../useNotify'
-import { useModChanges } from '../modChanges/store'
+import { useModChanges, type PackageReviewRelease } from '../modChanges/store'
 import { backendMessageOf } from '../locale/backend'
 import { cachedInstallRelease } from '../repositoryAssets'
 import { mapReleaseNotesReview } from '../packageReleaseNotes'
@@ -32,6 +33,7 @@ import type { InstallSource, LevelSetInfo, LevelSetZipProgress, StagedMapSource 
 
 export function useLevelSetImport() {
   const message = useNotify()
+  const dialog = useDialog()
   const changes = useModChanges()
   // Explicit installs can select a test source even though automatic updates cannot.
   const { onlineMaps: maps } = useMapSources()
@@ -79,6 +81,27 @@ export function useLevelSetImport() {
     unlistenZip = null
   })
 
+  function selectMapSets(sets: StagedMapSource['sets']): Promise<string[] | null> {
+    const options = sets.map(set => ({ label: `${set.name_zh || set.name} · ${set.dir_name}`, value: set.dir_name }))
+    if (options.length === 1) return Promise.resolve([options[0]!.value])
+    const selected = ref<string[]>([])
+    return new Promise(resolve => {
+      const cancel = () => resolve(null)
+      dialog.info({
+        title: t('levelSet.installMap'),
+        content: () => h(NSelect, { multiple: true, options, value: selected.value,
+          'onUpdate:value': (value: string[]) => { selected.value = value } }),
+        positiveText: t('modChanges.confirmPreparation'), negativeText: t('common.action.cancel'),
+        onPositiveClick: () => {
+          const chosen = options.filter(option => selected.value.includes(option.value)).map(option => option.value)
+          if (!chosen.length) return false
+          resolve(chosen)
+        },
+        onNegativeClick: cancel, onClose: cancel, onAfterLeave: cancel,
+      })
+    })
+  }
+
   /**
    * 暂存成功之后的统一链：整链确认 → 事务导入。
    *
@@ -89,19 +112,21 @@ export function useLevelSetImport() {
     staged: StagedMapSource,
     successText?: () => string,
     replacementPath?: string,
+    release?: PackageReviewRelease,
   ): Promise<boolean> {
     if (!staged.sets.length) {
       message.warning(t('levelSet.zipWithoutInfo'))
       return false
     }
-    const sets = staged.sets
-    const result = await changes.run({ roots: [], map_import: {
-      zip_path: staged.path, selected: sets.map(set => set.dir_name), origin: staged.origin,
+    const selected = await selectMapSets(staged.sets)
+    if (!selected) return false
+    const result = await changes.runInstall({ roots: [], map_import: {
+      zip_path: staged.path, selected, origin: staged.origin,
       ...(staged.download_id ? { download_id: staged.download_id } : {}),
-    }, ...(replacementPath ? { map_replacement_path: replacementPath } : {}) })
+    }, ...(replacementPath ? { map_replacement_path: replacementPath } : {}) }, release)
     zipProgress.value = null
     if (!result) return false
-    message.success(successText?.() ?? t('levelSet.imported', { count: sets.length }))
+    message.success(successText?.() ?? t('levelSet.imported', { count: selected.length }))
     return true
   }
 
@@ -124,19 +149,19 @@ export function useLevelSetImport() {
      * 重试 = 重新走一遍这个函数：失败发生在下载这一步，后面的确认与导入
      * 都还没开始，不会重复执行已经成功过的步骤。
      */
-    const token = source.kind === 'url'
-      ? beginDownloadTask({
-        label: t('levelSet.installMap'),
-        retry: () => { void importSource(source, entry) },
-      })
-      : null
+    let token: number | null = null
     try {
+      changes.ensureAvailable()
       if (source.kind === 'local' && entry !== 'routed' && !(await acceptDrop(source.value, 'map'))) return
+      changes.ensureAvailable()
+      const download = token = source.kind === 'url' ? beginDownloadTask({
+        label: t('levelSet.installMap'), retry: () => { void importSource(source, entry) },
+      }) : null
       if (entry !== 'picker') sourceOpen.value = true
       // 上一轮可能留下旧进度：暂存一开始先清空，避免显示上次的条目
       zipProgress.value = null
       const staged = await api.stageMapSource(source.kind, source.value,
-        token === null ? undefined : progress => updateDownloadProgress(progress, token))
+        download === null ? undefined : progress => updateDownloadProgress(progress, download))
       if (token !== null) endDownloadTask(token)
       // 识别结束，接下来是确认弹窗：不能把「正在读取」留在界面上
       zipProgress.value = null
@@ -197,9 +222,9 @@ export function useLevelSetImport() {
     let stagedFile: string | null = null
     let token: number | null = null
     try {
+      changes.ensureAvailable()
       const label = releaseLabel(mapId)
       const history = mapReleaseNotesReview(map, release, hasCurrentResult.value ? levelSets.value : [])
-      if (await changes.reviewPackage({ name: label, ...history }) === null) return false
       const downloadToken = token = beginDownloadTask({
         label,
         retry: () => { void installRelease(mapId, targetTag, assetName, successText, installed) },
@@ -213,7 +238,7 @@ export function useLevelSetImport() {
       if (staged.staged) stagedFile = staged.path
       if (replacement && (!staged.download_id || staged.origin?.repository_id !== mapId
         || !exactMapSourceMatches(replacement, staged.origin))) throw new Error('modChanges.targetChanged')
-      return await finishStaged(staged, successText, replacement?.path)
+      return await finishStaged(staged, successText, replacement?.path, { name: label, ...history })
     } catch (reason) {
       if (token !== null) failDownloadTask(token, reason)
       message.error(backendMessageOf(reason))

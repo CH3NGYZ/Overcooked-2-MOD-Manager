@@ -6,14 +6,16 @@ import { compileScript, parse } from '@vue/compiler-sfc'
 import { createRenderer, nextTick, shallowReactive, shallowRef } from 'vue'
 import { modChanges } from '../src/locale/modChanges.ts'
 import { modChangeEvidence } from '../src/locale/modChangeEvidence.ts'
+import { modChangeRecovery } from '../src/locale/modChangeRecovery.ts'
 import { common } from '../src/locale/common.ts'
 import { dialogs } from '../src/locale/dialogs.ts'
 import { modsOnline } from '../src/locale/modsOnline.ts'
 
 const fixture = globalThis.__changeRender = {
   state: shallowRef(null), preparation: shallowRef(null), cancelDownload: shallowRef(false), cancelling: shallowRef(false),
-  execution: shallowReactive(new Map()), installNotes: shallowRef([]), packageReview: shallowRef(null), packageReviewNotes: shallowRef([]),
-  locale: shallowRef('zh-CN'), messages: { modChanges: { ...modChanges, ...modChangeEvidence }, common, dialogs, modsOnline }, calls: [],
+  execution: shallowReactive(new Map()), installNotes: shallowRef([]), installRelease: shallowRef(undefined),
+  packageReview: shallowRef(null), packageReviewNotes: shallowRef([]),
+  locale: shallowRef('zh-CN'), messages: { modChanges: { ...modChanges, ...modChangeEvidence, ...modChangeRecovery }, common, dialogs, modsOnline }, calls: [],
 }
 registerHooks({
   resolve(specifier, context, next) {
@@ -40,8 +42,10 @@ registerHooks({
       return{state:f.state,preparation:f.preparation,execution:f.execution,canCancelDownload:f.cancelDownload,cancellingDownload:f.cancelling,
       packageReview:f.packageReview,packageReviewNotes:f.packageReviewNotes,
       closePackageReview:notes=>f.calls.push(['package-close',notes]),finishPackageReview:()=>f.calls.push('package-finish'),
-      installNotes:f.installNotes,acceptInstallNotes:(notes,planId,applyOnRead)=>f.calls.push(['note-read',notes,planId,applyOnRead]),
-      confirm:()=>f.calls.push('confirm'),retry:()=>f.calls.push('retry'),cancel:()=>f.calls.push('cancel'),cancelPreparationDownload:()=>f.calls.push('cancel-download')}}`)
+      installNotes:f.installNotes,installRelease:f.installRelease,acceptInstallNotes:(notes,planId,applyOnRead)=>f.calls.push(['note-read',notes,planId,applyOnRead]),
+      confirm:id=>f.calls.push(id ? ['confirm',id] : 'confirm'),
+      confirmRecovery:(id,proof)=>{f.calls.push(['approve-recovery',id,proof]);f.state.value={...f.state.value,installationRecoveryApproved:true}},
+      retry:()=>f.calls.push('retry'),cancel:()=>f.calls.push('cancel'),cancelPreparationDownload:()=>f.calls.push('cancel-download')}}`)
     if (url.endsWith('/src/modChanges/useModChangesLifecycle.ts')) return fake('export const useModChangesLifecycle=()=>{}')
     if (url.endsWith('/src/components/AppModal.vue')) return fake(`import{h,watch,nextTick}from'vue';export default{props:['show','title','cardClass','maxWidth','maxHeight','fill'],emits:['afterLeave'],
       setup:(p,{emit,slots})=>{watch(()=>p.show,(show,previous)=>{if(!show&&previous)void nextTick(()=>emit('afterLeave'))});
@@ -53,6 +57,9 @@ registerHooks({
   },
 })
 const { default: Dialog } = await import('../src/modChanges/ChangePlanDialog.vue')
+const { beginAppUpdateCheck, finishAppUpdateCheck } = await import('../src/appUpdateState.ts')
+beginAppUpdateCheck()
+finishAppUpdateCheck({ distribution: 'standalone', all_failed: false, update: null })
 const { changeStatusKey } = await import('../src/modChanges/presentation.ts')
 const host = createRenderer({
   createElement: tag => ({
@@ -95,7 +102,7 @@ const plan = { plan_id: 'one', status: 'ready', prepared: false, blockers: [], i
 function mounted(t) {
   fixture.state.value = { phase: 'confirming', plan, error: null }; fixture.preparation.value = null
   fixture.execution.clear(); fixture.calls = []; fixture.cancelDownload.value = false; fixture.installNotes.value = []; fixture.locale.value = 'zh-CN'
-  fixture.packageReview.value = null; fixture.packageReviewNotes.value = []
+  fixture.packageReview.value = null; fixture.packageReviewNotes.value = []; fixture.installRelease.value = undefined
   const root = { children: [] }, app = host.createApp(Dialog)
   const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver')
   globalThis.ResizeObserver = class {
@@ -117,6 +124,49 @@ function scrollReview(root, remaining) {
   scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - remaining
   scroll.onScroll()
 }
+
+test('explicit installation shows one prepared confirmation, six columns, and concrete overwrite evidence', async t => {
+  const root = mounted(t)
+  const confirmButtons = () => find(root, node => node.props?.['data-plan-action'] === 'confirm')
+  fixture.installRelease.value = { name: 'Web', releases: [{ tag: 'v4', body: 'Release history.' }] }
+  fixture.state.value = { installation: true, phase: 'preparing', plan, error: null }
+  await nextTick()
+  assert.deepEqual(confirmButtons(), [])
+
+  const verified = { ...plan, plan_id: 'fresh-install', prepared: true,
+    untracked_overwrites: [{ node_id: 'web', path: 'BepInEx/plugins/loose.dll', backup_path: 'backups/loose.dll' }] }
+  fixture.state.value = { installation: true, phase: 'reconfirming', applyReview: 'prepared', plan: verified, error: null }
+  await nextTick()
+  assert.deepEqual(bodyRows(root).map(row => cells(row).length), [6, 6])
+  assert.deepEqual(bodyRows(root).map(stage), ['prepared', 'prepared'])
+  const evidence = find(root, node => node.props?.['data-untracked-overwrites'] !== undefined)[0]
+  assert.match(text(evidence), /BepInEx\/plugins\/loose\.dll/)
+  assert.match(text(evidence), /backups\/loose\.dll/)
+  const history = find(root, node => node.props?.['data-install-release-history'] !== undefined)[0]
+  assert.match(find(history, node => node.props?.class === 'markdown-body')[0].props.innerHTML, /Release history\./)
+  const [confirmation] = confirmButtons()
+  assert.equal(confirmButtons().length, 1)
+  assert.equal(text(confirmation), '确认安装')
+  assert.equal(confirmation.props.type, 'warning')
+  confirmation.props.onClick({ detail: 1 })
+  confirmation.props.onClick({ detail: 2 })
+  assert.deepEqual(fixture.calls, [['confirm', 'fresh-install']])
+
+  fixture.state.value = { installation: true, phase: 'reconfirming', applyReview: 'prepared', plan: {
+    ...verified, recovery_approval: 'proof', recovery_conflicts: [{ transaction_id: 'recovery', paths: ['pending.dll'] }],
+  }, error: null }
+  await nextTick()
+  assert.equal(confirmButtons().length, 0)
+  assert.equal(find(root, node => node.props?.['data-plan-action'] === 'open-transaction-recovery').length, 1)
+  const button = key => find(root, node => node.props?.['data-plan-action'] === key)[0]
+  button('review-recovery-conflict').props.onClick()
+  await nextTick()
+  assert.equal(text(button('confirm-recovery-conflict')), '仅确认恢复影响')
+  button('confirm-recovery-conflict').props.onClick({ detail: 1 })
+  await nextTick()
+  assert.deepEqual(fixture.calls, [['confirm', 'fresh-install'], ['approve-recovery', 'fresh-install', 'proof']])
+  assert.equal(text(button('confirm')), '确认安装')
+})
 
 test('first install hides the entire plan while the note window can be cancelled', async t => {
   const root = mounted(t)

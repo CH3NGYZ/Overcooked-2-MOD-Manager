@@ -113,13 +113,13 @@ test('地图 ZIP 的导入只有一份实现，两个地图页共用', () => {
   assert.doesNotMatch(importFlow, /afterImport|onImported|scanLevelSets|syncDependencySnapshots/)
   assert.match(importFlow, /message\.success\(successText\?\.\(\) \?\? t\('levelSet\.imported'/)
   assert.match(importFlow, /if \(!staged\.sets\.length\)[\s\S]+message\.warning\(t\('levelSet\.zipWithoutInfo'\)\)[\s\S]+return false/)
-  assert.match(importFlow, /await changes\.run\(\{ roots: \[\], map_import: \{[\s\S]+selected: sets\.map\(set => set\.dir_name\)/)
+  assert.match(importFlow, /await selectMapSets\(staged\.sets\)[\s\S]+await changes\.runInstall\(\{ roots: \[\], map_import: \{[\s\S]+selected, origin:/)
   assert.match(importFlow, /\.\.\.\(staged\.download_id \? \{ download_id: staged\.download_id \} : \{\}\)/)
   assert.doesNotMatch(importFlow, /askApproval|resolveApproval|reviewSelection/)
   for (const [name, source] of [['MapsOnlineView', mapsOnline], ['LevelsView', levels]]) {
     assert.doesNotMatch(source, /InstallDetailDialog/, `${name} 不再要求单独确认地图详情`)
   }
-  assert.match(modInstallFlow, /changes\.run\(\{ roots:/, 'MOD 拖放预览进入统一整链方案')
+  assert.match(modInstallFlow, /changes\.runInstall\(\{ roots:/, 'MOD 拖放预览进入统一整链方案')
   assert.match(planDialog, /import ChangePlanDetails from '\.\/ChangePlanDetails\.vue'/, '统一弹窗必须接入变更表格')
   assert.match(planDialog, /<ChangePlanDetails\b[^>]*:plan="plan"[^>]*:progress="currentProgress"/, '完整方案与准备进度分别传入详情')
   assert.doesNotMatch(modInstallFlow, /confirmModInstall|uninstallLocalMod/, '拖放不能绕过批次执行')

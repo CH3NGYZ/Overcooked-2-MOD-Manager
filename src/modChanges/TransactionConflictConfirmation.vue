@@ -7,7 +7,10 @@ import ChangeEvidenceList from './ChangeEvidenceList.vue'
 import type { ChangePlan } from './types'
 import { transactionRecoveryUnavailable } from './transactionRecovery'
 
-const props = defineProps<{ plan: DeepReadonly<Pick<ChangePlan, 'plan_id' | 'recovery_conflicts' | 'recovery_approval'>> }>()
+const props = defineProps<{
+  plan: DeepReadonly<Pick<ChangePlan, 'plan_id' | 'recovery_conflicts' | 'recovery_approval'>>
+  acknowledgeOnly?: boolean
+}>()
 const emit = defineEmits<{ approve: [planId: string, approval: string] }>()
 const review = shallowRef<typeof props.plan | null>(null)
 const heading = useTemplateRef<HTMLElement>('heading')
@@ -44,7 +47,7 @@ watch(heading, async element => { await nextTick(); element?.focus({ preventScro
         <NButton data-plan-action="cancel-recovery-conflict" @click="review = null">{{ t('common.action.cancel') }}</NButton>
         <NButton type="warning" data-plan-action="confirm-recovery-conflict" @click="approve"
           @keydown.enter="(event: KeyboardEvent) => { if (event.repeat) event.preventDefault() }">
-          {{ t('modChanges.transactionRecovery.confirmConflict') }}
+          {{ t(acknowledgeOnly ? 'modChanges.transactionRecovery.acknowledgeConflict' : 'modChanges.transactionRecovery.confirmConflict') }}
         </NButton>
       </div>
     </template>

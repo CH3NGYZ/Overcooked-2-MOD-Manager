@@ -1,7 +1,7 @@
 import { computed, readonly, shallowReactive, shallowRef } from 'vue'
 import { api } from '../services/tauri'
 import { appUpdateBlocksOperations } from '../appUpdateState'
-import { beginDownloadTask, cancelDownloadTask, endDownloadTask, updateDownloadProgress } from '../downloadTask'
+import { beginDownloadTask, cancelDownloadTask, downloadTaskState, endDownloadTask, updateDownloadProgress } from '../downloadTask'
 import { createChangeWorkflow } from './workflow'
 import { setEvaluationSnapshotReader } from './evaluationProjection'
 import { installNoteKey, localizedInstallNotes, type InstallNote } from './planNotes'
@@ -24,6 +24,7 @@ interface PackageReview {
 
 const state = shallowRef<ChangeWorkflowState | null>(null)
 const packageReview = shallowRef<PackageReview | null>(null)
+const installRelease = shallowRef<PackageReviewRelease>()
 const packageReviewNotes = computed(() => localizedInstallNotes(packageReview.value?.note ? [packageReview.value.note] : []))
 let reviewingPackage = false
 let settleReview: ((notes: readonly InstallNote[] | null) => void) | undefined
@@ -87,7 +88,7 @@ const workflow = createChangeWorkflow({
     const sequence = ++preparationSequence
     preparation.value = null
     const token = beginDownloadTask({ label: 'modChanges.title', retry: () => workflow.retry(),
-      cancel: cancelPreparationDownload })
+      cancel: () => cancelPreparationDownload(token) })
     preparationTaskId = token
     let active = true
     try { return await api.prepareModChanges(planId, progress => {
@@ -130,15 +131,16 @@ const workflow = createChangeWorkflow({
   cancel: planId => api.cancelModChanges(planId),
 }, value => {
   state.value = value
-  if (!value && readNotes.value.size) readNotes.value = new Set()
+  if (!value) {
+    installRelease.value = undefined
+    if (readNotes.value.size) readNotes.value = new Set()
+  }
   if (!value || value.phase === 'planning') { preparationSequence += 1; preparation.value = null; execution.clear() }
   if (value?.phase === 'reconfirming') preparation.value = null
-  if (value?.phase !== 'preparing') cancellingDownload.value = false
 }, plan => unreadNotes(plan).length > 0)
 
 async function reviewPackage(release?: PackageReviewRelease, loadNote?: () => Promise<ChangeInstallNote | null>) {
-  if (reviewingPackage || state.value) throw new Error('modChanges.busy')
-  if (appUpdateBlocksOperations()) throw new Error('update.inProgress')
+  ensureAvailable()
   reviewingPackage = true
   try {
     const note = loadNote ? await loadNote() : null
@@ -170,11 +172,22 @@ function finishPackageReview() {
   settle(appUpdateBlocksOperations() ? null : notes)
 }
 
-async function run(request: ChangeRequest, reviewed: readonly InstallNote[] = [], requireReview = false) {
-  if (reviewingPackage || state.value) throw new Error('modChanges.busy')
+function ensureAvailable() {
+  if (reviewingPackage || state.value || cancellingDownload.value) throw new Error('modChanges.busy')
   if (appUpdateBlocksOperations()) throw new Error('update.inProgress')
+}
+
+async function run(request: ChangeRequest, reviewed: readonly InstallNote[] = [], requireReview = false) {
+  ensureAvailable()
   readNotes.value = new Set(reviewed.map(installNoteKey))
   return workflow.run(request, requireReview)
+}
+
+/** No release preflight can approve this installation. Use the verified plan's own notes and ID. */
+async function runInstall(request: ChangeRequest, release?: PackageReviewRelease) {
+  ensureAvailable()
+  installRelease.value = release
+  return workflow.run(request, true, true)
 }
 
 function acceptInstallNotes(notes: readonly InstallNote[], planId: string, applyOnRead: boolean) {
@@ -189,28 +202,34 @@ function acceptInstallNotes(notes: readonly InstallNote[], planId: string, apply
   if (applyOnRead) return confirm()
 }
 
-async function confirm() {
-  if (!installNotes.value.length) await workflow.confirm()
+async function confirm(planId?: string) {
+  if (!installNotes.value.length) await workflow.confirm(planId)
 }
 
 async function confirmRecovery(planId: string, approval: string) {
-  if (!installNotes.value.length && !appUpdateBlocksOperations()) await workflow.confirmRecovery(planId, approval)
+  if ((state.value?.installation || !installNotes.value.length) && !appUpdateBlocksOperations()) {
+    await workflow.confirmRecovery(planId, approval)
+  }
 }
 
 function canCancelPreparation() {
-  return state.value?.phase === 'preparing' && preparation.value?.stage === 'downloading' && !cancellingDownload.value
+  const snapshot = preparation.value
+  return state.value?.phase === 'preparing' && snapshot?.stage === 'downloading' && !cancellingDownload.value
+    && preparationTaskId !== undefined && downloadTaskState.running?.id === preparationTaskId
+    && snapshot.items.some(item => item.node_id === snapshot.active_node_id && item.stage === 'downloading' && !item.download?.finished)
 }
 
-/** Cancels only the active download; the plan waits for its failure and cleanup. */
-async function cancelPreparationDownload() {
-  const token = preparationTaskId
-  if (token === undefined || !canCancelPreparation()) return
+/** Invalidate consent before the global cancellation command is sent. */
+async function cancelPreparationDownload(token = preparationTaskId) {
+  if (token === undefined || token !== preparationTaskId || !canCancelPreparation()) return
   cancellingDownload.value = true
-  try {
-    await api.cancelDownload()
-    cancelDownloadTask(token)
-  } catch {
-    if (preparationTaskId === token) cancellingDownload.value = false
+  const preparationSettled = workflow.cancelPreparation()
+  cancelDownloadTask(token)
+  try { await api.cancelDownload() }
+  catch { /* The cancelled plan stays invalid even if the host can no longer stop its download. */ }
+  finally {
+    await preparationSettled
+    cancellingDownload.value = false
   }
 }
 
@@ -272,12 +291,12 @@ export function useModChanges() {
   return {
     state: readonly(state), preparation: readonly(preparation), execution: readonly(execution), cancellingDownload: readonly(cancellingDownload),
     packageReview: readonly(packageReview), packageReviewNotes, reviewPackage, closePackageReview, finishPackageReview,
-    canCancelDownload: computed(canCancelPreparation), cancelPreparationDownload,
-    installNotes, acceptInstallNotes,
+    canCancelDownload: computed(canCancelPreparation), cancelPreparationDownload: () => cancelPreparationDownload(),
+    installNotes, installRelease: readonly(installRelease), acceptInstallNotes,
     evaluation: readonly(evaluation), evaluating: readonly(evaluating), appliedRevision: readonly(appliedRevision),
     applyFailureRevision: readonly(applyFailureRevision),
-    busy: computed(() => state.value !== null),
-    run, refresh, invalidate, clearEvaluation, setEvaluationPaused, confirm, cancel: workflow.cancel, retry: workflow.retry,
+    busy: computed(() => state.value !== null || cancellingDownload.value),
+    ensureAvailable, run, runInstall, refresh, invalidate, clearEvaluation, setEvaluationPaused, confirm, cancel: workflow.cancel, retry: workflow.retry,
     forceOverwriteManifest: workflow.forceOverwriteManifest, confirmRecovery, invalidateRecoveryApproval: workflow.invalidateRecoveryApproval,
   }
 }

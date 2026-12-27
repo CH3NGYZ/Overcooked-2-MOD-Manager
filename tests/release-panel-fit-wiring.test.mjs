@@ -61,7 +61,7 @@ test('both online pages use the shared release panel through their domain adapte
   assert.doesNotMatch(mapsOnline, /useModRepositoryReadme/)
 
   assert.match(mapReleaseDetail, /mapDependencyRows\(/)
-  assert.match(mapReleaseDetail, /matchedReleaseAssets\(/)
+  assert.match(mapReleaseDetail, /mapReleaseAssets\(/)
   assert.match(mapReleaseDetail, /watch\(\s*\[activeMapId, latestTag\]/s)
   assert.match(mapReleaseDetail, /selectedAssetName\.value = null/)
   assert.doesNotMatch(mapsOnline, /mapDependencyRows\(|matchedReleaseAssets\(|isPrereleaseVersion\(/)
@@ -89,12 +89,14 @@ test('shared release panel has one header and puts dependencies between version 
   assert.match(panel, /packageReleaseBody\(props\.releaseNotes, locale\.value\)/)
 })
 
-test('map card actions open details before installation and still refresh when needed', () => {
+test('online cards prepare an unambiguous selection and retain the existing drawer for choices', () => {
   const runAction = mapsOnline.match(/function runAction\(map: MapInfo\) \{[\s\S]*?\n\}/)?.[0] ?? ''
   assert.match(mapsOnline, /@open="openDetail\(map\.id\)"/)
   assert.match(mapsOnline, /@action="runAction\(map\)"/)
-  assert.match(runAction, /=== 'refresh'\) \{\s*void refresh\(map\)\s*return\s*\}\s*openDetail\(map\.id, 'install'\)/)
-  assert.doesNotMatch(runAction, /\binstall\(|\binstallRelease\(/)
+  assert.match(runAction, /=== 'refresh'\) \{\s*void refresh\(map\)\s*return/)
+  assert.match(runAction, /map\.cached_releases\.length === 1[\s\S]*?if \(asset\?\.download_url && !alternative\) \{ void install\(map, release\.tag_name, asset\.name\); return \}[\s\S]*?openDetail\(map\.id, 'install'\)/)
+  assert.doesNotMatch(runAction, /\binstallRelease\(/)
+  assert.match(modsOnline, /if \(asset && !alternative\) \{ void previewModRepository\(repo, release\.tag_name, asset\.name\); return \}[\s\S]*?openDetail\(repo\.id, 'install', updateTag\)/)
   assert.match(mapsOnline, /@install="installFromDetail" @refresh="refreshDetail" @close="closeDetail"/)
   assert.match(mapsOnline, /if \(map\) void install\(map, tag, asset\)/)
 })

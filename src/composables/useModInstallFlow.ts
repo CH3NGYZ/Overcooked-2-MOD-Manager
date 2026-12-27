@@ -25,7 +25,7 @@ export function useModInstallFlow() {
   async function openPreview(next: ModPreview) {
     try {
       if (blockModOperation()) return
-      const result = await changes.run({ roots: [{ node_id: `preview:${next.preview_id}`, enabled: true }] })
+      const result = await changes.runInstall({ roots: [{ node_id: `preview:${next.preview_id}`, enabled: true }] })
       if (!result) return
       if (result.message) message.success(translateBackendMessage(result.message))
     } catch (reason) {
@@ -38,15 +38,18 @@ export function useModInstallFlow() {
   async function handleSourceSelect(source: InstallSource, entry: InstallSourceEntry = 'picker') {
     if (sourceBusy.value || (entry !== 'drop' && blockModOperation())) return
     sourceBusy.value = true
-    const token = source.kind === 'url' ? beginDownloadTask({
-      label: t('direct.onlineFile'), retry: () => { void handleSourceSelect(source) },
-    }) : null
+    let token: number | null = null
     try {
+      changes.ensureAvailable()
       if (source.kind === 'local' && entry !== 'routed' && !(await acceptDrop(source.value, 'mod'))) return
       if (entry === 'drop' && blockModOperation()) return
+      changes.ensureAvailable()
       if (entry !== 'picker') sourceOpen.value = true
+      const download = token = source.kind === 'url' ? beginDownloadTask({
+        label: t('direct.onlineFile'), retry: () => { void handleSourceSelect(source) },
+      }) : null
       const next = await api.analyzeModSource(source.kind, source.value,
-        token === null ? undefined : progress => updateDownloadProgress(progress, token))
+        download === null ? undefined : progress => updateDownloadProgress(progress, download))
       if (token !== null) endDownloadTask(token)
       sourceOpen.value = false
       await openPreview(next)

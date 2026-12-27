@@ -274,14 +274,13 @@ test('exact note-only acknowledgment applies once and stale consent never applie
  assert.equal((await pending).ok,true)
 })
 
-test('notes alone can apply a routine repair but map, local, overwrites and manual retry still require approval',async()=>{
+test('notes alone cannot apply dependency installation, map, local, overwrite or retry plans',async()=>{
  const exact={roots:[{node_id:'mod:root',candidate_id:'release:root:v1',enabled:true}]}
  const repair={repair_dependencies_of:'mod:root'}
  const local={roots:[{node_id:'preview:z',enabled:true}]}
  const map={roots:[],map_import:{zip_path:'map.zip',selected:['map']}}
- for(const {request,separate,overwrite,retry} of [
-   {request:repair,separate:false}, {request:local,separate:true}, {request:map,separate:true},
-   {request:exact,separate:true,overwrite:true}, {request:exact,separate:true,retry:true},
+ for(const {request,overwrite,retry} of [
+   {request:repair}, {request:local}, {request:map}, {request:exact,overwrite:true}, {request:exact,retry:true},
  ]){
    let executions=0,preparations=0
    const nodeId=request.repair_dependencies_of??request.roots[0]?.node_id??'map:root'
@@ -301,10 +300,10 @@ test('notes alone can apply a routine repair but map, local, overwrites and manu
    const store=useModChanges(),pending=store.run(request);await tick()
    if(retry){assert.equal(store.state.value.phase,'failed');await store.retry()}
    assert.equal(store.state.value.phase,'reconfirming')
-   assert.equal(store.state.value.noteOnlyReview,!separate)
+   assert.equal(!!store.state.value.noteOnlyReview,false)
    await readCurrentNotes(store)
-   assert.equal(executions,separate?0:1)
-   if(separate)await store.confirm()
+   assert.equal(executions,0)
+   await store.confirm('selected')
    assert.equal((await pending).ok,true)
    assert.equal(executions,1)
  }
@@ -368,25 +367,68 @@ test('a map ZIP rejected as game.running during preparation never applies and ca
  await store.cancel();assert.equal(await pending,null)
 })
 
-test('preparation cancellation hides progress only after the downloader accepts it',async()=>{
- const prepared=deferred(),calls=[];let emit,cancels=0
- globalThis.__changeStoreApi=async(name,args)=>{calls.push(name);if(name==='planModChanges')return plan();if(name==='prepareModChanges'){emit=args[1];return prepared.promise}if(name==='cancelDownload'&&++cancels===1)throw new Error('update.inProgress')}
- const store=useModChanges(),pending=store.run({roots:[{node_id:'mod:root',enabled:true}]});await tick()
- const confirm=store.confirm();assert.equal(store.canCancelDownload.value,false)
+test('a late global cancel cannot approve a ready A or cancel B after A closes', async () => {
+ const preparedA=deferred(),preparedB=deferred(),ack=deferred(),calls=[];let emit, plans=0
+ globalThis.__changeStoreApi=async(name,args)=>{
+   calls.push([name,args[0]])
+   if(name==='planModChanges')return plan(++plans===1?'draft-A':'draft-B')
+   if(name==='prepareModChanges'){emit=args[1];return (plans===1?preparedA:preparedB).promise}
+   if(name==='cancelDownload')return ack.promise
+   if(name==='cancelModChanges')return
+   if(name==='executeModChanges')return {ok:true,message:''}
+   assert.fail(`Unexpected IPC: ${name}`)
+ }
+ const store=useModChanges(),request={roots:[{node_id:'preview:fixture',enabled:true}]}
+ const first=store.runInstall(request);await tick()
  const item={node_id:'mod:root',candidate_id:'v1',label:'Root',stage:'downloading',download:{label:'asset',downloaded:6,total:10,speed_bytes:50,finished:false}}
- const downloading={plan_id:'initial',stage:'downloading',actions:[],active_node_id:item.node_id,items:[item]}
- emit(downloading);assert.equal(store.canCancelDownload.value,true)
+ const downloading=id=>({plan_id:id,stage:'downloading',actions:[],active_node_id:item.node_id,items:[item]})
  await store.cancelPreparationDownload()
- assert.equal(store.cancellingDownload.value,false);assert.equal(store.canCancelDownload.value,true);assert.equal(downloadTaskState.progress.downloaded,6)
- await store.cancelPreparationDownload();await store.cancelPreparationDownload();await store.cancel()
- assert.equal(cancels,2)
- emit(downloading);assert.equal(downloadTaskState.progress,null,'late private bytes cannot reopen a cancelled task')
- assert.equal(calls.includes('cancelModChanges'),false);assert.equal(store.state.value.phase,'preparing')
- emit({plan_id:'initial',stage:'finalizing',actions:[],items:[]});assert.equal(store.canCancelDownload.value,false)
- prepared.resolve(plan('revised',true));await confirm
+ assert.equal(calls.some(([name])=>name==='cancelDownload'),false,'no running download')
+ emit(downloading('draft-A'))
+ const cancelA=downloadTaskState.running.cancel
+ const cancel=cancelA()
+ assert.equal(store.state.value,null,'A confirmation is invalid before the global ACK')
+ assert.equal(store.busy.value,true)
+ await store.cancel()
+ preparedA.resolve(plan('ready-A',true));await first
+ await store.confirm('ready-A')
+ await assert.rejects(store.runInstall(request),/modChanges\.busy/)
+ assert.deepEqual(calls.map(([name])=>name),['planModChanges','prepareModChanges','cancelDownload','cancelModChanges'])
+ assert.deepEqual(calls.at(-1),['cancelModChanges','ready-A'])
+ ack.resolve();await cancel
  assert.equal(store.cancellingDownload.value,false)
- await store.cancelPreparationDownload();assert.equal(cancels,2)
- await store.cancel();await pending
+ const second=store.runInstall(request);await tick()
+ emit(downloading('draft-B'))
+ await cancelA()
+ assert.equal(calls.filter(([name])=>name==='cancelDownload').length,1,'stale cancel callback cannot hit B')
+ assert.equal(downloadTaskState.progress.downloaded,6)
+ preparedB.resolve(plan('ready-B',true));await tick()
+ await store.confirm('ready-B');await second
+ assert.deepEqual(calls.filter(([name])=>name==='executeModChanges'),[['executeModChanges','ready-B']])
+})
+
+test('a failed global cancel still invalidates the plan and suppresses late private events',async()=>{
+ const prepared=Promise.withResolvers(),calls=[];let emit
+ globalThis.__changeStoreApi=async(name,args)=>{
+   calls.push(name)
+   if(name==='planModChanges')return plan()
+   if(name==='prepareModChanges'){emit=args[1];return prepared.promise}
+   if(name==='cancelDownload')throw new Error('update.inProgress')
+   if(name==='cancelModChanges')return
+   assert.fail(`Unexpected IPC: ${name}`)
+ }
+ const store=useModChanges(),pending=store.runInstall({roots:[{node_id:'preview:fixture',enabled:true}]});await tick()
+ const item={node_id:'mod:root',stage:'downloading',download:{downloaded:6,total:10,finished:false}}
+ const snapshot={plan_id:'initial',stage:'downloading',actions:[],active_node_id:item.node_id,items:[item]}
+ emit(snapshot)
+ const cancelling=store.cancelPreparationDownload();await tick()
+ emit(snapshot)
+ assert.equal(downloadTaskState.progress,null)
+ assert.equal(store.cancellingDownload.value,true)
+ prepared.reject(new Error('download.cancelled'));assert.equal(await pending,null)
+ await cancelling
+ assert.equal(store.cancellingDownload.value,false)
+ assert.deepEqual(calls,['planModChanges','prepareModChanges','cancelDownload','cancelModChanges'])
 })
 
 test('apply progress ignores foreign and closed Channels and clears provisional success after rollback',async()=>{

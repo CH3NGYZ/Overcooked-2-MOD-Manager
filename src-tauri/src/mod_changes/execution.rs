@@ -225,14 +225,7 @@ fn commit_inner(
     };
     check_game()?;
     *step = "verify_installed_revision";
-    freshness::check_revision(
-        state,
-        session,
-        &root,
-        &scope,
-        false,
-        session.mutations.as_deref(),
-    )?;
+    freshness::check_revision(state, session, &root, &scope, session.mutations.as_deref())?;
     *step = "verify_recovery_scope";
     let verify_recovery = |session: &PlanSession,
                            changes: &[super::application_progress::OwnedMutation],

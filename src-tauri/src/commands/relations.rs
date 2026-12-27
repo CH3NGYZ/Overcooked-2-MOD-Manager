@@ -10,7 +10,7 @@ use tauri::State;
 /// 依赖声明只存在于仓库源文档里，源下线/文件被删之后本地就查不到了；
 /// 所以安装时固化一份，刷新仓库后再按线上声明刷新 —— 在线与本地不一致时以在线为准。
 ///
-/// 在 `operation` 锁内先恢复未完成批次，再读写本地清单；不发网络请求。
+/// 在 `operation` 锁内保护恢复材料；未决批次会延期同步，不在这里触发恢复或联网。
 #[tauri::command]
 pub fn sync_dependency_snapshots(
     state: State<'_, AppState>,
@@ -23,7 +23,7 @@ fn sync_dependency_snapshots_in(state: &AppState) -> Result<DependencySyncResult
         .operation
         .lock()
         .map_err(|_| "lock.poisoned".to_string())?;
-    crate::mod_changes::guard::ensure_recovered(state)?;
+    crate::mod_changes::guard::check_background_write(state)?;
     let config = state.config.load_or_default();
     let manifest_dir = state.config.manifests_dir();
 

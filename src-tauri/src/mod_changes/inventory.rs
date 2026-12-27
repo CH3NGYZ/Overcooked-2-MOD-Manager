@@ -10,6 +10,8 @@ use std::{
 
 mod declared_bundles;
 mod duplicate_releases;
+#[cfg(test)]
+mod observation_tests;
 mod revision;
 pub(super) use duplicate_releases::{DuplicateReleaseUpgrade, DuplicateReleases};
 pub(super) use revision::{disk_revision, revision_for_disk, same_release_snapshot};
@@ -286,12 +288,41 @@ fn current_candidate(
     )
 }
 
+struct InventoryInput {
+    config: AppConfig,
+    game_root: PathBuf,
+    scope: String,
+    stamp: String,
+}
+
+impl InventoryInput {
+    fn observe(state: &AppState) -> Result<Self, String> {
+        let config = state.config.load_or_default();
+        let detected =
+            super::freshness::configured_game_root(state, &config).ok_or("game.notFound")?;
+        let game_root = game::resolve_existing_ancestor(&detected)?;
+        let scope = replan_scope(state, &game_root, &config)?;
+        let stamp = revision_for_disk(&config, disk_revision(state, &game_root, &scope)?)?;
+        Ok(Self {
+            config,
+            game_root,
+            scope,
+            stamp,
+        })
+    }
+}
+
 pub(crate) fn build(state: &AppState) -> Result<TrustedInventory, String> {
-    let config = state.config.load_or_default();
-    let detected = super::freshness::configured_game_root(state, &config).ok_or("game.notFound")?;
-    let game_root = game::resolve_existing_ancestor(&detected)?;
-    let scope = replan_scope(state, &game_root, &config)?;
-    let stamp = revision_for_disk(&config, disk_revision(state, &game_root, &scope)?)?;
+    build_observed(state, InventoryInput::observe(state)?)
+}
+
+fn build_observed(state: &AppState, input: InventoryInput) -> Result<TrustedInventory, String> {
+    let InventoryInput {
+        config,
+        game_root,
+        scope,
+        stamp,
+    } = input;
     let installed =
         mods::scan_mods_with_manifests(&game_root, &config, Some(&state.config.manifests_dir()));
     let managed_mods = ManagedMods::from_scan(&installed);
@@ -620,22 +651,21 @@ fn mod_label(
 pub(crate) fn cached(state: &AppState) -> Result<std::sync::Arc<TrustedInventory>, String> {
     // Observe the actual current disk only after any running writer lets go.
     let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
-    let config = state.config.load_or_default();
-    let detected = super::freshness::configured_game_root(state, &config).ok_or("game.notFound")?;
-    let root = game::resolve_existing_ancestor(&detected)?;
-    let stamp = revision(state, &root, &config)?;
+    let input = InventoryInput::observe(state)?;
     if let Some(snapshot) = state
         .mod_changes
         .lock()
         .map_err(|_| "lock.poisoned")?
         .snapshot
         .clone()
-        && snapshot.revision == stamp
-        && snapshot.game_root == root
+        && snapshot.revision == input.stamp
+        && snapshot.game_root == input.game_root
     {
         return Ok(snapshot);
     }
-    let snapshot = std::sync::Arc::new(build(state)?);
+    // On a miss this is the scan's starting observation, not a cached result.
+    // build_observed still rechecks the live revision after assembling the inventory.
+    let snapshot = std::sync::Arc::new(build_observed(state, input)?);
     state
         .mod_changes
         .lock()

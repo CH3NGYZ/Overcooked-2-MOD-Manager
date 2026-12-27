@@ -99,26 +99,96 @@ fn conflict_token(session: &PlanSession) -> String {
 }
 
 #[test]
-fn failed_automatic_recovery_does_not_gate_an_unrelated_install() {
+fn failed_automatic_recovery_blocks_even_an_unrelated_install_until_reviewed() {
     let fixture = recovery_fixture();
     let directory = interrupt(&fixture);
     write(&fixture.game.join(TARGET), b"external edit");
     let before = recovery(&fixture.state, &directory);
-    let recovery_error = before.recovery_error.clone();
-    let target = fingerprint(&fixture.game.join(TARGET));
-
-    let mut session = plan(&fixture, "two", "v1.0.0");
-    guard::check_unscoped_write(&fixture.state).unwrap();
-    execution::commit_with_recovery(&fixture.state, &mut session, None, |_| {}).unwrap();
-
-    assert_eq!(fingerprint(&fixture.game.join(TARGET)), target);
+    let retained = fingerprint(&directory);
     assert_eq!(
-        fs::read(fixture.game.join(OTHER)).unwrap(),
-        mods::plugin_blob("fixture-two", "two", "1.0.0")
+        planning::create(&fixture.state, request("two", Some("v1.0.0"), true)).unwrap_err(),
+        REQUIRED
     );
+    assert!(!fixture.game.join(OTHER).exists());
+    assert_eq!(
+        fs::read(fixture.game.join(TARGET)).unwrap(),
+        b"external edit"
+    );
+    assert_eq!(fingerprint(&directory), retained);
     let after = recovery(&fixture.state, &directory);
     assert_eq!(after.state, RecoveryDecisionState::Automatic);
-    assert_eq!(after.recovery_error, recovery_error);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.recovery_error, before.recovery_error);
+}
+
+#[tokio::test]
+async fn prechecks_and_apply_do_not_run_previous_recovery() {
+    for step in ["plan", "prepare", "prepared", "validate", "apply"] {
+        let fixture = recovery_fixture();
+        let original = fingerprint(&fixture.game.join(TARGET));
+        let selection = request("two", None, true);
+        install(&fixture, "two", "fixture-two", "1.0.0", false);
+        let mut earlier = planning::create(&fixture.state, selection.clone()).unwrap();
+        if matches!(step, "prepared" | "apply") {
+            let prepared =
+                preparation::prepare(fixture.state.clone(), earlier.plan_id, |_| {}).await;
+            earlier = prepared.plan.unwrap();
+            assert!(earlier.prepared);
+        }
+        let staging = fixture.state.mod_changes.lock().unwrap().plans[&earlier.plan_id]
+            .staging
+            .clone();
+        let directory = interrupt(&fixture);
+        fs::rename(
+            directory.join("preserved-original"),
+            directory.join("before/0"),
+        )
+        .unwrap();
+        let manifests = fixture.state.config.manifests_dir();
+        let manifest_before = fingerprint(&manifests);
+        let data = directory.parent().unwrap().parent().unwrap();
+        let roots = [fixture.game.as_path(), data, directory.as_path()];
+        let before = roots.map(fingerprint);
+        let error = match step {
+            "plan" => planning::create(&fixture.state, selection.clone()).err(),
+            "prepare" | "prepared" => {
+                preparation::prepare(fixture.state.clone(), earlier.plan_id.clone(), |_| {})
+                    .await
+                    .error
+            }
+            "validate" => preparation::ensure_fresh(&fixture.state, "unused").err(),
+            "apply" => {
+                let mut lease = SessionLease::take(&fixture.state, &earlier.plan_id).unwrap();
+                let session = lease.session.as_mut().unwrap();
+                assert!(session.plan.recovery_conflicts.is_empty());
+                let result = execution::commit(&fixture.state, session, |_| {
+                    panic!("a stale confirmation started a live write")
+                });
+                assert!(session.plan.prepared && session.mutations.is_some());
+                result.err()
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            roots.map(fingerprint),
+            before,
+            "{step} changed the game, data or journal before review",
+        );
+        assert_eq!(error.as_deref(), Some(REQUIRED), "{step}");
+        execution::cancel(&fixture.state, &earlier.plan_id).unwrap();
+        assert!(!staging.exists());
+        assert!(fixture.state.mod_changes.lock().unwrap().plans.is_empty());
+        assert_eq!(fingerprint(&fixture.game), before[0], "{step}");
+        assert_eq!(fingerprint(&directory), before[2], "{step}");
+
+        decide(&fixture.state, &directory, guard::Decision::Retry).unwrap();
+        assert_eq!(fingerprint(&fixture.game.join(TARGET)), original);
+        assert_eq!(fingerprint(&manifests), manifest_before);
+        assert!(!directory.exists());
+        let new_plan = planning::create(&fixture.state, selection).unwrap();
+        assert_ne!(earlier.plan_id, new_plan.plan_id);
+        execution::cancel(&fixture.state, &new_plan.plan_id).unwrap();
+    }
 }
 
 #[test]
@@ -140,7 +210,10 @@ fn paused_transaction_survives_new_state_and_only_retry_restores_and_cleans() {
     {
         let _operation = restarted.operation.lock().unwrap();
         assert_eq!(guard::ensure_recovered(&restarted).unwrap_err(), REQUIRED);
-        assert!(!guard::ensure_plannable(&restarted).unwrap());
+        let allowed = guard::records_for_plan(&restarted, None).unwrap();
+        assert!(
+            matches!(allowed.as_slice(), [entry] if entry.scope_known && entry.state == RecoveryDecisionState::Paused)
+        );
     }
     assert_eq!(
         recovery(&restarted, &directory).state,

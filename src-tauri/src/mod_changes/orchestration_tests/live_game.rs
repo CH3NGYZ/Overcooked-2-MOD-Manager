@@ -15,6 +15,8 @@ mod map_dependencies;
 mod map_loose_dll;
 #[path = "live_game/map_payload.rs"]
 mod map_payload;
+#[path = "live_game/transaction_bench.rs"]
+mod transaction_bench;
 
 const MAP_NAME: &str = "LiveFixture";
 const MAP_ID: &str = "map:LiveFixture";

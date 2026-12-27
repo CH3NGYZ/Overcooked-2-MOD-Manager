@@ -295,15 +295,6 @@ impl SourceObserver {
         self.publish_maps(id, status, error, maps.iter());
     }
 
-    pub(super) fn publish_preview(
-        &self,
-        id: &str,
-        committed: &[MapRepositoryConfig],
-        preview: &[MapRepositoryConfig],
-    ) {
-        self.publish_maps(id, "loading", None, committed.iter().chain(preview));
-    }
-
     fn publish_maps<'a>(
         &self,
         id: &str,

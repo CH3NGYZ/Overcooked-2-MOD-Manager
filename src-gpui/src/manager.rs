@@ -38,6 +38,7 @@ mod imports;
 mod interaction_tests;
 mod levels;
 mod menu;
+mod motion;
 mod notifications;
 mod onboarding;
 mod overview;
@@ -121,6 +122,9 @@ pub(crate) struct Manager {
     pending: HashMap<u64, Pending>,
     latest: HashMap<&'static str, u64>,
     page: Page,
+    page_motion: u64,
+    modal_echo: Option<controls::ModalEcho>,
+    drawer_echo: Option<catalog::DrawerEcho>,
     page_scroll: ScrollHandle,
     diy_first: bool,
     framework_provider: Option<&'static str>,
@@ -284,6 +288,9 @@ impl Manager {
             pending: HashMap::new(),
             latest: HashMap::new(),
             page: Page::Overview,
+            page_motion: 0,
+            modal_echo: None,
+            drawer_echo: None,
             page_scroll: ScrollHandle::new(),
             diy_first: false,
             framework_provider: None,
@@ -682,6 +689,9 @@ impl Manager {
         }
         self.close_menu(window, cx);
         self.close_popup(window, cx);
+        if self.page != page {
+            self.page_motion += 1;
+        }
         self.page = page;
         self.page_scroll = ScrollHandle::new();
         self.diy_first = false;

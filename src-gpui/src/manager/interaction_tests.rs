@@ -10,6 +10,8 @@ mod directory;
 #[cfg(debug_assertions)]
 mod hit_targets;
 #[cfg(debug_assertions)]
+mod motion;
+#[cfg(debug_assertions)]
 mod panels;
 #[cfg(debug_assertions)]
 mod scroll;
@@ -29,7 +31,13 @@ impl Desktop {
     }
 
     fn with_notification_reply(cx: &mut TestAppContext, reply: Option<&'static str>) -> Self {
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::base::set_reduce_motion_preference(
+                gpui_kit::base::ReduceMotionPreference::Reduce,
+                cx,
+            );
+        });
         let (out, requests) = mpsc::channel();
         let (connection, messages) = async_channel::unbounded();
         let sender = connection.clone();

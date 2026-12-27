@@ -1,6 +1,7 @@
 use super::*;
 
 mod modal;
+pub(super) use modal::ModalEcho;
 
 pub(super) type ControlBounds = Rc<Cell<Bounds<Pixels>>>;
 

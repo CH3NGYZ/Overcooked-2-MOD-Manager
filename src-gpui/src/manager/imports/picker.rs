@@ -13,11 +13,24 @@ impl Manager {
     ) -> Stateful<Div> {
         let p = self.palette();
         let title = self.tr(label);
-        self.button_base(cx, choose)
+        let target = self
+            .button_base(cx, choose)
             .role(Role::Button)
             .tab_index(0)
             .aria_label(title.clone())
             .debug_selector(|| "drop-zone".into())
+            .hover(move |s| s.border_color(rgb(p.accent)))
+            .focus_visible(move |s| s.border_color(rgb(p.accent)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| {
+                s.bg(rgb(p.card).blend(rgba((p.accent << 8) | 0x3a)))
+                    .border_color(rgb(p.accent))
+            });
+        self.drop_zone_view(target, title, hint)
+    }
+
+    fn drop_zone_view(&self, target: Stateful<Div>, title: String, hint: &str) -> Stateful<Div> {
+        let p = self.palette();
+        target
             .flex_col()
             .gap_2()
             .w_full()
@@ -27,12 +40,6 @@ impl Manager {
             .border_1()
             .border_color(rgb(p.line))
             .rounded_xl()
-            .hover(move |s| s.border_color(rgb(p.accent)))
-            .focus_visible(move |s| s.border_color(rgb(p.accent)))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| {
-                s.bg(rgb(p.card).blend(rgba((p.accent << 8) | 0x3a)))
-                    .border_color(rgb(p.accent))
-            })
             .child(glyph("file-up", p.accent).size_7())
             .child(
                 div()
@@ -81,7 +88,7 @@ impl Manager {
         )
     }
 
-    pub(super) fn install_types(&self) -> &'static str {
+    pub(in crate::manager) fn install_types(&self) -> &'static str {
         if matches!(
             self.page,
             Page::OnlineMaps | Page::LocalMaps | Page::Publish
@@ -145,7 +152,13 @@ impl Manager {
         });
     }
 
-    pub(in crate::manager) fn install_panel(&self, dialog: &Dialog, online: bool, cx: &Cx) -> Div {
+    pub(in crate::manager) fn install_panel(
+        &self,
+        online: bool,
+        kinds: &str,
+        message: &str,
+        live: Option<(&Dialog, &Cx)>,
+    ) -> Div {
         let p = self.palette();
         let mut tabs = self
             .row()
@@ -160,7 +173,7 @@ impl Manager {
         ] {
             let active = online == link;
             let caption = self.tr(label);
-            tabs = tabs.child(
+            let tab = if let Some((_, cx)) = live {
                 self.clickable(cx, move |ui, w, c| {
                     if let Some(dialog) = ui.dialog.as_mut() {
                         dialog.kind = DialogKind::InstallSource(link);
@@ -173,48 +186,89 @@ impl Manager {
                 .aria_selected(active)
                 .aria_label(caption.clone())
                 .debug_selector(|| label.into())
-                .flex_1()
-                .flex_shrink(1.)
-                .min_w_0()
-                .gap_2()
-                .min_h_9()
-                .px_2()
-                .text_sm()
-                .when(active, |b| {
-                    b.bg(rgb(p.tile)).font_weight(FontWeight::SEMIBOLD)
-                })
-                .child(glyph(icon, if active { p.accent } else { p.muted }))
-                .child(caption),
+            } else {
+                div()
+                    .id(label)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+            };
+            tabs = tabs.child(
+                tab.flex_1()
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .gap_2()
+                    .min_h_9()
+                    .px_2()
+                    .text_sm()
+                    .when(active, |b| {
+                        b.bg(rgb(p.tile)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(glyph(icon, if active { p.accent } else { p.muted }))
+                    .child(caption),
             );
         }
         let mut body = self.column().gap_4().child(tabs);
-        let kinds = self.install_types();
         body = if online {
-            body.child(self.sub(&format!(
-                "tools.pasteADirectDownloadUrlForFiles?types={kinds}"
-            )))
-            .child(Input::new(&dialog.fields[0].1).cleanable(true))
-            .child(
-                self.row().justify_end().child(
+            let (input, submit) = if let Some((dialog, cx)) = live {
+                (
+                    Input::new(&dialog.fields[0].1)
+                        .cleanable(true)
+                        .into_any_element(),
                     self.primary_button("download", "tools.downloadAndAnalyze", cx, |ui, _, c| {
                         ui.submit_install_url(c)
                     })
-                    .debug_selector(|| "install-download".into()),
-                ),
-            )
-        } else {
-            body.child(
-                self.drop_zone(
-                    &format!("tools.dropFilesHereOrClickToChoose?types={kinds}"),
-                    "",
-                    cx,
-                    Self::choose_install_file,
+                    .debug_selector(|| "install-download".into())
+                    .into_any_element(),
                 )
-                .min_h_48(),
-            )
+            } else {
+                // No input entity or URL survives closing the panel.
+                (
+                    div()
+                        .min_h_8()
+                        .rounded_lg()
+                        .bg(rgb(p.body))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .into_any_element(),
+                    self.row()
+                        .min_h_8()
+                        .px_3()
+                        .py_1()
+                        .rounded_lg()
+                        .bg(rgb(self.brand()))
+                        .text_sm()
+                        .text_color(rgb(self.brand_text()))
+                        .child(glyph("download", self.brand_text()))
+                        .child(self.tr("tools.downloadAndAnalyze"))
+                        .into_any_element(),
+                )
+            };
+            body.child(self.sub(&format!(
+                "tools.pasteADirectDownloadUrlForFiles?types={kinds}"
+            )))
+            .child(input)
+            .child(self.row().justify_end().child(submit))
+        } else {
+            let label = format!("tools.dropFilesHereOrClickToChoose?types={kinds}");
+            let target = if let Some((_, cx)) = live {
+                self.drop_zone(&label, "", cx, Self::choose_install_file)
+            } else {
+                self.drop_zone_view(
+                    div()
+                        .id("retired-drop-zone")
+                        .flex()
+                        .items_center()
+                        .justify_center(),
+                    self.tr(&label),
+                    "",
+                )
+            };
+            body.child(target.min_h_48())
         };
-        body.when(!dialog.body.is_empty(), |body| {
-            body.child(self.sub(&dialog.body).text_color(rgb(p.danger)))
+        body.when(!message.is_empty(), |body| {
+            body.child(self.sub(message).text_color(rgb(p.danger)))
         })
     }
 }

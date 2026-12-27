@@ -60,6 +60,17 @@ From the repository root, run the GPUI example to explore the interface with an 
 cargo run --locked --manifest-path src-gpui/Cargo.toml --features visual-check --example visual-check
 ```
 
+#### Iterate on native UI
+
+- **Edit styles live:** In the preview, press Ctrl+Shift+I (Windows) or Command+Option+I (macOS), pick an element, and edit its **JSON Styles** or **Rust Styles**. Valid edits redraw the selected element without compiling. These overrides are temporary and do not change source files. This is a style editor, not an animation timeline or a Rust code editor.
+- **Rebuild on save:** With [Watchexec](https://watchexec.github.io/watchexec/watchexec.1.html) installed, run the following from the repository root. Cargo reuses the debug build cache, but each restart resets the preview's window state. This only runs the offline preview, not the manager host.
+
+```sh
+watchexec --restart --debounce 400ms --shell=none --watch src-gpui --watch src -- cargo run --locked --manifest-path src-gpui/Cargo.toml --features visual-check --example visual-check
+```
+
+The overlay and page timings and distances are in [motion.rs](src/manager/motion.rs). Changing them currently requires a rebuild. GPUI Kit supports experimental Rust hot patching through its optional `hot-reload` feature, but the manager and preview do not enable it. Vite only reloads the Vue compatibility UI.
+
 ### Start the full manager
 
 Initialize the resource submodule from the repository root and start the host.

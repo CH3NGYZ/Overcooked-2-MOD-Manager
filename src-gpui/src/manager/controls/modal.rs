@@ -1,6 +1,229 @@
 use super::*;
+use crate::manager::motion::Surface;
+
+/// Layout and display data from the last live frame. No handlers, inputs,
+/// scroll handles, or focusable entities survive the logical close.
+pub(in crate::manager) struct ModalEcho {
+    size: Rc<Cell<Size<Pixels>>>,
+    kind: DialogKind,
+    title: String,
+    body: String,
+    pictures: Vec<(String, Arc<Image>)>,
+    labels: Vec<String>,
+    choice_list: bool,
+    can_close: bool,
+    bottom: bool,
+    install_types: &'static str,
+}
 
 impl Manager {
+    pub(in crate::manager) fn animated_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<Div> {
+        let sample = Surface::Modal.sample(self.dialog.is_some(), window, cx);
+        if let Some(dialog) = &self.dialog {
+            if cx.reduce_motion() {
+                self.modal_echo = None;
+                return Some(self.modal(dialog, 1., None, cx));
+            }
+            let size = self
+                .modal_echo
+                .as_ref()
+                .map(|echo| echo.size.clone())
+                .unwrap_or_else(|| Rc::new(Cell::new(size(px(0.), px(0.)))));
+            let can_close = dialog.kind != DialogKind::Language && self.can_dismiss();
+            self.modal_echo = Some(ModalEcho {
+                size: size.clone(),
+                kind: dialog.kind,
+                title: dialog.title.clone(),
+                body: dialog.body.clone(),
+                pictures: dialog.pictures.clone(),
+                labels: dialog
+                    .actions
+                    .iter()
+                    .map(|(label, _)| label.clone())
+                    .collect(),
+                choice_list: self.modal_uses_choice_list(dialog),
+                can_close,
+                bottom: self.onboarding.playing,
+                install_types: self.install_types(),
+            });
+            return Some(self.modal(dialog, sample.progress, Some(size), cx));
+        }
+        if !sample.should_render() {
+            self.modal_echo = None;
+            return None;
+        }
+        self.modal_echo
+            .as_ref()
+            .map(|echo| self.modal_exit(echo, sample.progress))
+    }
+
+    fn modal_uses_choice_list(&self, dialog: &Dialog) -> bool {
+        let actions = &dialog.actions;
+        !self.onboarding.playing
+            && !matches!(
+                dialog.kind,
+                DialogKind::SourceEditor { .. } | DialogKind::Language
+            )
+            && (matches!(dialog.kind, DialogKind::Release | DialogKind::ReleaseList)
+                || actions.len() > 3
+                || actions.iter().any(|(label, _)| label.chars().count() > 36)
+                || (actions.len() > 1 && dialog.body.is_empty() && dialog.fields.is_empty()))
+    }
+
+    fn modal_layer(&self, progress: f32, bottom: bool) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(bottom, |el| el.items_end().pb_6())
+            .child(Surface::Modal.backdrop(progress))
+    }
+
+    fn modal_header(&self, title: &str, kind: DialogKind) -> Div {
+        let p = self.palette();
+        self.row()
+            .flex_nowrap()
+            .flex_shrink_0()
+            .px_5()
+            .py_3()
+            .min_h(rems(3.5))
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .when(kind == DialogKind::DownloadFailure, |row| {
+                row.child(glyph("circle-alert", p.danger).size_5())
+            })
+            .when(kind == DialogKind::Language, |row| {
+                row.child(glyph("languages", p.accent).size_5())
+            })
+            .child(self.heading(title).text_lg().flex_1().min_w_0().truncate())
+    }
+
+    fn modal_exit(&self, echo: &ModalEcho, progress: f32) -> Div {
+        let p = self.palette();
+        let size = echo.size.get();
+        let mut body = self
+            .column()
+            .gap_2()
+            .p_5()
+            .min_h_0()
+            .flex_1()
+            .overflow_hidden();
+        for (label, image) in &echo.pictures {
+            body = body.child(self.sub(label)).child(
+                img(image.clone())
+                    .w_full()
+                    .h(px(310.))
+                    .object_fit(ObjectFit::Contain),
+            );
+        }
+        if let DialogKind::InstallSource(online) = echo.kind {
+            body = body.child(self.install_panel(online, echo.install_types, &echo.body, None));
+        } else if !echo.body.is_empty() {
+            body = if Self::dialog_uses_markdown(echo.kind) {
+                body.child(documents::inert_markdown(
+                    "retiring-dialog-document",
+                    &echo.body,
+                ))
+            } else {
+                body.child(div().text_sm().child(echo.body.clone()))
+            };
+        }
+        if echo.choice_list {
+            for label in &echo.labels {
+                body = body.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .min_h_10()
+                        .border_b_1()
+                        .border_color(rgb(p.line))
+                        .child(label.clone()),
+                );
+            }
+        }
+        let mut panel = self
+            .card()
+            .p_0()
+            .gap_0()
+            .shadow_xl()
+            .w(size.width)
+            .h(size.height)
+            .max_w(relative(0.92))
+            .max_h(relative(0.90))
+            .child(
+                self.modal_header(&echo.title, echo.kind)
+                    .when(echo.can_close, |header| {
+                        header.child(div().p_2().child(glyph("x", p.muted)))
+                    }),
+            )
+            .child(body);
+        if !echo.choice_list && !echo.labels.is_empty() {
+            let mut footer = self
+                .row()
+                .justify_end()
+                .flex_shrink_0()
+                .px_5()
+                .py_3()
+                .border_t_1()
+                .border_color(rgb(p.line));
+            let labels = (echo.can_close
+                && !echo.bottom
+                && (echo.labels.len() == 1
+                    || matches!(echo.kind, DialogKind::SourceEditor { .. })))
+            .then(|| {
+                self.tr(if echo.kind == DialogKind::DownloadFailure {
+                    "nav.close"
+                } else {
+                    "common.action.cancel"
+                })
+            });
+            let count = usize::from(labels.is_some()) + echo.labels.len();
+            for (i, label) in labels
+                .into_iter()
+                .chain(echo.labels.iter().map(|label| self.tr(label)))
+                .enumerate()
+            {
+                let (background, foreground) = if i + 1 == count {
+                    (self.brand(), self.brand_text())
+                } else {
+                    (p.tile, p.text)
+                };
+                footer = footer.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h_8()
+                        .px_3()
+                        .py_1()
+                        .rounded_lg()
+                        .bg(rgb(background))
+                        .text_color(rgb(foreground))
+                        .child(label),
+                );
+            }
+            panel = panel.child(footer);
+        }
+        self.modal_layer(progress, echo.bottom)
+            .child(Surface::Modal.panel(panel, progress, None))
+    }
+
+    fn dialog_uses_markdown(kind: DialogKind) -> bool {
+        matches!(
+            kind,
+            DialogKind::Markdown
+                | DialogKind::Announcements
+                | DialogKind::Release
+                | DialogKind::RepositoryFile
+        )
+    }
+
     fn dialog_content(&self, dialog: &Dialog, cx: &Cx) -> Div {
         if let DialogKind::DeveloperSources(map) = dialog.kind {
             return self.developer_sources(Some(map), cx);
@@ -21,15 +244,14 @@ impl Manager {
             );
         }
         if let DialogKind::InstallSource(online) = dialog.kind {
-            content = self.install_panel(dialog, online, cx);
+            content = self.install_panel(
+                online,
+                self.install_types(),
+                &dialog.body,
+                Some((dialog, cx)),
+            );
         } else if !dialog.body.is_empty() {
-            content = if matches!(
-                dialog.kind,
-                DialogKind::Markdown
-                    | DialogKind::Announcements
-                    | DialogKind::Release
-                    | DialogKind::RepositoryFile
-            ) {
+            content = if Self::dialog_uses_markdown(dialog.kind) {
                 content.child(self.document("dialog-document", &dialog.body, cx))
             } else {
                 content.child(div().text_sm().child(dialog.body.clone()))
@@ -181,8 +403,13 @@ impl Manager {
         footer
     }
 
-    pub(in crate::manager) fn modal(&self, dialog: &Dialog, cx: &Cx) -> Div {
-        let p = self.palette();
+    pub(in crate::manager) fn modal(
+        &self,
+        dialog: &Dialog,
+        progress: f32,
+        size: Option<Rc<Cell<Size<Pixels>>>>,
+        cx: &Cx,
+    ) -> Div {
         let language = dialog.kind == DialogKind::Language;
         let can_close = !language && self.can_dismiss();
         // Never discard typed input, skip onboarding or resolve a recovery
@@ -204,13 +431,7 @@ impl Manager {
         if language {
             content = content.child(self.language_grid(dialog, cx));
             actions = &actions[LABELS.len()..];
-        } else if !self.onboarding.playing
-            && !matches!(dialog.kind, DialogKind::SourceEditor { .. })
-            && (matches!(dialog.kind, DialogKind::Release | DialogKind::ReleaseList)
-                || actions.len() > 3
-                || actions.iter().any(|(label, _)| label.chars().count() > 36)
-                || (actions.len() > 1 && dialog.body.is_empty() && dialog.fields.is_empty()))
-        {
+        } else if self.modal_uses_choice_list(dialog) {
             content = content.child(self.choice_list(dialog, cx));
             actions = &[];
         }
@@ -232,27 +453,7 @@ impl Manager {
             610.
         };
         let header = self
-            .row()
-            .flex_nowrap()
-            .flex_shrink_0()
-            .px_5()
-            .py_3()
-            .min_h(rems(3.5))
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .when(dialog.kind == DialogKind::DownloadFailure, |row| {
-                row.child(glyph("circle-alert", p.danger).size_5())
-            })
-            .when(language, |row| {
-                row.child(glyph("languages", p.accent).size_5())
-            })
-            .child(
-                self.heading(&dialog.title)
-                    .text_lg()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate(),
-            )
+            .modal_header(&dialog.title, dialog.kind)
             .when(can_close, |row| {
                 row.child(
                     self.tool("x", "nav.close", cx, Self::dismiss)
@@ -281,14 +482,7 @@ impl Manager {
             .when(!actions.is_empty(), |panel| {
                 panel.child(self.dialog_footer(can_close, dialog.kind, actions, cx))
             });
-        div()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x070910a3))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(self.onboarding.playing, |el| el.items_end().pb_6())
+        self.modal_layer(progress, self.onboarding.playing)
             .child(
                 div()
                     .id("modal-shield")
@@ -304,6 +498,6 @@ impl Manager {
                         }))
                     }),
             )
-            .child(panel)
+            .child(Surface::Modal.panel(panel, progress, size))
     }
 }

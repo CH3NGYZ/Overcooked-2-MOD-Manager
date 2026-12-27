@@ -433,7 +433,7 @@ impl Manager {
         }
     }
 
-    pub(super) fn chefs(&self, cx: &Cx) -> Div {
+    pub(super) fn chefs(&self, opacity: f32, cx: &Cx) -> Div {
         let chef = &self.chef;
         let snap = &chef.snapshot;
         // The toolbar and drag handles operate on the same ordered selection,
@@ -446,21 +446,25 @@ impl Manager {
             .filter(|id| chef.selected.is_empty() || chef.selected.contains(*id))
             .map(str::to_owned)
             .collect();
-        let mut page = self.column().child(self.chef_controls(targets.clone(), cx));
+        let page = self.column().child(self.chef_controls(targets.clone(), cx));
         if chef.empty() {
-            return page.child(self.sub(if self.busy("open_diychef_editor") {
-                "diychef.loading"
-            } else {
-                "common.state.notInstalled"
-            }));
+            return page.child(
+                self.sub(if self.busy("open_diychef_editor") {
+                    "diychef.loading"
+                } else {
+                    "common.state.notInstalled"
+                })
+                .opacity(opacity),
+            );
         }
+        let mut body = self.column().opacity(opacity);
         if let Some(reason) = self.chef_save_blocker() {
-            page = page.child(self.sub(reason));
+            body = body.child(self.sub(reason));
         } else if snap["source"]["state"] == "missing" {
-            page = page.child(self.sub("diychef.missingConfig"));
+            body = body.child(self.sub("diychef.missingConfig"));
         }
         for diagnostic in list(&snap["diagnostics"]) {
-            page = page.child(
+            body = body.child(
                 self.sub(text(&diagnostic["code"]))
                     .when(yes(&diagnostic["save_blocking"]), |el| {
                         el.text_color(rgb(self.palette().danger))
@@ -485,6 +489,6 @@ impl Manager {
                 ));
             }
         }
-        page.child(left)
+        page.child(body.child(left))
     }
 }

@@ -5,7 +5,7 @@ mod expansion;
 mod filters;
 mod plugins;
 use controls::glyph;
-pub(super) use detail::Detail;
+pub(super) use detail::{Detail, DrawerEcho};
 pub(super) use expansion::Expansion;
 mod groups;
 mod layout;
@@ -141,7 +141,7 @@ impl Manager {
         row_key(item).into()
     }
 
-    pub(super) fn catalog(&self, width: f32, cx: &Cx) -> Div {
+    pub(super) fn catalog(&self, width: f32, opacity: f32, cx: &Cx) -> Div {
         let map = matches!(self.page, Page::LocalMaps | Page::OnlineMaps);
         let local = matches!(self.page, Page::LocalMaps | Page::LocalMods);
         let items = match (local, map) {
@@ -489,7 +489,7 @@ impl Manager {
         let mut page = self
             .column()
             .gap_3()
-            .child(bar.mb_1())
+            .opacity(opacity)
             .children(filters)
             .children(self.source_filters(&groups, cx));
         if rows.is_empty() {
@@ -558,16 +558,20 @@ impl Manager {
         if !tiles.is_empty() {
             page = page.child(grid(tiles));
         }
-        page.when(map, |page| {
-            page.tutorial_target(
-                self,
-                if local {
-                    "levels-page"
-                } else {
-                    "maps-online-page"
-                },
-            )
-        })
+        self.column()
+            .gap_3()
+            .child(bar.mb_1())
+            .child(page)
+            .when(map, |page| {
+                page.tutorial_target(
+                    self,
+                    if local {
+                        "levels-page"
+                    } else {
+                        "maps-online-page"
+                    },
+                )
+            })
     }
 
     pub(super) fn installed(&self, repo: &Value, map: bool) -> Option<&Value> {

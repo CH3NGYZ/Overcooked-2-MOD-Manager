@@ -1,6 +1,15 @@
 //! The online catalog stays mounted behind the details drawer. Never use a
 //! list index as the user's version or file choice: refreshes can reorder both.
 use super::*;
+use crate::manager::motion::Surface;
+
+pub(in crate::manager) struct DrawerEcho {
+    title: String,
+    body: String,
+    install: bool,
+    tag: Option<String>,
+    file: Option<String>,
+}
 
 #[derive(Default)]
 pub(in crate::manager) struct Detail {
@@ -78,7 +87,7 @@ impl Manager {
             })
     }
 
-    fn detail_tabs(&self, cx: &Cx) -> Div {
+    fn detail_tabs(&self, install_tab: bool, cx: Option<&Cx>) -> Div {
         let p = self.palette();
         let mut tabs = self
             .row()
@@ -91,13 +100,22 @@ impl Manager {
             (false, "file-text", "tools.details"),
             (true, "download", "modsOnline.downloadAndInstall"),
         ] {
-            let active = self.detail.install == install;
+            let active = install_tab == install;
             let color = if active { p.text } else { p.muted };
-            tabs = tabs.child(
+            let tab = if let Some(cx) = cx {
                 self.clickable(cx, move |ui, _, _| ui.detail.install = install)
                     .debug_selector(|| label.into())
                     .aria_label(self.tr(label))
-                    .flex_1()
+            } else {
+                div()
+                    .id(label)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_lg()
+            };
+            tabs = tabs.child(
+                tab.flex_1()
                     .flex_shrink(1.)
                     .min_w_0()
                     .min_h_9()
@@ -544,27 +562,156 @@ impl Manager {
         (content, footer)
     }
 
-    pub(in crate::manager) fn catalog_drawer(&self, cx: &Cx) -> Option<Div> {
-        let map = match self.page {
-            Page::OnlineMaps => true,
-            Page::OnlineMods => false,
-            _ => return None,
+    pub(in crate::manager) fn catalog_drawer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<Div> {
+        let active = match (self.page, self.expanded.as_deref()) {
+            (Page::OnlineMaps, Some(id)) => self.repository(id, true).map(|repo| (id, repo, true)),
+            (Page::OnlineMods, Some(id)) => {
+                self.repository(id, false).map(|repo| (id, repo, false))
+            }
+            _ => None,
         };
-        let id = self.expanded.as_deref()?;
-        let repo = self.repository(id, map)?;
-        let p = self.palette();
-        let key = id.to_owned();
-        let header = self
-            .row()
+        let sample = Surface::Drawer.sample(active.is_some(), window, cx);
+        if let Some((id, repo, map)) = active {
+            let live = self.live_drawer(id, repo, map, sample.progress, cx);
+            self.drawer_echo = (!cx.reduce_motion()).then(|| self.drawer_echo(repo, map));
+            return Some(live);
+        }
+        if !sample.should_render() {
+            self.drawer_echo = None;
+            return None;
+        }
+        self.drawer_echo
+            .as_ref()
+            .map(|echo| self.drawer_exit(echo, sample.progress))
+    }
+
+    fn drawer_echo(&self, repo: &Value, map: bool) -> DrawerEcho {
+        let install = self.detail.install;
+        let tag = self.detail_tag(text(&repo["id"]), map);
+        let release = releases(repo).find(|release| Some(text(&release["tag_name"])) == tag);
+        let file = release.and_then(|release| {
+            let files = online::available_assets(repo, release, map);
+            match self.detail.file.as_deref() {
+                Some(name) => files.into_iter().find(|file| file["name"] == name),
+                None => files.into_iter().next(),
+            }
+        });
+        DrawerEcho {
+            title: self.title(repo),
+            body: if install {
+                release
+                    .map(|release| {
+                        documents::section(text(&release["body"]), &self.prefs.locale, true)
+                            .to_owned()
+                    })
+                    .unwrap_or_default()
+            } else {
+                self.localized(repo, "note")
+            },
+            install,
+            tag: tag.map(str::to_owned),
+            file: file.map(|file| text(&file["name"]).to_owned()),
+        }
+    }
+
+    fn drawer_header(&self) -> Div {
+        self.row()
             .flex_nowrap()
             .gap_2()
             .px_5()
             .py_4()
             .flex_shrink_0()
             .border_b_1()
+            .border_color(rgb(self.palette().line))
+    }
+
+    fn drawer_panel(&self) -> Div {
+        let p = self.palette();
+        self.column()
+            .h_full()
+            .w(px(720. * self.zoom()))
+            .max_w(relative(0.98))
+            .gap_0()
+            .bg(rgb(p.card))
+            .border_l_1()
             .border_color(rgb(p.line))
+            .shadow_xl()
+    }
+
+    fn drawer_layer(progress: f32) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .flex()
+            .justify_end()
+            .child(Surface::Drawer.backdrop(progress))
+    }
+
+    fn drawer_exit(&self, echo: &DrawerEcho, progress: f32) -> Div {
+        let p = self.palette();
+        let mut panel = self
+            .drawer_panel()
             .child(
-                self.detail_tabs(cx)
+                self.drawer_header()
+                    .child(self.detail_tabs(echo.install, None).flex_1().min_w_0())
+                    .child(div().p_2().child(glyph("refresh-cw", p.muted)))
+                    .child(div().p_2().child(glyph("x", p.muted))),
+            )
+            .child(
+                self.column()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .gap_4()
+                    .p_5()
+                    .child(self.heading(&echo.title).text_lg())
+                    .children(
+                        echo.install
+                            .then_some(echo.tag.as_deref())
+                            .flatten()
+                            .map(|tag| self.sub(tag)),
+                    )
+                    .when(!echo.body.trim().is_empty(), |body| {
+                        body.child(documents::inert_markdown(
+                            "retiring-drawer-document",
+                            &echo.body,
+                        ))
+                    }),
+            );
+        if echo.install {
+            panel = panel.child(
+                self.row()
+                    .flex_nowrap()
+                    .flex_shrink_0()
+                    .px_5()
+                    .py_4()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(echo.file.clone().unwrap_or_default()),
+                    )
+                    .child(self.sub("common.action.install")),
+            );
+        }
+        Self::drawer_layer(progress).child(Surface::Drawer.panel(panel, progress, None))
+    }
+
+    fn live_drawer(&self, id: &str, repo: &Value, map: bool, progress: f32, cx: &Cx) -> Div {
+        let key = id.to_owned();
+        let header = self
+            .drawer_header()
+            .child(
+                self.detail_tabs(self.detail.install, Some(cx))
                     .flex_1()
                     .min_w_0()
                     .debug_selector(|| "detail-tabs".into())
@@ -599,44 +746,29 @@ impl Manager {
             )
         };
         let panel = self
-            .column()
+            .drawer_panel()
             .id("catalog-detail")
             .occlude()
             .debug_selector(|| "catalog-detail".into())
             .tutorial_target(self, "mods-online-detail")
-            .h_full()
-            .w(px(720. * self.zoom()))
-            .max_w(relative(0.98))
-            .gap_0()
-            .bg(rgb(p.card))
-            .border_l_1()
-            .border_color(rgb(p.line))
-            .shadow_xl()
             .child(header)
             .child(content)
             .children(footer);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_end()
-                .bg(rgba(0x05070c77))
-                .child(
-                    div()
-                        .id("detail-backdrop")
-                        .occlude()
-                        .absolute()
-                        .inset_0()
-                        .debug_selector(|| "detail-backdrop".into())
-                        .on_click(cx.listener(|ui, _, _, c| {
-                            c.stop_propagation();
-                            ui.expand_package(None);
-                            c.notify();
-                        })),
-                )
-                .child(panel),
-        )
+        Self::drawer_layer(progress)
+            .child(
+                div()
+                    .id("detail-backdrop")
+                    .occlude()
+                    .absolute()
+                    .inset_0()
+                    .debug_selector(|| "detail-backdrop".into())
+                    .on_click(cx.listener(|ui, _, _, c| {
+                        c.stop_propagation();
+                        ui.expand_package(None);
+                        c.notify();
+                    })),
+            )
+            .child(Surface::Drawer.panel(panel, progress, None))
     }
 }
 

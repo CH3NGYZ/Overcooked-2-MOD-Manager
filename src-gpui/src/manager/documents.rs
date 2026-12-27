@@ -1,5 +1,7 @@
 mod media;
 
+pub(super) use media::inert_markdown;
+
 use super::*;
 use gpui_kit::component::text::TextView;
 use std::{cmp::Ordering, collections::HashSet, sync::LazyLock};

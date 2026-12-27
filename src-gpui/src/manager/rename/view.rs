@@ -137,7 +137,7 @@ impl Manager {
         )
     }
 
-    fn name_editor(&self, draft: &Draft, cx: &Cx) -> Div {
+    fn name_editor(&self, draft: &Draft, opacity: f32, cx: &Cx) -> Div {
         let size_label = self.tr("rename.sizeDelta");
         let bytes = self.name.code.encode_utf16().count() * 2;
         let p = self.palette();
@@ -246,8 +246,8 @@ impl Manager {
                     .child(div().flex_1())
                     .child(self.submit_buttons(draft, cx)),
             )
-            .child(editor)
-            .child(code)
+            .child(editor.opacity(opacity))
+            .child(code.opacity(opacity))
     }
 
     fn name_history(&self, cx: &Cx) -> Div {
@@ -329,10 +329,10 @@ impl Manager {
         history
     }
 
-    pub(in crate::manager) fn rename(&self, cx: &Cx) -> Div {
+    pub(in crate::manager) fn rename(&self, opacity: f32, cx: &Cx) -> Div {
         if let Some(draft) = &self.name.draft {
             return self
-                .name_editor(draft, cx)
+                .name_editor(draft, opacity, cx)
                 .tutorial_target(self, "rename-editor");
         }
         self.column()
@@ -345,6 +345,7 @@ impl Manager {
             )
             .child(
                 self.card()
+                    .opacity(opacity)
                     .child(self.section_title("wand-sparkles", "rename.enterName"))
                     .child(self.sub("rename.anyCharactersEGChineseEnglishSymbols"))
                     .child(
@@ -364,6 +365,6 @@ impl Manager {
                             )),
                     ),
             )
-            .child(self.name_history(cx))
+            .child(self.name_history(cx).opacity(opacity))
     }
 }

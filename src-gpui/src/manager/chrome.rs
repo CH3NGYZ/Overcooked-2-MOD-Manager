@@ -417,20 +417,22 @@ impl Manager {
         (value.clamp(0.5, 2.) * 4. - 0.5).ceil() / 4.
     }
 
-    fn content(&self, width: f32, cx: &Cx) -> Div {
-        match self.page {
+    fn content(&self, width: f32, opacity: f32, cx: &Cx) -> Div {
+        let body = match self.page {
             Page::Overview => self.overview(width, cx),
-            Page::Rename => self.rename(cx),
-            Page::Chefs => self.chefs(cx),
+            // These pages own their heading row. Fade only the content below it.
+            Page::Rename => return self.rename(opacity, cx),
+            Page::Chefs => return self.chefs(opacity, cx),
             Page::OnlineMaps | Page::OnlineMods | Page::LocalMaps | Page::LocalMods => {
-                self.catalog(width, cx)
+                return self.catalog(width, opacity, cx);
             }
             Page::Tools => self.utilities(width, cx),
             Page::Settings => self.settings(width, cx),
             Page::Sources => self.sources(cx),
             Page::Recovery => self.recovery(cx),
             Page::Publish => self.publish_page(cx),
-        }
+        };
+        body.opacity(opacity)
     }
 }
 
@@ -442,6 +444,8 @@ impl Render for Manager {
             target.reset();
         }
         if let (Some(example), Some(dialog)) = (&self.onboarding.example, &self.dialog) {
+            self.modal_echo = None;
+            self.drawer_echo = None;
             let overlay = self.tutorial_overlay(dialog, window, cx);
             return div()
                 .relative()
@@ -464,6 +468,8 @@ impl Render for Manager {
             .text_color(rgb(p.text))
             .text_sm();
         if self.updates.locked {
+            self.modal_echo = None;
+            self.drawer_echo = None;
             self.close_menu(window, cx);
             self.close_popup(window, cx);
             let mut content = root.items_center().justify_center();
@@ -475,7 +481,7 @@ impl Render for Manager {
                 content = content.child(self.update_card(cx));
             }
             if let Some(dialog) = &self.dialog {
-                content = content.child(self.modal(dialog, cx));
+                content = content.child(self.modal(dialog, 1., None, cx));
             } else if self.updates.failure.is_empty()
                 && let Some(message) = self.notification(cx)
             {
@@ -529,7 +535,8 @@ impl Render for Manager {
                 ),
             );
         }
-        page = page.child(self.content(width, cx));
+        let opacity = motion::page_opacity(self.page_motion, window, cx);
+        page = page.child(self.content(width, opacity, cx));
         self.cards.reveal = None;
         if self.dialog.is_some() || self.applying() {
             self.close_menu(window, cx);
@@ -576,8 +583,14 @@ impl Render for Manager {
         {
             root = root.child(fitting);
         }
-        if let Some(drawer) = self.catalog_drawer(cx) {
+        if let Some(drawer) = self.catalog_drawer(window, cx) {
             root = root.child(drawer);
+        }
+        // Paint a retiring modal below any newly opened popup or preview.
+        if self.dialog.is_none()
+            && let Some(exit) = self.animated_modal(window, cx)
+        {
+            root = root.child(exit);
         }
         if let Some(popup) = &self.popup {
             root = root.child(self.popup_window(popup, window, cx));
@@ -591,8 +604,8 @@ impl Render for Manager {
         if let Some(preview) = &self.preview {
             root = root.child(self.preview_modal(preview, window, cx));
         }
-        if let Some(dialog) = &self.dialog {
-            root = root.child(self.modal(dialog, cx));
+        if self.dialog.is_some() {
+            root = root.children(self.animated_modal(window, cx));
         } else if let Some(menu) = &self.menu {
             root = root.child(self.menu_overlay(menu, window, cx));
         }

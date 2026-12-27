@@ -215,6 +215,16 @@ impl Figures {
     }
 }
 
+// Paint the Markdown's structure during a surface exit without keeping the
+// interactive reader, link handlers, or permission to load external images.
+pub(in crate::manager) fn inert_markdown(id: &'static str, source: &str) -> TextView {
+    TextView::markdown(id, source.to_owned())
+        .selectable(false)
+        .scrollable(false)
+        .link(|_, _| None)
+        .image_source(|_| ImageSource::Image(PLACEHOLDER.clone()))
+}
+
 #[derive(IntoElement)]
 pub(super) struct Reader {
     pub(super) manager: WeakEntity<Manager>,

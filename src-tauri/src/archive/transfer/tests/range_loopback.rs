@@ -700,7 +700,8 @@ enum ProbeResponse {
     Full,
     WrongRange,
     TruncatedBody,
-    SmallAsset,
+    UnknownLength,
+    SmallAsset(usize),
 }
 
 #[tokio::test]
@@ -709,7 +710,9 @@ async fn unsupported_probe_downloads_exactly_one_full_body_without_parallel_rang
         ProbeResponse::Full,
         ProbeResponse::WrongRange,
         ProbeResponse::TruncatedBody,
-        ProbeResponse::SmallAsset,
+        ProbeResponse::UnknownLength,
+        ProbeResponse::SmallAsset(999_999),
+        ProbeResponse::SmallAsset(1_000_000),
     ] {
         let (listener, url) = loopback();
         let dir = tempfile::tempdir().unwrap();
@@ -723,8 +726,9 @@ async fn unsupported_probe_downloads_exactly_one_full_body_without_parallel_rang
                 ProbeResponse::Full => {}
                 ProbeResponse::WrongRange => write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 1-1/{TOTAL}\r\nConnection: close\r\n\r\nx").unwrap(),
                 ProbeResponse::TruncatedBody => partial_headers(&mut socket, 0, 1, TOTAL),
-                ProbeResponse::SmallAsset => {
-                    data.truncate(BLOCK);
+                ProbeResponse::UnknownLength => write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 0-0/*\r\nConnection: close\r\n\r\nx").unwrap(),
+                ProbeResponse::SmallAsset(size) => {
+                    data.truncate(size);
                     send_part(&mut socket, &data, 0, 1);
                 }
             }

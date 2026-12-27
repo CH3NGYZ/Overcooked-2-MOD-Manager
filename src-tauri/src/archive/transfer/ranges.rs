@@ -14,9 +14,7 @@ use tokio::time::Instant;
 
 mod request;
 
-const MIB: u64 = 1024 * 1024;
 const KIB: u64 = 1024;
-pub(super) const MIN_BLOCK_SIZE: u64 = 4 * MIB;
 const MIN_PART_SIZE: u64 = 32 * KIB;
 const MIN_TAKEOVER_SIZE: u64 = MIN_PART_SIZE;
 const STALLED: Duration = Duration::from_secs(5);
@@ -91,11 +89,6 @@ impl Part {
     }
 }
 
-fn initial_block_size(total: u64, threads: u32) -> u64 {
-    let parts = (total / MIN_BLOCK_SIZE).clamp(1, u64::from(threads));
-    total.div_ceil(parts)
-}
-
 fn bytes_per_second(bytes: u64, duration: Duration) -> u64 {
     (bytes as f64 / duration.as_secs_f64().max(0.001)) as u64
 }
@@ -118,6 +111,10 @@ struct Schedule<'a> {
 }
 
 impl<'a> Schedule<'a> {
+    fn for_threads(total: u64, threads: u32, takeover_used: &'a AtomicBool) -> Self {
+        Self::new(total, total.div_ceil(u64::from(threads)), takeover_used)
+    }
+
     fn new(total: u64, block_size: u64, takeover_used: &'a AtomicBool) -> Self {
         Self {
             total,
@@ -342,7 +339,7 @@ pub(super) async fn download_ranges(
     let total = probe.total;
     let mut output = checkpoint::Output::open(target, url, total, probe.cache_version.as_deref())
         .map_err(|error| error.to_string())?;
-    let mut schedule = Schedule::new(total, initial_block_size(total, threads), takeover_used);
+    let mut schedule = Schedule::for_threads(total, threads, takeover_used);
     schedule.finished = output.restored();
     let mut active = FuturesUnordered::new();
     let mut permit_wait = None;
@@ -370,7 +367,7 @@ pub(super) async fn download_ranges(
         };
         let is_handoff = work.as_ref().is_some_and(|work| work.donor.is_some());
         let handoff_permit = if is_handoff {
-            // Handoff work uses only an immediately available cross-volume slot.
+            // Handoff work uses only an immediately available request slot.
             match budget {
                 Some(pool) => pool.try_acquire().ok().map(Some),
                 None => Some(None),

@@ -132,6 +132,10 @@ fn split_fixture() -> (Vec<Vec<u8>>, Vec<u8>) {
 }
 
 pub(crate) fn split_zip_parts(entries: &[(&str, &[u8])]) -> Vec<Vec<u8>> {
+    split_zip_parts_at(entries, [0, 65536, 131072])
+}
+
+fn split_zip_parts_at(entries: &[(&str, &[u8])], boundaries: [usize; 3]) -> Vec<Vec<u8>> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -147,7 +151,6 @@ pub(crate) fn split_zip_parts(entries: &[(&str, &[u8])]) -> Vec<Vec<u8>> {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
     };
     let cd = read32(&data, end + 16) + 4;
-    let boundaries = [0, 65536, 131072];
     let disk_at = |offset: usize| boundaries.iter().rposition(|b| *b <= offset).unwrap();
     let mut cursor = cd;
     for _ in entries {
@@ -167,9 +170,9 @@ pub(crate) fn split_zip_parts(entries: &[(&str, &[u8])]) -> Vec<Vec<u8>> {
     data[end + 16..end + 20]
         .copy_from_slice(&((cd - boundaries[disk_at(cd)]) as u32).to_le_bytes());
     vec![
-        data[..65536].to_vec(),
-        data[65536..131072].to_vec(),
-        data[131072..].to_vec(),
+        data[..boundaries[1]].to_vec(),
+        data[boundaries[1]..boundaries[2]].to_vec(),
+        data[boundaries[2]..].to_vec(),
     ]
 }
 
@@ -611,7 +614,7 @@ async fn dropping_download_cleans_completed_and_inflight_volumes() {
 #[tokio::test]
 async fn known_small_asset_skips_range_probes_and_keeps_exact_bytes() {
     let dir = TempDir::new();
-    let payload = vec![7; crate::archive::transfer::RANGE_SIZE_THRESHOLD as usize];
+    let payload = vec![7; 1_000_000];
     let server = Server::new(vec![payload.clone()], false);
     let mut asset = asset("single.dll");
     asset.size = payload.len() as u64;

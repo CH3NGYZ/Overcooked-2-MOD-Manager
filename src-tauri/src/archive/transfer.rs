@@ -19,7 +19,7 @@ mod ranges;
 pub(crate) use checkpoint::save_before_exit as save_download_checkpoints_before_exit;
 
 const FIRST_BYTE_TIMEOUT_ERROR: &str = "download.firstByteTimeout";
-pub(super) const RANGE_SIZE_THRESHOLD: u64 = 2 * ranges::MIN_BLOCK_SIZE;
+pub(super) const RANGE_SIZE_THRESHOLD: u64 = 1_000_000;
 pub(crate) const MAX_SEGMENTS: u32 = 64;
 
 /// One deadline covers connection, response headers and the first nonempty payload.

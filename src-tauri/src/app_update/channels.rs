@@ -105,6 +105,8 @@ impl InstallerChannel {
 
 pub(super) fn release_proxy_host(channel: &str) -> Option<&'static str> {
     match channel.strip_prefix("github-proxy:")? {
+        "gh-release-public-eo" => Some("gh.5882778.xyz"),
+        "gh-release-public-eo-cf" | "gh-release-public-cf" => Some("gh.ch3ng.top"),
         "oc2gh-release-edgeone"
         | "oc2gh-release-public-edgeone"
         | "oc2gh-release-eo"
@@ -129,8 +131,8 @@ impl InstallerChannel {
 
     pub(super) fn name(&self) -> &'static str {
         match (self.release_proxy_host(), &self.provider) {
-            (Some(EDGEONE_RELEASE_HOST), _) => "EdgeOne",
-            (Some(CLOUDFLARE_RELEASE_HOST), _) => "Cloudflare",
+            (Some(EDGEONE_RELEASE_HOST | "gh.5882778.xyz"), _) => "EdgeOne",
+            (Some(CLOUDFLARE_RELEASE_HOST | "gh.ch3ng.top"), _) => "Cloudflare",
             (_, Provider::Gitee) => "Gitee",
             (_, Provider::Gitcode) => "GitCode",
             (_, Provider::Github) => "GitHub",

@@ -321,7 +321,7 @@ pub(crate) fn default_snapshot_schema_version() -> u32 {
 /// 由后端 `select_install_asset` 完成，前端只有拿到同一份规则才能镜像结论。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapInfo {
-    /// Present on Release-derived Channel cards until the catalog is saved.
+    /// Present on Channel cards whose declaration has not been committed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_catalog_commit: bool,
     /// True only for an explicitly selectable mirror outside the current region.

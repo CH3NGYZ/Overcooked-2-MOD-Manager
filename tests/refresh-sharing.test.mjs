@@ -90,7 +90,7 @@ test('单条结果当场落地：排队标记在轮到时清掉，不等整批�
    * 「结果一批一起回来」，而不是刷一个回来一个。
    */
   const runBatch = refreshState.slice(refreshState.indexOf('const runBatch'))
-  assert.match(runBatch, /writeFlag\(queued, batch\.idOf\(item\), false\)/)
+  assert.match(runBatch, /writeFlag\(queued, id, false\)[\s\S]*?return await batch\.worker\(item\)/)
   assert.doesNotMatch(runBatch, /if \(refreshing\.value\[batch\.idOf\(item\)\]\)/)
   // 写回必须早于关标志，否则会先闪一帧「不在刷新中、结论还是旧的」
   const itemBody = releaseRefresh.slice(
@@ -137,7 +137,7 @@ test('排队中也算「刷新中」：整批一开始所有目标都变灰', ()
   assert.match(refreshState, /writeFlag\(queued/, 'batch 开始时整批入队')
   // 两个域的「要不要显示刷新中」都要把排队算进去
   assert.match(modRuntimeStatusSource, /queued\[repo\.id\]/, 'MOD 侧排队也算刷新中')
-  assert.match(mapVersion, /refreshing\.queued\?\.has\(/, '地图侧排队也算刷新中')
+  assert.match(mapVersion, /refreshing\?\.queued\?\.has\(/, '地图侧排队也算刷新中')
   // 页面把队列状态喂进判定
   assert.match(modsLocal, /runtimeState\.value/)
   assert.match(mapEngine, /queued: new Set\(Object\.keys\(queued\.value\)\)/)
@@ -193,8 +193,8 @@ test('两个下载页的忙碌判定都用单例导出的 anyRefreshing', () => 
 
 test('关卡集卡片能显示「刷新中」，并与版本结论互斥', () => {
   assert.match(levelSetStatus, /LevelSetRefreshingHint/)
-  assert.match(mapVersion, /refreshing\.maps\.has\(/)
-  assert.match(mapVersion, /refreshing\.sources\?\.has\(/)
+  assert.match(mapVersion, /refreshing\?\.maps\.has\(/)
+  assert.match(mapVersion, /refreshing\?\.sources\.has\(/)
   // 列表清空重建期间绑定查不到，这时也必须显示「刷新中」而不是「未绑定」
   assert.match(mapVersion, /refreshing\?\.entryStateUnavailable/)
   assert.match(levelSetStatus, /'tools\.refreshing'/)
@@ -215,12 +215,12 @@ test('刷新结果有统一结构，两个域都能回传摘要', () => {
   }
 })
 
-test('同一动作共享 pass，源准备和 Release 分阶段，只有浮动整批按钮 force', () => {
+test('同一动作共享 pass，只有浮动整批按钮 force', () => {
   assert.match(mapEngine, /function newPassId\(\)/)
   assert.match(mapEngine, /api\.refreshMapReleases\(item\.id, force, passId\)/)
   assert.match(mapEngine, /api\.refreshMapSources\(passId, force, progress =>/)
-  assert.match(mapEngine, /prepare: \(\) => prepareMapSources\(passId\)/)
-  assert.match(mapEngine, /prepareMapSources\(passId, \{ force: options\.force, preparedIds \}\)/)
+  assert.match(mapEngine, /const releaseOptions = \{[^\n]*\bpassId\b/)
+  assert.match(mapEngine, /prepareMapSources\(passId, \{[\s\S]*?preserveIds: started,[\s\S]*?onOrdinaryMaps:/)
   assert.match(repositoryEngine, /prepare: \(\) => prepareRepositorySources\(\{ successful: new Set\(\), rebuild: false \}, true\)/)
   assert.match(repositoryEngine, /await refreshSourceDocuments\(pass\)[\s\S]*?await dashboardStore\.reconcileModBindings\(pass\.touchedBuiltin\)/)
   assert.match(mapsOnline, /@click="refreshAll\(\{ force: true \}\)"/)

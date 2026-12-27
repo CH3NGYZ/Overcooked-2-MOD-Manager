@@ -42,7 +42,7 @@ struct TagEntry {
 pub struct RepoReleaseCache {
     entries: Mutex<HashMap<String, Entry>>,
     tag_entries: Mutex<HashMap<String, TagEntry>>,
-    /// Only callers that overlap with the same pass share an API request.
+    /// Ordinary passes share in-flight requests. Map actions can also reuse completed requests.
     inflight: Mutex<HashMap<(String, String), Inflight>>,
     /// Tags fetches share only while the underlying request is still running.
     tag_inflight: Mutex<HashMap<(String, Option<String>), TagInflight>>,
@@ -56,6 +56,7 @@ type TagFetchResult = CachedTagTimes;
 struct Inflight {
     result: Arc<tokio::sync::OnceCell<FetchResult>>,
     users: usize,
+    retain_until: Option<Instant>,
 }
 
 struct InflightGuard<'a> {
@@ -76,7 +77,7 @@ impl Drop for InflightGuard<'_> {
             .filter(|entry| Arc::ptr_eq(&entry.result, &self.result))
         {
             entry.users -= 1;
-            if entry.users == 0 {
+            if entry.users == 0 && (entry.retain_until.is_none() || entry.result.get().is_none()) {
                 inflight.remove(&self.key);
             }
         }
@@ -111,6 +112,12 @@ impl Drop for TagInflightGuard<'_> {
             }
         }
     }
+}
+
+const MAP_ACTION_PREFIX: &str = "map-action/";
+
+pub(crate) fn map_action_pass(pass: &str) -> String {
+    format!("{MAP_ACTION_PREFIX}{pass}")
 }
 
 impl RepoReleaseCache {
@@ -333,13 +340,24 @@ impl RepoReleaseCache {
                 log::warn!("Release 请求合并锁中毒，继续使用：{error}");
                 error.into_inner()
             });
+            let now = Instant::now();
+            inflight.retain(|_, entry| {
+                entry.users != 0 || entry.retain_until.is_some_and(|until| until > now)
+            });
             let entry = inflight
                 .entry(inflight_key.clone())
                 .or_insert_with(|| Inflight {
                     result: Arc::new(tokio::sync::OnceCell::new()),
                     users: 0,
+                    retain_until: inflight_key
+                        .1
+                        .starts_with(MAP_ACTION_PREFIX)
+                        .then_some(now + STALE_RETENTION),
                 });
             entry.users += 1;
+            if let Some(until) = &mut entry.retain_until {
+                *until = now + STALE_RETENTION;
+            }
             entry.result.clone()
         };
         let _guard = InflightGuard {

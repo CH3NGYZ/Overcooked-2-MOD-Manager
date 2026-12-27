@@ -443,7 +443,7 @@ mod tests {
                 maps.iter()
                     .all(|map| map.releases_cache_expires_at.is_none())
             );
-            observer.publish_preview(&label.id, &[], &maps);
+            observer.publish(&label.id, "loading", None, &maps);
             if count == 1 {
                 first_download = registry.catalog_download(selection, &maps[0].id);
             }

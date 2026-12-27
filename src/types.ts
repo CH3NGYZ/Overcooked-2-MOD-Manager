@@ -874,8 +874,10 @@ export interface LevelName {
  * 不是 `plugin_guid`。共用的是卡片外观与下载流水线。
  */
 export interface MapInfo {
-  /** Release-derived card whose catalog has not been saved; its assets can already download. */
+  /** Declaration is awaiting catalog commit. Only eligible Release-derived assets can download early. */
   pending_catalog_commit?: boolean
+  /** The Release for this ordinary declaration completed during the current catalog refresh. */
+  catalog_release_ready?: boolean
   /** Explicitly discovered mirror outside the active region; never auto-refresh. */
   region_alternative?: boolean
   file_conflicts?: MapFileConflict[]

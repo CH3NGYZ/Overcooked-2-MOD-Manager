@@ -10,7 +10,10 @@ use super::transport::load_document;
 use crate::config::ConfigError;
 use crate::models::MapRepositoryConfig;
 use crate::repository_sources::SourceLocation;
-use std::collections::HashSet;
+use futures_util::{StreamExt, future::join_all, stream};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
+use tokio::sync::mpsc;
 
 /// 内置地图索引的资源名。
 pub const BUILTIN_MAP_INDEX: &str = "maps.toml";
@@ -171,7 +174,7 @@ const MAX_MAP_SOURCE_DEPTH: usize = 3;
 ///
 /// 每份文档先发布自身地图及下级标题，再按声明顺序读取子源。
 /// 源状态通过观察器增量发布，进程内声明表供局部分支重试；地图声明仍跟随条目落盘。
-/// 所有 TOML 完成后再读取 Release 派生源，失败源保持空卡片并保留错误。
+/// 已声明的 Release 派生源与后续文档独立推进，失败源保持空卡片并保留错误。
 /// 官方与内置 TOML 都从本次包读取；release-tags 仍沿原 API 链联网。
 pub async fn load_map_tree(
     region: &str,
@@ -201,7 +204,6 @@ pub(super) async fn load_regional_tree(
     );
 
     let mut collected = Vec::new();
-    let mut deferred = Vec::new();
     let mut visited = HashSet::new();
     visited.insert(crate::repository_sources::source_address_key(
         &index.address(),
@@ -234,7 +236,7 @@ pub(super) async fn load_regional_tree(
         });
         observer.declare(node);
     }
-    load_map_document(
+    load_document_and_releases(
         index.clone(),
         &root,
         None,
@@ -243,20 +245,10 @@ pub(super) async fn load_regional_tree(
         0,
         &mut visited,
         &mut collected,
-        &mut deferred,
         ctx,
+        alternatives_only,
     )
     .await?;
-    if alternatives_only {
-        // Shared release-tags were already loaded by the current catalog. Do not
-        // force a second API pass on them, nor discover user/developer sources.
-        deferred.retain(|target| {
-            !target.label.matches_region(&ctx.config.region)
-                && !crate::models::is_developer_source(Some(&target.label.id))
-                && !crate::community::is_source(&target.label.id)
-        });
-    }
-    load_deferred(deferred, &mut collected, ctx, region).await;
     /*
      * 社区发现的地图源排在官方源之后：官方索引是人工维护的权威条目，
      * 身份撞车时保留官方那份（见 `append_community_map_maps` 的去重）。
@@ -285,11 +277,51 @@ pub(super) async fn load_map_document(
     deferred: &mut Vec<SourceTarget>,
     ctx: &MapSourceContext<'_>,
 ) -> Result<(), ConfigError> {
+    let maps = TreeMaps::new(std::mem::take(collected));
+    let addresses = Mutex::new(std::mem::take(visited));
+    let pending_releases = Mutex::new(std::mem::take(deferred));
+    let result = walk_map_document(
+        location,
+        label,
+        parent_id,
+        builtin,
+        region,
+        depth,
+        &addresses,
+        &maps,
+        &pending_releases,
+        ctx,
+        None,
+    )
+    .await;
+    *visited = addresses.into_inner().unwrap();
+    *deferred = pending_releases.into_inner().unwrap();
+    *collected = maps.finish();
+    if let Some(observer) = ctx.observer {
+        observer.sort_by_source(collected, |map| map.source_id.as_deref());
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn walk_map_document(
+    location: SourceLocation,
+    label: &SourceLabel,
+    parent_id: Option<&str>,
+    builtin: bool,
+    region: &str,
+    depth: usize,
+    visited: &Mutex<HashSet<(String, String)>>,
+    maps: &TreeMaps,
+    deferred: &Mutex<Vec<SourceTarget>>,
+    ctx: &MapSourceContext<'_>,
+    queue: Option<&ReleaseQueue<'_>>,
+) -> Result<(), ConfigError> {
     if !label.matches_region(region) {
         return Ok(());
     }
     if let Some(observer) = ctx.observer {
-        observer.publish(&label.id, "loading", None, collected);
+        maps.publish(observer, &label.id, "loading", None);
     }
     let loaded = if crate::models::is_developer_source(Some(&label.id))
         && crate::repository_sources::package_document_path(&location).is_none()
@@ -307,7 +339,7 @@ pub(super) async fn load_map_document(
         Ok(document) => document,
         Err(error) => {
             if let Some(observer) = ctx.observer {
-                observer.publish(&label.id, "error", Some(error.to_string()), collected);
+                maps.publish(observer, &label.id, "error", Some(error.to_string()));
             }
             return Err(error);
         }
@@ -350,14 +382,32 @@ pub(super) async fn load_map_document(
         // ID 必须跨刷新稳定，否则重建条目会丢失缓存与关系快照的关联。
         // 用「源 ID + 身份」派生，重建出来的地图能接回上一次的缓存。
         map.id = map_repository_id(&label.id, &map);
-        collect_available_map(collected, map, region, ctx.observer);
+        collect_available_map(
+            &mut maps.0.lock().unwrap().committed,
+            map,
+            region,
+            ctx.observer,
+        );
     }
 
     if let Some(observer) = ctx.observer {
-        observer.publish(&label.id, "ready", None, collected);
+        maps.publish(observer, &label.id, "ready", None);
     }
 
-    for mut child in document.map_sources {
+    let mut children = document.map_sources;
+    if queue.is_some() {
+        // A parsed document already contains all inline maps and Release declarations.
+        children.sort_by_key(|child| child.mode == MapSourceMode::Document);
+    }
+    let mut releases = Vec::new();
+    let mut pending = Vec::new();
+    for mut child in children {
+        if child.mode == MapSourceMode::Document
+            && !releases.is_empty()
+            && let Some(queue) = queue
+        {
+            queue.submit(std::mem::take(&mut releases), ctx);
+        }
         // 地区不匹配的子源整个跳过：它的地址对当前用户没有意义，
         // 请求它只会换来一次 404 和一条无从处理的错误
         if !crate::config::region_matches(child.region.as_deref(), region) {
@@ -395,18 +445,23 @@ pub(super) async fn load_map_document(
             MapSourceMode::Repository => {
                 match build_declaration_map(&child, &child_label, child_builtin, &location) {
                     Ok(map) => {
-                        collect_available_map(collected, map, region, ctx.observer);
+                        collect_available_map(
+                            &mut maps.0.lock().unwrap().committed,
+                            map,
+                            region,
+                            ctx.observer,
+                        );
                         if let Some(observer) = ctx.observer {
-                            observer.publish(&child_label.id, "ready", None, collected);
+                            maps.publish(observer, &child_label.id, "ready", None);
                         }
                     }
                     Err(error) => {
                         if let Some(observer) = ctx.observer {
-                            observer.publish(
+                            maps.publish(
+                                observer,
                                 &child_label.id,
                                 "error",
                                 Some(error.to_string()),
-                                collected,
                             );
                         }
                     }
@@ -420,7 +475,7 @@ pub(super) async fn load_map_document(
              * 同一个源下面。
              */
             MapSourceMode::ReleaseTags => {
-                deferred.push(SourceTarget {
+                releases.push(SourceTarget {
                     sequence: 0,
                     node: SourceNode {
                         note_i18n: child.note_i18n.clone(),
@@ -438,6 +493,9 @@ pub(super) async fn load_map_document(
                     depth: depth + 1,
                     declaration: Some(child.clone()),
                 });
+                if queue.is_none() {
+                    deferred.lock().unwrap().append(&mut releases);
+                }
                 continue;
             }
             MapSourceMode::Document => {}
@@ -448,11 +506,11 @@ pub(super) async fn load_map_document(
          */
         if depth + 1 > MAX_MAP_SOURCE_DEPTH {
             if let Some(observer) = ctx.observer {
-                observer.publish(
+                maps.publish(
+                    observer,
                     &child_label.id,
                     "error",
                     Some("source.tomlInvalid".into()),
-                    collected,
                 );
             }
             log::warn!(
@@ -466,7 +524,7 @@ pub(super) async fn load_map_document(
             Ok(location) => location,
             Err(error) => {
                 if let Some(observer) = ctx.observer {
-                    observer.publish(&child_label.id, "error", Some(error.to_string()), collected);
+                    maps.publish(observer, &child_label.id, "error", Some(error.to_string()));
                 }
                 // 单个子源地址写错不该让整棵树失败：其余作者的地图仍然可用
                 log::warn!(
@@ -483,39 +541,54 @@ pub(super) async fn load_map_document(
             continue;
         }
         let key = crate::repository_sources::source_address_key(&child_location.address(), None);
-        if !visited.insert(key) {
+        if !visited.lock().unwrap().insert(key) {
             if let Some(observer) = ctx.observer {
-                observer.publish(
+                maps.publish(
+                    observer,
                     &child_label.id,
                     "error",
                     Some("source.tomlInvalid".into()),
-                    collected,
                 );
             }
             log::warn!("检测到地图源循环引用，跳过：源={}", child.id);
             continue;
         }
-        let boxed = Box::pin(load_map_document(
-            child_location,
-            &child_label,
-            Some(&label.id),
-            child_builtin,
-            region,
-            depth + 1,
-            visited,
-            collected,
-            deferred,
-            ctx,
-        ))
-        .await;
-        if let Err(error) = boxed {
-            log::warn!(
-                "地图子源加载失败，跳过：源={}，原因={}",
-                child_label.id,
-                error
-            );
-        }
+        pending.push((child_location, child_label, child_builtin));
     }
+    if let Some(queue) = queue {
+        queue.submit(releases, ctx);
+    }
+    // The document walk advances independently; progress still uses source declaration order.
+    join_all(
+        pending
+            .into_iter()
+            .map(|(child_location, child_label, child_builtin)| {
+                Box::pin(async move {
+                    if let Err(error) = walk_map_document(
+                        child_location,
+                        &child_label,
+                        Some(&label.id),
+                        child_builtin,
+                        region,
+                        depth + 1,
+                        visited,
+                        maps,
+                        deferred,
+                        ctx,
+                        queue,
+                    )
+                    .await
+                    {
+                        log::warn!(
+                            "地图子源加载失败，跳过：源={}，原因={}",
+                            child_label.id,
+                            error
+                        );
+                    }
+                })
+            }),
+    )
+    .await;
     Ok(())
 }
 
@@ -537,67 +610,227 @@ fn collect_available_map(
     }
 }
 
-/// Release-derived sources begin only after every TOML has settled.
-pub(super) async fn load_deferred(
-    mut targets: Vec<SourceTarget>,
-    collected: &mut Vec<MapRepositoryConfig>,
-    ctx: &MapSourceContext<'_>,
-    region: &str,
-) {
-    if !targets.is_empty() {
-        log::info!(
-            "开始按仓库的 Release 列表刷新地图：待处理源={}，列表来自仓库 API 或缓存",
-            targets.len()
-        );
+// Every progress event is a full snapshot, including other sources' current pages.
+struct TreeMaps(Mutex<TreeSnapshot>);
+
+struct TreeSnapshot {
+    committed: Vec<MapRepositoryConfig>,
+    releases: BTreeMap<usize, Vec<MapRepositoryConfig>>,
+}
+
+impl TreeMaps {
+    fn new(committed: Vec<MapRepositoryConfig>) -> Self {
+        Self(Mutex::new(TreeSnapshot {
+            committed,
+            releases: BTreeMap::new(),
+        }))
     }
-    targets.sort_by_key(|target| {
-        let bound = ctx.previous_for(&target.label.id);
-        !bound.iter().any(|map| {
-            crate::api_scheduler::is_installed(&map.provider, &map.username, &map.repository)
-        })
-    });
-    for target in targets {
-        if !target.label.matches_region(region) {
-            continue;
+
+    fn publish(&self, observer: &SourceObserver, id: &str, status: &str, error: Option<String>) {
+        let maps = self.0.lock().unwrap();
+        let snapshot = maps
+            .committed
+            .iter()
+            .chain(maps.releases.values().flatten())
+            .cloned()
+            .collect::<Vec<_>>();
+        observer.publish(id, status, error, &snapshot);
+    }
+
+    fn finish(self) -> Vec<MapRepositoryConfig> {
+        let TreeSnapshot {
+            mut committed,
+            releases,
+        } = self.0.into_inner().unwrap();
+        committed.extend(releases.into_values().flatten());
+        committed
+    }
+}
+
+// Pending declarations don't use a worker slot. Bounded lanes allow each
+// provider to progress independently while all HTTP reads use the existing gate.
+type ReleaseJob = (usize, SourceTarget);
+
+struct ReleaseQueue<'a> {
+    lanes: [mpsc::UnboundedSender<ReleaseJob>; 3],
+    next: std::sync::atomic::AtomicUsize,
+    region: &'a str,
+    alternatives_only: bool,
+}
+
+impl ReleaseQueue<'_> {
+    fn submit(&self, mut targets: Vec<SourceTarget>, ctx: &MapSourceContext<'_>) {
+        targets.sort_by_key(|target| {
+            !ctx.previous.iter().any(|map| {
+                map.source_id.as_deref() == Some(&target.label.id)
+                    && crate::api_scheduler::is_installed(
+                        &map.provider,
+                        &map.username,
+                        &map.repository,
+                    )
+            })
+        });
+        for target in targets {
+            if !target.label.matches_region(self.region)
+                || self.alternatives_only
+                    && (target.label.matches_region(&ctx.config.region)
+                        || crate::models::is_developer_source(Some(&target.label.id))
+                        || crate::community::is_source(&target.label.id))
+            {
+                continue;
+            }
+            let Some(declaration) = &target.declaration else {
+                continue;
+            };
+            let lane = match declaration
+                .provider
+                .as_ref()
+                .unwrap_or(&crate::models::Provider::Github)
+            {
+                crate::models::Provider::Github => 0,
+                crate::models::Provider::Gitee => 1,
+                crate::models::Provider::Gitcode => 2,
+            };
+            let index = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.lanes[lane]
+                .send((index, target))
+                .expect("release lane lives until declaration is done");
         }
-        let Some(declaration) = target.declaration else {
-            continue;
-        };
+    }
+}
+
+async fn load_release_lane(
+    receiver: mpsc::UnboundedReceiver<ReleaseJob>,
+    maps: &TreeMaps,
+    ctx: &MapSourceContext<'_>,
+) {
+    stream::unfold(receiver, |mut rx| async {
+        rx.recv().await.map(|job| (job, rx))
+    })
+    .map(|(index, target)| async move {
+        let id = &target.label.id;
         if let Some(observer) = ctx.observer {
-            observer.publish(&target.label.id, "loading", None, collected);
+            maps.publish(observer, id, "loading", None);
         }
-        let preview = |maps: Vec<MapRepositoryConfig>| {
+        let preview = |preview| {
+            maps.0.lock().unwrap().releases.insert(index, preview);
             if let Some(observer) = ctx.observer {
-                observer.publish_preview(&target.label.id, collected, &maps);
+                maps.publish(observer, id, "loading", None);
             }
         };
-        match load_release_tag_maps_with_preview(
-            &declaration,
+        let result = load_release_tag_maps_with_preview(
+            target.declaration.as_ref().unwrap(),
             &target.label,
             target.builtin,
             &target.origin,
             ctx,
-            if ctx.observer.is_some() {
-                Some(&preview)
-            } else {
-                None
-            },
+            ctx.observer
+                .map(|_| &preview as &(dyn Fn(Vec<MapRepositoryConfig>) + Sync)),
         )
-        .await
-        {
-            Ok(maps) => {
-                collected.extend(maps);
-                if let Some(observer) = ctx.observer {
-                    observer.publish(&target.label.id, "ready", None, collected);
-                }
+        .await;
+        let error = match result {
+            Ok(loaded) => {
+                maps.0.lock().unwrap().releases.insert(index, loaded);
+                None
             }
             Err(error) => {
-                if let Some(observer) = ctx.observer {
-                    observer.publish(&target.label.id, "error", Some(error), collected);
-                }
+                maps.0.lock().unwrap().releases.remove(&index);
+                Some(error)
             }
+        };
+        if let Some(observer) = ctx.observer {
+            maps.publish(
+                observer,
+                id,
+                if error.is_some() { "error" } else { "ready" },
+                error,
+            );
         }
+    })
+    .buffer_unordered(4)
+    .for_each(|()| async {})
+    .await;
+}
+
+async fn schedule_releases<'a, F>(
+    region: &'a str,
+    alternatives_only: bool,
+    maps: &TreeMaps,
+    ctx: &MapSourceContext<'_>,
+    produce: impl FnOnce(ReleaseQueue<'a>) -> F,
+) -> F::Output
+where
+    F: Future,
+{
+    let [(a, ar), (b, br), (c, cr)] = std::array::from_fn(|_| mpsc::unbounded_channel());
+    let queue = ReleaseQueue {
+        lanes: [a, b, c],
+        next: Default::default(),
+        region,
+        alternatives_only,
+    };
+    let (result, (), (), ()) = tokio::join!(
+        produce(queue),
+        load_release_lane(ar, maps, ctx),
+        load_release_lane(br, maps, ctx),
+        load_release_lane(cr, maps, ctx)
+    );
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn load_document_and_releases(
+    location: SourceLocation,
+    label: &SourceLabel,
+    parent_id: Option<&str>,
+    builtin: bool,
+    region: &str,
+    depth: usize,
+    visited: &mut HashSet<(String, String)>,
+    collected: &mut Vec<MapRepositoryConfig>,
+    ctx: &MapSourceContext<'_>,
+    alternatives_only: bool,
+) -> Result<(), ConfigError> {
+    let maps = TreeMaps::new(std::mem::take(collected));
+    let addresses = Mutex::new(std::mem::take(visited));
+    let deferred = Mutex::new(Vec::new());
+    let result = schedule_releases(region, alternatives_only, &maps, ctx, async |queue| {
+        walk_map_document(
+            location,
+            label,
+            parent_id,
+            builtin,
+            region,
+            depth,
+            &addresses,
+            &maps,
+            &deferred,
+            ctx,
+            Some(&queue),
+        )
+        .await
+    })
+    .await;
+    *visited = addresses.into_inner().unwrap();
+    *collected = maps.finish();
+    if let Some(observer) = ctx.observer {
+        observer.sort_by_source(collected, |map| map.source_id.as_deref());
     }
+    result
+}
+
+pub(super) async fn load_deferred(
+    targets: Vec<SourceTarget>,
+    collected: &mut Vec<MapRepositoryConfig>,
+    ctx: &MapSourceContext<'_>,
+    region: &str,
+) {
+    let maps = TreeMaps::new(std::mem::take(collected));
+    schedule_releases(region, false, &maps, ctx, async |queue| {
+        queue.submit(targets, ctx)
+    })
+    .await;
+    *collected = maps.finish();
     if let Some(observer) = ctx.observer {
         observer.sort_by_source(collected, |map| map.source_id.as_deref());
     }
@@ -622,7 +855,6 @@ pub(crate) async fn load_map_branch(
         .filter(|map| !map.source_id.as_ref().is_some_and(|id| ids.contains(id)))
         .cloned()
         .collect();
-    let mut deferred = Vec::new();
     if !target.label.matches_region(region) {
         observer.remove(&ids);
         observer.sort_by_source(&mut collected, |map| map.source_id.as_deref());
@@ -654,7 +886,7 @@ pub(crate) async fn load_map_branch(
                 None,
             )]);
             // The observer retains the failed node; its old cards stay removed.
-            let _ = load_map_document(
+            let _ = load_document_and_releases(
                 location,
                 &target.label,
                 target.node.parent_id.as_deref(),
@@ -663,12 +895,14 @@ pub(crate) async fn load_map_branch(
                 target.depth,
                 &mut visited,
                 &mut collected,
-                &mut deferred,
                 ctx,
+                false,
             )
             .await;
         }
-        MapSourceMode::ReleaseTags => deferred.push(target.clone()),
+        MapSourceMode::ReleaseTags => {
+            load_deferred(vec![target], &mut collected, ctx, region).await
+        }
         MapSourceMode::Repository => {
             if let Some(declaration) = &target.declaration {
                 match build_declaration_map(
@@ -688,7 +922,7 @@ pub(crate) async fn load_map_branch(
             }
         }
     }
-    load_deferred(deferred, &mut collected, ctx, region).await;
+    observer.sort_by_source(&mut collected, |map| map.source_id.as_deref());
     Ok(collected)
 }
 
@@ -701,3 +935,7 @@ mod region_tests;
 #[cfg(test)]
 #[path = "tree_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "scheduling_tests.rs"]
+mod scheduling_tests;

@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "OC2ModManager",
   "mainBinaryName": "OC2ModManager",
-  "version": "2.6.9",
+  "version": "2.6.10",
   "identifier": "com.ch3ngyz.oc2.modmanager",
   "build": {
     "frontendDist": "../dist",
@@ -32,7 +32,7 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": "all",
+    "targets": ["nsis", "app", "dmg"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -46,9 +46,6 @@
     "windows": {
       "webviewInstallMode": {
         "type": "skip"
-      },
-      "wix": {
-        "template": "wix/main.wxs"
       },
       "nsis": {
         "installMode": "currentUser",

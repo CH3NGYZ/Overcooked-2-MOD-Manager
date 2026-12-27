@@ -101,7 +101,7 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
 }
 
 #[test]
-fn private_qingyu_api_route_uses_anonymous_ghapi_targets_only() {
+fn private_qingyu_api_route_uses_configured_anonymous_proxy_targets() {
     use crate::models::RepositoryKind;
     let mut repo = api_test_repository();
     repo.provider = Provider::Github;
@@ -116,21 +116,26 @@ fn private_qingyu_api_route_uses_anonymous_ghapi_targets_only() {
     let targets = route
         .targets(&official, Some("client-token-must-not-be-forwarded"))
         .unwrap();
-    assert_eq!(targets.len(), 2);
-    assert_eq!(targets[0].1, None);
-    assert_eq!(targets[0].2.as_deref(), Some("gh-api-qingyu-private-eo-cf"));
-    assert_eq!(targets[1].1, None);
-    assert_eq!(targets[1].2.as_deref(), Some("gh-api-qingyu-private-eo"));
-    let primary = Url::parse(&targets[0].0).unwrap();
-    let expected_primary_host = ["ghapi", "ch3ng", "top"].join(".");
-    assert_eq!(primary.host_str(), Some(expected_primary_host.as_str()));
-    let backup = Url::parse(&targets[1].0).unwrap();
-    assert_eq!(backup.host_str(), Some("ghapi.5882778.xyz"));
-    for target in [primary, backup] {
+    let expected = [
+        (
+            "gh-api-qingyu-private-cf",
+            "https://qingxue-private-map-bundle-api.ch3ng.top/",
+        ),
+        ("gh-api-qingyu-private-eo-cf", "https://ghapi.ch3ng.top/"),
+        ("gh-api-qingyu-private-eo", "https://ghapi.5882778.xyz/"),
+    ];
+    assert_eq!(targets.len(), expected.len());
+    let official = Url::parse(&official).unwrap();
+    for ((url, token, proxy_id), (id, base)) in targets.into_iter().zip(expected) {
+        assert_eq!(token, None);
+        assert_eq!(proxy_id.as_deref(), Some(id));
+        let target = Url::parse(&url).unwrap();
+        assert_eq!(target.origin(), Url::parse(base).unwrap().origin());
         assert_eq!(
             target.path(),
             "/repos/QingyuQingxue/OC2-Map-Bundle/releases"
         );
+        assert_eq!(target.query(), official.query());
     }
 }
 

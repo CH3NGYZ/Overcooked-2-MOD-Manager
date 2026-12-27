@@ -33,10 +33,11 @@ test('proxy fixture explicitly restores blocking socket IO with bounded reads an
   assert.ok(server.indexOf('set_nonblocking(false)') < server.indexOf('stream.read('))
 })
 
-test('the release workflow builds only Windows and both macOS architectures', () => {
+test('the release workflow builds Windows x64 and both macOS architectures', () => {
   const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc']
   assert.deepEqual(Object.keys(BUILD_KEYS).sort(), targets)
-  assert.equal(PLATFORM_KEYS.length, 4)
+  assert.deepEqual(PLATFORM_KEYS.slice().sort(), ['windows-x86_64-nsis', 'darwin-aarch64-app', 'darwin-x86_64-app'].sort())
+  assert.equal(PLATFORM_KEYS.length, 3)
   const workflow = source('.github/workflows/build.yml')
   const declared = [...workflow.matchAll(/^\s+target: '([^']+)'$/gm)].map(match => match[1]).sort()
   assert.deepEqual(declared, targets)
@@ -45,6 +46,33 @@ test('the release workflow builds only Windows and both macOS architectures', ()
   assert.doesNotMatch(workflow, /apt-get|libwebkit2gtk|libappindicator|libfuse/)
   const capabilities = JSON.parse(source('src-tauri/capabilities/default.json'))
   assert.deepEqual(capabilities.platforms.slice().sort(), ['macOS', 'windows'])
+  assert.match(workflow, /--bundles \$\{\{ matrix\.target == 'x86_64-pc-windows-msvc' && 'nsis' \|\| 'app,dmg' \}\}/)
+  assert.match(build, /node scripts\/build-release\.mjs build --target \$\{\{ matrix\.target \}\} --bundles \$\{\{ matrix\.target == 'x86_64-pc-windows-msvc' && 'nsis' \|\| 'app,dmg' \}\}/)
+  assert.match(workflow, /Attach unsigned Microsoft Store MSIX to the release draft/)
+  assert.match(workflow, /scripts\/package-msix\.ps1/)
+  assert.match(workflow, /scripts\/release\.mjs msix \$env:RELEASE_ID \$package/)
+})
+
+test('Intel macOS bundles collect an architecture-specific updater for release 2.6.10', t => {
+  const target = 'x86_64-apple-darwin'
+  const version = '2.6.10'
+  assert.deepEqual(buildUpdateKeys([], target), ['darwin-x86_64-app'])
+  assert.deepEqual(buildUpdateKeys(['--bundles', 'app,dmg'], target), ['darwin-x86_64-app'])
+  assert.throws(() => buildUpdateKeys(['--bundles', 'dmg'], target), /must include an updater bundle/)
+  for (const arch of ['x64', 'x86_64', 'amd64']) {
+    assert.equal(updateAssetKey(`OC2ModManager_${arch}.app.tar.gz`, version), 'darwin-x86_64-app')
+    assert.equal(updateAssetKey(`OC2ModManager_${version}_${arch}.app.tar.gz`, version), 'darwin-x86_64-app')
+  }
+  assert.equal(updateAssetKey(`OC2ModManager_${version}_x64.dmg`, version), undefined)
+  assert.equal(updateAssetKey('OC2ModManager_2.6.9_x64.app.tar.gz', version), undefined)
+  const root = mkdtempSync(join(tmpdir(), 'oc2-intel-updater-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'macos'))
+  writeFileSync(join(root, 'macos/OC2ModManager.app.tar.gz'), 'Intel updater fixture')
+  const packages = updateFiles(root, target, version)
+  assert.deepEqual([...packages.keys()], ['darwin-x86_64-app'])
+  assert.equal(packages.get('darwin-x86_64-app').name, 'OC2ModManager_x64.app.tar.gz')
+  assert.throws(() => updateFiles(root, 'aarch64-apple-darwin', version, ['darwin-x86_64-app']), /Unsupported release build target/)
 })
 
 test('Linux targets and package formats cannot enter release, cache, or update selection', () => {
@@ -194,7 +222,7 @@ test('cache files exclude the shipped application and only restore compiler outp
 test('legacy caches validate the whole snapshot but restore only current dependencies', t => {
   const root = mkdtempSync(join(tmpdir(), 'oc2-legacy-cache-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const context = cacheContext({ root, target: 'x86_64-apple-darwin', rustc: 'matching',
+  const context = cacheContext({ root, target: 'aarch64-apple-darwin', rustc: 'matching',
     cargoHome: join(root, 'cargo'), npmCache: join(root, 'npm') })
   const legacy = { ...context, cache: join(root, 'src-tauri/target/ci-build-cache') }
   // v2.5.15 snapshot with four one-byte files. The budget includes both application outputs.

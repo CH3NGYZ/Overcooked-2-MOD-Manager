@@ -34,7 +34,6 @@ fn fixture(provider: Provider) -> serde_json::Value {
     };
     let platforms = [
         ("windows-x86_64-nsis", "OC2ModManager_9.0.0_x64-setup.exe"),
-        ("windows-x86_64-msi", "OC2ModManager_9.0.0_x64_en-US.msi"),
         ("darwin-aarch64-app", "OC2ModManager_aarch64.app.tar.gz"),
         ("darwin-x86_64-app", "OC2ModManager_x64.app.tar.gz"),
     ]
@@ -184,26 +183,29 @@ fn current_bundled_proxy_ids_keep_the_official_installer_fallbacks() {
             .iter()
             .map(InstallerChannel::name)
             .collect::<Vec<_>>(),
-        ["GitHub", "EdgeOne", "Cloudflare"]
+        ["GitHub", "Cloudflare", "EdgeOne"]
     );
     let url = info.installer_url.as_deref().unwrap();
     assert_eq!(sources[0].endpoint, url);
     assert!(sources.iter().all(|source| source.identity.is_some()));
-    assert_eq!(sources[1].id, "github-proxy:oc2gh-release-eo");
-    assert_eq!(sources[2].id, "github-proxy:oc2gh-release-cf");
+    assert_eq!(sources[1].id, "github-proxy:gh-release-public-eo-cf");
+    assert_eq!(sources[2].id, "github-proxy:gh-release-public-eo");
     assert_eq!(
         sources[1].endpoint,
-        url.replacen("github.com", "oc2gh.5882778.xyz", 1)
+        url.replacen("github.com", "gh.ch3ng.top", 1)
     );
     assert_eq!(
         sources[2].endpoint,
-        url.replacen("github.com", "oc2gh.ch3ng.top", 1)
+        url.replacen("github.com", "gh.5882778.xyz", 1)
     );
     if policy.plans.contains_key("github-global") {
         let mut policy = policy;
-        policy.proxies.remove("oc2gh-release-eo").unwrap();
-        policy.proxies.get_mut("oc2gh-release-cf").unwrap().template =
-            "https://oc2gh.ch3ng.top/extra/{url_path}".into();
+        policy.proxies.remove("gh-release-public-eo").unwrap();
+        policy
+            .proxies
+            .get_mut("gh-release-public-eo-cf")
+            .unwrap()
+            .template = "https://oc2gh.ch3ng.top/extra/{url_path}".into();
         let sources =
             installer_package_sources(Some(&policy), InstallerRegion::International, &info)
                 .unwrap();
@@ -288,14 +290,13 @@ fn a_saved_release_proxy_cannot_remove_direct_or_change_the_official_path() {
 }
 
 #[test]
-fn each_released_format_is_selected_from_json_without_api_size_or_digest() {
+fn each_supported_release_format_is_selected_from_json_without_api_size_or_digest() {
     for provider in INSTALLER_PROVIDERS {
         let route = direct(provider.clone());
         let github = provider == Provider::Github;
         let document = fixture(provider);
         for (os, arch, kind) in [
             ("windows", "x86_64", "exe"),
-            ("windows", "x86_64", "msi"),
             ("macos", "aarch64", "app"),
             ("macos", "x86_64", "app"),
         ] {

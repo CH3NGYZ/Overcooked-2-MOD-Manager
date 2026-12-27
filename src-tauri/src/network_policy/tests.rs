@@ -187,7 +187,10 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         );
     }
     assert_eq!(groups.avatar_proxies[0].id, "cors-isteed-avatar");
-    for map_id in ["oc2gh-release-cf", "oc2gh-release-eo"] {
+    for map_id in [
+        "gh-release-qingyu-private-eo-cf",
+        "gh-release-qingyu-private-eo",
+    ] {
         let map = &snapshot.proxies[map_id];
         assert_eq!(map.access, Access::Private);
         assert_eq!(map.name, map_id);
@@ -334,6 +337,19 @@ fn gitcode_webapi_is_default_only_for_public_api_routes_and_respects_explicit_v5
 }
 
 #[test]
+fn bundled_private_map_proxies_can_opt_into_cloudflare_preferred_ip() {
+    let policy = NetworkPolicy::bundled().unwrap();
+    for id in [
+        "gh-api-qingyu-private-eo-cf",
+        "gh-release-qingyu-private-eo-cf",
+    ] {
+        let proxy = &policy.proxies[id];
+        assert_eq!(proxy.access, Access::Private, "{id}");
+        assert!(proxy.use_cloudflare_preferred_ip, "{id}");
+    }
+}
+
+#[test]
 fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
     let snapshot = NetworkPolicy::bundled().unwrap();
     let maps = crate::repository_sources::SourceLocation::parse("maps.toml").unwrap();
@@ -361,6 +377,7 @@ fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
         assert_eq!(plan.access, Access::Private);
         assert_eq!(plan.api.cache_seconds, Some(60));
         let api_route = vec![
+            proxy_step("gh-api-qingyu-private-cf"),
             proxy_step("gh-api-qingyu-private-eo-cf"),
             proxy_step("gh-api-qingyu-private-eo"),
         ];

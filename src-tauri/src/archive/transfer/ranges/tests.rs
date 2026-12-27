@@ -1,5 +1,6 @@
 use super::*;
 
+const MIB: u64 = 1024 * KIB;
 const BLOCK: u64 = 4 * MIB;
 const QUARTER_MIB: u64 = MIB / 4;
 
@@ -17,11 +18,24 @@ fn progress(part: &mut Part, n: u64, now: Instant, rate: u64) {
 }
 
 #[test]
-fn initial_parts_fit_one_round_without_tiny_remainders() {
-    assert_eq!(initial_block_size(200 * MIB, 8), 25 * MIB);
-    assert_eq!(initial_block_size(16 * MIB, 8), BLOCK);
-    assert_eq!(initial_block_size(200 * MIB + 15, 8), 25 * MIB + 2);
-    assert_eq!(initial_block_size(BLOCK + 1, 8), BLOCK + 1);
+fn initial_parts_cover_the_asset_in_exactly_the_configured_number_of_ranges() {
+    let now = Instant::now();
+    let takeover_used = AtomicBool::new(false);
+    for total in [MIB + 1, 16 * MIB, 200 * MIB + 15, u64::MAX] {
+        for threads in 2..=crate::archive::MAX_SEGMENTS {
+            let mut schedule = Schedule::for_threads(total, threads, &takeover_used);
+            let mut cursor = 0;
+            for _ in 0..threads {
+                let work = schedule.next(threads as usize, now).unwrap();
+                assert_eq!(work.start, cursor);
+                assert!(work.end > work.start);
+                assert_eq!(work.donor, None);
+                cursor = work.end;
+                schedule.start(&work, now).unwrap();
+            }
+            assert_eq!(cursor, total);
+        }
+    }
 }
 
 #[test]

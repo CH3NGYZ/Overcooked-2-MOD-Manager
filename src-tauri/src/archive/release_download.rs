@@ -254,12 +254,10 @@ where
     ));
     let split_assets = split.then(|| assets.clone());
     let race_session = history.map(DownloadHistory::session);
-    let budget = split.then(|| tokio::sync::Semaphore::new(MAX_SEGMENTS as usize));
     let files = stream::iter(assets.into_iter().zip(plans).enumerate().map(
         |(index, (asset, planned))| {
             let volumes = volumes.clone();
             let race_session = race_session.as_ref();
-            let budget = budget.as_ref();
             async move {
                 let expected_size = expected_size(&asset);
                 // Known small assets cannot use ranges, so skip the probe.
@@ -268,8 +266,16 @@ where
                 {
                     1
                 } else {
-                    planned.download_threads
+                    planned.download_threads.clamp(1, MAX_SEGMENTS)
                 };
+                // Each active asset owns enough slots for every concurrently running candidate.
+                let candidate_count = if planned.execution.race {
+                    (planned.execution.max_parallelism as usize).min(planned.candidates.len())
+                } else {
+                    1
+                };
+                let budget = tokio::sync::Semaphore::new(threads as usize * candidate_count);
+                let budget = Some(&budget);
                 let transfer = TransferState::default();
                 let transfer = &transfer;
                 for retry in 0..=if split { 3 } else { 0 } {

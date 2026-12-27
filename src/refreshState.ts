@@ -69,6 +69,8 @@ export interface RefreshBatch<T> {
   items: readonly T[]
   /** 条目主键：用于去重、跳过正在刷的、以及结果里的 `refreshed` 计数。 */
   idOf: (item: T) => string
+  /** 使用相同键的条目共享并发上限；省略时所有条目共享同一上限。 */
+  concurrencyKey?: (item: T) => string
   /**
    * 刷一个条目，成功返回 `null`，失败返回可展示的文案。
    *
@@ -165,8 +167,7 @@ function batchFlagOf(trigger: RefreshTrigger): 'all' | 'bound' | null {
 /**
  * 建一份刷新状态。
  *
- * @param concurrency 同时刷新的条目上限（两个域都用 4：再高会被匿名 API 限流，
- *   再低则几十个仓库要排很久）。
+ * @param concurrency 每个并发键同时刷新的条目上限（没有键的调用方共用一个上限）。
  */
 export function createRefreshState(concurrency: number): RefreshState {
   const generation = ref(0)
@@ -237,6 +238,23 @@ export function createRefreshState(concurrency: number): RefreshState {
     outcome.value = value
   }
 
+  const workerPools = new Map<string | undefined, { active: number; waiting: (() => void)[] }>()
+  const acquireWorker = async (key: string | undefined) => {
+    let pool = workerPools.get(key)
+    if (!pool) {
+      pool = { active: 0, waiting: [] }
+      workerPools.set(key, pool)
+    }
+    if (pool.active < concurrency) pool.active += 1
+    else await new Promise<void>(resolve => pool.waiting.push(resolve))
+  }
+  const releaseWorker = (key: string | undefined) => {
+    const pool = workerPools.get(key)!
+    const next = pool.waiting.shift()
+    if (next) next()
+    else if (--pool.active === 0) workerPools.delete(key)
+  }
+
   const runBatch = async <T>(batch: RefreshBatch<T>): Promise<RefreshOutcome> => {
     if (schedulingPaused.value) return { trigger: batch.trigger, refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
     const ticket = generation.value
@@ -260,11 +278,19 @@ export function createRefreshState(concurrency: number): RefreshState {
      * 20 个仓库只有 4 个能在飞，其余如果还挂着旧结论，用户会以为
      * 「只有这四个在查」—— 这也是管理页那群卡片要订阅队列的原因。
      */
-    const queueIds = queue.map((item) => batch.idOf(item))
+    const queueIds = new Set(queue.map((item) => batch.idOf(item)))
+    const queues = new Map<string | undefined, { item: T; index: number }[]>()
+    queue.forEach((item, index) => {
+      const key = batch.concurrencyKey?.(item)
+      const entries = queues.get(key)
+      if (entries) entries.push({ item, index })
+      else queues.set(key, [{ item, index }])
+    })
     for (const id of queueIds) writeFlag(queued, id, true)
     beginBatch(batch.trigger)
     try {
-      const results = await mapWithConcurrency(queue, concurrency, async (item) => {
+      const results = new Array<string | null>(queue.length)
+      const runItem = async (item: T, key: string | undefined) => {
         /*
          * 轮到它了：立刻退出「排队中」。
          *
@@ -276,10 +302,22 @@ export function createRefreshState(concurrency: number): RefreshState {
          * 每个目标都一直显示「刷新中」，直到最后一个请求回来才一起变成结论：
          * 用户看到的就是「结果一批一起回来」，而不是刷一个回来一个。
          */
-        writeFlag(queued, batch.idOf(item), false)
-        if (ticket !== generation.value) return null
-        return batch.worker(item)
-      })
+        await acquireWorker(key)
+        try {
+          const id = batch.idOf(item)
+          if (!queueIds.delete(id)) return null
+          writeFlag(queued, id, false)
+          if (ticket !== generation.value) return null
+          return await batch.worker(item)
+        } finally {
+          releaseWorker(key)
+        }
+      }
+      await Promise.all([...queues].map(([key, entries]) =>
+        mapWithConcurrency(entries, concurrency, async ({ item, index }) => {
+          results[index] = await runItem(item, key)
+        }),
+      ))
       if (ticket !== generation.value) return { trigger: batch.trigger, refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
       const errors = results.filter((error): error is string => !!error)
       await batch.finalize?.()
@@ -304,6 +342,7 @@ export function createRefreshState(concurrency: number): RefreshState {
        * 只清自己这批的 id —— 另一个批次可能正排在后面。
        */
       for (const id of queueIds) writeFlag(queued, id, false)
+      queueIds.clear()
       endBatch(batch.trigger)
     }
   }

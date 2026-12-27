@@ -51,8 +51,7 @@ pub(super) fn proxy(proxy: &Proxy) -> Result<(), String> {
         || proxy.template.chars().any(char::is_control)
         || ((proxy.use_cloudflare_preferred_ip || !preferred.is_empty())
             && !parsed.domain().is_some_and(dns_name))
-        || (proxy.use_cloudflare_preferred_ip
-            && (proxy.access != Access::Public || proxy.intent == Intent::Avatar))
+        || (proxy.use_cloudflare_preferred_ip && proxy.intent == Intent::Avatar)
         || preferred.iter().any(|host| !dns_name(host))
         || (proxy.intent != Intent::Api && proxy.token_transport != TokenTransport::None)
         || (proxy.intent == Intent::Api

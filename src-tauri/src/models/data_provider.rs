@@ -188,17 +188,17 @@ mod tests {
     }
 
     #[test]
-    fn cloudflare_entry_matches_the_registered_raw_proxy_even_outside_default_routes() {
+    fn registered_raw_proxy_and_official_documents_preserve_the_repository_path() {
         let policy = crate::network_policy::NetworkPolicy::bundled().unwrap();
-        let cloudflare = policy.proxies["oc2gh-release-cf"].legacy_entry();
+        let cloudflare = policy.proxies["gh-raw-public-eo-cf"].legacy_entry();
         let github_document = DataProvider::Github.document("mods.toml");
-        let cloudflare_document = DataProvider::Cloudflare.document("mods.toml");
         assert_eq!(
             crate::github_proxies::proxy_urls(&[cloudflare], &github_document, true, None),
-            [cloudflare_document.clone()]
+            [github_document.replacen("https://github.com/", "https://gh.ch3ng.top/", 1)]
         );
         assert_eq!(
-            DataProvider::official_document_path(&cloudflare_document).as_deref(),
+            DataProvider::official_document_path(&DataProvider::Cloudflare.document("mods.toml"))
+                .as_deref(),
             Some("mods.toml")
         );
         if policy.plans.contains_key("github-cn") {
@@ -207,7 +207,7 @@ mod tests {
                 defaults
                     .raw_proxies
                     .iter()
-                    .all(|proxy| proxy.id != "oc2gh-raw-cf")
+                    .any(|proxy| proxy.id == "gh-raw-public-eo-cf")
             );
         }
     }

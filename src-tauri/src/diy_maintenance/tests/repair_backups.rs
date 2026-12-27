@@ -1,10 +1,7 @@
 use super::*;
 use crate::mod_changes::{
     session::SessionLease,
-    transaction::{
-        FileChange, Fingerprint, Mutation, RootKind, StagedFile, TransactionPath, TransactionRoots,
-        TreeChange,
-    },
+    transaction::{FileChange, Fingerprint, Mutation, RootKind, TransactionPath},
 };
 
 fn older_backup(state: &AppState, game: &Path) -> PathBuf {

@@ -4,15 +4,40 @@ use super::*;
 use controls::{ACCENTS, glyph};
 
 pub(super) struct Menu {
-    title: &'static str,
-    choices: Vec<(String, Handler)>,
-    selected: Option<usize>,
-    cursor: Option<usize>,
+    face: MenuFace,
+    actions: Vec<Handler>,
     control: Option<(SharedString, controls::ControlBounds)>,
     position: Point<Pixels>,
     focus: FocusHandle,
     previous: Option<FocusHandle>,
     pub(super) scroll: ScrollHandle,
+    placement: Cell<Option<Placement>>,
+}
+
+struct MenuFace {
+    title: &'static str,
+    labels: Vec<String>,
+    selected: Option<usize>,
+    cursor: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct Placement {
+    upwards: bool,
+    position: Point<Pixels>,
+    available: Pixels,
+    trigger_width: Pixels,
+}
+
+pub(super) struct MenuEcho {
+    face: MenuFace,
+    placement: Placement,
+    offset: Point<Pixels>,
+}
+
+enum MenuView<'a> {
+    Live(&'a Menu),
+    Retiring(&'a MenuEcho),
 }
 
 // Measure the control in the same frame as its click. Using the cursor
@@ -61,16 +86,22 @@ impl Manager {
         if let Some(index) = selected {
             scroll.scroll_to_item(index);
         }
+        let (labels, actions) = choices.into_iter().unzip();
+        self.menu_echo = None;
         self.menu = Some(Menu {
-            title,
-            choices,
-            selected,
-            cursor: None,
+            face: MenuFace {
+                title,
+                labels,
+                selected,
+                cursor: None,
+            },
+            actions,
             control: None,
             position: window.mouse_position(),
             focus,
             previous,
             scroll,
+            placement: Cell::new(None),
         });
         cx.notify();
     }
@@ -84,6 +115,15 @@ impl Manager {
                     window.blur(cx);
                 }
             }
+            self.menu_echo =
+                menu.placement
+                    .get()
+                    .filter(|_| !cx.reduce_motion())
+                    .map(|placement| MenuEcho {
+                        face: menu.face,
+                        placement,
+                        offset: menu.scroll.offset(),
+                    });
             cx.notify();
         }
     }
@@ -92,8 +132,8 @@ impl Manager {
         let handler = self
             .menu
             .as_ref()
-            .and_then(|menu| menu.choices.get(index))
-            .map(|(_, handler)| handler.clone());
+            .and_then(|menu| menu.actions.get(index))
+            .cloned();
         self.close_menu(window, cx);
         if let Some(handler) = handler {
             handler(self, window, cx);
@@ -102,8 +142,8 @@ impl Manager {
 
     fn menu_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Cx) {
         let Some(menu) = &mut self.menu else { return };
-        let current = menu.cursor.or(menu.selected);
-        let len = menu.choices.len();
+        let current = menu.face.cursor.or(menu.face.selected);
+        let len = menu.actions.len();
         let next = match event.keystroke.key.as_str() {
             "up" => Some(current.map_or(len - 1, |i| (i + len - 1) % len)),
             "down" => Some(current.map_or(0, |i| (i + 1) % len)),
@@ -122,27 +162,22 @@ impl Manager {
             _ => return,
         };
         if let (Some(index), Some(menu)) = (next, &mut self.menu) {
-            menu.cursor = Some(index);
+            menu.face.cursor = Some(index);
             menu.scroll.scroll_to_item(index);
             cx.notify();
         }
         cx.stop_propagation();
     }
 
-    pub(super) fn menu_overlay(&self, menu: &Menu, window: &Window, cx: &Cx) -> Div {
-        let p = self.palette();
+    fn menu_placement(&self, menu: &Menu, window: &Window) -> Option<Placement> {
         let size = window.viewport_size();
-        let scale = self.zoom();
         let trigger = if let Some(target) = self
             .onboarding
             .target
             .as_ref()
             .filter(|t| t.id == "diychef-more")
         {
-            let Some(button) = target.menu_anchor.get() else {
-                return div();
-            };
-            button
+            target.menu_anchor.get()?
         } else if let Some((_, button)) = &menu.control {
             button.get()
         } else {
@@ -152,37 +187,76 @@ impl Manager {
         let gap = px(5.);
         let below = size.height - trigger.bottom() - gap;
         let above = trigger.top() - gap;
-        let desired = px(288. * scale).min(size.height * 0.6);
+        let desired = px(288. * self.zoom()).min(size.height * 0.6);
         let upwards = below < desired && above > below;
-        let (anchor, position, available) = if upwards {
-            (
-                Anchor::BottomLeft,
-                trigger.origin - point(px(0.), gap),
-                above,
-            )
+        let (position, available) = if upwards {
+            (trigger.origin - point(px(0.), gap), above)
         } else {
-            (
-                Anchor::TopLeft,
-                trigger.bottom_left() + point(px(0.), gap),
-                below,
-            )
+            (trigger.bottom_left() + point(px(0.), gap), below)
         };
+        Some(Placement {
+            upwards,
+            position,
+            available,
+            trigger_width: trigger.size.width,
+        })
+    }
+
+    pub(super) fn animated_menu(&mut self, window: &mut Window, cx: &mut Cx) -> Option<Div> {
+        let sample = motion::floating(self.menu.is_some(), window, cx);
+        if let Some(menu) = &self.menu {
+            let placement = self.menu_placement(menu, window)?;
+            menu.placement.set(Some(placement));
+            return Some(self.menu_overlay(
+                MenuView::Live(menu),
+                placement,
+                sample.progress,
+                window,
+                cx,
+            ));
+        }
+        if !sample.should_render() {
+            self.menu_echo = None;
+        }
+        self.menu_echo.as_ref().map(|echo| {
+            self.menu_overlay(
+                MenuView::Retiring(echo),
+                echo.placement,
+                sample.progress,
+                window,
+                cx,
+            )
+        })
+    }
+
+    fn menu_overlay(
+        &self,
+        source: MenuView<'_>,
+        placement: Placement,
+        progress: f32,
+        window: &Window,
+        cx: &Cx,
+    ) -> Div {
+        let face = match source {
+            MenuView::Live(menu) => &menu.face,
+            MenuView::Retiring(echo) => &echo.face,
+        };
+        let p = self.palette();
+        let size = window.viewport_size();
+        let scale = self.zoom();
+        let desired = px(288. * scale).min(size.height * 0.6);
         let padding = window.rem_size() * 0.25;
         let row_height = window.rem_size() * 2.25;
-        let max_height = desired.min(available - px(12.) - padding * 2.).max(px(36.));
-        let scrollable = row_height * menu.choices.len() as f32 > max_height;
-        let mut rows = self
-            .column()
-            .gap_0()
-            .id(menu.title)
-            .max_h(max_height)
-            .overflow_y_scroll()
-            .track_scroll(&menu.scroll);
-        for (index, (label, _)) in menu.choices.iter().enumerate() {
-            let active = menu.selected == Some(index);
-            let focused = menu.cursor == Some(index);
-            let swatch = ACCENTS.get(index).filter(|_| menu.title == "nav.accent");
-            let caption = if menu.title == "tools.selectFile"
+        let max_height = desired
+            .min(placement.available - px(12.) - padding * 2.)
+            .max(px(36.));
+        let scrollable = row_height * face.labels.len() as f32 > max_height;
+        let mut rows = self.column().gap_0();
+        for (index, label) in face.labels.iter().enumerate() {
+            let active = face.selected == Some(index);
+            let focused = face.cursor == Some(index);
+            let swatch = ACCENTS.get(index).filter(|_| face.title == "nav.accent");
+            let caption = if face.title == "tools.selectFile"
                 && let Some((name, details)) = label.split_once('\n')
             {
                 self.column()
@@ -222,19 +296,23 @@ impl Manager {
                 })
                 .child(caption)
                 .when(active, |row| row.child(glyph("check", p.accent)));
-            rows = rows.child(
-                self.interactive_row(row, label, cx, move |ui, w, c| ui.pick_menu(index, w, c))
-                    .debug_selector(|| format!("menu-{index}")),
-            );
+            rows = if matches!(source, MenuView::Live(_)) {
+                rows.child(
+                    self.interactive_row(row, label, cx, move |ui, w, c| ui.pick_menu(index, w, c))
+                        .debug_selector(|| format!("menu-{index}")),
+                )
+            } else {
+                rows.child(row)
+            };
         }
-        let width = match menu.title {
+        let width = match face.title {
             "nav.theme" | "nav.uiScale" | "nav.accent" => 164.,
             "nav.language" => 202.,
             "tools.selectVersion" => {
-                let longest = menu
-                    .choices
+                let longest = face
+                    .labels
                     .iter()
-                    .map(|(v, _)| v.chars().count())
+                    .map(|v| v.chars().count())
                     .max()
                     .unwrap_or(0);
                 (66. + longest as f32 * 8.).clamp(130., 330.)
@@ -249,40 +327,65 @@ impl Manager {
             .gap_1()
             .shadow_lg()
             .w(px(width * scale)
-                .max(trigger.size.width)
-                .min(size.width - px(16.)))
-            .id("menu-panel")
-            .debug_selector(|| "menu-panel".into())
-            .tutorial_target(self, "diychef-more")
-            .occlude()
-            .track_focus(&menu.focus)
-            .on_key_down(cx.listener(Self::menu_key))
-            .child(
-                div()
-                    .relative()
-                    .child(rows)
-                    .vertical_scrollbar(&menu.scroll),
-            );
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .id("menu-backdrop")
-                    .absolute()
-                    .inset_0()
+                .max(placement.trigger_width)
+                .min(size.width - px(16.)));
+        let mut layer = div().absolute().inset_0();
+        let panel = match source {
+            MenuView::Live(menu) => {
+                layer = layer.child(
+                    div()
+                        .id("menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_click(cx.listener(|ui, _, w, c| {
+                            c.stop_propagation();
+                            ui.close_menu(w, c);
+                        })),
+                );
+                panel
+                    .id("menu-panel")
+                    .debug_selector(|| "menu-panel".into())
+                    .tutorial_target(self, "diychef-more")
                     .occlude()
-                    .on_click(cx.listener(|ui, _, w, c| {
-                        c.stop_propagation();
-                        ui.close_menu(w, c);
-                    })),
-            )
-            .child(
-                anchored()
-                    .anchor(anchor)
-                    .position(position)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(panel),
-            )
+                    .track_focus(&menu.focus)
+                    .on_key_down(cx.listener(Self::menu_key))
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                rows.id(face.title)
+                                    .max_h(max_height)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&menu.scroll),
+                            )
+                            .vertical_scrollbar(&menu.scroll),
+                    )
+                    .into_any_element()
+            }
+            MenuView::Retiring(echo) => panel
+                .child(motion::frozen_scroll(
+                    div().max_h(max_height),
+                    rows,
+                    echo.offset,
+                ))
+                .into_any_element(),
+        };
+        let floating = div().debug_selector(|| "menu-surface".into()).child(panel);
+        layer.child(
+            anchored()
+                .anchor(if placement.upwards {
+                    Anchor::BottomLeft
+                } else {
+                    Anchor::TopLeft
+                })
+                .position(placement.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(motion::floating_panel(
+                    floating,
+                    progress,
+                    placement.upwards,
+                )),
+        )
     }
 }

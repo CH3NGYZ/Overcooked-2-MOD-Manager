@@ -5,6 +5,10 @@ use std::time::Duration;
 const MODAL_DIM: u32 = 0x070910a3;
 const DRAWER_DIM: u32 = 0x05070c77;
 
+mod catalog;
+mod install;
+mod menu;
+
 fn motion(cx: &mut TestAppContext, preference: base::ReduceMotionPreference) {
     cx.update(|cx| base::set_reduce_motion_preference(preference, cx));
 }
@@ -40,6 +44,36 @@ fn dim(desktop: &Desktop, cx: &mut TestAppContext, color: u32) -> f32 {
         dim = painted.first().copied().unwrap_or(0.) / expected.a;
     });
     dim
+}
+
+fn alpha_at(
+    desktop: &Desktop,
+    cx: &mut TestAppContext,
+    selector: &'static str,
+    color: impl FnOnce(&Manager) -> Hsla,
+) -> f32 {
+    let Some(rect) = bounds(desktop, cx, selector) else {
+        return 0.;
+    };
+    let mut alpha = 0.;
+    desktop.update(cx, |ui, w, _| {
+        let rect = rect.scale(w.scale_factor());
+        let color = color(ui).alpha(1.);
+        alpha = w
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                (quad.bounds.left().0 - rect.left().0).abs() < 1.
+                    && (quad.bounds.top().0 - rect.top().0).abs() < 1.
+                    && (quad.bounds.size.width.0 - rect.size.width.0).abs() < 1.
+                    && (quad.bounds.size.height.0 - rect.size.height.0).abs() < 1.
+            })
+            .filter_map(|quad| quad.background.as_solid())
+            .filter(|bg| bg.alpha(1.) == color)
+            .map(|bg| bg.a)
+            .fold(0., f32::max);
+    });
+    alpha
 }
 
 fn advance(cx: &mut TestAppContext, ms: u64) {
@@ -94,7 +128,11 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
     let cancel = desktop.request("cancel_mod_changes");
     assert_eq!(cancel.args["plan_id"], "p");
     frame(&desktop, cx);
-    // The existing install gate waits for the host cancel reply, not for paint.
+    // The old confirmation releases its controls immediately. The existing
+    // install gate owns the same scrim until the host acknowledges cancellation.
+    assert!(bounds(&desktop, cx, "modal-panel").is_none());
+    assert!(bounds(&desktop, cx, "busy-shield").is_some());
+    assert_eq!(dim(&desktop, cx, MODAL_DIM), 1.);
     desktop.update(cx, |ui, w, c| {
         ui.receive(
             Message::Reply {
@@ -105,6 +143,9 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
             c,
         );
     });
+    frame(&desktop, cx);
+    assert!(bounds(&desktop, cx, "busy-shield").is_none());
+    assert_eq!(dim(&desktop, cx, MODAL_DIM), 1.);
     advance(cx, 50);
     frame(&desktop, cx);
     let exiting = dim(&desktop, cx, MODAL_DIM);

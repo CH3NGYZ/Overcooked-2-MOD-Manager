@@ -636,8 +636,8 @@ impl Manager {
         let target = key.clone();
         let parent = parent.map(str::to_owned);
         let header = self
-            .interactive_row(header, &self.title(item), cx, move |ui, _, _| {
-                ui.toggle_card(&target, parent.as_deref(), false);
+            .interactive_row(header, &self.title(item), cx, move |ui, w, c| {
+                ui.toggle_card_from_header(&target, parent.as_deref(), false, w, c);
             })
             .aria_expanded(expanded)
             .debug_selector(|| "managed-row".into());
@@ -663,7 +663,7 @@ impl Manager {
             .pb_4()
             .child(self.metadata_grid(item, true, map));
         let mut actions = self.row();
-        let alternatives = self.source_choices(item, true, map, cx);
+        let alternatives = self.source_choices(item, true, map, true, cx);
         let show_actions = !map || alternatives.is_some();
         if let Some(alternatives) = alternatives {
             actions = actions.child(alternatives);
@@ -727,16 +727,15 @@ impl Manager {
                 },
             ));
         }
-        if let Some(relations) = self.relation_details(item, true, map, cx) {
+        if let Some(relations) = self.installed_relation_details(item, map, cx) {
             content = content.child(relations);
         }
-        card.child(
-            content
-                .when(show_actions, |content| content.child(actions))
-                .id("local-item-details")
-                .debug_selector(|| "managed-details".into())
-                .on_click(|_, _, cx| cx.stop_propagation()),
-        )
+        let body = content
+            .when(show_actions, |content| content.child(actions))
+            .id("local-item-details")
+            .debug_selector(|| "managed-details".into())
+            .on_click(|_, _, cx| cx.stop_propagation());
+        card.child(self.card_body(&key, body))
     }
 
     fn refresh_repo(&mut self, map: bool, id: &str) {

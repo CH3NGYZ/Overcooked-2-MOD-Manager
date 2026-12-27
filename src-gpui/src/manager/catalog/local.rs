@@ -265,8 +265,8 @@ impl<'a> Package<'a> {
                 header.px_3().py_2().w_full().min_h_12(),
                 &name,
                 cx,
-                move |ui, _, _| {
-                    ui.toggle_card(&key, None, true);
+                move |ui, w, c| {
+                    ui.toggle_card_from_header(&key, None, true, w, c);
                 },
             )
             .aria_expanded(opened)
@@ -277,7 +277,7 @@ impl<'a> Package<'a> {
             for item in visible {
                 children = children.child(ui.catalog_card(item, true, false, Some(&self.key), cx));
             }
-            card = card.child(children);
+            card = card.child(ui.card_body(&self.key, children));
         }
         ui.reveal_card(card, &self.key, opened)
     }

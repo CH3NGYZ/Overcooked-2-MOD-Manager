@@ -91,11 +91,23 @@ impl Manager {
             )))
     }
 
-    pub(in crate::manager) fn popup_window(&self, popup: &Popup, w: &Window, cx: &Cx) -> Div {
+    pub(in crate::manager) fn popup_window(
+        &self,
+        popup: &Popup,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
         let p = self.palette();
         let anchor = popup.anchor.as_ref().map(|bounds| bounds.get());
         let compact = anchor.is_some();
         let tool = popup.panel;
+        // Crossing the title-bar gap and pinning an existing hover panel are
+        // direct interactions. Only the separate Tools-page window fades in.
+        let opacity = if compact {
+            1.
+        } else {
+            motion::arrival((ElementId::from("tool-window-motion"), tool.label()), w, cx)
+        };
         let size = w.viewport_size();
         let (width, content) = match tool {
             Panel::Framework => (if compact { 690. } else { 850. }, self.framework(cx)),
@@ -196,6 +208,6 @@ impl Manager {
                         ui.close_popup(w, c);
                     })),
             )
-            .child(panel)
+            .child(panel.opacity(opacity))
     }
 }

@@ -157,6 +157,7 @@ impl Manager {
         online: bool,
         kinds: &str,
         message: &str,
+        opacity: f32,
         live: Option<(&Dialog, &Cx)>,
     ) -> Div {
         let p = self.palette();
@@ -209,46 +210,20 @@ impl Manager {
                     .child(caption),
             );
         }
-        let mut body = self.column().gap_4().child(tabs);
-        body = if online {
-            let (input, submit) = if let Some((dialog, cx)) = live {
-                (
-                    Input::new(&dialog.fields[0].1)
-                        .cleanable(true)
-                        .into_any_element(),
-                    self.primary_button("download", "tools.downloadAndAnalyze", cx, |ui, _, c| {
-                        ui.submit_install_url(c)
-                    })
-                    .debug_selector(|| "install-download".into())
-                    .into_any_element(),
-                )
-            } else {
-                // No input entity or URL survives closing the panel.
-                (
-                    div()
-                        .min_h_8()
-                        .rounded_lg()
-                        .bg(rgb(p.body))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .into_any_element(),
-                    self.row()
-                        .min_h_8()
-                        .px_3()
-                        .py_1()
-                        .rounded_lg()
-                        .bg(rgb(self.brand()))
-                        .text_sm()
-                        .text_color(rgb(self.brand_text()))
-                        .child(glyph("download", self.brand_text()))
-                        .child(self.tr("tools.downloadAndAnalyze"))
-                        .into_any_element(),
-                )
-            };
-            body.child(self.sub(&format!(
+        // Both sources reuse the taller drop area so switching the source
+        // doesn't recenter the dialog (or move its tabs under the pointer).
+        let pane = self.column().gap_4().min_h_48();
+        let pane = if online {
+            let (dialog, cx) = live.expect("the URL form always leaves immediately");
+            let submit = self
+                .primary_button("download", "tools.downloadAndAnalyze", cx, |ui, _, c| {
+                    ui.submit_install_url(c)
+                })
+                .debug_selector(|| "install-download".into());
+            pane.child(self.sub(&format!(
                 "tools.pasteADirectDownloadUrlForFiles?types={kinds}"
             )))
-            .child(input)
+            .child(Input::new(&dialog.fields[0].1).cleanable(true))
             .child(self.row().justify_end().child(submit))
         } else {
             let label = format!("tools.dropFilesHereOrClickToChoose?types={kinds}");
@@ -260,15 +235,22 @@ impl Manager {
                         .id("retired-drop-zone")
                         .flex()
                         .items_center()
-                        .justify_center(),
+                        .justify_center()
+                        .flex_shrink_0(),
                     self.tr(&label),
                     "",
                 )
             };
-            body.child(target.min_h_48())
+            pane.child(target.flex_1().when(live.is_none(), motion::passive))
         };
-        body.when(!message.is_empty(), |body| {
-            body.child(self.sub(message).text_color(rgb(p.danger)))
-        })
+        let body = self
+            .column()
+            .gap_4()
+            .opacity(opacity)
+            .child(pane)
+            .when(!message.is_empty(), |body| {
+                body.child(self.sub(message).text_color(rgb(p.danger)))
+            });
+        self.column().gap_4().child(tabs).child(body)
     }
 }

@@ -187,6 +187,7 @@ impl Manager {
     }
 
     pub(super) fn apply_theme(&mut self, window: &mut Window, cx: &mut Cx) {
+        self.menu_echo = None;
         self.dark = match self.prefs.mode.as_str() {
             "light" => false,
             "dark" => true,

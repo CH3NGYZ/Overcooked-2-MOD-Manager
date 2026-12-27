@@ -3,12 +3,53 @@
 use super::*;
 use crate::manager::motion::Surface;
 
+/// Presentation from the last live frame. No control, reader entity or
+/// callback is kept mounted when the drawer is logically closed.
 pub(in crate::manager) struct DrawerEcho {
-    title: String,
-    body: String,
+    repo: Value,
+    map: bool,
     install: bool,
     tag: Option<String>,
+    requested_tag: bool,
     file: Option<String>,
+    relations: Option<relations::RelationFrame>,
+    info_scroll: ScrollHandle,
+    summary_scroll: ScrollHandle,
+    log_scroll: ScrollHandle,
+    document: documents::DocumentFrame,
+    body_opacity: f32,
+}
+
+impl DrawerEcho {
+    fn new(repo: &Value, map: bool) -> Self {
+        Self {
+            repo: repo.clone(),
+            map,
+            install: false,
+            tag: None,
+            requested_tag: false,
+            file: None,
+            relations: None,
+            info_scroll: ScrollHandle::new(),
+            summary_scroll: ScrollHandle::new(),
+            log_scroll: ScrollHandle::new(),
+            document: Default::default(),
+            body_opacity: 1.,
+        }
+    }
+
+    fn update_selection(&mut self, install: bool, tag: Option<&str>, file: Option<&str>) {
+        let version_changed = self.tag.as_deref() != tag;
+        if version_changed {
+            self.log_scroll = ScrollHandle::new();
+            self.tag = tag.map(str::to_owned);
+        }
+        if self.install != install || install && version_changed {
+            self.document = Default::default();
+        }
+        self.install = install;
+        self.file = file.map(str::to_owned);
+    }
 }
 
 #[derive(Default)]
@@ -134,7 +175,9 @@ impl Manager {
         tabs
     }
 
-    fn detail_info(&self, repo: &Value, map: bool, cx: &Cx) -> Div {
+    fn detail_info(&self, frame: &DrawerEcho, live: bool, cx: &Cx) -> Div {
+        let repo = &frame.repo;
+        let map = frame.map;
         let p = self.palette();
         let mut content = self
             .column()
@@ -184,20 +227,22 @@ impl Manager {
             } else {
                 "tools.thisRepositoryHasNoNote"
             }))
+        } else if live {
+            content.child(self.document_frame("detail-note", &note, Some(&frame.document), cx))
         } else {
-            content.child(self.document("detail-note", &note, cx))
+            content.children(frame.document.paint(self))
         };
         let mut actions = self.row();
         if !map {
             let key = text(&repo["id"]).to_owned();
-            actions = actions.child(self.action_button(
-                "book-open",
-                "README",
-                cx,
-                move |ui, _, _| ui.read_repository(&key),
-            ));
+            actions = actions.child(
+                self.action_button("book-open", "README", cx, move |ui, _, _| {
+                    ui.read_repository(&key)
+                })
+                .when(!live, motion::passive),
+            );
         }
-        if let Some(choices) = self.source_choices(repo, false, map, cx) {
+        if let Some(choices) = self.source_choices(repo, false, map, live, cx) {
             actions = actions.child(choices);
         }
         content
@@ -290,7 +335,14 @@ impl Manager {
         self.dropdown("tools.selectFile", choices, selected, w, c);
     }
 
-    fn version_summary(&self, repo: &Value, map: bool, tag: Option<&str>, cx: &Cx) -> Div {
+    fn version_summary(
+        &self,
+        repo: &Value,
+        map: bool,
+        tag: Option<&str>,
+        live: bool,
+        cx: &Cx,
+    ) -> Div {
         let p = self.palette();
         let (target, open) = menu::trigger(self, "detail-version", move |ui, w, c| {
             ui.version_menu(map, w, c)
@@ -305,10 +357,14 @@ impl Manager {
             version = version.child(
                 self.clickable(cx, open)
                     .relative()
-                    .child(target)
-                    .aria_label(self.tr("tools.selectVersion"))
-                    .debug_selector(|| "detail-version".into())
-                    .tutorial_target(self, "mods-detail-version")
+                    .when(live, |button| {
+                        button
+                            .child(target)
+                            .aria_label(self.tr("tools.selectVersion"))
+                            .debug_selector(|| "detail-version".into())
+                            .tutorial_target(self, "mods-detail-version")
+                    })
+                    .when(!live, motion::passive)
                     .min_h_8()
                     .min_w_24()
                     .px_3()
@@ -346,14 +402,15 @@ impl Manager {
                             .text_color(rgb(p.accent))
                             .gap_2()
                             .child(div().min_w_0().truncate().child(name))
-                            .child(glyph("external-link", p.accent).size_3()),
+                            .child(glyph("external-link", p.accent).size_3())
+                            .when(!live, motion::passive),
                     ),
             );
         }
         row
     }
 
-    fn release_log(&self, release: &Value, cx: &Cx) -> Div {
+    fn release_log(&self, release: &Value, frame: &DrawerEcho, live: bool, cx: &Cx) -> Div {
         let p = self.palette();
         let notes = documents::section(text(&release["body"]), &self.prefs.locale, true);
         let header = self
@@ -365,13 +422,20 @@ impl Manager {
             .when(yes(&release["prerelease"]), |row| {
                 row.child(self.badge("modsOnline.preRelease", p.accent))
             });
-        let body = if notes.trim().is_empty() {
-            self.sub("modsLocal.thisReleaseHasNoNotes")
-                .into_any_element()
+        let mut body = div().p_4();
+        body = if notes.trim().is_empty() {
+            body.child(self.sub("modsLocal.thisReleaseHasNoNotes"))
+        } else if live {
+            body.child(self.document_frame(
+                "detail-release-notes",
+                notes,
+                Some(&frame.document),
+                cx,
+            ))
         } else {
-            self.document("detail-release-notes", notes, cx)
-                .into_any_element()
+            body.children(frame.document.paint(self))
         };
+        let body = body.debug_selector(|| "release-log-content".into());
         self.column()
             .flex_1()
             .min_h_0()
@@ -387,26 +451,17 @@ impl Manager {
                     .bg(rgb(p.body))
                     .overflow_hidden()
                     .debug_selector(|| "release-log".into())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .id(SharedString::from(format!(
-                                "release-log:{}",
-                                text(&release["tag_name"])
-                            )))
-                            .child(
-                                div()
-                                    .p_4()
-                                    .debug_selector(|| "release-log-content".into())
-                                    .child(body),
-                            ),
-                    ),
+                    .child(motion::scroll_body(
+                        div().flex_1().min_h_0(),
+                        body,
+                        "release-log-scroll",
+                        &frame.log_scroll,
+                        live,
+                    )),
             )
     }
 
-    fn file_picker(&self, file: Option<&Value>, map: bool, cx: &Cx) -> Stateful<Div> {
+    fn file_picker(&self, file: Option<&Value>, map: bool, live: bool, cx: &Cx) -> Stateful<Div> {
         let p = self.palette();
         let name = file
             .map(|f| text(&f["name"]).to_owned())
@@ -415,9 +470,12 @@ impl Manager {
             menu::trigger(self, "detail-file", move |ui, w, c| ui.file_menu(map, w, c));
         self.clickable(cx, open)
             .relative()
-            .child(target)
-            .debug_selector(|| "detail-file".into())
-            .aria_label(self.tr("tools.selectFile"))
+            .when(live, |button| {
+                button
+                    .child(target)
+                    .debug_selector(|| "detail-file".into())
+                    .aria_label(self.tr("tools.selectFile"))
+            })
             .flex_1()
             .flex_shrink(1.)
             .min_w_0()
@@ -435,12 +493,15 @@ impl Manager {
             .tooltip(move |w, c| {
                 gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, c)
             })
+            .when(!live, motion::passive)
     }
 
-    fn detail_install(&self, repo: &Value, map: bool, cx: &Cx) -> (Div, Div) {
+    fn detail_install(&self, frame: &DrawerEcho, live: bool, cx: &Cx) -> (Div, Div) {
+        let repo = &frame.repo;
+        let map = frame.map;
         let p = self.palette();
         let id = text(&repo["id"]);
-        let tag = self.detail_tag(id, map);
+        let tag = frame.tag.as_deref();
         let release = releases(repo).find(|r| Some(text(&r["tag_name"])) == tag);
         let raw = !map && repo["download_mode"] == "repository_file";
         let mut content = self.column().flex_1().min_h_0().gap_4().px_5().py_4();
@@ -452,7 +513,8 @@ impl Manager {
             .py_4()
             .gap_3()
             .border_t_1()
-            .border_color(rgb(p.line));
+            .border_color(rgb(p.line))
+            .debug_selector(|| "detail-footer".into());
         let mut file = None;
         if raw {
             content = content
@@ -464,26 +526,26 @@ impl Manager {
                 text(&repo["file_path"])
             )));
         } else {
-            let summary = self
-                .column()
-                .gap_4()
-                .child(self.version_summary(repo, map, tag, cx))
-                .children(release.and_then(|_| self.relation_details(repo, false, map, cx)));
+            let summary =
+                self.column()
+                    .gap_4()
+                    .child(self.version_summary(repo, map, tag, live, cx))
+                    .children(frame.relations.as_ref().and_then(|relations| {
+                        self.paint_relation_frame(relations, repo, live, cx)
+                    }));
             // Even a release with dozens of rules must leave the log and
             // the primary action reachable at the smallest window size.
-            content = content.child(
-                div()
-                    .min_h_0()
-                    .h_auto()
-                    .max_h(relative(0.62))
-                    .overflow_y_scrollbar()
-                    .id("release-summary")
-                    .child(summary),
-            );
+            content = content.child(motion::scroll_body(
+                div().min_h_0().h_auto().max_h(relative(0.62)),
+                summary,
+                "release-summary",
+                &frame.summary_scroll,
+                live,
+            ));
             if let Some(release) = release {
-                content = content.child(self.release_log(release, cx));
+                content = content.child(self.release_log(release, frame, live, cx));
                 let files = online::available_assets(repo, release, map);
-                file = match self.detail.file.as_deref() {
+                file = match frame.file.as_deref() {
                     Some(name) => files.iter().find(|asset| asset["name"] == name).copied(),
                     None => files.first().copied(),
                 };
@@ -494,12 +556,12 @@ impl Manager {
                             .min_w_0(),
                     )
                 } else {
-                    footer.child(self.file_picker(file, map, cx))
+                    footer.child(self.file_picker(file, map, live, cx))
                 };
             } else {
                 footer = footer.child(
                     self.sub(
-                        if self.detail.tag.is_some() || repo["pinned_version"].is_string() {
+                        if frame.requested_tag || repo["pinned_version"].is_string() {
                             "modsOnline.requestedReleaseUnavailable"
                         } else if tag.is_some() {
                             "source.noInstallableRelease"
@@ -547,74 +609,73 @@ impl Manager {
                     ui.install_release(&source, map, &chosen, asset.clone(), replacement.clone());
                 })
                 .min_h_9()
-                .debug_selector(|| "detail-submit".into()),
+                .debug_selector(|| "detail-submit".into())
+                .when(!live, motion::passive),
             );
         } else if release.is_none() {
-            footer = footer.child(self.primary_button(
-                "refresh-cw",
-                "common.action.refresh",
-                cx,
-                move |ui, _, _| ui.refresh_repo(map, text(&source["id"])),
-            ));
+            footer = footer.child(
+                self.primary_button(
+                    "refresh-cw",
+                    "common.action.refresh",
+                    cx,
+                    move |ui, _, _| ui.refresh_repo(map, text(&source["id"])),
+                )
+                .when(!live, motion::passive),
+            );
         } else {
             footer = footer.child(self.sub("common.action.install").opacity(0.5));
         }
         (content, footer)
     }
 
+    pub(in crate::manager) fn active_drawer(&self) -> Option<(&str, &Value, bool)> {
+        let map = match self.page {
+            Page::OnlineMaps => true,
+            Page::OnlineMods => false,
+            _ => return None,
+        };
+        let id = self.expanded.as_deref()?;
+        Some((id, self.repository(id, map)?, map))
+    }
+
     pub(in crate::manager) fn catalog_drawer(
         &mut self,
+        scrim: Option<Div>,
         window: &mut Window,
         cx: &mut Cx,
     ) -> Option<Div> {
-        let active = match (self.page, self.expanded.as_deref()) {
-            (Page::OnlineMaps, Some(id)) => self.repository(id, true).map(|repo| (id, repo, true)),
-            (Page::OnlineMods, Some(id)) => {
-                self.repository(id, false).map(|repo| (id, repo, false))
-            }
-            _ => None,
-        };
+        let last = self.drawer_echo.take();
+        let active = self.active_drawer();
         let sample = Surface::Drawer.sample(active.is_some(), window, cx);
         if let Some((id, repo, map)) = active {
-            let live = self.live_drawer(id, repo, map, sample.progress, cx);
-            self.drawer_echo = (!cx.reduce_motion()).then(|| self.drawer_echo(repo, map));
-            return Some(live);
-        }
-        if !sample.should_render() {
-            self.drawer_echo = None;
-            return None;
-        }
-        self.drawer_echo
-            .as_ref()
-            .map(|echo| self.drawer_exit(echo, sample.progress))
-    }
-
-    fn drawer_echo(&self, repo: &Value, map: bool) -> DrawerEcho {
-        let install = self.detail.install;
-        let tag = self.detail_tag(text(&repo["id"]), map);
-        let release = releases(repo).find(|release| Some(text(&release["tag_name"])) == tag);
-        let file = release.and_then(|release| {
-            let files = online::available_assets(repo, release, map);
-            match self.detail.file.as_deref() {
-                Some(name) => files.into_iter().find(|file| file["name"] == name),
-                None => files.into_iter().next(),
+            let mut frame = last
+                .filter(|frame| frame.map == map && frame.repo["id"] == id)
+                .unwrap_or_else(|| DrawerEcho::new(repo, map));
+            if &frame.repo != repo {
+                frame.repo.clone_from(repo);
             }
-        });
-        DrawerEcho {
-            title: self.title(repo),
-            body: if install {
-                release
-                    .map(|release| {
-                        documents::section(text(&release["body"]), &self.prefs.locale, true)
-                            .to_owned()
-                    })
-                    .unwrap_or_default()
-            } else {
-                self.localized(repo, "note")
-            },
-            install,
-            tag: tag.map(str::to_owned),
-            file: file.map(|file| text(&file["name"]).to_owned()),
+            let tag = self.detail_tag(id, map);
+            frame.update_selection(self.detail.install, tag, self.detail.file.as_deref());
+            frame.requested_tag = self.detail.tag.is_some();
+            frame.relations = tag
+                .filter(|tag| frame.install && releases(repo).any(|r| r["tag_name"] == *tag))
+                .map(|tag| self.release_relation_frame((map, id.into(), tag.to_owned())));
+            frame.body_opacity = motion::content_opacity(
+                "drawer-tab",
+                (map, id.to_owned(), frame.install),
+                window,
+                cx,
+            );
+            let panel = self.render_drawer(&frame, sample.progress, true, scrim, cx);
+            self.drawer_echo = Some(frame);
+            return Some(panel);
+        }
+        if let Some(frame) = last.filter(|_| sample.should_render()) {
+            let panel = self.render_drawer(&frame, sample.progress, false, scrim, cx);
+            self.drawer_echo = Some(frame);
+            Some(panel)
+        } else {
+            scrim.map(|scrim| Self::drawer_layer().child(scrim))
         }
     }
 
@@ -642,119 +703,80 @@ impl Manager {
             .shadow_xl()
     }
 
-    fn drawer_layer(progress: f32) -> Div {
+    fn drawer_layer() -> Div {
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
             .flex()
             .justify_end()
-            .child(Surface::Drawer.backdrop(progress))
     }
 
-    fn drawer_exit(&self, echo: &DrawerEcho, progress: f32) -> Div {
-        let p = self.palette();
-        let mut panel = self
-            .drawer_panel()
-            .child(
-                self.drawer_header()
-                    .child(self.detail_tabs(echo.install, None).flex_1().min_w_0())
-                    .child(div().p_2().child(glyph("refresh-cw", p.muted)))
-                    .child(div().p_2().child(glyph("x", p.muted))),
-            )
-            .child(
-                self.column()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .gap_4()
-                    .p_5()
-                    .child(self.heading(&echo.title).text_lg())
-                    .children(
-                        echo.install
-                            .then_some(echo.tag.as_deref())
-                            .flatten()
-                            .map(|tag| self.sub(tag)),
-                    )
-                    .when(!echo.body.trim().is_empty(), |body| {
-                        body.child(documents::inert_markdown(
-                            "retiring-drawer-document",
-                            &echo.body,
-                        ))
-                    }),
-            );
-        if echo.install {
-            panel = panel.child(
-                self.row()
-                    .flex_nowrap()
-                    .flex_shrink_0()
-                    .px_5()
-                    .py_4()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(echo.file.clone().unwrap_or_default()),
-                    )
-                    .child(self.sub("common.action.install")),
-            );
-        }
-        Self::drawer_layer(progress).child(Surface::Drawer.panel(panel, progress, None))
-    }
-
-    fn live_drawer(&self, id: &str, repo: &Value, map: bool, progress: f32, cx: &Cx) -> Div {
-        let key = id.to_owned();
+    fn render_drawer(
+        &self,
+        frame: &DrawerEcho,
+        progress: f32,
+        live: bool,
+        scrim: Option<Div>,
+        cx: &Cx,
+    ) -> Div {
+        let key = text(&frame.repo["id"]).to_owned();
+        let map = frame.map;
         let header = self
             .drawer_header()
             .child(
-                self.detail_tabs(self.detail.install, Some(cx))
+                self.detail_tabs(frame.install, live.then_some(cx))
                     .flex_1()
                     .min_w_0()
-                    .debug_selector(|| "detail-tabs".into())
-                    .tutorial_target(self, "mods-detail-tabs"),
+                    .when(live, |tabs| {
+                        tabs.debug_selector(|| "detail-tabs".into())
+                            .tutorial_target(self, "mods-detail-tabs")
+                    }),
             )
-            .child(self.tool(
-                "refresh-cw",
-                "common.action.refresh",
-                cx,
-                move |ui, _, _| ui.refresh_repo(map, &key),
-            ))
+            .child(
+                self.tool(
+                    "refresh-cw",
+                    "common.action.refresh",
+                    cx,
+                    move |ui, _, _| ui.refresh_repo(map, &key),
+                )
+                .when(!live, motion::passive),
+            )
             .child(
                 self.tool("x", "nav.close", cx, |ui, _, _| ui.expand_package(None))
-                    .debug_selector(|| "detail-close".into()),
+                    .debug_selector(|| "detail-close".into())
+                    .when(!live, motion::passive),
             );
-        let (content, footer) = if self.detail.install {
-            let (body, footer) = self.detail_install(repo, map, cx);
+        let (body, footer) = if frame.install {
+            let (body, footer) = self.detail_install(frame, live, cx);
             (
-                body.into_any_element(),
-                Some(footer.tutorial_target(self, "mods-detail-install")),
+                body,
+                Some(footer.when(live, |footer| {
+                    footer.tutorial_target(self, "mods-detail-install")
+                })),
             )
         } else {
             (
-                div()
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_y_scrollbar()
-                    .id("info-pane")
-                    .child(self.detail_info(repo, map, cx))
-                    .into_any_element(),
+                motion::scroll_body(
+                    div().min_h_0().flex_1(),
+                    self.detail_info(frame, live, cx),
+                    "info-pane",
+                    &frame.info_scroll,
+                    live,
+                ),
                 None,
             )
         };
         let panel = self
             .drawer_panel()
-            .id("catalog-detail")
-            .occlude()
-            .debug_selector(|| "catalog-detail".into())
-            .tutorial_target(self, "mods-online-detail")
             .child(header)
-            .child(content)
+            .child(body.opacity(frame.body_opacity))
             .children(footer);
-        Self::drawer_layer(progress)
+        let layer = Self::drawer_layer().children(scrim);
+        if !live {
+            return layer.child(Surface::Drawer.panel(panel, progress, None));
+        }
+        layer
             .child(
                 div()
                     .id("detail-backdrop")
@@ -768,7 +790,17 @@ impl Manager {
                         c.notify();
                     })),
             )
-            .child(Surface::Drawer.panel(panel, progress, None))
+            .child(
+                Surface::Drawer.panel(
+                    panel
+                        .id("catalog-detail")
+                        .occlude()
+                        .debug_selector(|| "catalog-detail".into())
+                        .tutorial_target(self, "mods-online-detail"),
+                    progress,
+                    None,
+                ),
+            )
     }
 }
 

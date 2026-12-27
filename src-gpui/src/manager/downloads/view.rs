@@ -275,7 +275,12 @@ impl Manager {
         Some(panel)
     }
 
-    fn download_panel(&self, cx: &Cx) -> Option<Stateful<Div>> {
+    fn download_panel(
+        &self,
+        opacity: f32,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
         let state = self.transfer.as_ref()?;
         let id = state.id;
         let job = self.pending.get(&id)?;
@@ -283,10 +288,12 @@ impl Manager {
         let p = self.palette();
         let busy = self.busy("cancel_download") || state.cancelled;
         let title = if busy {
-            self.tr("download.cancelling")
+            "download.cancelling"
         } else {
-            self.tr(progress::title(text(&progress["phase"])))
+            progress::title(text(&progress["phase"]))
         };
+        let title_opacity = motion::content_opacity("download-phase", (id, title), window, cx);
+        let title = self.tr(title);
         let heading = self
             .row()
             .flex_nowrap()
@@ -309,7 +316,7 @@ impl Manager {
                 self.column()
                     .flex_1()
                     .gap_1()
-                    .child(self.heading(&title).truncate())
+                    .child(self.heading(&title).truncate().opacity(title_opacity))
                     .when(!state.file.is_empty(), |col| {
                         col.child(self.sub(&state.file).text_xs().truncate())
                     }),
@@ -330,17 +337,19 @@ impl Manager {
                 .debug_selector(|| "download-cancel".into())
                 .when(busy, |el| el.opacity(0.4)),
             );
-        let body = self.progress_body(id, progress, cx).px_5().pb_5().when(
-            !state.error.is_empty(),
-            |col| {
+        let body = self
+            .progress_body(id, progress, window, cx)
+            .px_5()
+            .pb_5()
+            .opacity(opacity)
+            .when(!state.error.is_empty(), |col| {
                 col.child(
                     div()
                         .text_sm()
                         .text_color(rgb(p.danger))
                         .child(state.error.clone()),
                 )
-            },
-        );
+            });
         Some(
             self.card()
                 .p_0()
@@ -366,36 +375,51 @@ impl Manager {
         )
     }
 
-    pub(in crate::manager) fn busy_panel(&self, cx: &Cx) -> Div {
-        let mut layer = div()
+    pub(in crate::manager) fn busy_panel(
+        &self,
+        progress: f32,
+        opacity: f32,
+        scrim: Option<Div>,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
+        let layer = div()
             .absolute()
             .inset_0()
-            .bg(rgba(0x05070c88))
             .flex()
             .items_center()
             .justify_center()
-            .child(div().id("busy-shield").absolute().inset_0().occlude());
-        if let Some(download) = self.download_panel(cx) {
-            layer = layer.child(download);
+            .children(scrim)
+            .child(
+                div()
+                    .id("busy-shield")
+                    .debug_selector(|| "busy-shield".into())
+                    .absolute()
+                    .inset_0()
+                    .occlude(),
+            );
+        let surface = motion::Surface::Modal;
+        if let Some(download) = self.download_panel(opacity, window, cx) {
+            layer.child(surface.panel(download, progress, None))
         } else {
             let content = self
                 .activity(cx)
                 .unwrap_or_else(|| self.sub("common.loading"));
-            layer = layer.child(
-                self.card()
-                    .shadow_xl()
-                    .w(px(690.))
-                    .max_w(relative(0.92))
-                    .max_h(relative(0.90))
-                    .child(
-                        div()
-                            .min_h_0()
-                            .overflow_y_scrollbar()
-                            .id("job-progress")
-                            .child(content),
-                    ),
-            );
+            let panel = self
+                .card()
+                .shadow_xl()
+                .w(px(690.))
+                .max_w(relative(0.92))
+                .max_h(relative(0.90))
+                .debug_selector(|| "job-progress".into())
+                .child(
+                    div()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .id("job-progress")
+                        .child(content.opacity(opacity)),
+                );
+            layer.child(surface.panel(panel, progress, None))
         }
-        layer
     }
 }

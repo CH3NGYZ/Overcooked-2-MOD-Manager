@@ -69,7 +69,7 @@ cargo run --locked --manifest-path src-gpui/Cargo.toml --features visual-check -
 watchexec --restart --debounce 400ms --shell=none --watch src-gpui --watch src -- cargo run --locked --manifest-path src-gpui/Cargo.toml --features visual-check --example visual-check
 ```
 
-The overlay and page timings and distances are in [motion.rs](src/manager/motion.rs). Changing them currently requires a rebuild. GPUI Kit supports experimental Rust hot patching through its optional `hot-reload` feature, but the manager and preview do not enable it. Vite only reloads the Vue compatibility UI.
+The shared timings and distances are in [motion.rs](src/manager/motion.rs). Dialogs and catalog drawers keep their 200 ms entrance and 130 ms exit. Menus use a shorter 100/90 ms transition; changing tabs or installation steps fades the body without replaying the surrounding controls. With reduced motion enabled, these transitions snap and the connecting indicator stays still. Changing the timings currently requires a rebuild. GPUI Kit supports experimental Rust hot patching through its optional `hot-reload` feature, but the manager and preview do not enable it. Vite only reloads the Vue compatibility UI.
 
 ### Start the full manager
 

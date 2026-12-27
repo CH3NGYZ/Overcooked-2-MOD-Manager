@@ -233,7 +233,8 @@ fn dependency_review_tracks_the_chosen_release_even_from_the_local_page(cx: &mut
             "nodes":[{"node_id":"old","kind":"mod","repository_id":"chef","subject_tag":"old"}],
             "evaluations":[{"node_id":"old","enabled":false,"readiness":[{"relation":{"guid":"helper"},"state":"missing"}]}]
         }))},w,c);
-        assert!(ui.reviewed_relations(c).is_some());
+        let frame = ui.reviewed_relation_frame().unwrap();
+        assert!(ui.paint_relation_frame(&frame, &Value::Null, true, c).is_some());
     });
     desktop.choose(cx, "modsOnline.versions");
     desktop.choose(cx, "new");

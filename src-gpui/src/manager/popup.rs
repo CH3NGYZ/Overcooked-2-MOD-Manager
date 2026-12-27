@@ -250,6 +250,7 @@ impl Manager {
                 .aria_label(self.tr(panel.label()))
                 .aria_expanded(active)
                 .hover(move |s| s.bg(rgb(p.tile)))
+                .active(|s| s.opacity(0.78))
                 .when(active, |b| {
                     b.bg(p.tint(p.accent)).border_color(rgb(p.accent))
                 })

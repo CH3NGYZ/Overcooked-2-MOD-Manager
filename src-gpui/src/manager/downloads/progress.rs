@@ -1,7 +1,6 @@
 //! Download presentation follows the same units, segment intervals and
 //! route selection as downloadPresentation.ts. All byte ranges are [start,end).
 use super::*;
-use std::time::Duration;
 
 pub(super) fn title(phase: &str) -> &'static str {
     match phase {
@@ -137,7 +136,13 @@ impl Manager {
         row
     }
 
-    pub(super) fn progress_body(&self, id: u64, progress: &Value, cx: &Cx) -> Div {
+    pub(super) fn progress_body(
+        &self,
+        id: u64,
+        progress: &Value,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Div {
         let p = self.palette();
         let parts = segments(progress).unwrap_or_default();
         let fraction = fraction(progress);
@@ -155,10 +160,28 @@ impl Manager {
             .rounded_full()
             .relative()
             .overflow_hidden();
+        // Keep numeric/accessible progress authoritative. Only the isolated
+        // track fill interpolates; retries and new route/segment IDs do not
+        // inherit another transfer's presentation state.
+        let track_id = ElementId::from(("download-fill", id));
+        let route = SharedString::from(format!(
+            "{}:{}:{}:{}",
+            text(&progress["file_name"]),
+            text(&progress["route"]),
+            progress["route_id"],
+            progress["race"]["primary_id"]
+        ));
+        let track_id = ElementId::from((track_id, route));
         if let Some(last) = parts.last() {
             let total = last.end as f32;
             for part in &parts {
                 let length = part.end - part.start;
+                let fill = motion::progress(
+                    part.received as f32 / length as f32,
+                    (track_id.clone(), format!("{}:{}", part.start, part.end)).into(),
+                    window,
+                    cx,
+                );
                 track = track.child(
                     div()
                         .absolute()
@@ -170,38 +193,39 @@ impl Manager {
                         })
                         .child(
                             div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
                                 .h_full()
                                 .bg(rgb(self.brand()))
                                 .when(part.start == 0, |fill| fill.rounded_l_full())
-                                .when(part.end == last.end && part.received == length, |fill| {
+                                .when(part.end == last.end && fill == 1., |fill| {
                                     fill.rounded_r_full()
                                 })
-                                .w(relative(part.received as f32 / length as f32)),
+                                .w(relative(fill)),
                         ),
                 );
             }
-        } else if let Some(f) = fraction {
-            track = track.child(
-                div()
-                    .h_full()
-                    .w(relative(f))
-                    .rounded_full()
-                    .bg(rgb(self.brand())),
-            );
-        } else if progress["phase"] != "locked_failed" {
+        } else if let Some(fraction) = fraction {
+            let value = motion::progress(fraction, track_id, window, cx);
             track = track.child(
                 div()
                     .absolute()
+                    .top_0()
+                    .left_0()
                     .h_full()
-                    .w(relative(0.32))
+                    .w(relative(value))
                     .rounded_full()
                     .bg(rgb(self.brand()))
-                    .with_animation(
-                        "download-connecting",
-                        Animation::new(Duration::from_millis(1400)).repeat(),
-                        |bar, t| bar.left(relative(t * 1.32 - 0.32)),
-                    ),
+                    .debug_selector(|| "download-fill".into()),
             );
+        } else if progress["phase"] != "locked_failed" {
+            let bar = div()
+                .absolute()
+                .h_full()
+                .rounded_full()
+                .bg(rgb(self.brand()));
+            track = track.child(motion::connecting_bar(bar, cx));
         }
         let mut body = self
             .column()

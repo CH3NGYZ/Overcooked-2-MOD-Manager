@@ -6,6 +6,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 pub(super) struct Notifications {
+    generation: usize,
     request: Option<u64>,
     timer: Option<Task<()>>,
     hovered: bool,
@@ -37,7 +38,10 @@ impl Manager {
         if let Some(id) = self.notifications.request.take() {
             self.pending.remove(&id);
         }
-        self.notifications = Notifications::default();
+        self.notifications = Notifications {
+            generation: self.notifications.generation.wrapping_add(1),
+            ..Default::default()
+        };
         self.status = crate::locale::backend_message(&self.prefs.locale, message);
         self.error = error;
     }
@@ -61,7 +65,11 @@ impl Manager {
         );
     }
 
-    pub(super) fn notification(&mut self, cx: &mut Cx) -> Option<Stateful<Div>> {
+    pub(super) fn notification(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
         if self.status.is_empty() || self.notifications.request.is_some() {
             return None;
         }
@@ -83,8 +91,14 @@ impl Manager {
         } else {
             ("circle-check", self.positive())
         };
+        let opacity = motion::arrival(
+            ("notification-motion", self.notifications.generation),
+            window,
+            cx,
+        );
         Some(
             self.row()
+                .opacity(opacity)
                 .id("notification")
                 .occlude()
                 .on_hover(cx.listener(|ui, hovered: &bool, _, c| {

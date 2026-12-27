@@ -7,6 +7,7 @@ pub(in crate::manager) struct Expansion {
     pub(in crate::manager) package: bool,
     pub(in crate::manager) members: std::collections::HashSet<String>,
     pub(in crate::manager) reveal: Option<String>,
+    entrance: Option<(String, motion::BodyReveal)>,
 }
 
 impl Manager {
@@ -19,7 +20,38 @@ impl Manager {
         }
     }
 
-    pub(super) fn toggle_card(&mut self, key: &str, parent: Option<&str>, package: bool) {
+    pub(super) fn toggle_card_from_header(
+        &mut self,
+        key: &str,
+        parent: Option<&str>,
+        package: bool,
+        w: &mut Window,
+        c: &mut Cx,
+    ) {
+        self.toggle_card(key, parent, package);
+        self.cards.entrance = self
+            .card_open(key, parent)
+            .then(|| (key.into(), motion::BodyReveal::start(w, c)));
+    }
+
+    pub(super) fn card_body(
+        &self,
+        key: &str,
+        body: impl IntoElement + Styled + 'static,
+    ) -> AnyElement {
+        if let Some((_, reveal)) = self
+            .cards
+            .entrance
+            .as_ref()
+            .filter(|(current, _)| current == key)
+        {
+            reveal.wrap(body).into_any_element()
+        } else {
+            body.into_any_element()
+        }
+    }
+
+    fn toggle_card(&mut self, key: &str, parent: Option<&str>, package: bool) {
         if let Some(parent) = parent {
             if self.expanded.as_deref() != Some(parent) {
                 self.expand_package(Some(parent.to_owned()));

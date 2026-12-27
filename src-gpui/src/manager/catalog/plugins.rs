@@ -74,8 +74,8 @@ impl Manager {
         let target = key.clone();
         let selector = format!("bundled-{}", path(plugin));
         let header = self
-            .interactive_row(header, name, cx, move |ui, _, _| {
-                ui.toggle_card(&target, parent.as_deref(), false);
+            .interactive_row(header, name, cx, move |ui, w, c| {
+                ui.toggle_card_from_header(&target, parent.as_deref(), false, w, c);
             })
             .debug_selector(move || selector)
             .aria_expanded(open);
@@ -89,13 +89,13 @@ impl Manager {
             .when(open, |card| card.border_color(rgb(p.accent)))
             .child(header)
             .when(open, |card| {
-                card.child(
-                    self.metadata_grid(plugin, true, true)
-                        .px_4()
-                        .pb_4()
-                        .id("bundled-details")
-                        .on_click(|_, _, c| c.stop_propagation()),
-                )
+                let body = self
+                    .metadata_grid(plugin, true, true)
+                    .px_4()
+                    .pb_4()
+                    .id("bundled-details")
+                    .on_click(|_, _, c| c.stop_propagation());
+                card.child(self.card_body(&key, body))
             });
         self.reveal_card(card, &key, open)
     }

@@ -240,6 +240,7 @@ impl Manager {
         item: &Value,
         local: bool,
         map: bool,
+        live: bool,
         cx: &Cx,
     ) -> Option<Div> {
         let id = if local {
@@ -269,52 +270,58 @@ impl Manager {
             let target = (map && local).then(|| text(&item["path"]).to_owned());
             let id = id.to_owned();
             shown = true;
-            actions = actions.child(self.button("mapVersion.otherSources", cx, move |ui, _, _| {
-                let mut choices = vec![];
-                for choice in
-                    std::iter::once(&id).chain(alternatives.iter().filter(|choice| **choice != id))
-                {
-                    let Some(repo) = ui.repository(choice, map) else {
-                        continue;
-                    };
-                    let label = format!(
-                        "{}  {}/{}  {}  {}",
-                        text(&repo["provider"]),
-                        text(&repo["username"]),
-                        text(&repo["repository"]),
-                        text(&repo["region"]),
-                        text(&repo["latest_tag"])
-                    );
-                    let repo = repo.clone();
-                    let target = target.clone();
-                    choices.push((
-                        label,
-                        Rc::new(move |ui: &mut Manager, _: &mut Window, _: &mut Cx| {
-                            ui.releases(repo.clone(), map, target.clone());
-                        }) as Handler,
-                    ));
-                }
-                ui.choices("mapVersion.otherSources", choices);
-            }));
+            actions = actions.child(
+                self.button("mapVersion.otherSources", cx, move |ui, _, _| {
+                    let mut choices = vec![];
+                    for choice in std::iter::once(&id)
+                        .chain(alternatives.iter().filter(|choice| **choice != id))
+                    {
+                        let Some(repo) = ui.repository(choice, map) else {
+                            continue;
+                        };
+                        let label = format!(
+                            "{}  {}/{}  {}  {}",
+                            text(&repo["provider"]),
+                            text(&repo["username"]),
+                            text(&repo["repository"]),
+                            text(&repo["region"]),
+                            text(&repo["latest_tag"])
+                        );
+                        let repo = repo.clone();
+                        let target = target.clone();
+                        choices.push((
+                            label,
+                            Rc::new(move |ui: &mut Manager, _: &mut Window, _: &mut Cx| {
+                                ui.releases(repo.clone(), map, target.clone());
+                            }) as Handler,
+                        ));
+                    }
+                    ui.choices("mapVersion.otherSources", choices);
+                })
+                .when(!live, motion::passive),
+            );
         }
         if map && !yes(&repo["region_alternative"]) && !text(&repo["source_id"]).starts_with("dev-")
         {
             let id = id.to_owned();
             shown = true;
-            actions = actions.child(self.button("mapVersion.findSources", cx, move |ui, _, _| {
-                if ui.busy("discover_map_sources") {
-                    return;
-                }
-                ui.call(
-                    "discover_map_sources",
-                    json!({"map_id":id,"force":true,"pass_id":format!("native-{}",ui.next+1)}),
-                    |ui, value, _, _| {
-                        ui.data.insert("get_maps", value);
-                        ui.load_map_status();
-                        ui.report("common.action.done", false);
-                    },
-                );
-            }));
+            actions = actions.child(
+                self.button("mapVersion.findSources", cx, move |ui, _, _| {
+                    if ui.busy("discover_map_sources") {
+                        return;
+                    }
+                    ui.call(
+                        "discover_map_sources",
+                        json!({"map_id":id,"force":true,"pass_id":format!("native-{}",ui.next+1)}),
+                        |ui, value, _, _| {
+                            ui.data.insert("get_maps", value);
+                            ui.load_map_status();
+                            ui.report("common.action.done", false);
+                        },
+                    );
+                })
+                .when(!live, motion::passive),
+            );
         }
         shown.then_some(actions)
     }

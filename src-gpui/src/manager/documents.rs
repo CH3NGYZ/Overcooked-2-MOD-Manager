@@ -1,6 +1,6 @@
 mod media;
 
-pub(super) use media::inert_markdown;
+pub(super) use media::DocumentFrame;
 
 use super::*;
 use gpui_kit::component::text::TextView;
@@ -204,10 +204,21 @@ impl Manager {
         source: &str,
         cx: &Cx,
     ) -> Stateful<Div> {
+        self.document_frame(id, source, None, cx)
+    }
+
+    pub(super) fn document_frame(
+        &self,
+        id: impl Into<ElementId>,
+        source: &str,
+        frame: Option<&DocumentFrame>,
+        cx: &Cx,
+    ) -> Stateful<Div> {
         div().id(id).w_full().child(media::Reader {
             manager: cx.weak_entity(),
             source: source.to_owned(),
             dark: self.dark,
+            frame: frame.cloned(),
         })
     }
 

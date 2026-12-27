@@ -1,6 +1,11 @@
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
 
+pub(in crate::manager) struct RelationFrame {
+    assessment: Option<Rc<Assessment>>,
+    pending: bool,
+}
+
 fn verdict(row: &Value, file: bool) -> &'static str {
     match text(&row["state"]) {
         "satisfied" => "tools.relationPassed",
@@ -159,6 +164,7 @@ impl Manager {
         rule: RelationRow<'_>,
         owner: &str,
         repair: Option<&Target>,
+        live: bool,
         cx: &Cx,
     ) -> Stateful<Div> {
         let RelationRow {
@@ -240,7 +246,7 @@ impl Manager {
             .text_sm()
             .border_t_1()
             .border_color(rgb(p.line))
-            .when_some(action, |el, (target, issue)| {
+            .when_some(action.filter(|_| live), |el, (target, issue)| {
                 let target = target.clone();
                 let issue = issue.clone();
                 let label = self.tr("modChanges.reviewSelection");
@@ -259,7 +265,10 @@ impl Manager {
                 cell(0, false)
                     .when(member, |c| c.pl_5())
                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(name))
-                    .tooltip(move |w, c| Tooltip::new(tooltip.clone()).build(w, c)),
+                    .when(live, |cell| {
+                        cell.tooltip(move |w, c| Tooltip::new(tooltip.clone()).build(w, c))
+                    })
+                    .when(!live, motion::passive),
             )
             .child(
                 cell(1, false)
@@ -269,52 +278,66 @@ impl Manager {
                     .child(div().min_w_0().child(self.tr(kind)))
                     .when(required, |el| {
                         el.child(div().text_color(rgb(p.danger)).child("*"))
-                    }),
+                    })
+                    .when(!live, motion::passive),
             )
             .child(
                 cell(2, false)
                     .child(div().truncate().child(value.clone()))
                     .children(line)
-                    .tooltip(move |w, c| Tooltip::new(value.clone()).build(w, c)),
+                    .when(live, |cell| {
+                        cell.tooltip(move |w, c| Tooltip::new(value.clone()).build(w, c))
+                    })
+                    .when(!live, motion::passive),
             )
-            .child(cell(3, false).child(status))
+            .child(cell(3, false).child(status).when(!live, motion::passive))
+            .when(!live, motion::passive)
     }
 
-    pub(in crate::manager) fn relation_details(
+    pub(in crate::manager) fn installed_relation_details(
         &self,
         item: &Value,
-        local: bool,
         map: bool,
         cx: &Cx,
     ) -> Option<Div> {
-        let snapshot = &self.relations.snapshot;
-        let assessment = if local {
-            snapshot.local(item, map)
-        } else {
-            let id = text(&item["id"]);
-            let tag = self.detail_tag(id, map).unwrap_or_default();
-            snapshot
-                .releases
-                .get(&(map, id.into(), tag.into()))
-                .and_then(Option::as_deref)
-        };
-        self.assessment_table(assessment, item, local.then_some(map), cx)
+        let assessment = self.relations.snapshot.local(item, map);
+        self.assessment_table(assessment, item, Some(map), true, cx)
     }
 
-    pub(in crate::manager) fn reviewed_relations(&self, cx: &Cx) -> Option<Div> {
-        let key = self.relations.review.as_ref()?;
-        let assessment = self
-            .relations
-            .snapshot
-            .releases
-            .get(key)
-            .and_then(Option::as_deref);
-        if assessment.is_none() && self.relations.pending.is_some() {
+    pub(in crate::manager) fn release_relation_frame(
+        &self,
+        key: (bool, String, String),
+    ) -> RelationFrame {
+        RelationFrame {
+            assessment: self
+                .relations
+                .snapshot
+                .releases
+                .get(&key)
+                .and_then(Clone::clone),
+            pending: false,
+        }
+    }
+
+    pub(in crate::manager) fn reviewed_relation_frame(&self) -> Option<RelationFrame> {
+        let mut frame = self.release_relation_frame(self.relations.review.clone()?);
+        frame.pending = frame.assessment.is_none() && self.relations.pending.is_some();
+        Some(frame)
+    }
+
+    pub(in crate::manager) fn paint_relation_frame(
+        &self,
+        frame: &RelationFrame,
+        item: &Value,
+        live: bool,
+        cx: &Cx,
+    ) -> Option<Div> {
+        // Review dialogs have no current repository fallback: only the host's
+        // verdict for the exact release can supply its declarations.
+        if frame.pending {
             return Some(self.sub("tools.relationPendingCheck"));
         }
-        // The displayed release may predate the current declaration. Only the
-        // host has the release overrides for the exact selected tag.
-        self.assessment_table(assessment, &Value::Null, None, cx)
+        self.assessment_table(frame.assessment.as_deref(), item, None, live, cx)
     }
 
     fn assessment_table(
@@ -322,6 +345,7 @@ impl Manager {
         assessment: Option<&Assessment>,
         item: &Value,
         installed: Option<bool>,
+        live: bool,
         cx: &Cx,
     ) -> Option<Div> {
         let repair = assessment.and_then(|a| Target::for_table(a, item, installed));
@@ -386,12 +410,12 @@ impl Manager {
             .text_xs()
             .text_color(rgb(p.muted))
             .font_weight(FontWeight::SEMIBOLD)
-            .children(
-                COLUMNS
-                    .into_iter()
-                    .enumerate()
-                    .map(|(column, (label, _))| cell(column, true).child(self.tr(label))),
-            );
+            .children(COLUMNS.into_iter().enumerate().map(|(column, (label, _))| {
+                cell(column, true)
+                    .child(self.tr(label))
+                    .when(!live, motion::passive)
+            }))
+            .when(!live, motion::passive);
         let id = self.button_id.get();
         self.button_id.set(id + 1);
         let table = self
@@ -399,7 +423,6 @@ impl Manager {
             .id(("dependencies", id))
             .role(Role::Table)
             .aria_label(self.tr("tools.dependencyTable"))
-            .debug_selector(|| "dependency-table".into())
             .gap_0()
             .w_full()
             .rounded_lg()
@@ -408,8 +431,10 @@ impl Manager {
             .overflow_hidden()
             .child(header)
             .children(rows.into_iter().enumerate().map(|(index, row)| {
-                self.relation_line(index, row, text(&item["id"]), repair.as_ref(), cx)
-            }));
+                self.relation_line(index, row, text(&item["id"]), repair.as_ref(), live, cx)
+            }))
+            .when(!live, motion::passive)
+            .debug_selector(|| "dependency-table".into());
         Some(div().w_full().child(table))
     }
 }

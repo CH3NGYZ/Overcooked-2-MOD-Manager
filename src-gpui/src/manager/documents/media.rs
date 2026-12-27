@@ -215,54 +215,40 @@ impl Figures {
     }
 }
 
-// Paint the Markdown's structure during a surface exit without keeping the
-// interactive reader, link handlers, or permission to load external images.
-pub(in crate::manager) fn inert_markdown(id: &'static str, source: &str) -> TextView {
-    TextView::markdown(id, source.to_owned())
-        .selectable(false)
-        .scrollable(false)
-        .link(|_, _| None)
-        .image_source(|_| ImageSource::Image(PLACEHOLDER.clone()))
+/// What was actually drawn, with no entity, listener or pending image work.
+#[derive(Clone, Default)]
+pub(in crate::manager) struct DocumentFrame(Rc<std::cell::RefCell<Option<Face>>>);
+
+struct Face {
+    source: SharedString,
+    images: Arc<HashMap<String, Arc<Image>>>,
+    load: Option<(String, String)>,
+    loading: bool,
+    failed: bool,
 }
 
-#[derive(IntoElement)]
-pub(super) struct Reader {
-    pub(super) manager: WeakEntity<Manager>,
-    pub(super) source: String,
-    pub(super) dark: bool,
-}
-
-impl RenderOnce for Reader {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut hash = DefaultHasher::new();
-        (&self.source, self.dark).hash(&mut hash);
-        let state = window.use_keyed_state(("figures", hash.finish()), cx, |_, c| {
-            Figures::new(self.source.clone(), self.dark, c)
-        });
-        let figures = state.read(cx);
+impl Face {
+    fn view(&self, ui: &Manager, live: Option<(WeakEntity<Manager>, WeakEntity<Figures>)>) -> Div {
         let mut display = div().flex().flex_col().gap_2().w_full();
-        if let Some(ui) = self.manager.upgrade() {
-            let ui = ui.read(cx);
-            if figures.loading {
-                display = display.child(ui.sub("common.loading"));
-            } else if !figures.remote.is_empty() && !ui.updates.locked && !ui.onboarding.playing {
-                let manager = self.manager.clone();
-                let target = state.downgrade();
-                let label = format!("{} ({})", ui.tr("native.loadImages"), figures.remote.len());
-                display = display.child(
-                    div()
+        if self.loading {
+            display = display.child(ui.sub("common.loading"));
+        } else if let Some((label, origins)) = &self.load {
+            let prompt = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .text_sm()
+                .text_color(rgb(ui.palette().accent))
+                .child(label.clone())
+                .child(ui.sub(origins));
+            display = if let Some((manager, target)) = live.clone() {
+                display.child(
+                    prompt
                         .id("load-images")
                         .role(Role::Button)
                         .aria_label(label.clone())
                         .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_2()
-                        .text_sm()
-                        .text_color(rgb(ui.palette().accent))
-                        .child(label)
-                        .child(ui.sub(&figures.origins()))
                         .on_click(move |_, _, c| {
                             c.stop_propagation();
                             let _ = manager.update(c, |ui, c| {
@@ -274,36 +260,92 @@ impl RenderOnce for Reader {
                                 });
                             });
                         }),
-                );
-            }
-            if figures.failed {
-                display = display.child(ui.sub("native.imageUnavailable"));
-            }
+                )
+            } else {
+                display.child(prompt)
+            };
         }
-        let source = if figures.body.is_empty() {
-            self.source
-        } else {
-            figures.body.clone()
-        };
-        let images = figures.images.clone();
-        display.child(
-            TextView::markdown(("document", images.len()), source)
-                .selectable(true)
-                .scrollable(false)
-                .image_source(move |uri| {
+        if self.failed {
+            display = display.child(ui.sub("native.imageUnavailable"));
+        }
+        let images = self.images.clone();
+        let document = TextView::markdown(("document", images.len()), self.source.clone())
+            .selectable(live.is_some())
+            .scrollable(false)
+            .image_source(move |uri| {
+                ImageSource::Image(
                     images
                         .get(uri.as_ref())
                         .cloned()
-                        .map(ImageSource::Image)
-                        .unwrap_or_else(|| ImageSource::Image(PLACEHOLDER.clone()))
-                })
-                .link(|link, _| web_link(&link.url).then(|| link.clone()))
-                .on_link_click(move |url, _, _, c| {
-                    if web_link(url) {
-                        let _ = self.manager.update(c, |ui, _| ui.open_link(url));
-                    }
+                        .unwrap_or_else(|| PLACEHOLDER.clone()),
+                )
+            });
+        if let Some((manager, _)) = live {
+            display.child(
+                document
+                    .link(|link, _| web_link(&link.url).then(|| link.clone()))
+                    .on_link_click(move |url, _, _, c| {
+                        if web_link(url) {
+                            let _ = manager.update(c, |ui, _| ui.open_link(url));
+                        }
+                    }),
+            )
+        } else {
+            // Keep link formatting. With no selectable text or link action,
+            // the outgoing reader cannot take input or dispatch navigation.
+            display.child(document.link(|_, _| None))
+        }
+    }
+}
+
+impl DocumentFrame {
+    pub(in crate::manager) fn paint(&self, ui: &Manager) -> Option<Div> {
+        self.0.borrow().as_ref().map(|face| face.view(ui, None))
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct Reader {
+    pub(super) manager: WeakEntity<Manager>,
+    pub(super) source: String,
+    pub(super) dark: bool,
+    pub(super) frame: Option<DocumentFrame>,
+}
+
+impl RenderOnce for Reader {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut hash = DefaultHasher::new();
+        (&self.source, self.dark).hash(&mut hash);
+        let state = window.use_keyed_state(("figures", hash.finish()), cx, |_, c| {
+            Figures::new(self.source.clone(), self.dark, c)
+        });
+        let Some(ui) = self.manager.upgrade() else {
+            return div();
+        };
+        let ui = ui.read(cx);
+        let figures = state.read(cx);
+        let face = Face {
+            source: if figures.body.is_empty() {
+                self.source.into()
+            } else {
+                figures.body.clone().into()
+            },
+            images: figures.images.clone(),
+            loading: figures.loading,
+            failed: figures.failed,
+            load: (!figures.remote.is_empty() && !ui.updates.locked && !ui.onboarding.playing)
+                .then(|| {
+                    (
+                        format!("{} ({})", ui.tr("native.loadImages"), figures.remote.len()),
+                        figures.origins(),
+                    )
                 }),
-        )
+        };
+        let view = face.view(ui, Some((self.manager, state.downgrade())));
+        if let Some(frame) = self.frame {
+            *frame.0.borrow_mut() = Some(face);
+        }
+        view
     }
 }
 

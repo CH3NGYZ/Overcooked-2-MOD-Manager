@@ -20,6 +20,8 @@ struct Snapshot {
     releases: HashMap<(bool, String, String), Option<Rc<Assessment>>>,
 }
 
+pub(super) use details::RelationFrame;
+
 struct Assessment {
     node: String,
     release: Option<Target>,

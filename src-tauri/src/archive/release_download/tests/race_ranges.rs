@@ -13,7 +13,18 @@ const SIZE: usize = 4 * BLOCK;
 type Request = (usize, bool, Option<(usize, usize)>);
 
 fn accept(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
+    accept_until(listener, deadline, || false).unwrap()
+}
+
+fn accept_until(
+    listener: &TcpListener,
+    deadline: Instant,
+    mut finished: impl FnMut() -> bool,
+) -> Option<(TcpStream, Request)> {
     let mut socket = loop {
+        if finished() {
+            return None;
+        }
         match listener.accept() {
             Ok((socket, _)) => break socket,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -28,14 +39,14 @@ fn accept(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
     };
     socket.set_nonblocking(false).unwrap();
     socket
-        .set_read_timeout(Some(Duration::from_secs(4)))
+        .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
     socket
         .set_write_timeout(Some(Duration::from_secs(4)))
         .unwrap();
     let mut reader = BufReader::new(&mut socket);
     let mut line = String::new();
-    assert!(reader.read_line(&mut line).unwrap() > 0);
+    assert!(read_line_until(&mut reader, &mut line, &mut finished)? > 0);
     let (method, path) = line.split_once(' ').unwrap();
     let head = method == "HEAD";
     let route = path
@@ -48,7 +59,7 @@ fn accept(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
     let mut range = None;
     loop {
         line.clear();
-        assert!(reader.read_line(&mut line).unwrap() > 0);
+        assert!(read_line_until(&mut reader, &mut line, &mut finished)? > 0);
         if line == "\r\n" {
             break;
         }
@@ -57,14 +68,78 @@ fn accept(listener: &TcpListener, deadline: Instant) -> (TcpStream, Request) {
             range = Some((start.parse().unwrap(), end.parse().unwrap()));
         }
     }
-    (socket, (route, head, range))
+    Some((socket, (route, head, range)))
+}
+
+fn read_line_until(
+    reader: &mut impl BufRead,
+    line: &mut String,
+    finished: &mut impl FnMut() -> bool,
+) -> Option<usize> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if finished() {
+            return None;
+        }
+        match reader.read_line(line) {
+            Ok(count) => return Some(count),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "fixture timed out reading request"
+                );
+            }
+            Err(_) if finished() => return None,
+            Err(error) => panic!("fixture request read: {error}"),
+        }
+    }
+}
+
+fn range_headers(
+    socket: &mut TcpStream,
+    total: usize,
+    start: usize,
+    end: usize,
+) -> std::io::Result<()> {
+    let length = end - start + 1;
+    write!(
+        socket,
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+fn write_part(
+    socket: &mut TcpStream,
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> std::io::Result<()> {
+    range_headers(socket, data.len(), start, end)?;
+    socket.write_all(&data[start..=end])
 }
 
 fn send_part(socket: &mut TcpStream, data: &[u8], start: usize, end: usize) {
-    let total = data.len();
-    let length = end - start + 1;
-    write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {start}-{end}/{total}\r\nConnection: close\r\n\r\n").unwrap();
-    socket.write_all(&data[start..=end]).unwrap();
+    write_part(socket, data, start, end).unwrap();
+}
+
+fn send_racing_part(socket: &mut TcpStream, data: &[u8], start: usize, end: usize) {
+    // A helper can take over a suffix and close the original response early.
+    if let Err(error) = write_part(socket, data, start, end) {
+        assert!(
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            ),
+            "failed to send range {start}-{end}: {error}"
+        );
+    }
 }
 
 async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bool) {
@@ -103,6 +178,8 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
         digest: Some(format!("sha256:{expected_digest}")),
         created_at: None,
     };
+    let finished = Arc::new(AtomicBool::new(false));
+    let download_finished = Arc::clone(&finished);
     let server = std::thread::spawn(move || {
         let mut held = [Vec::new(), Vec::new()];
         let deadline = Instant::now() + Duration::from_secs(12);
@@ -128,38 +205,69 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
                     .eq([0, BLOCK, 2 * BLOCK, 3 * BLOCK])
             );
         }
-        let [first, loser] = held;
+        let [first, mut loser] = held;
         let mut first_data = data.clone();
         if fail_first {
             first_data[0] = 1;
         }
+        let tail_start = SIZE - 128 * 1024;
         for (start, mut socket) in first {
-            send_part(&mut socket, &first_data, start, start + BLOCK - 1);
-        }
-        if fail_first {
-            // After the bad digest, ignore a reserve's 200 without consuming its
-            // full body. The next candidate must still use validated ranges.
-            let (mut full, request) = accept(&listener, deadline);
-            assert_eq!(request, (2, false, Some((0, 0))));
-            write!(
-                full,
-                "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n"
-            )
-            .unwrap();
-            let (mut socket, request) = accept(&listener, deadline);
-            assert_eq!(request, (3, false, Some((0, 0))));
-            send_part(&mut socket, &data, 0, 0);
-            drop(socket);
-            for _ in 0..4 {
-                let (mut socket, (route, head, range)) = accept(&listener, deadline);
-                assert_eq!((route, head), (3, false));
-                let (start, end) = range.unwrap();
-                assert!(start < SIZE && start % BLOCK == 0 && end == start + BLOCK - 1);
-                send_part(&mut socket, &data, start, end);
+            let end = start + BLOCK - 1;
+            if end == SIZE - 1 {
+                // Truncate the last response to exercise additional requests on every runner.
+                range_headers(&mut socket, SIZE, start, end).unwrap();
+                socket.write_all(&first_data[start..tail_start]).unwrap();
+            } else {
+                send_racing_part(&mut socket, &first_data, start, end);
             }
         }
-        // Retain the unanswered sockets in the thread result until the download returns.
-        loser
+
+        let deadline = Instant::now() + Duration::from_secs(18);
+        let mut requested_tail = false;
+        let mut rejected_reserve = None;
+        let mut fallback_blocks = [false; 4];
+        while let Some((mut socket, (route, head, range))) =
+            accept_until(&listener, deadline, || {
+                download_finished.load(Ordering::Relaxed)
+            })
+        {
+            let (start, end) = range.expect("race must stay in range mode");
+            assert!(!head && start <= end && end < SIZE);
+            match route {
+                0 => {
+                    requested_tail |= end == SIZE - 1 && start <= tail_start;
+                    send_racing_part(&mut socket, &first_data, start, end);
+                }
+                1 => loser.push((start, socket)),
+                2 if fail_first => {
+                    assert_eq!((start, end), (0, 0));
+                    assert!(rejected_reserve.is_none());
+                    write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    // Keep the body pending so the next route must reject this response at its headers.
+                    rejected_reserve = Some(socket);
+                }
+                3 if rejected_reserve.is_some() => {
+                    let block = start / BLOCK;
+                    if start == block * BLOCK && end == (block + 1) * BLOCK - 1 {
+                        assert!(!fallback_blocks[block], "fallback block requested twice");
+                        fallback_blocks[block] = true;
+                    }
+                    send_racing_part(&mut socket, &data, start, end);
+                }
+                _ => panic!("unexpected race request: route {route}, range {start}-{end}"),
+            }
+        }
+        assert!(
+            requested_tail,
+            "the truncated response must request its remaining bytes"
+        );
+        if fail_first {
+            assert!(fallback_blocks.into_iter().all(|seen| seen));
+        }
     });
     let dir = tempfile::tempdir().unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -184,7 +292,8 @@ async fn download_with_two_ranged_routes(url: &str, region: &str, fail_first: bo
         ),
     )
     .await;
-    let _unanswered_ranges = server.join().unwrap();
+    finished.store(true, Ordering::Relaxed);
+    server.join().unwrap();
     let output = result.unwrap().unwrap();
     assert_eq!(
         crate::archive::sha256_reader(std::fs::File::open(output.path()).unwrap()).unwrap(),

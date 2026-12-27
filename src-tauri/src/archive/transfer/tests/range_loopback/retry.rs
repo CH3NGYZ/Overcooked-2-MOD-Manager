@@ -86,8 +86,8 @@ async fn repeated_body_stalls_preserve_the_checkpoint_after_ten_retries() {
     let (listener, url) = loopback();
     let dir = resume_fixture_dir();
     let reporter = DownloadReporter::new("body stalls");
+    let data = payload();
     let server = thread::spawn(move || {
-        let data = payload();
         let etag = Some(REVISION_ONE);
         probe_with_etag(&listener, &data, etag);
         let [mut front, mut back] = blocks_with_etag(&listener, etag);

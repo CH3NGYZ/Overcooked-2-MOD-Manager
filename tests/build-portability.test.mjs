@@ -23,11 +23,11 @@ test('proxy fixture explicitly restores blocking socket IO with bounded reads an
   assert.ok(server.indexOf('set_nonblocking(false)') < server.indexOf('stream.read('))
 })
 
-test('the release workflow builds only Windows x64 and macOS arm64', () => {
-  const targets = ['aarch64-apple-darwin', 'x86_64-pc-windows-msvc']
+test('the release workflow builds Windows x64 and both macOS architectures', () => {
+  const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-pc-windows-msvc']
   assert.deepEqual(Object.keys(BUILD_KEYS).sort(), targets)
-  assert.deepEqual(PLATFORM_KEYS.slice().sort(), ['windows-x86_64-nsis', 'darwin-aarch64-app'].sort())
-  assert.equal(PLATFORM_KEYS.length, 2)
+  assert.deepEqual(PLATFORM_KEYS.slice().sort(), ['windows-x86_64-nsis', 'darwin-aarch64-app', 'darwin-x86_64-app'].sort())
+  assert.equal(PLATFORM_KEYS.length, 3)
   const workflow = source('.github/workflows/build.yml')
   const declared = [...workflow.matchAll(/^\s+target: '([^']+)'$/gm)].map(match => match[1]).sort()
   assert.deepEqual(declared, targets)
@@ -41,6 +41,28 @@ test('the release workflow builds only Windows x64 and macOS arm64', () => {
   assert.match(workflow, /Attach unsigned Microsoft Store MSIX to the release draft/)
   assert.match(workflow, /scripts\/package-msix\.ps1/)
   assert.match(workflow, /scripts\/release\.mjs msix \$env:RELEASE_ID \$package/)
+})
+
+test('Intel macOS bundles collect an architecture-specific updater for release 2.6.10', t => {
+  const target = 'x86_64-apple-darwin'
+  const version = '2.6.10'
+  assert.deepEqual(buildUpdateKeys([], target), ['darwin-x86_64-app'])
+  assert.deepEqual(buildUpdateKeys(['--bundles', 'app,dmg'], target), ['darwin-x86_64-app'])
+  assert.throws(() => buildUpdateKeys(['--bundles', 'dmg'], target), /must include an updater bundle/)
+  for (const arch of ['x64', 'x86_64', 'amd64']) {
+    assert.equal(updateAssetKey(`OC2ModManager_${arch}.app.tar.gz`, version), 'darwin-x86_64-app')
+    assert.equal(updateAssetKey(`OC2ModManager_${version}_${arch}.app.tar.gz`, version), 'darwin-x86_64-app')
+  }
+  assert.equal(updateAssetKey(`OC2ModManager_${version}_x64.dmg`, version), undefined)
+  assert.equal(updateAssetKey('OC2ModManager_2.6.9_x64.app.tar.gz', version), undefined)
+  const root = mkdtempSync(join(tmpdir(), 'oc2-intel-updater-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  mkdirSync(join(root, 'macos'))
+  writeFileSync(join(root, 'macos/OC2ModManager.app.tar.gz'), 'Intel updater fixture')
+  const packages = updateFiles(root, target, version)
+  assert.deepEqual([...packages.keys()], ['darwin-x86_64-app'])
+  assert.equal(packages.get('darwin-x86_64-app').name, 'OC2ModManager_x64.app.tar.gz')
+  assert.throws(() => updateFiles(root, 'aarch64-apple-darwin', version, ['darwin-x86_64-app']), /Unsupported release build target/)
 })
 
 test('Linux targets and package formats cannot enter release, cache, or update selection', () => {

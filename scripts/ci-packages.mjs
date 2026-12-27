@@ -90,7 +90,9 @@ function checkedFileName(name) {
 }
 
 function macInstaller(target, version) {
-  return target === 'aarch64-apple-darwin' ? `OC2ModManager_${version}_aarch64.dmg` : undefined
+  return target.endsWith('apple-darwin')
+    ? `OC2ModManager_${version}_${target.startsWith('aarch64') ? 'aarch64' : 'x64'}.dmg`
+    : undefined
 }
 
 function fileRecord(path, name) {

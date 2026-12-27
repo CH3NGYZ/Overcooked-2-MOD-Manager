@@ -7,13 +7,14 @@ export const RELEASE_REPO = 'Overcooked-2-MOD-Manager'
 /**
  * 每个构建目标产出的更新包键。
  *
- * 只保留 Windows x86_64 NSIS 与 macOS arm64：其它架构及格式不再发布。移除目标时**必须**
+ * 只保留 Windows x86_64 NSIS 与 macOS arm64 / x86_64：其它架构及格式不再发布。移除目标时**必须**
  * 同时改这里 —— 这份表既是收集清单也是校验清单，漏改会让发布卡在
  * 「缺少某个平台的更新包」。
  */
 export const BUILD_KEYS = {
   'x86_64-pc-windows-msvc': ['windows-x86_64-nsis'],
   'aarch64-apple-darwin': ['darwin-aarch64-app'],
+  'x86_64-apple-darwin': ['darwin-x86_64-app'],
 }
 export const PLATFORM_KEYS = Object.values(BUILD_KEYS).flat()
 export const MAX_UPDATE_MANIFEST_BYTES = 1024 * 1024
@@ -122,9 +123,9 @@ export function updateAssetKey(name, version) {
   const prefix = `oc2modmanager_${version}_`
   const x64 = ['x64', 'x86_64', 'amd64']
   if (x64.some(arch => lower === `${prefix}${arch}-setup.exe`)) return 'windows-x86_64-nsis'
-  for (const [arch, aliases] of [['aarch64', ['aarch64', 'arm64']]]) {
+  for (const [arch, aliases] of [['x86_64', x64], ['aarch64', ['aarch64', 'arm64']]]) {
     if (aliases.some(alias => lower === `oc2modmanager_${alias}.app.tar.gz`
-      || lower === `${prefix}${alias}.app.tar.gz`)) return 'darwin-aarch64-app'
+      || lower === `${prefix}${alias}.app.tar.gz`)) return `darwin-${arch}-app`
   }
   return undefined
 }

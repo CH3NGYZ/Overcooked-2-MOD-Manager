@@ -71,7 +71,7 @@ const makensis = join(process.env.LOCALAPPDATA ?? '', 'tauri', 'NSIS', 'makensis
 const csc = join(process.env.WINDIR ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
 const nativeProbeAvailable = process.platform === 'win32' && existsSync(makensis) && existsSync(csc)
 
-test('release bundles keep NSIS and macOS arm64 while Store MSIX stays independent', () => {
+test('release bundles keep NSIS and both macOS architectures while Store MSIX stays independent', () => {
   const config = JSON.parse(source('src-tauri/tauri.conf.json'))
   assert.deepEqual(config.bundle.targets, ['nsis', 'app', 'dmg'])
   assert.equal(config.bundle.windows.wix, undefined)

@@ -187,7 +187,10 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         );
     }
     assert_eq!(groups.avatar_proxies[0].id, "cors-isteed-avatar");
-    for map_id in ["oc2gh-release-cf", "oc2gh-release-eo"] {
+    for map_id in [
+        "gh-release-qingyu-private-eo-cf",
+        "gh-release-qingyu-private-eo",
+    ] {
         let map = &snapshot.proxies[map_id];
         assert_eq!(map.access, Access::Private);
         assert_eq!(map.name, map_id);

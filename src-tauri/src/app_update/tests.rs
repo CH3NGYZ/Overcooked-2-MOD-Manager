@@ -20,16 +20,24 @@ fn target(os: &str, arch: &str, kind: &str) -> UpdateTarget {
 }
 
 #[test]
-fn selects_only_windows_x64_nsis_and_macos_arm64_app_archives() {
+fn selects_only_windows_x64_nsis_and_arch_specific_macos_app_archives() {
     let version = Version::new(1, 2, 0);
     let windows = target("windows", "x86_64", "exe");
     let mac = target("macos", "aarch64", "app");
+    let intel = target("macos", "x86_64", "app");
     assert!(windows.matches_name("OC2ModManager_1.2.0_x64-setup.exe", &version));
     assert!(mac.matches_name("OC2ModManager_1.2.0_aarch64.app.tar.gz", &version));
+    for arch in ["x64", "x86_64", "amd64"] {
+        assert!(intel.matches_name(&format!("OC2ModManager_{arch}.app.tar.gz"), &version));
+        assert!(intel.matches_name(&format!("OC2ModManager_1.2.0_{arch}.app.tar.gz"), &version));
+    }
     for (selected, name) in [
         (windows, "OC2ModManager_1.2.0_aarch64.app.tar.gz"),
         (mac, "OC2ModManager_1.2.0_x64-setup.exe"),
         (mac, "OC2ModManager_1.2.0_x86_64.app.tar.gz"),
+        (intel, "OC2ModManager_1.2.0_aarch64.app.tar.gz"),
+        (intel, "OC2ModManager_1.2.0_x64.dmg"),
+        (intel, "OC2ModManager_1.2.1_x64.app.tar.gz"),
         (windows, "OC2ModManager_1.2.0_x64_en-US.msi"),
         (mac, "OC2ModManager_1.2.0_aarch64.dmg"),
         (mac, "OC2ModManager.app.tar.gz"),
@@ -45,7 +53,8 @@ fn selects_only_windows_x64_nsis_and_macos_arm64_app_archives() {
 #[test]
 fn rejects_unsupported_operating_system_architecture_and_bundle() {
     assert!(UpdateTarget::from_parts("windows", "x86_64", Some("msi")).is_err());
-    assert!(UpdateTarget::from_parts("macos", "x86_64", Some("app")).is_err());
+    assert!(UpdateTarget::from_parts("macos", "i686", Some("app")).is_err());
+    assert!(UpdateTarget::from_parts("macos", "x86_64", Some("dmg")).is_err());
     assert!(UpdateTarget::from_parts("linux", "x86_64", Some("deb")).is_err());
     assert!(UpdateTarget::from_parts("linux", "x86_64", None).is_err());
     assert!(UpdateTarget::from_parts("windows", "i686", None).is_err());
@@ -56,6 +65,7 @@ fn manifest_keys_never_mix_windows_packages_or_mac_architectures() {
     for (os, arch, kind, key) in [
         ("windows", "x86_64", "exe", "windows-x86_64-nsis"),
         ("macos", "aarch64", "app", "darwin-aarch64-app"),
+        ("macos", "x86_64", "app", "darwin-x86_64-app"),
     ] {
         assert_eq!(target(os, arch, kind).manifest_key(), key);
     }
@@ -98,6 +108,7 @@ fn tauri_manifest_metadata_covers_all_desktop_formats_and_rejects_mismatches() {
             "app",
             "OC2ModManager_aarch64.app.tar.gz",
         ),
+        ("macos", "x86_64", "app", "OC2ModManager_x64.app.tar.gz"),
     ];
     let platforms = cases
         .iter()
@@ -139,11 +150,11 @@ fn tauri_manifest_metadata_covers_all_desktop_formats_and_rejects_mismatches() {
     assert!(release.download_url("ios-aarch64").is_err());
 }
 
-/// Point OC2_UPDATE_FIXTURES at an unpacked release (latest.json + the two assets).
+/// Point OC2_UPDATE_FIXTURES at an unpacked release (latest.json + the three updater assets).
 /// This only reads the files. It must not run an installer or an extraction command.
 #[test]
 #[ignore = "requires a locally downloaded official release"]
-fn real_release_matches_the_bundled_key_and_both_platforms() {
+fn real_release_matches_the_bundled_key_and_all_three_platforms() {
     use super::channels::{InstallerRegion, installer_manifest_sources};
     use std::{fs, path::PathBuf};
     let root = PathBuf::from(std::env::var_os("OC2_UPDATE_FIXTURES").expect("OC2_UPDATE_FIXTURES"));
@@ -156,6 +167,7 @@ fn real_release_matches_the_bundled_key_and_both_platforms() {
     for target in [
         target("windows", "x86_64", "exe"),
         target("macos", "aarch64", "app"),
+        target("macos", "x86_64", "app"),
     ] {
         let info = manifest::inspect_installer_manifest(
             &channel,

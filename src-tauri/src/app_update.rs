@@ -37,6 +37,7 @@ impl UpdateTarget {
         let (os, arch, kind) = match (os, arch, bundle) {
             ("windows", "x86_64", None | Some("exe")) => ("windows", "x86_64", "exe"),
             ("macos", "aarch64", None | Some("app")) => ("darwin", "aarch64", "app"),
+            ("macos", "x86_64", None | Some("app")) => ("darwin", "x86_64", "app"),
             ("windows" | "macos", _, _) => return Err("update.platformUnsupported".into()),
             _ => return Err("update.formatUnsupported".into()),
         };
@@ -82,6 +83,10 @@ impl UpdateTarget {
             ("windows", "x86_64", "exe") => ["x64", "x86_64", "amd64"]
                 .iter()
                 .any(|arch| name == format!("{prefix}{arch}-setup.exe")),
+            ("darwin", "x86_64", "app") => ["x64", "x86_64", "amd64"].iter().any(|arch| {
+                name == format!("oc2modmanager_{arch}.app.tar.gz")
+                    || name == format!("{prefix}{arch}.app.tar.gz")
+            }),
             ("darwin", "aarch64", "app") => ["aarch64", "arm64"].iter().any(|arch| {
                 name == format!("oc2modmanager_{arch}.app.tar.gz")
                     || name == format!("{prefix}{arch}.app.tar.gz")

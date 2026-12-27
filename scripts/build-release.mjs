@@ -81,9 +81,10 @@ export function main(args = process.argv.slice(2)) {
     verifyUpdateSignature(readFileSync(asset.path), signature, publicKey, version)
     console.log(`Verified signed release target: ${key} (${basename(asset.path)})`)
   }
-  if (target === 'aarch64-apple-darwin' && args.includes('--bundles')
+  if (target.endsWith('apple-darwin') && args.includes('--bundles')
     && args.slice(args.indexOf('--bundles') + 1).some(value => value.split(',').includes('dmg'))) {
-    const dmg = join(targetRoot, target, `release/bundle/dmg/OC2ModManager_${version}_aarch64.dmg`)
+    const arch = target.startsWith('aarch64') ? 'aarch64' : 'x64'
+    const dmg = join(targetRoot, target, `release/bundle/dmg/OC2ModManager_${version}_${arch}.dmg`)
     if (statSync(dmg).size <= 0) throw new Error('The macOS installer DMG is missing or empty')
   }
 }

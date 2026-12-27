@@ -1,5 +1,5 @@
 name: Build and Release
-run-name: ${{ inputs.mode == 'test' && format('Two-platform package test - {0} signing', inputs.signing) || 'Signed release draft build' }} (${{ github.ref_name }})
+run-name: ${{ inputs.mode == 'test' && format('Three-platform package test - {0} signing', inputs.signing) || 'Signed release draft build' }} (${{ github.ref_name }})
 
 on:
   push:
@@ -69,6 +69,8 @@ jobs:
             target: 'x86_64-pc-windows-msvc'
           - platform: 'macos-latest'
             target: 'aarch64-apple-darwin'
+          - platform: 'macos-15-intel'
+            target: 'x86_64-apple-darwin'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -322,13 +324,13 @@ jobs:
         with:
           pattern: package-test-*
           path: src-tauri/target/verification/package-test/downloads
-      - name: Verify both builds and two signed updater formats
+      - name: Verify all three builds and three signed updater formats
         env:
           OC2_CI_SIGNING_MODE: ${{ inputs.signing || 'configured' }}
         run: node scripts/ci-packages.mjs verify src-tauri/target/verification/package-test/downloads
       - uses: actions/upload-artifact@v7
         with:
-          name: two-platform-package-summary
+          name: three-platform-package-summary
           path: src-tauri/target/verification/package-test/summary/
           if-no-files-found: error
           retention-days: 7

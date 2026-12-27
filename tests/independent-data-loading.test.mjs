@@ -39,7 +39,8 @@ const { useMapSources } = await import('../src/composables/useMapSources.ts')
 const { useLevelSetScan } = await import('../src/composables/useLevelSetScan.ts')
 const { useModChangesLifecycle } = await import('../src/modChanges/useModChangesLifecycle.ts')
 const { useModChanges } = await import('../src/modChanges/store.ts')
-const { levelSetIsRefreshing } = await import('../src/levelSetStatus.ts')
+const { levelSetCardAction, levelSetIsRefreshing } = await import('../src/levelSetStatus.ts')
+const { aggregateLevelSetVersion } = await import('../src/mapVersion.ts')
 const { createRefreshState } = await import('../src/refreshState.ts')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 function deferred() { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j }); return { promise, resolve, reject } }
@@ -142,6 +143,41 @@ test('map engine honors cache on cards/checks, forces only full refresh, and upd
   assert.deepEqual(requests.map(r => r.slice(0, 2)), [['source', false], ['fast', false]])
 })
 
+test('bound checks run other platforms while GitHub is pending and preserve pass and cache options', async () => {
+  const engine = useMapSources(), gate = deferred(), calls = []
+  const items = ['github', 'github', 'github', 'github', 'github', 'gitee', 'gitcode']
+    .map((provider, i) => ({ id: `bound-platform-${i}`, provider, level_set_name: `Bound ${i}`, author: 'A', enabled: true }))
+  globalThis.__loadingApi = {
+    localMods: async () => ({ generation: 7, mods: [], diy_level_target: 'fixture' }),
+    levelSets: async () => items.map(item => ({ name: item.level_set_name, author: item.author })),
+    refreshMapSources: async (pass, force, publish) => {
+      calls.push({ source: true, pass, force })
+      const tree = { nodes: [{ id: 'bound-root', status: 'ready' }], maps: items, excluded_map_identities: [] }
+      publish(tree)
+      return tree
+    },
+    refreshMapReleases: async (id, force, pass) => {
+      calls.push({ id, force, pass })
+      const item = items.find(entry => entry.id === id)
+      if (item.provider === 'github') await gate.promise
+      return mapSnapshot(item, 'v2')
+    },
+    config: async () => useDashboard().config.value,
+    syncDependencySnapshots: async () => {},
+  }
+  await useLevelSetScan().scanLevelSets()
+  const pending = engine.refreshBoundMaps()
+  try {
+    await tick()
+    assert.deepEqual(calls.filter(call => call.id).map(call => call.id),
+      ['bound-platform-0', 'bound-platform-1', 'bound-platform-2', 'bound-platform-3', 'bound-platform-5', 'bound-platform-6'])
+    assert.equal(engine.maps.value.find(item => item.id === 'bound-platform-5').latest_tag, 'v2')
+  } finally { gate.resolve() }
+  const result = await pending
+  assert.equal(result.refreshed, 7)
+  assert.ok(calls.every(call => call.force === false && call.pass === calls[0].pass))
+})
+
 test('bound map refresh checks only the selected region alternative and never a merely browsed peer', async () => {
   const engine = useMapSources()
   const local = { name: 'Map', name_zh: '地图', author: 'Author', installed_repository_id: 'chosen', mapid: 'selected' }
@@ -235,6 +271,46 @@ test('overview and local maps have no combined online/local publication barrier;
   const dashboard = read('src-tauri/src/commands/dashboard.rs')
   const summary = dashboard.slice(dashboard.indexOf('fn get_dashboard_blocking'), dashboard.indexOf('pub async fn get_local_mods'))
   assert.doesNotMatch(summary, /scan_mods_with_manifests|collect_update_status/)
+})
+
+test('ordinary map releases start from source progress and late source pages cannot overwrite them', async () => {
+  const engine = useMapSources()
+  const ordinary = { id: 'ordinary-progress', source_id: 'ordinary-source', level_set_name: 'Ordinary', author: 'A',
+    pending_catalog_commit: true, latest_tag: 'old' }
+  const local = { name: 'Ordinary', author: 'A', version: '1.0', installed_repository_id: ordinary.id }
+  const source = deferred()
+  let publish
+  const requests = []
+  globalThis.__loadingApi = {
+    refreshMapSources: async (_pass, _force, progress) => {
+      publish = progress
+      return source.promise
+    },
+    refreshMapReleases: async id => {
+      requests.push(id)
+      return { ...mapSnapshot(ordinary, 'fresh'), asset_versions: [{ mapset_version: 'fresh', info_version: '2.0' }] }
+    },
+    syncDependencySnapshots: async () => {},
+  }
+  const refresh = engine.refreshAll()
+  await tick()
+  publish({ nodes: [{ id: 'root', status: 'ready' }, { id: ordinary.source_id, parent_id: 'root', status: 'loading' }],
+    maps: [ordinary], excluded_map_identities: [] })
+  assert.equal(aggregateLevelSetVersion(local, engine.maps.value, engine.refreshingHint.value).order, 'refreshing')
+  await tick()
+  await tick()
+  assert.deepEqual(requests, ['ordinary-progress'])
+  assert.equal(engine.maps.value[0].latest_tag, 'fresh')
+  assert.equal(engine.maps.value[0].pending_catalog_commit, true)
+  assert.equal(aggregateLevelSetVersion(local, engine.maps.value, engine.refreshingHint.value).order, 'update_available')
+  assert.equal(levelSetCardAction(local, engine.maps.value, [], false, [], engine.refreshingHint.value), undefined)
+  publish({ nodes: [], maps: [{ ...ordinary, latest_tag: 'stale-progress' }], excluded_map_identities: [] })
+  assert.equal(engine.maps.value[0].latest_tag, 'fresh')
+  source.resolve({ nodes: [], maps: [{ ...ordinary, pending_catalog_commit: false }], excluded_map_identities: [] })
+  await refresh
+  assert.deepEqual(requests, ['ordinary-progress'], 'the terminal source snapshot must not trigger a duplicate Release request')
+  assert.equal(engine.maps.value[0].latest_tag, 'fresh')
+  assert.equal(engine.maps.value[0].pending_catalog_commit, false)
 })
 
 test('release-tags source results are already update evidence and do not fan out into per-map IPC calls', async () => {

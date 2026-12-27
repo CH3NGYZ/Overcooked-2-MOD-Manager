@@ -133,13 +133,59 @@ test('mapping and ordering conflicts reject table evidence and fall back to info
   }
 })
 
+test('a complete API page compares a release-tag map before the catalog commit', () => {
+  const map = online('page', '2', { release_derived: true, pending_catalog_commit: true })
+  const result = aggregate([map], installed({ installed_mapset_version: '1' }), hint([], {
+    entryStateUnavailable: true,
+    maps: new Set(),
+  }))
+  assert.equal(result.order, 'update_available')
+  assert.equal(result.candidates[0].order, 'update_available')
+})
+
+test('派生地图的单页证据逐项支持同版、更新、本地领先，缺证据和失败仍不可比', () => {
+  const local = installed({ version: '2', installed_mapset_version: '2' })
+  const same = online('same', '2', { release_derived: true, pending_catalog_commit: true })
+  const update = online('update', '3', { release_derived: true, pending_catalog_commit: true })
+  const ahead = online('ahead', '1', { release_derived: true, pending_catalog_commit: true })
+  const missing = online('missing', '', { release_derived: true, pending_catalog_commit: true, asset_versions: [] })
+  const failed = { ...update, id: 'failed', source_id: 'failed', last_error: 'offline' }
+  const waiting = { ...online('waiting', '9'), pending_catalog_commit: true }
+  const refreshing = hint([], { entryStateUnavailable: true, maps: new Set(['missing', 'failed', 'waiting']) })
+  const result = aggregate([same, update, ahead, missing, failed, waiting], local, refreshing)
+  assert.equal(result.candidates.find(item => item.mapId === 'same').order, 'latest')
+  assert.equal(result.candidates.find(item => item.mapId === 'update').order, 'update_available')
+  assert.equal(result.candidates.find(item => item.mapId === 'ahead').order, 'ahead')
+  assert.equal(result.candidates.find(item => item.mapId === 'missing').order, 'unknown')
+  assert.equal(result.candidates.find(item => item.mapId === 'failed').order, 'unknown')
+  assert.equal(result.candidates.find(item => item.mapId === 'waiting').order, 'unknown')
+  assert.equal(result.order, 'update_available')
+  assert.equal(mapCardState(update, [local], [update, waiting]), 'update_available')
+  assert.equal(mapCardState(failed, [local], [failed]), 'cannot_check')
+})
+
+test('pending sources do not erase a completed same or ahead result', () => {
+  const local = installed({ version: '2', installed_mapset_version: '2' })
+  const pending = online('pending', '9', { pending_catalog_commit: true })
+  assert.equal(aggregate([online('same', '2'), pending], local).order, 'latest')
+  assert.equal(aggregate([online('ahead', '1'), pending], local).order, 'ahead')
+  assert.equal(aggregate([online('same', '2'), online('unknown', '')], local, hint([], { entryStateUnavailable: true })).order, 'latest')
+})
+
+test('entry-level refresh never treats an old derived table as current evidence', () => {
+  const old = online('bundle-map', '2', { release_derived: true })
+  const current = { ...old, pending_catalog_commit: true }
+  assert.equal(aggregate([old], installed({ installed_mapset_version: '1' }), hint([], { maps: new Set(['bundle-map']) })).order, 'refreshing')
+  assert.equal(aggregate([current], installed({ installed_mapset_version: '1' }), hint([], { sources: new Set(['bundle']) })).order, 'update_available')
+})
+
 test('failed and pending snapshots cannot donate their cached table evidence', () => {
   const target = online('target', '1', { latest_tag: 'new', asset_versions: rows(['new', '1']) })
   const donor = online('donor', '1', { latest_tag: 'old', asset_versions: rows(['old', '1'], ['new', '1']) })
   const local = installed({ installed_mapset_version: 'old' })
   assert.equal(aggregate([target, { ...donor, last_error: 'failed' }], local).candidates[1].order, 'latest')
   const pending = aggregate([target, donor], local, hint([], { maps: new Set(['donor']) }))
-  assert.equal(pending.order, 'refreshing')
+  assert.equal(pending.order, 'latest')
   assert.equal(pending.updateCandidates.length, 0)
   assert.equal(pending.candidates.find(item => item.mapId === 'target').order, 'latest')
 })
@@ -207,7 +253,7 @@ test('completed trusted update precedes pending; pending precedes unknown and eq
   const refreshing = hint([], { queued: new Set(['waiting']) })
   assert.equal(aggregate([unknown, waiting, ready], installed(), refreshing).order, 'update_available')
   assert.equal(aggregate([unknown, waiting], installed(), refreshing).order, 'refreshing')
-  assert.equal(aggregate([online('same', '1'), unknown]).order, 'unknown')
+  assert.equal(aggregate([online('same', '1'), unknown]).order, 'latest')
   assert.equal(aggregate([online('same', '1'), online('old', '0.9')]).order, 'latest')
   assert.equal(aggregate([online('old', '0.9')]).order, 'ahead')
   assert.equal(aggregate([]).order, 'unbound')
@@ -262,7 +308,7 @@ test('page actions consume captured mapId/tag and all-source highlights retain l
   assert.match(view, /installRelease\(map\.id, targetTag/)
   assert.match(view, /candidates\.some\(candidate => candidate\.mapId === requested\)/)
   assert.match(engine, /sourceOrder: sourceNodes\.value\.map\(node => node\.id\)/)
-  assert.match(engine, /refresh: \(\) => refreshReleases\(maps\.value\.filter\(map => installed\.some/)
+  assert.match(engine, /selects: map => installed\.some\(set => mapSourcesForInstalledMap\(set, \[map\]\)\.length > 0\)/)
   assert.match(engine, /replaceMap\(item\.id, snapshot\)/)
   assert.doesNotMatch(engine, /finalize:[\s\S]{0,80}loadMaps/)
 })

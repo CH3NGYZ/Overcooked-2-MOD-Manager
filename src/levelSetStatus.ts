@@ -412,12 +412,13 @@ export function levelSetCardAction(
   if (conflict) return { ...RESOLVE_CONFLICT_ACTION, conflict }
 
   const bound = boundMapSourceId(set)
-  const boundAvailable = aggregate.candidates.some(candidate => candidate.mapId === bound && mapSourceCanDownload(candidate.map))
+  const boundAvailable = aggregate.candidates.some(candidate => candidate.mapId === bound
+    && (candidate.map.catalog_release_ready || mapSourceCanDownload(candidate.map)))
   const fallback = bound && !boundAvailable ? aggregate.candidates.find(candidate =>
     candidate.order === 'latest' && candidate.mapId !== bound
     && (candidate.evidence === 'table' || candidate.targetVersion === set.installed_mapset_version)) : undefined
   const target = aggregate.primaryTarget ?? fallback
-  if (!target) return undefined
+  if (!target || (target.map.pending_catalog_commit && !mapSourceCanDownload(target.map, target.tag))) return undefined
   const switching = isMapSourceSwitch(set, target.map)
   return {
     kind: switching ? 'switch-source' : 'update',

@@ -59,12 +59,16 @@ export function mapSourcesForInstalledMap(set: LevelSetInfo, maps: readonly MapI
     && (!isMapSourceSwitch(set, map) || exactMapSourceMatches(set, map)))
 }
 
-export function mapSourceCanDownload(map: MapInfo, tag = map.latest_tag): boolean {
-  if (map.pending_catalog_commit || map.enabled === false || map.last_error || !tag) return false
+function mapHasDownloadableRelease(map: MapInfo, tag?: string | null): boolean {
+  if (map.enabled === false || map.last_error || !tag) return false
   const release = cachedInstallRelease(map.cached_releases ?? [], tag)
   if (!release || release.draft) return false
   return map.shared_release_notes ? !!release.assets[0]?.download_url
     : matchedReleaseAssets(release, map.asset_rules ?? []).length > 0
+}
+
+export function mapSourceCanDownload(map: MapInfo, tag = map.latest_tag): boolean {
+  return (!map.pending_catalog_commit || mapHasCompleteVersionEvidence(map, tag)) && mapHasDownloadableRelease(map, tag)
 }
 
 export function isSameLevelSet(left: MapIdentity, right: MapIdentity): boolean {
@@ -113,6 +117,11 @@ function targetRow({ tag, assetVersions = [] }: Pick<MapVersionRef, 'tag' | 'ass
   if (!tail?.mapset_version.trim() || !tail.info_version.trim()) return undefined
   const index = assetVersionIndex(assetVersions, tag)
   return index === undefined ? undefined : assetVersions[index]
+}
+
+/** A release-tags page is usable as soon as its own complete version table identifies the target. */
+export function mapHasCompleteVersionEvidence(map: Pick<MapInfo, 'release_derived' | 'latest_tag' | 'asset_versions'>, tag = map.latest_tag): boolean {
+  return !!map.release_derived && !!targetRow({ tag: tag?.trim() ?? '', assetVersions: map.asset_versions })
 }
 
 /** Reject conflicting complete tables, without ever stitching separate tables. */
@@ -206,14 +215,18 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
   const ordered = [...matching].sort((left, right) =>
     (sourceOrder.get(left.source_id ?? '') ?? Number.MAX_SAFE_INTEGER) - (sourceOrder.get(right.source_id ?? '') ?? Number.MAX_SAFE_INTEGER)
     || left.id.localeCompare(right.id))
-  const isPending = (map: MapInfo) => !!map.pending_catalog_commit || !!refreshing && (refreshing.maps.has(map.id)
-    || !!refreshing.queued?.has(map.id) || !!map.source_id && !!refreshing.sources?.has(map.source_id))
+  const isPending = (map: MapInfo) => {
+    if (refreshing?.maps.has(map.id) || refreshing?.queued?.has(map.id)) return true
+    if (map.pending_catalog_commit && (map.catalog_release_ready || mapHasCompleteVersionEvidence(map))) return false
+    return !!map.pending_catalog_commit || (!!map.source_id && !!refreshing?.sources.has(map.source_id))
+  }
   const normalizedChineseNames = new Set(matching.map(map => map.level_set_name_zh?.trim().toLowerCase()).filter(Boolean))
   const ambiguousIdentity = !set.name_zh?.trim() && normalizedChineseNames.size > 1
-  const completed = matching.filter(map => !map.last_error && !isPending(map) && !refreshing?.entryStateUnavailable)
+  const completed = matching.filter(map => !map.last_error && !isPending(map))
   const tables = ambiguousIdentity ? [] : trustedTables(completed.map(map => map.asset_versions ?? [])
     .filter(table => !!table.at(-1)?.mapset_version.trim() && !!table.at(-1)?.info_version.trim()))
-  const pending = !!refreshing?.entryStateUnavailable || matching.some(isPending)
+  const pending = (!matching.length && !!refreshing?.entryStateUnavailable)
+    || matching.some(map => isPending(map))
   const failed = matching.some(map => !!map.last_error)
   const candidates = ordered.map(map => {
     const ref = mapVersionRef(map)
@@ -221,8 +234,9 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
     const infoVersion = target?.info_version.trim() ?? ''
     const targetVersion = target?.mapset_version.trim() || ref.tag
     const canSwitch = !isMapSourceSwitch(set, map) || mapSourceCanDownload(map, ref.tag)
+      || (map.catalog_release_ready && mapHasDownloadableRelease(map, ref.tag))
     const ready = !ambiguousIdentity && canSwitch && !set.error && ref.tag && !map.last_error
-      && !isPending(map) && !refreshing?.entryStateUnavailable
+      && !isPending(map)
     const order = ready && !infoVersion ? independentReleaseOrder(set, map) : 'unknown'
     const result = ready && infoVersion
       ? compareEvidence(set.version, set.installed_mapset_version, infoVersion, targetVersion, tables)
@@ -233,7 +247,8 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
   // source as the default while it is usable; alternatives stay selectable.
   const bound = boundMapSourceId(set)
   const active = bound && candidates.find(item => item.mapId === bound)
-  const defaults = active && (isPending(active.map) || mapSourceCanDownload(active.map) || active.evidence === 'release')
+  const defaults = active && (isPending(active.map) || mapSourceCanDownload(active.map)
+    || active.evidence === 'release' || (active.map.catalog_release_ready && active.order !== 'unknown'))
     ? [active] : candidates.filter(item => !item.map.region_alternative || item.mapId === bound)
   const updates = defaults.filter(candidate => candidate.order === 'update_available')
   // A partial order is not a sort comparator. Keep all maximal targets, then
@@ -243,10 +258,11 @@ export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapIn
   const primaryTarget = maxima[0]
   // A nonempty finite partial order has a maximal item. None means conflicting
   // global evidence, even when every pair of complete tables looked consistent.
-  const order = primaryTarget ? 'update_available' : updates.length ? 'unknown' : pending ? 'refreshing'
-    : !matching.length ? 'unbound'
-      : !defaults.length || defaults.some(candidate => candidate.order === 'unknown') ? 'unknown'
-        : defaults.some(candidate => candidate.order === 'latest') ? 'latest' : 'ahead'
+  const order = primaryTarget ? 'update_available' : updates.length ? 'unknown'
+    : !matching.length ? pending ? 'refreshing' : 'unbound'
+      : defaults.some(candidate => candidate.order === 'latest') ? 'latest'
+        : defaults.some(candidate => candidate.order === 'ahead') ? 'ahead'
+          : pending ? 'refreshing' : 'unknown'
   return { order, evidence: primaryTarget?.evidence ?? (defaults.find(candidate => candidate.order === order)?.evidence ?? 'unknown'),
     candidates, updateCandidates: updates, primaryTarget, pending, failed }
 }

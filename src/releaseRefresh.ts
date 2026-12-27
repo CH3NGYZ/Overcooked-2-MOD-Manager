@@ -99,6 +99,7 @@ export interface ReleaseFetchSpec<T extends ReleaseItem, R = ReleaseInfo[]> {
    * 强行统一反而会少信息。
    */
   errorText: (item: T, reason: unknown) => string
+  waitForPreparation?: boolean
 }
 
 export interface ReleaseBatchOptions<T extends ReleaseItem, R = ReleaseInfo[]> extends ReleaseFetchSpec<T, R> {
@@ -106,6 +107,7 @@ export interface ReleaseBatchOptions<T extends ReleaseItem, R = ReleaseInfo[]> e
   state: RefreshState
   items: readonly T[]
   trigger: RefreshTrigger
+  concurrencyKey?: (item: T) => string
   /** 已安装优先排序：用户装过的条目排到队首（并发 4，排前面才先出结论）。 */
   prioritize?: (items: readonly T[]) => T[]
   /** 批次收尾（重读 Dashboard / 地图列表）；它跑完才开始统计「有新版」。 */
@@ -130,7 +132,7 @@ export async function refreshReleaseItem<T extends ReleaseItem, R = ReleaseInfo[
   const ticket = state.generation.value
   state.setItemFlag(item.id, true)
   try {
-    if (state.preparingSources.value) {
+    if (state.preparingSources.value && spec.waitForPreparation !== false) {
       await new Promise<void>((resolve) => {
         const stop = watch(state.preparingSources, (preparing) => {
           if (!preparing) { stop(); resolve() }
@@ -192,6 +194,7 @@ export function runReleaseBatch<T extends ReleaseItem, R = ReleaseInfo[]>(
   return options.state.runBatch({
     items,
     idOf: (item) => item.id,
+    concurrencyKey: options.concurrencyKey,
     worker: (item) => refreshReleaseItem(options.state, item, options),
     trigger: options.trigger,
     finalize: options.finalize,

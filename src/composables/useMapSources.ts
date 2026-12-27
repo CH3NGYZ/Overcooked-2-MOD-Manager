@@ -31,7 +31,7 @@ import { mapCatalogCount } from '../mapCatalogCount'
 import { demoActive, isDemoId } from '../tutorial/demo'
 import type { MapCatalogIdentity, MapInfo, SourceNode } from '../types'
 
-/** 并行上限（4 组），与仓库侧 `useModRepositoryRefresh` 的取值保持一致。 */
+/** 普通地图 Release 每个平台最多同时刷新 4 条。 */
 const REFRESH_CONCURRENCY = 4
 
 /**
@@ -56,6 +56,7 @@ const mapsGeneration = shallowRef<number>()
 // Read-only snapshots may overlap source refresh or per-card writes. A late
 // snapshot must never roll those newer results back.
 let mapsRevision = 0
+let discardMapPreview: (() => void) | undefined
 /** 首次读数据中（只影响整页加载态，不影响刷新）。 */
 const loading = ref(true)
 /** 每张地图的安装状态。安装进行中切走再回来也要保持。 */
@@ -210,9 +211,6 @@ async function syncDependencySnapshots() {
  * 单个失败不阻断同批其它条目：一次刷几十张图时逐条弹错会把用户淹没，所以
  * 错误交回调用方合并上报（与 MOD 安装页的批量刷新同一套做法）。
  *
- * 并发 4 组：原来是纯串行，7 张图要排 7 个来回；改成与仓库侧同一个上限后
- * 检查更新明显变快，而 4 个并发也远达不到代理/API 的限流阈值。
- *
  * 结束后把线上依赖声明写回本地清单并重读列表：卡片状态与依赖表要立刻反映
  * 新缓存，否则用户刷完看到还是旧版本。
  */
@@ -223,13 +221,14 @@ async function syncDependencySnapshots() {
  * 和「写回哪个对象」，其余（标志、写回时机、并发、结果收集）都在
  * `releaseRefresh` / `refreshState` 里。
  */
-function mapReleaseSpec(passId: string, force = false): ReleaseFetchSpec<MapInfo, MapInfo> {
+function mapReleaseSpec(passId: string, force = false, catalogIsCurrent?: () => boolean): ReleaseFetchSpec<MapInfo, MapInfo> {
+  const isCurrent = catalogIsCurrent ?? (() => true)
   const skipped = new Set<string>()
   return {
     // Only the floating full-refresh button bypasses TTL; same-pass reads still coalesce.
     // Queued real jobs may reach the worker after the tutorial has started.
     fetch: (item) => {
-      if (demoActive.value || isDemoId(item.id)) {
+      if (!isCurrent() || demoActive.value || isDemoId(item.id)) {
         skipped.add(item.id)
         return Promise.resolve(item)
       }
@@ -240,21 +239,23 @@ function mapReleaseSpec(passId: string, force = false): ReleaseFetchSpec<MapInfo
      * 第一条，与后端 `map_to_info` 完全同一条规则（所以不必在前端另立判定）。
      */
     apply: (item, snapshot) => {
-      if (skipped.has(item.id)) return
+      if (!isCurrent() || skipped.has(item.id)) return
       // The declaration, relationships and releases belong to one API snapshot.
       replaceMap(item.id, snapshot)
     },
     /* 与后端 Err 分支同一规则：清缓存 + 置错，卡片当场显示「刷新失败」 */
-    fail: (item, message) => patchMap(item.id, {
+    fail: (item, message) => isCurrent() && patchMap(item.id, {
       cached_releases: [],
       latest_release: null,
       latest_tag: null,
       latest_package_uploaded_at: null,
       cached_release_count: 0,
       cached_at: null,
+      catalog_release_ready: false,
       last_error: message,
     }),
     errorText: (_item, reason) => backendMessageOf(reason),
+    waitForPreparation: !catalogIsCurrent,
   }
 }
 
@@ -269,7 +270,14 @@ function replaceMap(mapId: string, snapshot: MapInfo) {
   if (index < 0) return
   mapsRevision += 1
   const next = maps.value.slice()
-  next[index] = next[index].region_alternative ? { ...snapshot, region_alternative: true } : snapshot
+  const current = next[index]
+  const pendingCatalogCommit = !!current.pending_catalog_commit && !!snapshot.pending_catalog_commit
+  next[index] = {
+    ...snapshot,
+    region_alternative: current.region_alternative || snapshot.region_alternative,
+    pending_catalog_commit: pendingCatalogCommit,
+    catalog_release_ready: pendingCatalogCommit && !snapshot.release_derived,
+  }
   maps.value = next
 }
 
@@ -298,6 +306,8 @@ async function refreshReleases(
     /** This action already expanded release-tags from its repository snapshot. */
     sourcePrepared?: boolean
     boundIds?: ReadonlySet<string>
+    isCurrent?: () => boolean
+    deferFinalize?: boolean
   } = {},
 ): Promise<RefreshOutcome> {
   if (demoActive.value) return { trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
@@ -311,23 +321,22 @@ async function refreshReleases(
     useLevelSetScan().levelSets.value.flatMap(set => mapSourcesForInstalledMap(set, maps.value).map(map => map.id)),
   )
   const passId = options.passId ?? newPassId()
-  const explicit = options.trigger === 'single' && !options.sourcePrepared && list.length === 1
+  const explicit = options.trigger === 'single' && options.passId === undefined && list.length === 1
   const available = list.filter((map) => !isDemoId(map.id) && !installing.value[map.id]
     && (!map.region_alternative || explicit || options.boundIds?.has(map.id)))
   // The normal source pass has not refreshed the other region's release-tags tree.
   const prepared = options.sourcePrepared ? available.filter(map => map.release_derived && !map.region_alternative) : []
   const result = await runReleaseBatch<MapInfo, MapInfo>({
     state,
+    concurrencyKey: map => map.provider,
     // 正在安装的不能同时刷：安装要替换目录，刷新会读它的元数据
     items: available.filter(map => !options.sourcePrepared || !map.release_derived || map.region_alternative),
-    ...mapReleaseSpec(passId, options.force),
+    ...mapReleaseSpec(passId, options.force, options.isCurrent),
     trigger: options.trigger ?? 'partial',
     prioritize: priorityIds && priorityIds.size
       ? (items) => prioritizeByIds(items, priorityIds)
       : undefined,
-    finalize: async () => {
-      await syncDependencySnapshots()
-    },
+    finalize: options.deferFinalize ? undefined : syncDependencySnapshots,
     countUpdated: options.countUpdated,
   })
   return {
@@ -351,17 +360,21 @@ export interface MapBoundRefreshSummary {
  * the shared repository snapshot; ordinary single-map sources use the same API
  * refresh queue. Failed nodes stay empty and never roll successful siblings back. */
 async function prepareMapSources(passId: string, options: {
-  force?: boolean; sourceId?: string; preparedIds?: Set<string>; previousScope?: Set<string>
+  force?: boolean; sourceId?: string; preparedIds?: Set<string>
+  onOrdinaryMaps?: (maps: MapInfo[]) => void; preserveIds?: ReadonlySet<string>; onFailure?: () => void
 } = {}): Promise<string[]> {
   if (demoActive.value) return []
-  const { force = false, sourceId, preparedIds, previousScope } = options
+  const { force = false, sourceId, preparedIds } = options
   const ticket = state.generation.value
   mapsRevision += 1
   const branch = sourceId && sourceId !== 'official-map-index' ? sourceId : undefined
   const previous = maps.value
+  const previousNodes = sourceTree.nodes.value
+  const previousGeneration = mapsGeneration.value
   let rootReady = !!branch
   let acceptProgress = true
-  const scope = branch ? previousScope ?? sourceTree.descendants(branch) : undefined
+  let catalogCommitted = false
+  const scope = branch ? sourceTree.descendants(branch) : undefined
   if (!branch) catalogEvidence.value = undefined
   else if (branch && scope) {
     const proof = catalogEvidence.value
@@ -395,9 +408,21 @@ async function prepareMapSources(passId: string, options: {
   }
   const apply = (incoming: MapInfo[]) => {
     mapsRevision += 1
-    if (scope) maps.value = replaceScopedItems(maps.value, incoming, map => !!map.source_id && scope.has(map.source_id))
+    const keepFresh = (items: MapInfo[]) => {
+      if (!options.preserveIds?.size) return items
+      const fresh = new Map(maps.value.filter(map => options.preserveIds!.has(map.id)).map(map => [map.id, map]))
+      return items.map(map => {
+        const current = fresh.get(map.id)
+        if (!current || current.source_id !== map.source_id
+          || (map.provider && current.provider !== map.provider)
+          || (map.username && current.username !== map.username)
+          || (map.repository && current.repository !== map.repository)) return map
+        return catalogCommitted ? { ...current, pending_catalog_commit: false, catalog_release_ready: false } : current
+      })
+    }
+    if (scope) maps.value = keepFresh(replaceScopedItems(maps.value, incoming, map => !!map.source_id && scope.has(map.source_id)))
     else {
-      maps.value = incoming
+      maps.value = keepFresh(incoming)
       mapsGeneration.value = ticket
     }
     if (preparedIds) {
@@ -405,7 +430,20 @@ async function prepareMapSources(passId: string, options: {
       for (const map of incoming) if (!scope || !!map.source_id && scope.has(map.source_id)) preparedIds.add(map.id)
     }
   }
+  const discard = () => {
+    acceptProgress = false
+    if ((!rootReady && !sourceId) || catalogCommitted) return
+    mapsRevision += 1
+    maps.value = previous
+    mapsGeneration.value = previousGeneration
+    sourceTree.replace(previousNodes)
+  }
+  discardMapPreview = discard
   try {
+    if (sourceId) {
+      const removed = sourceTree.begin(sourceId)
+      maps.value = maps.value.filter(map => !map.source_id || !removed.has(map.source_id))
+    }
     const result = await api.refreshMapSources(passId, force, progress => {
       if (!acceptProgress || !isCurrent()) return
       mapsRevision += 1
@@ -421,12 +459,15 @@ async function prepareMapSources(passId: string, options: {
       }
       applyNodes(progress.nodes)
       apply(progress.maps)
+      options.onOrdinaryMaps?.(progress.maps.filter(map => !map.release_derived
+        && (!scope || !!map.source_id && scope.has(map.source_id))))
     }, sourceId)
     acceptProgress = false
     if (!isCurrent()) return []
     // Apply nodes before selecting maps: a branch can declare new children
     // even if its last Channel message has not arrived yet.
     applyNodes(result.nodes)
+    catalogCommitted = true
     apply(result.maps)
     commitCatalog(result.excluded_map_identities)
     return sourceTree.nodes.value.flatMap(node => node.error && (!scope || scope.has(node.id)) ? [backendMessageOf(node.error)] : [])
@@ -434,10 +475,13 @@ async function prepareMapSources(passId: string, options: {
     acceptProgress = false
     if (!isCurrent()) return []
     // An IPC/save failure cannot leave the last uncommitted Channel cards actionable.
-    if (rootReady) apply(previous)
+    options.onFailure?.()
+    discard()
+    preparedIds?.clear()
     return [backendMessageOf(reason)]
   } finally {
     acceptProgress = false
+    if (discardMapPreview === discard) discardMapPreview = undefined
     // The MOD root gate may have changed the active provider before map loading.
     await useDashboard().reloadConfig({
       project: (current, received) => ticket === state.generation.value
@@ -448,17 +492,13 @@ async function prepareMapSources(passId: string, options: {
 
 async function refreshBoundMaps(options: { countUpdated?: () => number } = {}): Promise<MapBoundRefreshSummary> {
   if (demoActive.value || anyRefreshing.value) return { refreshed: 0, updated: 0, errors: [] }
-  const passId = newPassId()
   // Capture installed identities before refreshing declarations, including maps whose source disappeared.
   const installed = useLevelSetScan().levelSets.value
-  const result = await runSourceReleaseRefresh({
-    state,
+  const result = await refreshMapCatalog({
     trigger: 'bound',
-    prepare: () => prepareMapSources(passId),
-    refresh: () => refreshReleases(maps.value.filter(map => installed.some(set => mapSourcesForInstalledMap(set, [map]).length > 0)), {
-      trigger: 'single', passId, sourcePrepared: true, ...options,
-      boundIds: new Set(installed.flatMap(set => !set.error && set.installed_repository_id ? [set.installed_repository_id] : [])),
-    }),
+    selects: map => installed.some(set => mapSourcesForInstalledMap(set, [map]).length > 0),
+    boundIds: new Set(installed.flatMap(set => !set.error && set.installed_repository_id ? [set.installed_repository_id] : [])),
+    countUpdated: options.countUpdated,
   })
   return { refreshed: result.refreshed, updated: result.updated, errors: result.errors }
 }
@@ -494,37 +534,64 @@ async function refreshSource(node: { id: string }) {
     await refreshDeveloperMap(node.id).catch(reason => message?.error(backendMessageOf(reason)))
     return
   }
+  const result = await refreshMapCatalog({ trigger: 'partial', sourceId: node.id })
+  if (result.errors.length) message?.error(result.errors[0])
+}
+
+function refreshMapCatalog(options: {
+  trigger: 'full' | 'bound' | 'partial'
+  sourceId?: string
+  selects?: (map: MapInfo) => boolean
+  boundIds?: ReadonlySet<string>
+  force?: boolean
+  priorityIds?: ReadonlySet<string>
+  countUpdated?: () => number
+}): Promise<RefreshOutcome> {
+  const { sourceId, selects = () => true, force, priorityIds, boundIds, trigger } = options
   const passId = newPassId()
   const preparedIds = new Set<string>()
-  const removed = sourceTree.begin(node.id)
-  mapsRevision += 1
-  maps.value = maps.value.filter(map => !map.source_id || !removed.has(map.source_id))
-  const result = await runSourceReleaseRefresh({
+  const started = new Set<string>()
+  const jobs: Promise<RefreshOutcome>[] = []
+  const ticket = state.generation.value
+  let sourceFailed = false
+  const isCurrent = () => !sourceFailed && ticket === state.generation.value
+  const releaseOptions = { force, priorityIds, boundIds, trigger: 'single' as const, passId, deferFinalize: true, isCurrent }
+  const prepare = () => prepareMapSources(passId, {
+    sourceId, force, preparedIds, preserveIds: started,
+    onOrdinaryMaps: incoming => {
+      const fresh = incoming.filter(map => !map.region_alternative && !started.has(map.id) && selects(map))
+      fresh.forEach(map => started.add(map.id))
+      if (fresh.length) jobs.push(refreshReleases(fresh, releaseOptions))
+    },
+    onFailure: () => { sourceFailed = true },
+  })
+  return runSourceReleaseRefresh({
     state,
-    trigger: 'partial',
-    prepare: () => state.runSource(node.id, () => prepareMapSources(passId, { sourceId: node.id, preparedIds, previousScope: removed })),
-    refresh: () => {
-      const targets = maps.value.filter((map) => preparedIds.has(map.id))
-      return refreshReleases(targets, { trigger: 'single', passId, sourcePrepared: true })
+    trigger,
+    prepare: () => sourceId ? state.runSource(sourceId, prepare) : prepare(),
+    refresh: async () => {
+      const remainder = maps.value.filter(map => preparedIds.has(map.id) && !started.has(map.id) && selects(map))
+      if (remainder.length) jobs.push(refreshReleases(remainder, { ...releaseOptions, sourcePrepared: true }))
+      const outcomes = await Promise.all(jobs)
+      if (isCurrent()) await syncDependencySnapshots()
+      return {
+        trigger,
+        refreshed: isCurrent() ? outcomes.reduce((total, next) => total + next.refreshed, 0) : 0,
+        updated: isCurrent() ? options.countUpdated?.() ?? 0 : 0,
+        errors: isCurrent() ? outcomes.flatMap(next => next.errors) : [],
+        finishedAt: Date.now(),
+      }
     },
   })
-  if (result.errors.length) message?.error(result.errors[0])
 }
 
 async function refreshAll(
   options: { countUpdated?: () => number; priorityIds?: ReadonlySet<string>; force?: boolean } = {},
 ) {
   if (demoActive.value || anyRefreshing.value) return
-  const passId = newPassId()
-  const preparedIds = new Set<string>()
   state.setEntryStateUnavailable(true)
   const developerRefresh = options.force ? refreshDeveloperMaps() : undefined
-  const result = await runSourceReleaseRefresh({
-    state,
-    trigger: 'full',
-    prepare: () => prepareMapSources(passId, { force: options.force, preparedIds }),
-    refresh: () => refreshReleases(maps.value.filter(map => preparedIds.has(map.id)), { ...options, trigger: 'single', passId, sourcePrepared: true }),
-  })
+  const result = await refreshMapCatalog({ ...options, trigger: 'full' })
   await developerRefresh
   result.errors.forEach((error) => message?.error(error))
 }
@@ -554,7 +621,11 @@ export function useMapSources() {
     loadMaps,
     discoverSources,
     refreshAll,
-    invalidateRefresh: state.invalidate, whenIdle: state.whenIdle,
+    invalidateRefresh: () => {
+      state.invalidate()
+      discardMapPreview?.()
+    },
+    whenIdle: state.whenIdle,
     refreshSource,
     refreshReleases,
     refreshBoundMaps,

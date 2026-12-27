@@ -334,7 +334,8 @@ test('map engine publishes channel snapshots immediately, keeps successful sibli
   assert.deepEqual(e.maps.value.map(m=>m.id),['root-map'])
   assert.equal(e.sourceNodes.value[1].status,'loading')
   assert.deepEqual(e.sourceNodes.value[1].note_i18n,{ja:'子ソース'})
-  assert.equal(requests.length,1)
+  assert.equal(requests.length,2, 'the ordinary map starts its Release check from the first source snapshot')
+  assert.deepEqual(requests[1], ['api', first.id, false])
   nodes[1].status='ready';nodes[2].status='error';nodes[2].error='offline'
   progress(mapTree(nodes,[first,nested]));source.resolve();await pending
   assert.equal(e.maps.value.length,2,'one failed source cannot restore or erase successful cards')
@@ -348,6 +349,202 @@ test('map engine publishes channel snapshots immediately, keeps successful sibli
   requests.length=0;await e.refreshSource({id:'child'})
   assert.deepEqual(requests,[['retry',false,'child'],['api','nested-map',false]])
 })
+
+test('ordinary map releases start other platforms while four GitHub calls are pending', async () => {
+  const e = useMapSources(), gate = deferred()
+  const entries = ['github', 'github', 'github', 'github', 'github', 'gitee', 'gitcode']
+    .map((provider, i) => ({ ...repo(`platform-${i}`, 'platform-root'), provider }))
+  const card = { ...repo('platform-card', 'platform-root'), provider: 'gitee' }
+  const catalog = [...entries, card], calls = []
+  globalThis.__loadingApi = {
+    maps: async () => catalog,
+    refreshMapReleases: async (id, force, pass) => {
+      const map = catalog.find(entry => entry.id === id)
+      calls.push({ id, force, pass })
+      if (map.provider === 'github') await gate.promise
+      return { ...map, latest_tag: 'v2' }
+    },
+    syncDependencySnapshots: async () => {},
+  }
+  await e.loadMaps({ force: true })
+  const pending = e.refreshReleases(entries)
+  try {
+    await tick()
+    assert.deepEqual(calls.map(call => call.id), ['platform-0', 'platform-1', 'platform-2', 'platform-3', 'platform-5', 'platform-6'])
+    assert.equal(e.maps.value[5].latest_tag, 'v2')
+    assert.equal(e.maps.value[6].latest_tag, 'v2')
+    assert.equal((await e.refreshReleases([entries[4]], { trigger: 'single' })).refreshed, 0, 'queued map is already selected')
+    assert.equal((await e.refreshReleases([card], { trigger: 'single' })).refreshed, 1)
+    assert.equal(e.maps.value[7].latest_tag, 'v2')
+    assert.notEqual(calls.at(-1).pass, calls[0].pass, 'single-card action owns its pass')
+    assert.ok(calls.every(call => call.force === false))
+  } finally {
+    gate.resolve()
+    await pending
+  }
+})
+
+test('map progress batches share four GitHub workers and let other platforms finish before catalog commit', async () => {
+  const e = useMapSources(), catalog = deferred(), gate = deferred()
+  const nodes = [node('queue-root', null, 'ready'), node('queue-slow', 'queue-root', 'loading')]
+  const entries = Array.from({ length: 9 }, (_, i) => ({ ...repo(`queue-${i}`, 'queue-root'), pending_catalog_commit: true,
+    provider: i === 7 ? 'gitee' : i === 8 ? 'gitcode' : 'github' }))
+  const calls = []
+  let publish, passId, active = 0, peak = 0, syncs = 0
+  globalThis.__loadingApi = {
+    config: async () => useDashboard().config.value,
+    refreshMapSources: async (pass, _force, onProgress) => {
+      passId = pass; publish = onProgress
+      await catalog.promise
+      return mapTree(nodes.map(entry => ({ ...entry, status: 'ready' })), entries.map(entry => ({ ...entry, pending_catalog_commit: false })))
+    },
+    refreshMapReleases: async (id, force, pass) => {
+      calls.push({ id, force, pass })
+      const entry = entries.find(map => map.id === id)
+      if (entry.provider === 'github') {
+        peak = Math.max(peak, ++active)
+        if (id !== entries[0].id) await gate.promise
+        active--
+      }
+      return { ...entry, latest_tag: 'v2' }
+    },
+    syncDependencySnapshots: async () => { syncs++ },
+  }
+  const refresh = e.refreshAll()
+  try {
+    await tick()
+    publish(mapTree(nodes, entries.slice(0, 4)))
+    publish(mapTree(nodes, entries))
+    await tick()
+    assert.equal(peak, 4)
+    assert.equal(active, 4)
+    assert.ok(e.maps.value.slice(7).every(entry => entry.latest_tag === 'v2'), 'later platforms finish while GitHub and catalog are pending')
+    assert.equal(e.maps.value[0].latest_tag, 'v2', 'a busy sibling and pending catalog cannot delay the result')
+    assert.equal(e.maps.value[0].pending_catalog_commit, true)
+    assert.equal(syncs, 0)
+    catalog.resolve()
+    await tick()
+    assert.equal(e.maps.value[0].latest_tag, 'v2')
+    assert.equal(e.maps.value[0].pending_catalog_commit, false)
+  } finally {
+    gate.resolve(); catalog.resolve(); await refresh
+  }
+  assert.deepEqual(calls.map(call => call.id).sort(), entries.map(entry => entry.id))
+  assert.ok(calls.every(call => call.pass === passId && !call.force))
+  assert.ok(e.maps.value.every(entry => entry.latest_tag === 'v2' && !entry.pending_catalog_commit))
+  assert.equal(syncs, 1)
+})
+
+test('map source save failure restores trusted cards and ignores late ordinary Release results', async () => {
+  const e = useMapSources(), catalog = deferred(), release = deferred()
+  const old = { ...repo('save-rebound', 'save-root'), repository: 'old', latest_tag: 'v1' }
+  const next = { ...old, repository: 'new', latest_tag: null, pending_catalog_commit: true }
+  const nodes = [node('save-root', null, 'ready')]
+  let requested = 0
+  globalThis.__loadingApi = {
+    maps: async () => [old], config: async () => useDashboard().config.value,
+    refreshMapSources: async (_pass, _force, publish) => {
+      publish(mapTree(nodes, [next]))
+      await catalog.promise
+      throw Error('catalog save failed')
+    },
+    refreshMapReleases: () => { requested++; return release.promise },
+    syncDependencySnapshots: async () => {},
+  }
+  await e.loadMaps({ force: true })
+  const refresh = e.refreshAll()
+  await tick()
+  assert.equal(requested, 1)
+  assert.equal(e.maps.value[0].repository, 'new')
+  catalog.resolve()
+  await tick()
+  release.resolve({ ...next, latest_tag: 'v2' })
+  await refresh
+  assert.deepEqual(e.maps.value, [old])
+  assert.equal(e.refreshingHint.value.catalog.ready, false)
+  globalThis.__loadingApi.refreshMapSources = async () => mapTree(nodes, [{ ...next, pending_catalog_commit: false }])
+  globalThis.__loadingApi.refreshMapReleases = async () => ({ ...next, latest_tag: 'v2', pending_catalog_commit: false })
+  await e.refreshAll()
+  assert.equal(e.maps.value[0].latest_tag, 'v2')
+  assert.equal(e.maps.value[0].repository, 'new')
+})
+
+for (const ending of ['save failure', 'invalidation', 'child failure', 'success']) {
+  test(`map single-source refresh restores or commits its trusted snapshot on ${ending}`, async () => {
+    const e = useMapSources(), catalog = deferred(), release = deferred()
+    const root = node('rollback-root', null, 'ready')
+    const branch = node('rollback-branch', root.id, 'ready')
+    const child = node('rollback-child', branch.id, 'ready')
+    const sibling = node('rollback-sibling', root.id, 'ready')
+    const added = node('rollback-added', branch.id, 'ready')
+    const old = { ...repo('rollback-map', branch.id), latest_tag: 'v1' }
+    const oldChild = repo('rollback-child-map', child.id)
+    const untouched = repo('rollback-other', sibling.id)
+    const next = { ...old, latest_tag: null, pending_catalog_commit: true }
+    const nextChild = repo('rollback-added-map', added.id)
+    const nodes = [root, branch, child, sibling]
+    let publish, calls = [], passId
+    globalThis.__loadingApi = {
+      config: async () => useDashboard().config.value,
+      refreshMapSources: async () => mapTree(nodes, [old, oldChild, untouched]),
+      refreshMapReleases: async id => [old, oldChild, untouched].find(map => map.id === id),
+      syncDependencySnapshots: async () => {},
+    }
+    await e.refreshAll()
+    const beforeMaps = e.maps.value, beforeNodes = e.sourceNodes.value
+    globalThis.__loadingApi.refreshMapSources = async (pass, force, callback, sourceId) => {
+      passId = pass; publish = callback
+      assert.equal(sourceId, branch.id)
+      assert.equal(force, false)
+      assert.deepEqual(e.maps.value.map(map => map.id), [untouched.id])
+      callback(mapTree([root, branch, sibling, added], [next, nextChild, { ...untouched, latest_tag: 'stale' }]))
+      await catalog.promise
+      if (ending === 'save failure') throw Error('catalog save failed')
+      if (ending === 'child failure') return mapTree(
+        [root, branch, { ...child, status: 'error', error: 'child offline' }, sibling],
+        [{ ...next, pending_catalog_commit: false }, untouched],
+      )
+      return mapTree([root, branch, sibling, added], [
+        { ...next, pending_catalog_commit: false }, nextChild, untouched,
+      ])
+    }
+    globalThis.__loadingApi.refreshMapReleases = async (id, force, pass) => {
+      calls.push({ id, force, pass })
+      await release.promise
+      return { ...(id === old.id ? next : nextChild), latest_tag: 'v2', pending_catalog_commit: true }
+    }
+    const refresh = e.refreshSource(branch)
+    try {
+      await tick()
+      assert.equal(e.maps.value.find(map => map.id === untouched.id), beforeMaps.find(map => map.id === untouched.id))
+      assert.equal(e.sourceNodes.value.find(node => node.id === sibling.id), beforeNodes.find(node => node.id === sibling.id))
+      if (ending === 'invalidation') e.invalidateRefresh()
+      catalog.resolve()
+      await tick()
+      release.resolve()
+      await refresh
+      publish(mapTree([], []))
+      if (ending === 'save failure' || ending === 'invalidation') {
+        assert.deepEqual(e.maps.value, beforeMaps)
+        assert.deepEqual(e.sourceNodes.value, beforeNodes)
+      } else {
+        assert.equal(e.maps.value.find(map => map.id === old.id).latest_tag, 'v2')
+        assert.equal(e.maps.value.find(map => map.id === old.id).pending_catalog_commit, false)
+        assert.ok(e.maps.value.every(map => map.id !== oldChild.id))
+        assert.equal(e.sourceNodes.value.find(node => node.id === sibling.id), beforeNodes.find(node => node.id === sibling.id))
+        if (ending === 'child failure') {
+          assert.equal(e.sourceNodes.value.find(node => node.id === child.id).error, 'child offline')
+          assert.ok(e.maps.value.every(map => map.id !== nextChild.id))
+        } else assert.equal(e.maps.value.find(map => map.id === nextChild.id).latest_tag, 'v2')
+      }
+      assert.deepEqual(calls.map(call => call.id).sort(), [old.id, nextChild.id].sort())
+      assert.ok(calls.every(call => call.pass === passId && call.force === false))
+    } finally {
+      catalog.resolve(); release.resolve(); await refresh
+      await e.whenIdle()
+    }
+  })
+}
 
 test('MOD source config read failure keeps the trusted config and attaches the source error', async () => {
   const config={repositories:[repo('before','snapshot-failure')],repository_sources:[{id:'snapshot-failure',nickname:'snapshot-failure',url:'child.toml'}],region:'international',platform:'windows'}
@@ -444,9 +641,10 @@ test('map branch progress only publishes its scope, including newly declared des
   const added = { ...repo('scope-child', 'new-scope-child'), level_set_name: 'Child' }
   const updated = { ...first, latest_tag: '2' }
   const staleSibling = { ...other, latest_tag: '999' }
-  globalThis.__loadingApi.refreshMapSources = async (_pass, _force, _progress, sourceId) => {
+  globalThis.__loadingApi.refreshMapSources = async (_pass, _force, progress, sourceId) => {
     assert.equal(sourceId, 'scope')
-    // No progress event declares the child before invoke finishes.
+    progress(mapTree(nodes, [updated, staleSibling]))
+    // The new child is only available in the terminal result.
     await gate.promise
     return mapTree([...nodes, node('new-scope-child', 'scope', 'ready')], [updated, staleSibling, added])
   }
@@ -457,8 +655,10 @@ test('map branch progress only publishes its scope, including newly declared des
     globalBusy: e.preparingSources.value,
     untouched: e.maps.value.find(map => map.id === other.id),
     untouchedNode: e.sourceNodes.value.find(node => node.id === 'other-scope'),
+    requests: [...requests],
   }
   gate.resolve(); await pending
+  assert.deepEqual(evidence.requests, [first.id], 'branch Release starts while the new child is pending')
   assert.equal(evidence.globalBusy, false, 'unrelated source buttons must not inherit source preparation')
   assert.equal(evidence.untouched, untouched, 'channel snapshots cannot publish another source even when API cache changed')
   assert.equal(evidence.untouchedNode, untouchedNode, 'unrelated declaration/status references stay stable')
@@ -622,13 +822,13 @@ test('map full pass switches at root ready, fills successful children and reject
   progress(mapTree(nodes, [main])); await tick()
   assert.deepEqual(e.maps.value.map(row => row.id), [main.id])
   assert.deepEqual(e.sourceNodes.value.map(row => row.id), nodes.map(row => row.id))
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [main.id], 'a ready root card begins its Release check before children settle')
   nodes[1] = node('timed-child', 'timed-root', 'ready'); nodes[2] = node('timed-failure', 'timed-root', 'error', 'child offline')
   progress(mapTree(nodes, [main, nested])); await tick()
   assert.deepEqual(e.maps.value.map(row => row.id), [main.id, nested.id])
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [main.id, nested.id], 'a ready child joins the same pass without rerunning the root')
   treeGate.resolve(); await tick(); await tick()
-  assert.deepEqual(calls.sort(), [main.id, nested.id].sort())
+  assert.deepEqual(calls, [main.id, nested.id])
   assert.equal(e.refreshingAll.value, true)
   releaseGate.resolve(); await pending
   assert.equal(e.maps.value.find(row => row.id === main.id).latest_tag, 'new-release')
@@ -713,7 +913,7 @@ test('map catalog coverage waits for the committed tree and repairs only the ret
     throw Error('configuration save failed')
   }
   await e.refreshSource(branch)
-  assert.ok(e.sourceNodes.value.every(node => node.id !== child.id), 'the failed pass can still remove old nodes')
+  assert.deepEqual(e.sourceNodes.value, good, 'a failed save restores the trusted source nodes')
   assert.equal(key('Local only'), unconfirmed, 'ready progress followed by a failed save revokes absence')
   globalThis.__loadingApi.refreshMapSources = async () => mapTree([root, branch, side], [], [hidden])
   await e.refreshSource(branch)

@@ -6,6 +6,9 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+mod catalog_releases;
+use catalog_releases::CatalogReleases;
+pub(crate) use catalog_releases::same_declaration;
 mod catalog_downloads;
 use catalog_downloads::CatalogDownloads;
 pub(crate) use catalog_downloads::check_catalog_download;
@@ -25,6 +28,7 @@ pub(super) struct SourceTarget {
 pub(crate) struct SourceRegistry {
     entries: Mutex<BTreeMap<String, BTreeMap<String, SourceTarget>>>,
     downloads: Mutex<std::sync::Weak<CatalogDownloads>>,
+    releases: Mutex<std::sync::Weak<CatalogReleases>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,6 +66,7 @@ pub struct SourceObserver {
     excluded_map_identities: Mutex<Vec<ExcludedMapIdentity>>,
     registry: Arc<SourceRegistry>,
     downloads: Option<Arc<CatalogDownloads>>,
+    releases: Option<Arc<CatalogReleases>>,
     namespace: String,
     region: String,
     send: Box<dyn Fn(MapTreeProgress) + Send + Sync>,
@@ -75,6 +80,7 @@ impl SourceObserver {
             excluded_map_identities: Mutex::default(),
             registry: Arc::default(),
             downloads: None,
+            releases: None,
             namespace: String::new(),
             region: region.into(),
             send: Box::new(send),
@@ -93,6 +99,7 @@ impl SourceObserver {
             send: Box::new(send),
             registry,
             downloads: None,
+            releases: None,
             namespace,
             region: region.into(),
         }
@@ -217,6 +224,9 @@ impl SourceObserver {
         if let Some(downloads) = &self.downloads {
             downloads.commit();
         }
+        if let Some(releases) = &self.releases {
+            releases.commit();
+        }
         let nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let excluded_map_identities = std::mem::take(
             &mut *self
@@ -275,7 +285,7 @@ impl SourceObserver {
         });
     }
 
-    pub(super) fn publish(
+    pub(crate) fn publish(
         &self,
         id: &str,
         status: &str,
@@ -329,13 +339,20 @@ impl SourceObserver {
         if let Some(downloads) = &self.downloads {
             downloads.update(&maps);
         }
+        if let Some(releases) = &self.releases {
+            releases.update(&maps, &nodes);
+        }
         (self.send)(MapTreeProgress {
             nodes,
             maps: maps
                 .into_iter()
                 .map(|map| {
                     let mut info = super::view::map_to_info(map);
-                    info.pending_catalog_commit = map.release_derived;
+                    info.pending_catalog_commit = map.release_derived
+                        || self
+                            .releases
+                            .as_ref()
+                            .is_some_and(|catalog| catalog.map(&map.id).is_some());
                     info
                 })
                 .collect(),

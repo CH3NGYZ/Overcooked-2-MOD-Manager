@@ -26,7 +26,8 @@ pub(crate) use releases::{
     fetch_map_release_data, independent_published_at, select_map_stage_asset,
 };
 pub(crate) use state::{
-    available_maps, map_is_available, replace_maps_keeping_runtime_state, same_release_binding,
+    available_maps, inherit_runtime_state, map_is_available, replace_maps_keeping_runtime_state,
+    same_release_binding,
 };
 pub(crate) use tree::{fill_missing_source_names, load_map_branch, load_map_tree};
 

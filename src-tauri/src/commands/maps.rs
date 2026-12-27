@@ -166,7 +166,15 @@ pub async fn refresh_map_sources(
                     format!("{region}/{provider:?}"),
                     &region,
                 )
-                .with_catalog_downloads(selection);
+                .with_catalog_downloads(selection)
+                .with_catalog_releases(
+                    selection,
+                    pass_id.as_deref(),
+                    source_id.as_deref(),
+                );
+                let cache_pass = pass_id
+                    .as_deref()
+                    .map(crate::release_cache::map_action_pass);
                 let loaded = {
                     let ctx = crate::map_sources::MapSourceContext {
                         observer: Some(&observer),
@@ -176,7 +184,7 @@ pub async fn refresh_map_sources(
                         github_token: github_token.as_deref(),
                         gitee_token: gitee_token.as_deref(),
                         gitcode_token: gitcode_token.as_deref(),
-                        pass_id: pass_id.as_deref(),
+                        pass_id: cache_pass.as_deref(),
                         force: force.unwrap_or(false),
                         // 保留未刷分支，并给 Release 派生源提供已安装优先级。
                         previous: &config.map_repositories,
@@ -236,6 +244,7 @@ pub async fn refresh_map_sources(
                     &state.config.manifests_dir(),
                     &config.map_repositories,
                 )?;
+                observer.merge_catalog_releases(&mut maps);
                 let changed =
                     crate::map_sources::replace_maps_keeping_runtime_state(&mut config, maps);
                 if changed {
@@ -250,7 +259,6 @@ pub async fn refresh_map_sources(
                     config.map_repositories.len(),
                     changed
                 );
-                drop(_guard);
                 Ok(observer.finish(catalog_info(config)))
             }),
         )
@@ -265,125 +273,214 @@ pub async fn refresh_map_releases(
     force: Option<bool>,
     pass_id: Option<String>,
 ) -> Result<MapInfo, String> {
-    let selection = state.config.data_selection();
-    let snapshot = state.config.load().map_err(|error| error.to_string())?;
-    let policy = snapshot
+    refresh_map_releases_inner(&state, map_id, force, pass_id).await
+}
+
+async fn refresh_map_releases_inner(
+    state: &AppState,
+    map_id: String,
+    force: Option<bool>,
+    pass_id: Option<String>,
+) -> Result<MapInfo, String> {
+    let (selection, mut config, pending) = {
+        // Read persisted entries and catalog commit status under the same lock as the save.
+        let _guard = state.operation.lock().map_err(|_| "lock.poisoned")?;
+        let selection = state.config.data_selection();
+        let config = state.config.load().map_err(|error| error.to_string())?;
+        let pending = state
+            .map_source_registry
+            .catalog_releases(selection, &config.region, pass_id.as_deref())
+            .and_then(|catalog| match catalog.map(&map_id) {
+                Some((map, false)) => Some((catalog, map)),
+                _ => None,
+            });
+        (selection, config, pending)
+    };
+    let policy = config
         .network_policy
         .clone()
         .map(Ok)
         .unwrap_or_else(|| crate::network_policy::NetworkPolicy::active())?;
-    crate::network_policy::NetworkPolicy::in_snapshot(policy, async {
-        let force = force.unwrap_or(false);
-        // Keep region, credentials and network policy from the same entry snapshot.
-        let config = snapshot;
-        let map = crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id)
-            .ok_or("mapSource.mapMissing")?;
-        if crate::models::is_developer_source(map.source_id.as_deref()) {
-            return Err("source.repositoryConfigChanged".into());
-        }
-        if !map_is_selectable(&config, map) {
-            return Err("source.repositoryUnavailableInRegion".into());
-        }
-
-        // 缓存命中直接返回，一个请求都不发（与 MOD 仓库同一条规则）
-        let now = now_millis();
-        if !map.release_derived
-            && map.last_error.is_none()
-            && !force
-            && crate::release_cache::freshness::cache_is_fresh_until(
-                map.releases_cached_at,
-                map.releases_cache_expires_at,
-                now,
-                RELEASE_CACHE_TTL_MS,
-            )
-        {
-            log::info!(
-                "地图 Release 命中缓存：地图={}，数量={}",
-                map.name,
-                map.cached_releases.len()
-            );
-            return Ok(regional_info(map, &config.region));
-        }
-
-        let client = releases::build_client(config.network.api_timeout())
-            .map_err(|error| error.to_string())?;
-        let github_token = state.config.api_token(&config, &Provider::Github);
-        let gitee_token = state.config.api_token(&config, &Provider::Gitee);
-        let gitcode_token = state.config.api_token(&config, &Provider::Gitcode);
-        let fetched = {
-            let ctx = crate::map_sources::MapSourceContext {
-                observer: None,
-                cache: &state.release_cache,
-                client: &client,
-                config: &config,
-                github_token: github_token.as_deref(),
-                gitee_token: gitee_token.as_deref(),
-                gitcode_token: gitcode_token.as_deref(),
-                pass_id: pass_id.as_deref(),
-                force,
-                // 保留未刷分支，并给 Release 派生源提供已安装优先级。
-                previous: &config.map_repositories,
-            };
-            crate::map_sources::fetch_map_release_data(&ctx, map).await
-        };
-
-        let _guard = state
-            .operation
-            .lock()
-            .map_err(|_| "lock.poisoned".to_string())?;
-        if state.config.data_selection() != selection {
-            return Err("source.addressMismatch".into());
-        }
-        let mut latest = state.config.load().map_err(|error| error.to_string())?;
-        check_selection(&config, &latest, &map_id)?;
-        let Some(target) = latest
-            .map_repositories
-            .iter_mut()
-            .find(|entry| entry.id == map_id)
-        else {
-            return Err("mapSource.mapMissing".into());
-        };
-        match fetched {
-            Ok(refreshed) => {
-                if !crate::map_sources::alternatives::same_mapid(
-                    refreshed.mapid.as_deref(),
-                    target.mapid.as_deref(),
-                ) || !refreshed.enabled
-                {
+    state
+        .config
+        .in_data_selection(
+            selection,
+            crate::network_policy::NetworkPolicy::in_snapshot(policy, async {
+                let force = force.unwrap_or(false);
+                if let Some((_, declaration)) = &pending {
+                    let mut map = declaration.clone();
+                    if let Some(old) =
+                        crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id)
+                    {
+                        crate::map_sources::inherit_runtime_state(&mut map, old);
+                    }
+                    config.map_repositories.retain(|old| old.id != map_id);
+                    config.map_repositories.push(map);
+                }
+                let map =
+                    crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id)
+                        .cloned()
+                        .ok_or("mapSource.mapMissing")?;
+                let map = &map;
+                if crate::models::is_developer_source(map.source_id.as_deref()) {
                     return Err("source.repositoryConfigChanged".into());
                 }
-                // release-tags declarations (version table, dependencies, labels)
-                // belong to the same API snapshot as the asset projection.
-                crate::level_sets::preserve_installed_publications(
-                    &state.config.manifests_dir(),
-                    std::slice::from_ref(target),
-                )?;
-                if target.release_derived {
-                    *target = refreshed;
-                } else {
-                    target.cached_releases = refreshed.cached_releases;
-                    target.cached_level_names = refreshed.cached_level_names;
-                    target.releases_cached_at = refreshed.releases_cached_at;
-                    target.releases_cache_expires_at = refreshed.releases_cache_expires_at;
-                    target.last_error = refreshed.last_error;
+                if !map_is_selectable(&config, map) {
+                    return Err("source.repositoryUnavailableInRegion".into());
                 }
-                let info = regional_info(target, &latest.region);
-                state
-                    .config
-                    .save(&latest)
+
+                // 缓存命中直接返回，一个请求都不发（与 MOD 仓库同一条规则）
+                let now = now_millis();
+                if !map.release_derived
+                    && map.last_error.is_none()
+                    && !force
+                    && crate::release_cache::freshness::cache_is_fresh_until(
+                        map.releases_cached_at,
+                        map.releases_cache_expires_at,
+                        now,
+                        RELEASE_CACHE_TTL_MS,
+                    )
+                {
+                    log::info!(
+                        "地图 Release 命中缓存：地图={}，数量={}",
+                        map.name,
+                        map.cached_releases.len()
+                    );
+                    let mut info = regional_info(map, &config.region);
+                    info.pending_catalog_commit = pending.is_some();
+                    return Ok(info);
+                }
+
+                let client = releases::build_client(config.network.api_timeout())
                     .map_err(|error| error.to_string())?;
-                Ok(info)
-            }
-            Err(error) => {
-                log::error!("地图 Release 刷新失败：地图={}，原因={}", map.name, error);
-                target.last_error = Some(error.clone());
-                state
-                    .config
-                    .save(&latest)
-                    .map_err(|save| save.to_string())?;
-                Err(error)
-            }
-        }
-    })
-    .await
+                let github_token = state.config.api_token(&config, &Provider::Github);
+                let gitee_token = state.config.api_token(&config, &Provider::Gitee);
+                let gitcode_token = state.config.api_token(&config, &Provider::Gitcode);
+                let cache_pass = pass_id
+                    .as_deref()
+                    .map(crate::release_cache::map_action_pass);
+                let fetched = {
+                    let ctx = crate::map_sources::MapSourceContext {
+                        observer: None,
+                        cache: &state.release_cache,
+                        client: &client,
+                        config: &config,
+                        github_token: github_token.as_deref(),
+                        gitee_token: gitee_token.as_deref(),
+                        gitcode_token: gitcode_token.as_deref(),
+                        pass_id: cache_pass.as_deref(),
+                        force,
+                        // 保留未刷分支，并给 Release 派生源提供已安装优先级。
+                        previous: &config.map_repositories,
+                    };
+                    crate::map_sources::fetch_map_release_data(&ctx, map).await
+                };
+
+                let _guard = state
+                    .operation
+                    .lock()
+                    .map_err(|_| "lock.poisoned".to_string())?;
+                if state.config.data_selection() != selection {
+                    return Err("source.addressMismatch".into());
+                }
+                let mut latest = state.config.load().map_err(|error| error.to_string())?;
+                if let Some((catalog, _)) = &pending {
+                    if latest.region != config.region
+                        || latest.data_provider != config.data_provider
+                    {
+                        return Err("source.addressMismatch".into());
+                    }
+                    let Some((current, now_committed)) = catalog.map(&map_id) else {
+                        return Err("source.repositoryConfigChanged".into());
+                    };
+                    if !crate::map_sources::progress::same_declaration(map, &current) {
+                        return Err("source.repositoryConfigChanged".into());
+                    }
+                    if !now_committed {
+                        let refreshed = match &fetched {
+                            Ok(refreshed) => refreshed.clone(),
+                            Err(error) => {
+                                let mut failed = map.clone();
+                                failed.cached_releases.clear();
+                                failed.cached_level_names.clear();
+                                failed.releases_cached_at = None;
+                                failed.releases_cache_expires_at = None;
+                                failed.last_error = Some(error.clone());
+                                failed
+                            }
+                        };
+                        catalog.store(map, refreshed.clone())?;
+                        return fetched.map(|_| {
+                            let mut info = regional_info(&refreshed, &config.region);
+                            info.pending_catalog_commit = true;
+                            info
+                        });
+                    }
+                    let target = latest
+                        .map_repositories
+                        .iter()
+                        .find(|entry| entry.id == map_id)
+                        .ok_or("mapSource.mapMissing")?;
+                    if !crate::map_sources::progress::same_declaration(map, target) {
+                        return Err("source.repositoryConfigChanged".into());
+                    }
+                    config.map_repositories.retain(|entry| entry.id != map_id);
+                    config.map_repositories.push(target.clone());
+                }
+                check_selection(&config, &latest, &map_id)?;
+                let Some(target) = latest
+                    .map_repositories
+                    .iter_mut()
+                    .find(|entry| entry.id == map_id)
+                else {
+                    return Err("mapSource.mapMissing".into());
+                };
+                match fetched {
+                    Ok(refreshed) => {
+                        if !crate::map_sources::alternatives::same_mapid(
+                            refreshed.mapid.as_deref(),
+                            target.mapid.as_deref(),
+                        ) || !refreshed.enabled
+                        {
+                            return Err("source.repositoryConfigChanged".into());
+                        }
+                        // release-tags declarations (version table, dependencies, labels)
+                        // belong to the same API snapshot as the asset projection.
+                        crate::level_sets::preserve_installed_publications(
+                            &state.config.manifests_dir(),
+                            std::slice::from_ref(target),
+                        )?;
+                        if target.release_derived {
+                            *target = refreshed;
+                        } else {
+                            target.cached_releases = refreshed.cached_releases;
+                            target.cached_level_names = refreshed.cached_level_names;
+                            target.releases_cached_at = refreshed.releases_cached_at;
+                            target.releases_cache_expires_at = refreshed.releases_cache_expires_at;
+                            target.last_error = refreshed.last_error;
+                        }
+                        let info = regional_info(target, &latest.region);
+                        state
+                            .config
+                            .save(&latest)
+                            .map_err(|error| error.to_string())?;
+                        Ok(info)
+                    }
+                    Err(error) => {
+                        log::error!("地图 Release 刷新失败：地图={}，原因={}", map.name, error);
+                        target.cached_releases.clear();
+                        target.cached_level_names.clear();
+                        target.releases_cached_at = None;
+                        target.releases_cache_expires_at = None;
+                        target.last_error = Some(error.clone());
+                        state
+                            .config
+                            .save(&latest)
+                            .map_err(|save| save.to_string())?;
+                        Err(error)
+                    }
+                }
+            }),
+        )
+        .await
 }

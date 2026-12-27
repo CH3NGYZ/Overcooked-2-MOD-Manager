@@ -35,16 +35,8 @@ pub(super) fn merge_maps_keeping_runtime_state(
 ) -> (Vec<MapRepositoryConfig>, bool) {
     let mut merged = Vec::with_capacity(fresh.len());
     for mut map in fresh {
-        if map.releases_cached_at.is_none()
-            && map.last_error.is_none()
-            && let Some(old) = previous.iter().find(|old| old.id == map.id)
-            && same_release_binding(old, &map)
-        {
-            map.cached_releases = old.cached_releases.clone();
-            map.cached_level_names = old.cached_level_names.clone();
-            map.releases_cached_at = old.releases_cached_at;
-            map.releases_cache_expires_at = old.releases_cache_expires_at;
-            map.last_error = old.last_error.clone();
+        if let Some(old) = previous.iter().find(|old| old.id == map.id) {
+            inherit_runtime_state(&mut map, old);
         }
         merged.push(map);
     }
@@ -59,6 +51,23 @@ pub(super) fn merge_maps_keeping_runtime_state(
         _ => true,
     };
     (merged, changed)
+}
+
+pub(crate) fn inherit_runtime_state(map: &mut MapRepositoryConfig, old: &MapRepositoryConfig) {
+    if map.releases_cached_at.is_none()
+        && map.last_error.is_none()
+        && map.source_id == old.source_id
+        && map.region == old.region
+        && map.source_regions == old.source_regions
+        && map.platform == old.platform
+        && same_release_binding(old, map)
+    {
+        map.cached_releases = old.cached_releases.clone();
+        map.cached_level_names = old.cached_level_names.clone();
+        map.releases_cached_at = old.releases_cached_at;
+        map.releases_cache_expires_at = old.releases_cache_expires_at;
+        map.last_error = old.last_error.clone();
+    }
 }
 
 /// Stable map IDs describe installation identity, not a hosting repository.
@@ -77,6 +86,7 @@ pub(crate) fn same_release_binding(
             Some(&right.level_set_name_zh),
             &right.author,
         )
+        && left.network_plan == right.network_plan
         && left.provider == right.provider
         && left
             .username

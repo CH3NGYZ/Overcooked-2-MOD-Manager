@@ -5,6 +5,55 @@ mod picker;
 #[cfg(all(test, feature = "visual-check"))]
 mod interaction_tests;
 
+#[derive(Clone)]
+pub(super) struct SourceStep {
+    command: &'static str,
+    args: Value,
+    replacement: Option<String>,
+}
+
+impl SourceStep {
+    fn new(command: &'static str, args: Value, replacement: Option<String>) -> Self {
+        Self {
+            command,
+            args,
+            replacement,
+        }
+    }
+
+    fn file(map: bool, kind: &str, value: &str) -> Self {
+        let command = if map {
+            "stage_map_source"
+        } else {
+            "analyze_mod_source"
+        };
+        Self::new(command, json!({"source":{"kind":kind,"value":value}}), None)
+    }
+
+    fn remote(&self) -> bool {
+        self.command == "stage_map_release" || self.args["source"]["kind"] == "url"
+    }
+
+    pub(super) fn label(&self) -> Option<&str> {
+        self.args["asset_name"].as_str().or_else(|| {
+            self.args["source"]["value"].as_str().and_then(|source| {
+                let file = source.split('?').next()?.rsplit(['/', '\\']).next()?;
+                (!file.is_empty()).then_some(file)
+            })
+        })
+    }
+
+    pub(super) fn caption(&self) -> &'static str {
+        if self.remote() {
+            "modChanges.preparation.downloading"
+        } else if self.command == "stage_map_source" {
+            "mapPublish.inspectingZip"
+        } else {
+            "modsOnline.preInstallCheck"
+        }
+    }
+}
+
 impl Manager {
     pub(super) fn receive_drop(
         &mut self,
@@ -36,6 +85,8 @@ impl Manager {
             || self.menu.is_some()
             || self.preview.is_some()
             || self.applying()
+            || self.revalidating_inventory()
+            || self.busy("cancel_mod_changes")
             || self.exiting()
         {
             "busy"
@@ -63,161 +114,82 @@ impl Manager {
     }
 
     pub(super) fn dropped(&mut self, path: String, _: &mut Window, _: &mut Cx) {
-        if self.changing() {
-            return;
+        if self.begin_changes(true) {
+            self.run_change_source(SourceStep::new(
+                "classify_drop_source",
+                json!({"path":path}),
+                None,
+            ));
         }
-        let expected_map = matches!(self.page, Page::LocalMaps | Page::OnlineMaps);
-        self.call(
-            "classify_drop_source",
-            json!({"path":path}),
-            move |ui, source, _, _| {
-                let map = match text(&source["kind"]) {
-                    "map" => true,
-                    "mod" => false,
-                    _ => {
-                        ui.report("tools.unknownPackageHint", true);
-                        return;
-                    }
-                };
-                if expected_map == map {
-                    ui.import_source(map, "local", path);
-                    return;
-                }
-                let (title, hint) = if map {
-                    ("tools.mapPackageDetected", "tools.mapPackageDetectedHint")
-                } else if source["map_sets"].as_u64().unwrap_or_default() > 0 {
-                    ("tools.modPackageDetected", "levelSet.zipContainsModAndMaps")
-                } else {
-                    ("tools.modPackageDetected", "tools.modPackageDetectedHint")
-                };
-                ui.choices(
-                    title,
-                    vec![(
-                        ui.tr("tools.goToInstall"),
-                        Rc::new(move |ui, w, c| {
-                            ui.navigate(
-                                if map {
-                                    Page::OnlineMaps
-                                } else {
-                                    Page::OnlineMods
-                                },
-                                w,
-                                c,
-                            );
-                            ui.import_source(map, "local", path.clone());
-                        }),
-                    )],
-                );
-                let body = ui.tr(hint);
-                ui.dialog.as_mut().unwrap().body = body;
-            },
-        );
     }
 
     pub(super) fn import_source(&mut self, map: bool, kind: &str, value: String) {
-        let args = json!({"source":{"kind":kind,"value":value.trim()}});
-        self.prepare_import(
-            if map {
-                "stage_map_source"
-            } else {
-                "analyze_mod_source"
+        if self.begin_changes(true) {
+            self.run_change_source(SourceStep::file(map, kind, value.trim()));
+        }
+    }
+
+    pub(super) fn run_change_source(&mut self, step: SourceStep) {
+        use changes::Phase;
+        self.changes.source = Some(step.clone());
+        self.set_change_dialog(Phase::Source, String::new(), vec![]);
+        self.submit_change(
+            step.command,
+            step.args.clone(),
+            step.remote(),
+            move |ui, result, _, _| match result {
+                Err(error)
+                    if error.split(['?', ':', '：']).next() == Some("download.cancelled") =>
+                {
+                    ui.finish_source_with(&error, false);
+                }
+                Err(error) => ui.failed_plan(&error),
+                Ok(value) => match step.command {
+                    "classify_drop_source" => match text(&value["kind"]) {
+                        "map" | "mod" => ui.run_change_source(SourceStep::file(
+                            value["kind"] == "map",
+                            "local",
+                            text(&step.args["path"]),
+                        )),
+                        _ => ui.finish_source_with("tools.unknownPackageHint", true),
+                    },
+                    "analyze_mod_source" => ui.preview_mod(value),
+                    _ => ui.staged_map(value, step.replacement),
+                },
             },
-            args,
-            None,
         );
     }
 
-    fn prepare_import(&mut self, command: &'static str, args: Value, replacement: Option<String>) {
-        if self.changing() {
-            return;
-        }
-        self.call_result(
-            command,
-            args.clone(),
-            move |ui, result, _, _| match result {
-                Ok(value) if command == "analyze_mod_source" => ui.preview_mod(value),
-                Ok(value) => ui.staged_map(value, replacement),
-                Err(error) if command == "stage_map_release" || args["source"]["kind"] == "url" => {
-                    // Display only the asset name. A pasted URL may include
-                    // private query parameters.
-                    let label = text(&args["asset_name"]).to_owned();
-                    ui.download_failed(
-                        label,
-                        &error,
-                        Rc::new(move |ui, _, _| {
-                            ui.prepare_import(command, args.clone(), replacement.clone());
-                        }),
-                    );
-                }
-                Err(error) => ui.report(&error, true),
-            },
-        );
+    fn finish_source_with(&mut self, message: &str, error: bool) {
+        self.finish_changes();
+        self.report(message, error);
     }
 
     fn preview_mod(&mut self, preview: Value) {
-        let id = text(&preview["preview_id"]).to_owned();
-        self.changes.preview = Some(id.clone());
-        let mut lines = vec![text(&preview["file_name"]).to_owned()];
-        for dll in list(&preview["entries"]) {
-            lines.push(format!(
-                "{}    {}    {}    {}",
-                text(&dll["path"]),
-                text(&dll["name"]),
-                text(&dll["version"]),
-                text(&dll["role"])
-            ));
+        let id = text(&preview["preview_id"]).trim();
+        if id.is_empty() {
+            self.failed_plan("modChanges.notPrepared");
+            return;
         }
-        for conflict in list(&preview["conflicts"]) {
-            lines.push(format!(
-                "{}   {}  {}",
-                self.tr("modChanges.action.retire"),
-                text(&conflict["name"]),
-                text(&conflict["handle"])
-            ));
-        }
-        self.ask(
-            "modsOnline.preInstallCheck",
-            &lines.join("\n"),
-            move |ui, _, _| {
-                ui.plan(json!({"roots":[{"node_id":format!("preview:{id}"),"enabled":true}]}));
-            },
-        );
+        self.remember_mod_preview(id.to_owned());
+        self.plan_changes(json!({"roots":[{"node_id":format!("preview:{id}"),"enabled":true}]}));
     }
 
-    pub(super) fn staged_map(&mut self, staged: Value, replacement: Option<String>) {
-        if yes(&staged["staged"]) {
-            self.changes.staged = Some(text(&staged["path"]).into());
+    fn staged_map(&mut self, staged: Value, replacement: Option<String>) {
+        let path = text(&staged["path"]);
+        if yes(&staged["staged"]) && !path.is_empty() {
+            self.remember_map_stage(path.to_owned());
         }
         let selected: Vec<_> = list(&staged["sets"])
             .iter()
-            .map(|v| v["dir_name"].clone())
+            .filter_map(|v| v["dir_name"].as_str().filter(|s| !s.is_empty()))
             .collect();
-        if selected.is_empty() {
-            self.cancel_dialog();
-            self.report("levelSet.zipWithoutInfo", true);
+        if selected.is_empty() || path.is_empty() {
+            self.finish_source_with("levelSet.zipWithoutInfo", true);
             return;
         }
-        let lines = list(&staged["sets"])
-            .iter()
-            .map(|v| {
-                let mut label = format!(
-                    "{}  {}  {}  {}",
-                    text(&v["name"]),
-                    text(&v["version"]),
-                    text(&v["author"]),
-                    text(&v["dir_name"])
-                );
-                for plugin in list(&v["plugins"]) {
-                    label.push_str(&format!("\n    + {}", text(&plugin["file_name"])));
-                }
-                label
-            })
-            .collect::<Vec<_>>();
-        let request = json!({"roots":[],"map_import":{"zip_path":staged["path"],"selected":selected,
-            "origin":staged["origin"],"download_id":staged["download_id"]},"map_replacement_path":replacement});
-        self.ask("levelSet.installMap", &lines.join("\n"), move |ui, _, _| {
-            ui.plan(request.clone())
-        });
+        self.plan_changes(json!({"roots":[],"map_import":{"zip_path":path,"selected":selected,
+            "origin":staged["origin"],"download_id":staged["download_id"]},"map_replacement_path":replacement}));
     }
 
     pub(super) fn install_release(
@@ -228,18 +200,17 @@ impl Manager {
         asset: Option<String>,
         replacement: Option<String>,
     ) {
-        if self.changing() {
-            return;
-        }
         let id = text(&repo["id"]);
         let tag = text(&release["tag_name"]);
         if map {
-            self.prepare_import(
-                "stage_map_release",
-                json!({"map_id":id,"tag":tag,"asset_name":asset,
-                "locale":self.prefs.locale,"catalog_preview":repo["pending_catalog_commit"]}),
-                replacement,
-            );
+            if self.begin_changes(true) {
+                self.run_change_source(SourceStep::new(
+                    "stage_map_release",
+                    json!({"map_id":id,"tag":tag,"asset_name":asset,
+                        "locale":self.prefs.locale,"catalog_preview":repo["pending_catalog_commit"]}),
+                    replacement,
+                ));
+            }
         } else {
             let candidate = if text(&repo["download_mode"]) == "repository_file" {
                 format!("raw:{id}")

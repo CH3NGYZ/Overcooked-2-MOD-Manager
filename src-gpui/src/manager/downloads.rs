@@ -125,7 +125,10 @@ impl Manager {
         let mut pending = self.pending.iter().collect::<Vec<_>>();
         pending.sort_by_key(|(id, _)| *id);
         for (id, job) in pending {
-            if self.relations.pending == Some(*id) {
+            if job.retired.is_some()
+                || self.relations.pending == Some(*id)
+                || self.changes.job == Some(*id)
+            {
                 continue;
             }
             let Some(label) = job_label(job) else {

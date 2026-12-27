@@ -1,21 +1,14 @@
 //! The inventory, plan and prepared files always belong to the host. Never
 //! synthesize a DLL identity from a row number, search result or display name.
+mod flow;
 #[cfg(all(test, feature = "visual-check"))]
 mod interaction_tests;
 mod manifest;
-mod review;
+mod table;
 
 use super::*;
-
-#[derive(Default)]
-pub(super) struct Changes {
-    request: Value,
-    plan: Value,
-    pub staged: Option<String>,
-    pub preview: Option<String>,
-    scope: Option<String>,
-    replanned: bool,
-}
+pub(super) use flow::{Changes, Phase};
+pub(super) use table::ChangeReview;
 
 // Only the exact, single-member switch the user requested may skip review.
 // Validate both planning and preparation outcomes before applying it.
@@ -217,43 +210,45 @@ impl Manager {
     }
 
     pub(super) fn applying(&self) -> bool {
-        [
-            "classify_drop_source",
-            "inspect_publish_zip",
-            "save_publish_release",
-            "upload_publish_asset",
-            "delete_publish_asset",
-            "delete_publish_release",
-            "native_publish_rules",
-            "sign_out_map_publish",
-            "install_bepinex",
-            "repair_native_bepinex_overlay",
-            "backup_bepinex",
-            "backup_diy_level",
-            "restore_bepinex",
-            "restore_diy_level",
-            "uninstall_bepinex",
-            "uninstall_diy_level",
-            "repair_diy_levels",
-            "uninstall_mod_dll",
-            "uninstall_local_mod",
-            "delete_level_set",
-            "cancel_mod_changes",
-            "plan_mod_changes",
-            "evaluate_mod_changes",
-            "prepare_mod_changes",
-            "execute_mod_changes",
-            "analyze_mod_source",
-            "confirm_mod_install",
-            "stage_map_source",
-            "stage_map_release",
-        ]
-        .iter()
-        .any(|cmd| {
-            self.pending
-                .iter()
-                .any(|(id, job)| job.command == *cmd && self.relations.pending != Some(*id))
-        })
+        self.change_cancelling()
+            || [
+                "classify_drop_source",
+                "inspect_publish_zip",
+                "save_publish_release",
+                "upload_publish_asset",
+                "delete_publish_asset",
+                "delete_publish_release",
+                "native_publish_rules",
+                "sign_out_map_publish",
+                "install_bepinex",
+                "repair_native_bepinex_overlay",
+                "backup_bepinex",
+                "backup_diy_level",
+                "restore_bepinex",
+                "restore_diy_level",
+                "uninstall_bepinex",
+                "uninstall_diy_level",
+                "repair_diy_levels",
+                "uninstall_mod_dll",
+                "uninstall_local_mod",
+                "delete_level_set",
+                "cancel_download",
+                "plan_mod_changes",
+                "evaluate_mod_changes",
+                "prepare_mod_changes",
+                "execute_mod_changes",
+                "analyze_mod_source",
+                "stage_map_source",
+                "stage_map_release",
+            ]
+            .iter()
+            .any(|cmd| {
+                self.pending.iter().any(|(id, job)| {
+                    job.command == *cmd
+                        && job.retired.is_none()
+                        && self.relations.pending != Some(*id)
+                })
+            })
     }
 
     pub(super) fn changing(&mut self) -> bool {
@@ -261,276 +256,11 @@ impl Manager {
             self.report("common.gameRunning", true);
             return true;
         }
-        let busy = self.applying();
+        let busy = self.applying() || self.changes.active() || self.revalidating_inventory();
         if busy {
             self.report("cache.busy", true);
         }
         busy
-    }
-
-    pub(super) fn plan(&mut self, request: Value) {
-        if self.changing() {
-            self.cancel_dialog();
-            return;
-        }
-        self.changes.request = request.clone();
-        self.call_result(
-            "plan_mod_changes",
-            json!({"request":request}),
-            |ui, result, _, _| match result {
-                Ok(plan) => ui.review(plan),
-                Err(error) => ui.failed_plan(&error),
-            },
-        );
-    }
-
-    fn review(&mut self, plan: Value) {
-        self.changes.plan = plan;
-        let plan = &self.changes.plan;
-        let scope = plan["replan_scope"].as_str();
-        if self
-            .changes
-            .scope
-            .as_deref()
-            .is_some_and(|first| Some(first) != scope)
-        {
-            self.cancel_dialog();
-            self.report("modChanges.targetChanged", true);
-            return;
-        }
-        self.changes.scope = scope.map(str::to_owned);
-        let body = self.describe_plan(plan);
-        if text(&plan["status"]) != "ready" || text(&plan["plan_id"]).is_empty() {
-            if list(&plan["blockers"]).iter().any(|b| {
-                ["message", "code"]
-                    .iter()
-                    .any(|key| text(&b[*key]).starts_with("modChanges.recoveryRequired"))
-            }) {
-                self.failed_plan(&body);
-            } else {
-                self.info("modChanges.title", &body);
-            }
-            return;
-        }
-        let prepared = yes(&plan["prepared"]);
-        let recovery =
-            !list(&plan["recovery_conflicts"]).is_empty() || plan["recovery_approval"].is_string();
-        if prepared && recovery && text(&plan["recovery_approval"]).trim().is_empty() {
-            self.failed_plan("modChanges.recoveryConflictChanged");
-            return;
-        }
-        if !self.changes.replanned && simple_toggle(&self.changes.request, plan) {
-            if prepared {
-                self.execute();
-            } else {
-                self.prepare();
-            }
-            return;
-        }
-        let title = if prepared {
-            "modChanges.applyTitle"
-        } else {
-            "modChanges.title"
-        };
-        self.ask(title, &body, move |ui, _, _| {
-            if prepared {
-                if ui.changes.plan["recovery_approval"].is_string()
-                    || !list(&ui.changes.plan["untracked_overwrites"]).is_empty()
-                {
-                    ui.ask(
-                        if recovery {
-                            "modChanges.transactionRecovery.conflictTitle"
-                        } else {
-                            "modChanges.overwrite.title"
-                        },
-                        &ui.describe_plan(&ui.changes.plan),
-                        |ui, _, _| ui.execute(),
-                    );
-                    if recovery {
-                        let label = ui.tr("modChanges.transactionRecovery.confirmConflict");
-                        let dialog = ui.dialog.as_mut().unwrap();
-                        dialog.kind = DialogKind::RecoveryApproval;
-                        dialog.actions[0].0 = label;
-                    }
-                } else {
-                    ui.execute();
-                }
-            } else {
-                ui.prepare();
-            }
-        });
-        if let Some(dialog) = self.dialog.as_mut() {
-            if prepared && recovery {
-                dialog.kind = DialogKind::RecoveryApproval;
-            }
-            dialog.actions[0].0 = translate(
-                &self.prefs.locale,
-                if prepared {
-                    "modChanges.confirm"
-                } else {
-                    "modChanges.confirmPreparation"
-                },
-            );
-        }
-    }
-
-    fn request_again(&mut self, request: Value) {
-        self.changes.replanned = true;
-        if let Some(id) = self.changes.plan["plan_id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-        {
-            self.call_result(
-                "cancel_mod_changes",
-                json!({"plan_id":id}),
-                move |ui, _, _, _| {
-                    ui.changes.plan = Value::Null;
-                    ui.plan(request);
-                },
-            );
-        } else {
-            self.plan(request);
-        }
-    }
-
-    fn failed_plan(&mut self, message: &str) {
-        let detail = crate::locale::backend_message(&self.prefs.locale, message);
-        self.choices(
-            "modChanges.title",
-            vec![(
-                self.tr("modChanges.retry"),
-                Rc::new(|ui, _, _| {
-                    let mut request = ui.changes.request.clone();
-                    if let Some(fields) = request.as_object_mut() {
-                        fields.remove("manifestConflictSelections");
-                        fields.remove("manifestOverwrite");
-                    }
-                    ui.request_again(request);
-                }),
-            )],
-        );
-        self.dialog.as_mut().unwrap().body = detail;
-    }
-
-    pub(super) fn recovery_changed(&mut self) {
-        if self
-            .dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.kind == DialogKind::RecoveryApproval)
-        {
-            self.failed_plan("modChanges.recoveryConflictChanged");
-        }
-        self.load("get_mod_change_recoveries");
-    }
-
-    fn replan(&mut self) -> bool {
-        if self.changes.replanned
-            || self.changes.scope.is_none()
-            || self.changes.request["manifestOverwrite"].is_object()
-            || !list(&self.changes.request["manifestConflictSelections"]).is_empty()
-        {
-            return false;
-        }
-        self.request_again(self.changes.request.clone());
-        true
-    }
-
-    fn prepare(&mut self) {
-        if self.changing() {
-            self.cancel_dialog();
-            return;
-        }
-        self.call_result(
-            "prepare_mod_changes",
-            json!({"plan_id":self.changes.plan["plan_id"]}),
-            |ui, result, _, _| {
-                let value = match result {
-                    Ok(value) => value,
-                    Err(error) => json!({"error":error}),
-                };
-                if let Some(error) = value["error"].as_str() {
-                    let reason = error.split(['?', ':', '：']).next().unwrap_or_default();
-                    let retry = reason == "modChanges.inventoryChanged"
-                        || (reason == "modChanges.targetChanged"
-                            && !ui.changes.request["map_import"].is_object());
-                    if value["manifestOverwrite"].is_object() {
-                        ui.overwrite(
-                            Rc::new(value["manifestOverwrite"].clone()),
-                            Default::default(),
-                        );
-                    } else if reason == "download.cancelled" {
-                        ui.cancel_dialog();
-                        ui.report(error, true);
-                    } else if !(retry && ui.replan()) {
-                        ui.failed_plan(error);
-                    }
-                } else if !yes(&value["plan"]["prepared"]) && value["plan"]["status"] == "ready" {
-                    ui.cancel_dialog();
-                    ui.report("modChanges.notPrepared", true);
-                } else {
-                    if ui.changes.plan["plan_id"] != value["plan"]["plan_id"] {
-                        ui.changes.replanned = true;
-                    }
-                    ui.review(value["plan"].clone());
-                }
-            },
-        );
-    }
-
-    fn execute(&mut self) {
-        if self.changing() {
-            self.cancel_dialog();
-            return;
-        }
-        let plan = &self.changes.plan;
-        self.call(
-            "execute_mod_changes",
-            json!({"plan_id":plan["plan_id"],"recovery_approval":plan["recovery_approval"]}),
-            |ui, outcome, _, _| {
-                if !yes(&outcome["ok"]) && yes(&outcome["replan_available"]) && ui.replan() {
-                    return;
-                }
-                ui.changes.plan = Value::Null;
-                ui.cancel_dialog();
-                let message = text(&outcome["message"]);
-                if message == "modChanges.transactionApplyFailed" {
-                    ui.report_in_app(message, true);
-                } else {
-                    ui.report(message, !yes(&outcome["ok"]));
-                }
-                ui.reload();
-            },
-        );
-    }
-
-    pub(super) fn change_error(&mut self, command: &str) {
-        if matches!(
-            command,
-            "plan_mod_changes"
-                | "prepare_mod_changes"
-                | "execute_mod_changes"
-                | "confirm_mod_install"
-        ) {
-            self.cancel_dialog();
-        }
-    }
-
-    pub(super) fn cancel_dialog(&mut self) {
-        self.dialog = None;
-        let changes = std::mem::take(&mut self.changes);
-        if let Some(id) = changes.plan["plan_id"].as_str() {
-            self.call("cancel_mod_changes", json!({"plan_id":id}), |_, _, _, _| {});
-        }
-        if let Some(id) = changes.preview {
-            self.call(
-                "cancel_mod_preview",
-                json!({"preview_id":id}),
-                |_, _, _, _| {},
-            );
-        }
-        if let Some(path) = changes.staged {
-            self.call("discard_map_source", json!({"path":path}), |_, _, _, _| {});
-        }
     }
 
     pub(super) fn localized(&self, item: &Value, key: &str) -> String {

@@ -436,7 +436,19 @@ impl Manager {
                     } else {
                         self.next_developer_mod();
                     }
-                    self.call("sync_dependency_snapshots", Value::Null, |_, _, _, _| {});
+                    self.call_result(
+                        "sync_dependency_snapshots",
+                        Value::Null,
+                        |ui, result, _, _| {
+                            // The existing host returns this tag when synchronizing
+                            // would implicitly recover a pending transaction.
+                            if let Err(error) = result
+                                && error.split('?').next() != Some("modChanges.recoveryRequired")
+                            {
+                                ui.report(&error, true);
+                            }
+                        },
+                    );
                 }
                 return;
             };

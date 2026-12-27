@@ -2,6 +2,8 @@
 //! keep updating the real session while the example is visible.
 use super::*;
 
+#[cfg(feature = "visual-check")]
+pub(super) mod change_preview;
 mod chef;
 mod kitchen;
 
@@ -56,6 +58,10 @@ fn example_plan(prepared: bool) -> Value {
 }
 
 fn reply(command: &str, args: &Value) -> Value {
+    #[cfg(feature = "visual-check")]
+    if let Some(fixture) = change_preview::reply(command, args) {
+        return fixture;
+    }
     match command {
         "show_system_notification" => json!("unavailable"),
         "native_catalog" => {

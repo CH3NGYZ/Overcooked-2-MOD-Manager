@@ -8,6 +8,9 @@ pub(in crate::manager) struct ModalEcho {
     scroll: ScrollHandle,
     document: documents::DocumentFrame,
     relations: Option<relations::RelationFrame>,
+    change_review: Option<Rc<changes::ChangeReview>>,
+    change_phase: Option<changes::Phase>,
+    change_caption: Option<String>,
     kind: DialogKind,
     title: String,
     body: String,
@@ -27,20 +30,22 @@ impl Manager {
         sample: PresenceSample,
         body_opacity: f32,
         scrim: Option<Div>,
+        transfer: Option<Stateful<Div>>,
         cx: &Cx,
     ) -> Option<Div> {
         let last = self.modal_echo.take();
         if let Some(dialog) = &self.dialog {
             let mut frame = self.modal_frame(dialog, last);
             frame.body_opacity = body_opacity;
-            let live = self.render_modal(&frame, Some(dialog), sample.progress, scrim, cx);
+            let live =
+                self.render_modal(&frame, Some(dialog), sample.progress, scrim, transfer, cx);
             self.modal_echo = Some(frame);
             return Some(live);
         }
         if let Some(frame) = last.filter(|frame| {
             sample.should_render() && frame.can_retire && frame.size.get().width > px(0.)
         }) {
-            let exit = self.render_modal(&frame, None, sample.progress, scrim, cx);
+            let exit = self.render_modal(&frame, None, sample.progress, scrim, None, cx);
             self.modal_echo = Some(frame);
             return Some(exit);
         }
@@ -55,14 +60,31 @@ impl Manager {
             Some(dialog),
             1.,
             Some(Surface::Modal.solid_scrim()),
+            None,
             cx,
         )
     }
 
+    #[cfg(feature = "visual-check")]
+    pub(in crate::manager) fn preview_modal_scroll(&self) -> Option<ScrollHandle> {
+        self.modal_echo.as_ref().map(|frame| frame.scroll.clone())
+    }
+
     fn modal_frame(&self, dialog: &Dialog, last: Option<ModalEcho>) -> ModalEcho {
-        let last = last.filter(|frame| frame.title == dialog.title);
+        let transaction = matches!(dialog.kind, DialogKind::ChangeTransaction(_));
+        let change_phase = transaction.then_some(self.changes.phase);
+        let last = last.filter(|frame| {
+            frame.title == dialog.title && (!transaction || frame.kind == dialog.kind)
+        });
         let (size, scroll, document) = if let Some(last) = last {
-            (last.size, last.scroll, last.document)
+            let scroll = if change_phase == Some(changes::Phase::Reviewing)
+                && last.change_phase != change_phase
+            {
+                ScrollHandle::new()
+            } else {
+                last.scroll
+            };
+            (last.size, scroll, last.document)
         } else {
             (
                 Rc::new(Cell::new(size(px(0.), px(0.)))),
@@ -87,6 +109,9 @@ impl Manager {
             relations: (dialog.kind == DialogKind::Release)
                 .then(|| self.reviewed_relation_frame())
                 .flatten(),
+            change_review: transaction.then(|| self.change_review_frame()).flatten(),
+            change_phase,
+            change_caption: transaction.then(|| self.change_stage_caption()).flatten(),
             kind: dialog.kind,
             title: dialog.title.clone(),
             body: dialog.body.clone(),
@@ -107,6 +132,12 @@ impl Manager {
 
     fn modal_uses_choice_list(&self, dialog: &Dialog) -> bool {
         let actions = &dialog.actions;
+        if matches!(dialog.kind, DialogKind::ChangeTransaction(_)) {
+            return matches!(
+                self.changes.phase,
+                changes::Phase::Conflict | changes::Phase::Recovery
+            ) && actions.len() > 1;
+        }
         !self.onboarding.playing
             && !matches!(
                 dialog.kind,
@@ -196,7 +227,13 @@ impl Manager {
                     content.children(frame.document.paint(self))
                 };
             } else {
-                content = content.child(div().text_sm().child(frame.body.clone()));
+                content = content.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_sm()
+                        .child(frame.body.clone()),
+                );
             }
         }
         if frame.kind == DialogKind::PublishRepositories {
@@ -285,9 +322,14 @@ impl Manager {
             rows = if let Some(dialog) = dialog {
                 let handler = dialog.actions[index].1.clone();
                 rows.child(
-                    self.interactive_row(row, label, cx, move |ui, w, c| {
-                        ui.dialog = None;
-                        handler(ui, w, c);
+                    self.interactive_row(row, label, cx, {
+                        let transaction = frame.change_phase.is_some();
+                        move |ui, w, c| {
+                            if !transaction {
+                                ui.dialog = None;
+                            }
+                            handler(ui, w, c);
+                        }
                     })
                     .debug_selector(move || format!("dialog-choice-{index}")),
                 )
@@ -316,7 +358,12 @@ impl Manager {
             .border_t_1()
             .border_color(rgb(p.line));
         let source_editor = matches!(frame.kind, DialogKind::SourceEditor { .. });
-        if frame.can_close && !frame.bottom && (frame.labels.len() - first == 1 || source_editor) {
+        let transaction = frame.change_phase.is_some();
+        if frame.can_close
+            && !transaction
+            && !frame.bottom
+            && (frame.labels.len() - first == 1 || source_editor)
+        {
             footer = footer.child(
                 self.button(
                     if frame.kind == DialogKind::DownloadFailure {
@@ -335,7 +382,7 @@ impl Manager {
             let handler = dialog.map(|dialog| dialog.actions[first + index].1.clone());
             let pick = move |ui: &mut Self, w: &mut Window, c: &mut Cx| {
                 if let Some(handler) = &handler {
-                    if !source_editor {
+                    if !source_editor && !transaction {
                         ui.dialog = None;
                     }
                     handler(ui, w, c);
@@ -365,11 +412,22 @@ impl Manager {
         dialog: Option<&Dialog>,
         progress: f32,
         scrim: Option<Div>,
+        transfer: Option<Stateful<Div>>,
         cx: &Cx,
     ) -> Div {
         let live = dialog.is_some();
         let language = frame.kind == DialogKind::Language;
-        let mut content = self.dialog_content(frame, dialog, cx);
+        let mut content = self
+            .dialog_content(frame, dialog, cx)
+            .children(transfer)
+            .when_some(frame.change_review.as_deref(), |content, review| {
+                let progress = if live { self.change_progress() } else { None };
+                content.child(self.paint_change_review(
+                    review,
+                    progress,
+                    frame.change_phase == Some(changes::Phase::Executing),
+                ))
+            });
         let mut first_action = 0;
         if language {
             content = content.child(self.language_grid(dialog.expect("live language grid"), cx));
@@ -386,7 +444,9 @@ impl Manager {
                 | DialogKind::RepositoryFile
                 | DialogKind::Announcements
         );
-        let width = if frame.kind == DialogKind::DownloadFailure {
+        let width = if frame.change_phase.is_some() {
+            920.
+        } else if frame.kind == DialogKind::DownloadFailure {
             480.
         } else if wide {
             820.
@@ -397,6 +457,16 @@ impl Manager {
         };
         let header = self
             .modal_header(&frame.title, frame.kind)
+            .when_some(frame.change_caption.as_ref(), |row, caption| {
+                row.child(
+                    self.sub(caption)
+                        .text_xs()
+                        .min_w_0()
+                        .max_w(relative(0.58))
+                        .truncate()
+                        .debug_selector(|| "change-phase".into()),
+                )
+            })
             .when(frame.can_close, |row| {
                 row.child(
                     self.tool("x", "nav.close", cx, Self::dismiss)
@@ -428,6 +498,12 @@ impl Manager {
             .max_h(relative(0.90))
             .shadow_xl()
             .child(header)
+            .children(
+                frame
+                    .change_review
+                    .as_deref()
+                    .and_then(|review| self.paint_change_risks(review)),
+            )
             .child(scroller)
             .when(first_action < frame.labels.len(), |panel| {
                 panel.child(self.dialog_footer(frame, first_action, dialog, cx))
@@ -441,7 +517,7 @@ impl Manager {
                 && !self.updates.locked
                 && !matches!(
                     frame.kind,
-                    DialogKind::RecoveryApproval
+                    DialogKind::ChangeTransaction(_)
                         | DialogKind::DownloadFailure
                         | DialogKind::DiscardConfig
                         | DialogKind::FrameworkGuide { .. }
@@ -469,6 +545,8 @@ impl Manager {
                         panel
                             .id("modal-panel")
                             .occlude()
+                            .role(Role::Dialog)
+                            .aria_label(frame.title.clone())
                             .debug_selector(|| "modal-panel".into()),
                         progress,
                         Some(frame.size.clone()),

@@ -102,7 +102,7 @@ pub(super) enum DialogKind {
     RepositoryFile,
     Announcements,
     Benchmark,
-    RecoveryApproval,
+    ChangeTransaction(u64),
     Config,
     DiscardConfig,
     PublishRepositories,

@@ -121,7 +121,6 @@ impl Manager {
             .is_ok_and(|v| matches!(v.scheme(), "http" | "https") && v.host_str().is_some())
         {
             let map = matches!(self.page, Page::OnlineMaps | Page::LocalMaps);
-            self.dialog = None;
             self.import_source(map, "url", input);
         } else {
             self.install_error(&format!(
@@ -146,7 +145,6 @@ impl Manager {
                     ui.install_types()
                 ));
             } else {
-                ui.dialog = None;
                 ui.dropped(path, w, c);
             }
         });

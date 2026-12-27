@@ -36,6 +36,7 @@ mod game;
 mod imports;
 #[cfg(all(test, feature = "visual-check"))]
 mod interaction_tests;
+mod inventory_refresh;
 mod levels;
 mod menu;
 mod motion;
@@ -110,10 +111,17 @@ struct Preferences {
     collapsed: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retirement {
+    Reply,
+    Exclusive,
+}
+
 struct Pending {
     command: &'static str,
     callback: Completion,
     progress: Value,
+    retired: Option<Retirement>,
 }
 
 pub(crate) struct Manager {
@@ -140,6 +148,7 @@ pub(crate) struct Manager {
     readme: Option<String>,
     avatars: catalog::avatars::Avatars,
     rescan_requested: bool,
+    inventory_refresh: inventory_refresh::InventoryRefresh,
     prefs_dirty: bool,
     settings_edits: settings::Edits,
     exit_after_save: Option<exit::Exit>,
@@ -307,6 +316,7 @@ impl Manager {
             readme: None,
             avatars: Default::default(),
             rescan_requested: false,
+            inventory_refresh: Default::default(),
             prefs_dirty: false,
             settings_edits: Default::default(),
             exit_after_save: None,
@@ -366,7 +376,6 @@ impl Manager {
                 if command == "clear_cache" {
                     ui.load("get_cache_usage");
                 }
-                ui.change_error(command);
                 ui.report(&tag, true);
             }
         })
@@ -402,6 +411,7 @@ impl Manager {
                 command,
                 callback,
                 progress: Value::Null,
+                retired: None,
             },
         );
         Some(id)
@@ -412,6 +422,9 @@ impl Manager {
     }
 
     fn load(&mut self, command: &'static str) {
+        if self.should_defer_inventory_load(command) {
+            return;
+        }
         // Beginning a scan invalidates the snapshot consumed by level and chef
         // commands. Collapse watcher bursts and publish only the final result.
         if command == "get_local_mods" {
@@ -431,6 +444,7 @@ impl Manager {
         if matches!(command, "get_local_mods" | "get_level_sets") {
             self.invalidate_relations();
         }
+        self.inventory_load_started(command);
         let revision = self.game_revision;
         let id = self.call(command, Value::Null, move |ui, value, w, c| match command {
             "get_dashboard" => {
@@ -523,28 +537,36 @@ impl Manager {
                 self.track_download(id, window, cx);
                 if job.command == "get_local_mods" && std::mem::take(&mut self.rescan_requested) {
                     self.load("get_local_mods");
+                } else if self.changes.job == Some(id)
+                    || job.retired.is_some()
+                    || self
+                        .latest
+                        .get(job.command)
+                        .is_none_or(|latest| *latest <= id)
+                {
+                    (job.callback)(self, result, window, cx);
+                    self.flush_inventory_refresh();
+                    if matches!(job.command, "get_level_sets" | "get_maps") {
+                        self.refresh_relations();
+                    }
+                    if self.exit_after_save.is_some()
+                        && !self.saving_preferences()
+                        && let Some(action) = self.exit_after_save.take()
+                    {
+                        self.confirm_exit(action);
+                    }
                     return;
                 }
-                if self
-                    .latest
-                    .get(job.command)
-                    .is_some_and(|latest| *latest > id)
-                {
-                    return;
-                }
-                (job.callback)(self, result, window, cx);
-                if matches!(job.command, "get_level_sets" | "get_maps") {
-                    self.refresh_relations();
-                }
-                if self.exit_after_save.is_some()
-                    && !self.saving_preferences()
-                    && let Some(action) = self.exit_after_save.take()
-                {
-                    self.confirm_exit(action);
-                }
+                self.flush_inventory_refresh();
             }
             Message::Progress { id, value } => {
-                if let Some(job) = self.pending.get_mut(&id) {
+                if let Some(job) = self.pending.get(&id) {
+                    if job.retired.is_some()
+                        || !self.accepts_change_progress(id, job.command, &value)
+                    {
+                        return;
+                    }
+                    let job = self.pending.get_mut(&id).unwrap();
                     if matches!(job.command, "check_app_update" | "stage_app_update")
                         && value.is_string()
                     {
@@ -572,6 +594,7 @@ impl Manager {
                 "game-state-changed" => {
                     self.game_revision += 1;
                     self.data.insert("game", value);
+                    self.change_game_changed();
                     self.initialize_missing_chefs();
                     if self.page == Page::Rename && !self.updates.locked {
                         self.load("colorful_name_ready");
@@ -583,7 +606,12 @@ impl Manager {
                 "local-mods-changed" => self.load("get_local_mods"),
                 "level-sets-changed" => self.load("get_level_sets"),
                 "level-set-scan-progress" | "level-set-zip-progress" => {
-                    for job in self.pending.values_mut() {
+                    for (id, job) in &mut self.pending {
+                        // The legacy ZIP event has no request ID. It must not
+                        // leak an earlier inspection into a new transaction.
+                        if job.retired.is_some() || self.changes.job == Some(*id) {
+                            continue;
+                        }
                         match (name.as_str(), job.command) {
                             ("level-set-scan-progress", "get_level_sets") => {
                                 job.progress = value.clone()
@@ -637,7 +665,16 @@ impl Manager {
                 result["message"].as_str().unwrap_or("common.action.done"),
                 result["ok"] == false,
             );
-            ui.reload();
+            if matches!(
+                command,
+                "retry_mod_change_recovery"
+                    | "pause_mod_change_recovery"
+                    | "abandon_mod_change_recovery"
+            ) {
+                ui.load_recoveries();
+            } else {
+                ui.reload();
+            }
         });
     }
 
@@ -667,7 +704,7 @@ impl Manager {
     }
 
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Cx) {
-        if self.updates.locked {
+        if self.updates.locked || self.changes.active() {
             return;
         }
         self.status.clear();

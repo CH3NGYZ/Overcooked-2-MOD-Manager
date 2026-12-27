@@ -118,6 +118,7 @@ impl Manager {
         !matches!(self.onboarding.stage, Stage::Language | Stage::Closing)
             && !self.saving_config()
             && !self.saving_source()
+            && !self.changes.committing()
     }
 
     pub(super) fn dismiss(&mut self, w: &mut Window, c: &mut Cx) {
@@ -138,7 +139,7 @@ impl Manager {
         } else if matches!(self.onboarding.stage, Stage::Checking | Stage::Failed) {
             self.continue_offline();
         } else {
-            self.cancel_dialog();
+            self.cancel_dialog(w, c);
         }
     }
 

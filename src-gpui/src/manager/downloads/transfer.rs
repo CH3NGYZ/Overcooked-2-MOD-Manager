@@ -37,6 +37,7 @@ impl Manager {
         let progress = self
             .pending
             .get(&id)
+            .filter(|job| job.retired.is_none())
             .and_then(|job| current(job.command, &job.progress));
         let Some(progress) = progress else {
             if let Some(state) = self.transfer.take_if(|s| s.id == id)
@@ -110,13 +111,17 @@ impl Manager {
         }
     }
 
-    pub(super) fn cancel_download(&mut self, id: u64) {
-        if self.busy("cancel_download")
-            || !self
-                .transfer
-                .as_ref()
-                .is_some_and(|s| s.id == id && !s.cancelled)
-        {
+    pub(super) fn cancel_download(&mut self, id: u64, w: &mut Window, c: &mut Cx) {
+        let Some(state) = self.transfer.as_ref().filter(|s| s.id == id) else {
+            return;
+        };
+        if self.changes.job == Some(id) {
+            // Revoke the transaction before sending the global cancel. A
+            // prepare reply can otherwise publish a review before its ACK.
+            self.cancel_dialog(w, c);
+            return;
+        }
+        if self.busy("cancel_download") || state.cancelled {
             return;
         }
         self.call_result("cancel_download", Value::Null, move |ui, result, _, _| {

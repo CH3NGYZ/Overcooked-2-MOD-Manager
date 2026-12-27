@@ -3,9 +3,13 @@
 use super::*;
 use std::{path::PathBuf, time::Duration};
 
+mod change_preview;
+
 pub fn visual_check() {
     // Without an output directory, keep the same fixture open for manual testing.
-    let directory = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let directory = args.next().map(PathBuf::from);
+    let changes_only = args.next().is_some_and(|arg| arg == "--changes-only");
     if let Some(path) = &directory {
         std::fs::create_dir_all(path).expect("create screenshot directory");
     }
@@ -50,7 +54,11 @@ pub fn visual_check() {
                     manager,
                     directory,
                 };
-                captures.run(cx).await;
+                if changes_only {
+                    captures.change_tables(cx, minimum).await;
+                } else {
+                    captures.run(cx).await;
+                }
                 // End the session through the same guarded exit as the interactive preview.
                 captures.update(cx, Manager::quit);
                 cx.background_executor()
@@ -553,6 +561,7 @@ impl Captures {
                 Pending {
                     command: "stage_map_release",
                     progress: Value::Null,
+                    retired: None,
                     callback: Box::new(|ui, result, _, _| {
                         if let Err(message) = result {
                             ui.download_failed(
@@ -710,5 +719,15 @@ impl Captures {
         self.save(cx, "ScrolledVersions", 100).await;
         self.update(cx, |ui, w, c| ui.close_menu(w, c));
         self.download(cx).await;
+        let (minimum, _) = crate::window_sizes(
+            self.window
+                .update(cx, |_, _, c| {
+                    c.primary_display()
+                        .map(|d| d.visible_bounds().size)
+                        .unwrap_or_else(|| size(px(1280.), px(720.)))
+                })
+                .unwrap(),
+        );
+        self.change_tables(cx, minimum).await;
     }
 }

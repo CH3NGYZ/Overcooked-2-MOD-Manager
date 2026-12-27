@@ -646,11 +646,28 @@ fn cancelling_archive_review_releases_the_host_staging_path(cx: &mut TestAppCont
         "stage_map_source",
         json!({"path":"fixture","staged":true,"sets":[{"dir_name":"maps"}]}),
     );
+    let plan = desktop.request("plan_mod_changes");
+    assert_eq!(plan.args["request"]["map_import"]["zip_path"], "fixture");
     desktop.update(cx, |ui, w, c| {
-        assert!(ui.dialog.is_some());
         ui.dismiss(w, c);
         assert!(ui.dialog.is_none());
     });
+    assert!(desktop.requests.try_recv().is_err());
+    desktop.update(cx, |ui, w, c| {
+        ui.receive(
+            Message::Reply {
+                id: plan.id,
+                result: Ok(json!({"plan_id":"map-plan","status":"ready","prepared":false})),
+            },
+            w,
+            c,
+        );
+        assert!(ui.dialog.is_none());
+    });
+    assert_eq!(
+        desktop.request("cancel_mod_changes").args,
+        json!({"plan_id":"map-plan"})
+    );
     assert_eq!(
         desktop.request("discard_map_source").args["path"],
         "fixture"

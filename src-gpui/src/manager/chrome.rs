@@ -589,8 +589,9 @@ impl Render for Manager {
         let applying = self.applying();
         let dialog = self.dialog.is_some();
         let foreground = dialog || applying;
+        let cancelling = applying && !dialog && self.change_cancelling();
         let drawer = self.active_drawer().is_some();
-        let sample = Modal.sample(foreground, window, cx);
+        let sample = Modal.sample(foreground && !cancelling, window, cx);
         let modal_owns_scrim = foreground || (!drawer && sample.should_render());
         let target = if foreground {
             Some(Modal)
@@ -608,16 +609,27 @@ impl Render for Manager {
         let body_opacity = if dialog || applying {
             let step = self.dialog.as_ref().map(|d| (d.kind, d.title.clone()));
             let transfer = !dialog && self.transfer.is_some();
-            motion::content_opacity("manager-modal-step", (step, transfer), window, cx)
+            motion::content_opacity(
+                "manager-modal-step",
+                (step, transfer, self.changes.phase),
+                window,
+                cx,
+            )
         } else {
             1.
         };
         if !dialog {
-            if applying {
+            if applying && !cancelling {
                 self.modal_echo = None;
             } else {
                 // The retired layer stays behind freshly opened tools.
-                root = root.children(self.animated_modal(sample, body_opacity, scrim.take(), cx));
+                root = root.children(self.animated_modal(
+                    sample,
+                    body_opacity,
+                    scrim.take(),
+                    None,
+                    cx,
+                ));
             }
         }
         if let Some(popup) = &self.popup {
@@ -630,7 +642,16 @@ impl Render for Manager {
         if let Some(message) = self.notification(window, cx) {
             root = root.child(message);
         }
-        if applying && !dialog {
+        if cancelling {
+            root = root.child(
+                div()
+                    .id("busy-shield")
+                    .debug_selector(|| "busy-shield".into())
+                    .absolute()
+                    .inset_0()
+                    .occlude(),
+            );
+        } else if applying && !dialog {
             root = root.child(self.busy_panel(
                 sample.progress,
                 body_opacity,
@@ -643,7 +664,8 @@ impl Render for Manager {
             root = root.child(self.preview_modal(preview, window, cx));
         }
         if dialog {
-            root = root.children(self.animated_modal(sample, body_opacity, scrim, cx));
+            let transfer = self.transaction_transfer(window, cx);
+            root = root.children(self.animated_modal(sample, body_opacity, scrim, transfer, cx));
         } else {
             root = root.children(menu);
         }

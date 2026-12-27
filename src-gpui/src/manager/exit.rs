@@ -50,7 +50,7 @@ impl Manager {
         if self.exiting() {
             return;
         }
-        if self.applying() || self.chef_busy() || self.saving_config() {
+        if self.applying() || self.changes.active() || self.chef_busy() || self.saving_config() {
             self.report("cache.busy", true);
             cx.notify();
             return;

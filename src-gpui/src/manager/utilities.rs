@@ -295,6 +295,24 @@ impl Manager {
         );
     }
 
+    pub(super) fn recovery_record_status(&self, record: &Value) -> String {
+        let state = text(&record["state"]);
+        if matches!(state, "automatic" | "paused" | "abandoned") {
+            self.tr(&format!("modChanges.transactionRecovery.state.{state}"))
+        } else {
+            self.tr("modChanges.relation.unknown")
+        }
+    }
+
+    pub(super) fn recovery_record_paths(&self, record: &Value) -> String {
+        list(&record["paths"])
+            .iter()
+            .map(|v| text(&v["path"]))
+            .filter(|path| !path.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub(super) fn recovery(&self, cx: &Cx) -> Div {
         let mut page = self.column();
         let records = list(self.data("get_mod_change_recoveries"));
@@ -314,20 +332,10 @@ impl Manager {
         }
         for record in records {
             let args = json!({"transaction_id":record["id"],"revision":record["revision"]});
-            let paths = list(&record["paths"])
-                .iter()
-                .map(|v| text(&v["path"]))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let paths = self.recovery_record_paths(record);
             let mut card = self
                 .card()
-                .child(self.section_title(
-                    "clock-arrow-left",
-                    &format!(
-                        "modChanges.transactionRecovery.state.{}",
-                        text(&record["state"])
-                    ),
-                ))
+                .child(self.section_title("clock-arrow-left", &self.recovery_record_status(record)))
                 .child(self.sub(text(&record["id"])))
                 .child(self.sub(&paths));
             for key in ["application_error", "recovery_error", "legacy_error"] {

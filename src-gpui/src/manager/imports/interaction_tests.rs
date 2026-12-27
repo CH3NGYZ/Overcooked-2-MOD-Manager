@@ -1,4 +1,4 @@
-use crate::manager::{Message, Page, interaction_tests::Desktop, json};
+use crate::manager::{DialogKind, Message, Page, changes::Phase, interaction_tests::Desktop, json};
 use gpui_kit::TestAppContext;
 
 #[gpui_kit::test]
@@ -17,7 +17,7 @@ fn a_drop_during_the_update_gate_logs_only_a_file_type_and_count(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn mixed_packages_offer_a_single_handoff_before_analysis(cx: &mut TestAppContext) {
+fn mixed_packages_continue_to_analysis_without_a_handoff(cx: &mut TestAppContext) {
     let desktop = Desktop::new(cx);
     desktop.boot(cx);
     while desktop.requests.try_recv().is_ok() {}
@@ -34,15 +34,18 @@ fn mixed_packages_offer_a_single_handoff_before_analysis(cx: &mut TestAppContext
         "classify_drop_source",
         json!({"kind":"mod","map_sets":1,"plugins":2}),
     );
-    assert!(desktop.requests.try_recv().is_err());
-    desktop.choose(cx, "tools.goToInstall");
-    desktop.request("set_repository_api_focus");
     let request = desktop.request("analyze_mod_source");
     assert_eq!(
         request.args["source"],
         json!({"kind":"local","value":"路径/Mixed.ZIP"})
     );
-    desktop.update(cx, |ui, _, _| assert_eq!(ui.page, Page::OnlineMods));
+    desktop.update(cx, |ui, _, _| {
+        assert_eq!(ui.page, Page::LocalMaps);
+        assert_eq!(ui.changes.phase, Phase::Source);
+        let dialog = ui.dialog.as_ref().unwrap();
+        assert!(matches!(dialog.kind, DialogKind::ChangeTransaction(_)));
+        assert!(dialog.actions.is_empty());
+    });
     assert!(desktop.requests.try_recv().is_err());
 }
 
@@ -81,8 +84,29 @@ fn retry_only_stages_the_requested_archive_and_cancellation_never_imports_it(
             w,
             c,
         );
-        ui.dismiss(w, c);
     });
+    let plan = desktop.request("plan_mod_changes");
+    assert_eq!(
+        plan.args["request"]["map_import"]["selected"],
+        json!(["Snow"])
+    );
+    desktop.update(cx, |ui, w, c| ui.dismiss(w, c));
+    assert!(desktop.requests.try_recv().is_err());
+    desktop.update(cx, |ui, w, c| {
+        ui.receive(
+            Message::Reply {
+                id: plan.id,
+                result: Ok(json!({"plan_id":"late-map","status":"ready","prepared":false})),
+            },
+            w,
+            c,
+        );
+        assert!(ui.dialog.is_none());
+    });
+    assert_eq!(
+        desktop.request("cancel_mod_changes").args,
+        json!({"plan_id":"late-map"})
+    );
     assert_eq!(
         desktop.request("discard_map_source").args["path"],
         "tmp/demo.zip"
@@ -124,7 +148,13 @@ fn install_tabs_keep_the_url_until_submitted_and_an_invalid_url_sends_nothing(
         request.args,
         json!({"source":{"kind":"url","value":"https://example.invalid/test.zip"}})
     );
-    desktop.update(cx, |ui, _, _| assert!(ui.dialog.is_none()));
+    desktop.update(cx, |ui, _, _| {
+        assert_eq!(ui.changes.phase, Phase::Source);
+        assert!(matches!(
+            ui.dialog.as_ref().unwrap().kind,
+            DialogKind::ChangeTransaction(_)
+        ));
+    });
 }
 
 #[gpui_kit::test]
@@ -139,7 +169,11 @@ fn install_modal_accepts_only_the_requested_drop_type_and_preserves_audit(cx: &m
         assert!(ui.choosing_source());
         assert!(!ui.dialog.as_ref().unwrap().body.is_empty());
         ui.receive_drop(&["map.ZiP".into()], w, c);
-        assert!(ui.dialog.is_none());
+        assert!(!ui.choosing_source());
+        assert!(matches!(
+            ui.dialog.as_ref().unwrap().kind,
+            DialogKind::ChangeTransaction(_)
+        ));
     });
     assert_eq!(
         desktop.request("record_file_drop").args["result"],

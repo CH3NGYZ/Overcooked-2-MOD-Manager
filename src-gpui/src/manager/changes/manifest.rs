@@ -14,7 +14,7 @@ fn binding(value: &Value) -> String {
 }
 
 impl Manager {
-    fn manifest_summary(&self, offer: &Value) -> String {
+    pub(super) fn manifest_summary(&self, offer: &Value) -> String {
         let mut lines = Vec::new();
         let switch = &offer["sourceSwitch"];
         if switch.is_object() {
@@ -107,26 +107,20 @@ impl Manager {
             if !text(&offer["fingerprint"]).is_empty() {
                 request["manifestOverwrite"] = json!({"repositoryId":offer["repositoryId"],"fingerprint":offer["fingerprint"]});
             }
-            let summary = format!(
-                "{}\n\n{}",
-                self.manifest_summary(&offer),
+            body.push_str(&format!(
+                "\n\n{}",
                 self.tr("modChanges.manifestOverwrite.recheck")
-            );
+            ));
             actions.push((
                 self.tr("modChanges.manifestOverwrite.action"),
                 Rc::new(move |ui, _, _| {
-                    let request = request.clone();
-                    ui.ask(
-                        "modChanges.manifestOverwrite.confirm",
-                        &summary,
-                        move |ui, _, _| {
-                            ui.request_again(request.clone());
-                        },
-                    );
+                    // The selection scopes another *preview*, never a write.
+                    // Present this same evidence with the new frozen plan.
+                    ui.changes.manifest = Some(offer.clone());
+                    ui.request_again(request.clone());
                 }),
             ));
         }
-        self.choices("modChanges.manifestOverwrite.title", actions);
-        self.dialog.as_mut().unwrap().body = body;
+        self.set_change_dialog(Phase::Conflict, body, actions);
     }
 }

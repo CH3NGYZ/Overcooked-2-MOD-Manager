@@ -89,29 +89,19 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
     motion(cx, base::ReduceMotionPreference::Allow);
     desktop.update(cx, |ui, w, c| {
         ui.navigate(Page::OnlineMods, w, c);
-        ui.plan(json!({"roots":[{"node_id":"mod:x","candidate_id":"release:x:2","enabled":true}]}));
         c.notify();
     });
-    while let Ok(request) = desktop.requests.try_recv() {
-        if request.command == "plan_mod_changes" {
-            desktop.update(cx, |ui, w, c| {
-                ui.receive(
-                    Message::Reply {
-                        id: request.id,
-                        result: Ok(
-                            json!({"plan_id":"p", "replan_scope":"scope", "status":"ready",
-                    "actions":[{"node_id":"mod:x","kind":"upgrade","from_tag":"1","to_tag":"2"}],
-                    "nodes":[{"node_id":"mod:x","label":"Example"}]}),
-                        ),
-                    },
-                    w,
-                    c,
-                )
-            });
-            break;
-        }
-    }
-    while desktop.requests.try_recv().is_ok() {}
+    desktop.requests.try_iter().for_each(drop);
+    desktop.update(cx, |ui, _, _| {
+        ui.plan(json!({"roots":[{"node_id":"mod:x","candidate_id":"release:x:2","enabled":true}]}));
+    });
+    desktop.answer(
+        cx,
+        "plan_mod_changes",
+        json!({"plan_id":"p", "replan_scope":"scope", "status":"ready", "prepared":true,
+        "actions":[{"node_id":"mod:x","kind":"upgrade","from_tag":"1","to_tag":"2"}],
+        "nodes":[{"node_id":"mod:x","label":"Example"}]}),
+    );
     frame(&desktop, cx);
     let start = bounds(&desktop, cx, "modal-panel").unwrap();
     advance(cx, 90);
@@ -123,25 +113,14 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
     frame(&desktop, cx);
     assert_eq!(dim(&desktop, cx, MODAL_DIM), 1.);
 
+    let close = bounds(&desktop, cx, "dialog-close").unwrap().center();
+    let confirm = bounds(&desktop, cx, "dialog-action-0").unwrap().center();
+    assert!(bounds(&desktop, cx, "change-table").is_some());
     cx.simulate_keystrokes(desktop.window.into(), "escape");
-    desktop.update(cx, |ui, _, _| assert!(ui.dialog.is_none()));
     let cancel = desktop.request("cancel_mod_changes");
-    assert_eq!(cancel.args["plan_id"], "p");
-    frame(&desktop, cx);
-    // The old confirmation releases its controls immediately. The existing
-    // install gate owns the same scrim until the host acknowledges cancellation.
-    assert!(bounds(&desktop, cx, "modal-panel").is_none());
-    assert!(bounds(&desktop, cx, "busy-shield").is_some());
-    assert_eq!(dim(&desktop, cx, MODAL_DIM), 1.);
-    desktop.update(cx, |ui, w, c| {
-        ui.receive(
-            Message::Reply {
-                id: cancel.id,
-                result: Ok(Value::Null),
-            },
-            w,
-            c,
-        );
+    assert_eq!(cancel.args, json!({"plan_id":"p"}));
+    desktop.update(cx, |ui, _, _| {
+        assert!(ui.dialog.is_none() && !ui.applying())
     });
     frame(&desktop, cx);
     assert!(bounds(&desktop, cx, "busy-shield").is_none());
@@ -152,8 +131,18 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
     assert!(exiting > 0. && exiting < 1.);
     assert!(bounds(&desktop, cx, "modal-shield").is_none());
     assert!(bounds(&desktop, cx, "modal-panel").is_none());
+    let table_alpha = alpha_at(&desktop, cx, "change-table-header", |ui| {
+        Hsla::from(rgb(ui.palette().tile))
+    });
+    assert!(table_alpha > 0. && table_alpha < 1.);
+    assert!(bounds(&desktop, cx, "dialog-close").is_none());
+    assert!(bounds(&desktop, cx, "dialog-action-0").is_none());
+    let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+    visual.simulate_click(close, Default::default());
+    visual.simulate_click(confirm, Default::default());
+    assert!(desktop.requests.try_recv().is_err());
 
-    // A real underlying click must work while the previous panel is still painted.
+    // A real underlying click must work before cancel_plan is acknowledged.
     desktop.click_at(cx, "catalog-install", 0.5, 0.5);
     frame(&desktop, cx);
     assert!((dim(&desktop, cx, MODAL_DIM) - exiting).abs() < 0.01);
@@ -162,6 +151,22 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
         let dialog = ui.dialog.as_ref().unwrap();
         assert!(dialog.kind == super::super::DialogKind::InstallSource(true));
         assert!(dialog.fields[0].1.read(c).focus_handle(c).is_focused(w));
+        ui.receive(
+            Message::Reply {
+                id: cancel.id,
+                result: Ok(Value::Null),
+            },
+            w,
+            c,
+        );
+        assert!(ui.dialog.as_ref().unwrap().kind == super::super::DialogKind::InstallSource(true));
+        assert!(
+            ui.dialog.as_ref().unwrap().fields[0]
+                .1
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)
+        );
     });
     advance(cx, 200);
     frame(&desktop, cx);

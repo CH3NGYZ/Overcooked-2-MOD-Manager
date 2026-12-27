@@ -179,6 +179,14 @@ fn failed_download_uses_the_original_arguments_and_intentional_cancellation_has_
         ui.import_source(true, "url", "https://example.invalid/Snow.zip".into())
     });
     let first = desktop.request("stage_map_source");
+    let mut kind = None;
+    desktop.update(cx, |ui, _, _| {
+        kind = ui.dialog.as_ref().map(|dialog| dialog.kind);
+        assert_eq!(
+            ui.change_stage_caption(),
+            Some(ui.tr("modChanges.preparation.downloading"))
+        );
+    });
     send(
         &desktop,
         cx,
@@ -188,7 +196,11 @@ fn failed_download_uses_the_original_arguments_and_intentional_cancellation_has_
         },
     );
     desktop.update(cx, |ui, _, _| {
-        assert!(ui.dialog.as_ref().unwrap().kind == DialogKind::DownloadFailure)
+        let dialog = ui.dialog.as_ref().unwrap();
+        assert!(matches!(dialog.kind, DialogKind::ChangeTransaction(_)));
+        assert!(Some(dialog.kind) == kind);
+        assert!(dialog.body.contains("Snow.zip"));
+        assert_eq!(dialog.actions[0].0, ui.tr("common.action.retry"));
     });
     desktop.click_at(cx, "dialog-action-0", 0.85, 0.55);
     let retry = desktop.request("stage_map_source");

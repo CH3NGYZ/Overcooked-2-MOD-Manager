@@ -275,6 +275,51 @@ impl Manager {
         Some(panel)
     }
 
+    pub(in crate::manager) fn transaction_transfer(
+        &self,
+        window: &mut Window,
+        cx: &mut Cx,
+    ) -> Option<Stateful<Div>> {
+        let state = self
+            .transfer
+            .as_ref()
+            .filter(|state| self.changes.job == Some(state.id))?;
+        let job = self.pending.get(&state.id)?;
+        let progress = transfer::current(job.command, &job.progress)?;
+        let p = self.palette();
+        Some(
+            self.column()
+                .id("download-panel")
+                .debug_selector(|| "download-panel".into())
+                .track_focus(&state.focus)
+                .min_w_0()
+                .p_3()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(p.line))
+                .child(
+                    self.row()
+                        .min_w_0()
+                        .child(glyph("download", p.accent))
+                        .child(self.heading(&state.file).min_w_0().flex_1().truncate())
+                        .child(self.download_cancel_control(state.id, cx)),
+                )
+                .child(self.progress_body(state.id, progress, window, cx)),
+        )
+    }
+
+    fn download_cancel_control(&self, id: u64, cx: &Cx) -> Stateful<Div> {
+        self.tool("x", "common.cancelDownload", cx, move |ui, w, c| {
+            ui.cancel_download(id, w, c)
+        })
+        .debug_selector(|| "download-cancel".into())
+        .when(
+            self.busy("cancel_download") || self.transfer.as_ref().is_some_and(|s| s.cancelled),
+            |el| el.opacity(0.4),
+        )
+    }
+
     fn download_panel(
         &self,
         opacity: f32,
@@ -330,13 +375,7 @@ impl Manager {
                         .child(format!("{:.1}%", 100. * value)),
                 )
             })
-            .child(
-                self.tool("x", "common.cancelDownload", cx, move |ui, _, _| {
-                    ui.cancel_download(id)
-                })
-                .debug_selector(|| "download-cancel".into())
-                .when(busy, |el| el.opacity(0.4)),
-            );
+            .child(self.download_cancel_control(id, cx));
         let body = self
             .progress_body(id, progress, window, cx)
             .px_5()

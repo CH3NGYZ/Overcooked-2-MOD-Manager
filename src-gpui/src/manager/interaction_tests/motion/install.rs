@@ -1,5 +1,5 @@
 use super::*;
-use crate::manager::DialogKind;
+use crate::manager::{DialogKind, changes::Phase};
 
 fn packet(desktop: &Desktop, cx: &mut TestAppContext, message: Message) {
     desktop.update(cx, |ui, w, c| {
@@ -101,10 +101,21 @@ fn online_map_download_to_failure_retry_and_cancel_keeps_one_scrim_and_the_real_
     desktop.click_at(cx, "detail-submit", 0.5, 0.5);
     let first = desktop.request("stage_map_release");
     assert_eq!(first.args["tag"], "v1");
+    let mut kind = None;
+    desktop.update(cx, |ui, _, _| {
+        kind = ui.dialog.as_ref().map(|dialog| dialog.kind);
+        assert!(matches!(kind, Some(DialogKind::ChangeTransaction(_))));
+        assert_eq!(
+            ui.change_stage_caption(),
+            Some(ui.tr("modChanges.preparation.downloading"))
+        );
+    });
     frame(&desktop, cx);
     assert!((scrim(&desktop, cx) - drawer).abs() < 0.001);
     assert!(bounds(&desktop, cx, "detail-submit").is_none());
-    assert!(bounds(&desktop, cx, "busy-shield").is_some());
+    assert!(bounds(&desktop, cx, "modal-shield").is_some());
+    assert!(bounds(&desktop, cx, "dialog-close").is_some());
+    assert!(bounds(&desktop, cx, "busy-shield").is_none());
     advance(cx, 50);
     frame(&desktop, cx);
     let midway = scrim(&desktop, cx);
@@ -118,6 +129,9 @@ fn online_map_download_to_failure_retry_and_cancel_keeps_one_scrim_and_the_real_
             value: progress(20),
         },
     );
+    let panel = bounds(&desktop, cx, "modal-panel").unwrap();
+    assert!(panel.contains(&bounds(&desktop, cx, "download-track").unwrap().center()));
+    assert!(panel.contains(&bounds(&desktop, cx, "download-cancel").unwrap().center()));
     let width = |cx: &mut TestAppContext| bounds(&desktop, cx, "download-fill").unwrap().size.width;
     let early = width(cx);
     packet(
@@ -150,8 +164,11 @@ fn online_map_download_to_failure_retry_and_cancel_keeps_one_scrim_and_the_real_
     );
     desktop.update(cx, |ui, _, _| {
         let dialog = ui.dialog.as_ref().unwrap();
-        assert!(dialog.kind == DialogKind::DownloadFailure);
-        assert!(dialog.body.contains("Snow.zip") && ui.transfer.is_none());
+        assert!(Some(dialog.kind) == kind);
+        assert_eq!(ui.changes.phase, Phase::Failed);
+        assert_eq!(dialog.actions[0].0, ui.tr("common.action.retry"));
+        assert!(dialog.body.contains("Snow.zip"));
+        assert!(ui.transfer.is_none());
     });
     assert_eq!(scrim(&desktop, cx), steady);
     assert!(bounds(&desktop, cx, "download-panel").is_none());
@@ -159,6 +176,7 @@ fn online_map_download_to_failure_retry_and_cancel_keeps_one_scrim_and_the_real_
     let retry = desktop.request("stage_map_release");
     assert_eq!(retry.args, first.args);
     frame(&desktop, cx);
+    assert!(bounds(&desktop, cx, "change-phase").is_some());
     assert_eq!(scrim(&desktop, cx), steady);
     packet(
         &desktop,
@@ -179,9 +197,10 @@ fn online_map_download_to_failure_retry_and_cancel_keeps_one_scrim_and_the_real_
         },
     );
     assert!((width(cx) - track * 0.7).abs() < px(1.));
-    desktop.click_at(cx, "download-cancel", 0.5, 0.5);
-    desktop.click_at(cx, "download-cancel", 0.5, 0.5);
+    desktop.click_at(cx, "dialog-close", 0.5, 0.5);
+    cx.simulate_keystrokes(desktop.window.into(), "escape");
     desktop.answer(cx, "cancel_download", json!({"ok":true}));
+    desktop.update(cx, |ui, _, _| assert!(ui.dialog.is_none() && ui.applying()));
     assert!(desktop.requests.try_recv().is_err());
     packet(
         &desktop,
@@ -208,6 +227,69 @@ fn online_map_download_to_failure_retry_and_cancel_keeps_one_scrim_and_the_real_
     desktop.update(cx, |ui, _, _| {
         assert!(ui.dialog.as_ref().unwrap().kind == DialogKind::InstallSource(false))
     });
+}
+
+#[gpui_kit::test]
+fn closing_preparation_waits_for_worker_and_cancel_ack_and_releases_late_plan(
+    cx: &mut TestAppContext,
+) {
+    let desktop = Desktop::new(cx);
+    desktop.overview_fixture(cx);
+    desktop.update(cx, |ui, _, _| {
+        ui.import_source(false, "local", "Kitchen.zip".into());
+    });
+    desktop.answer(cx, "analyze_mod_source", json!({"preview_id":"kitchen"}));
+    desktop.answer(
+        cx,
+        "plan_mod_changes",
+        json!({"plan_id":"p","status":"ready","prepared":false}),
+    );
+    let prepare = desktop.request("prepare_mod_changes");
+    frame(&desktop, cx);
+    desktop.click_at(cx, "dialog-close", 0.5, 0.5);
+    let cancel = desktop.request("cancel_download");
+    assert_eq!(cancel.args, Value::Null);
+    desktop.update(cx, |ui, _, _| assert!(ui.dialog.is_none() && ui.applying()));
+    assert!(desktop.requests.try_recv().is_err());
+    packet(
+        &desktop,
+        cx,
+        Message::Reply {
+            id: prepare.id,
+            result: Ok(
+                json!({"plan":{"plan_id":"late-prepared","status":"ready","prepared":true}}),
+            ),
+        },
+    );
+    let release = desktop.request("cancel_mod_changes");
+    assert_eq!(release.args, json!({"plan_id":"late-prepared"}));
+    assert_eq!(
+        desktop.request("cancel_mod_preview").args,
+        json!({"preview_id":"kitchen"})
+    );
+    assert!(desktop.requests.try_recv().is_err());
+    packet(
+        &desktop,
+        cx,
+        Message::Reply {
+            id: release.id,
+            result: Ok(Value::Null),
+        },
+    );
+    // The worker and its plan are gone, but the unkeyed cancel still fences new work.
+    desktop.update(cx, |ui, _, _| assert!(ui.dialog.is_none() && ui.applying()));
+    packet(
+        &desktop,
+        cx,
+        Message::Reply {
+            id: cancel.id,
+            result: Ok(Value::Null),
+        },
+    );
+    desktop.update(cx, |ui, _, _| {
+        assert!(ui.dialog.is_none() && !ui.applying())
+    });
+    assert!(bounds(&desktop, cx, "busy-shield").is_none());
 }
 
 #[gpui_kit::test]
@@ -251,7 +333,8 @@ fn local_mod_review_preparation_confirmation_and_success_use_the_same_scrim(
     );
     assert_eq!(scrim(&desktop, cx), steady);
     assert!(bounds(&desktop, cx, "busy-shield").is_none());
-    desktop.click_at(cx, "dialog-action-0", 0.5, 0.5);
+    assert!(bounds(&desktop, cx, "modal-shield").is_some());
+    assert!(bounds(&desktop, cx, "dialog-action-0").is_none());
     let plan = desktop.request("plan_mod_changes");
     assert_eq!(
         plan.args["request"]["roots"][0]["node_id"],
@@ -268,7 +351,7 @@ fn local_mod_review_preparation_confirmation_and_success_use_the_same_scrim(
         },
     );
     assert_eq!(scrim(&desktop, cx), steady);
-    desktop.click_at(cx, "dialog-action-0", 0.5, 0.5);
+    assert!(bounds(&desktop, cx, "dialog-action-0").is_none());
     let prepare = desktop.request("prepare_mod_changes");
     assert_eq!(prepare.args["plan_id"], "p");
     packet(
@@ -276,7 +359,7 @@ fn local_mod_review_preparation_confirmation_and_success_use_the_same_scrim(
         cx,
         Message::Progress {
             id: prepare.id,
-            value: json!({"stage":"downloading","active_node_id":"mod:x",
+            value: json!({"plan_id":"p","stage":"downloading","active_node_id":"mod:x",
         "items":[{"node_id":"mod:x","stage":"downloading","download":progress(38)}]}),
         },
     );
@@ -287,11 +370,21 @@ fn local_mod_review_preparation_confirmation_and_success_use_the_same_scrim(
         cx,
         Message::Progress {
             id: prepare.id,
-            value: json!({"stage":"verifying","items":[{"node_id":"mod:x","stage":"verifying"}]}),
+            value: json!({"plan_id":"p","stage":"verifying","items":[{"node_id":"mod:x","stage":"verifying"}]}),
         },
     );
     assert!(bounds(&desktop, cx, "download-panel").is_none());
-    assert!(bounds(&desktop, cx, "busy-shield").is_some());
+    assert!(bounds(&desktop, cx, "busy-shield").is_none());
+    assert!(bounds(&desktop, cx, "modal-shield").is_some());
+    assert!(bounds(&desktop, cx, "change-table").is_some());
+    assert!(bounds(&desktop, cx, "dialog-action-0").is_none());
+    assert_eq!(scrim(&desktop, cx), steady);
+    desktop.update(cx, |ui, _, _| {
+        assert_eq!(
+            ui.change_stage_caption(),
+            Some(ui.tr("modChanges.preparation.verifying"))
+        );
+    });
     reviewed["prepared"] = json!(true);
     packet(
         &desktop,
@@ -305,12 +398,12 @@ fn local_mod_review_preparation_confirmation_and_success_use_the_same_scrim(
     desktop.update(cx, |ui, _, _| {
         assert_eq!(
             ui.dialog.as_ref().unwrap().actions[0].0,
-            ui.tr("modChanges.confirm")
+            ui.tr("native.confirmInstall")
         )
     });
     desktop.click_at(cx, "dialog-action-0", 0.5, 0.5);
     let execute = desktop.request("execute_mod_changes");
-    assert_eq!(execute.args["plan_id"], "p");
+    assert_eq!(execute.args, json!({"plan_id":"p"}));
     packet(
         &desktop,
         cx,

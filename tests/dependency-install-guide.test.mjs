@@ -529,6 +529,56 @@ test('uninstalled map previews selected rules without evaluating or reusing stal
   assert.equal(checks.length, 1)
 })
 
+test('map drawer shows metadata for the file it installs after attachment and version changes', async t => {
+  const repo = repository('map-asset-metadata', ['0.4.0', '0.3.0'])
+  const [latest, older] = repo.cached_releases
+  const upload = new Date(2026, 10, 24, 13, 36, 53).toISOString()
+  const alternateUpload = new Date(2026, 10, 25, 14, 37, 54).toISOString()
+  const zip = (name, metadata) => ({ name, size: 1024, download_url: `https://example.invalid/${name}`, ...metadata })
+  Object.assign(latest, {
+    published_at: '2026-11-20T00:00:00Z', release_published_at: '2026-11-21T00:00:00Z',
+    assets: [zip('luoye_v0.4.0.zip', { download_count: 755, created_at: upload }),
+      zip('luoye_alternate.zip', { download_count: 0, created_at: alternateUpload })],
+  })
+  Object.assign(older, {
+    shared_release_tag: 'luoye', published_at: latest.published_at,
+    assets: [zip('luoye_v0.3.0.zip')],
+  })
+  const { state: map } = mountedComponent(t, { setup: () => useMapReleaseDetail({
+    maps: [repo], detailId: repo.id, mods: [], repositories: [], mapName: entry => entry.id, isInstalled: () => false,
+  }) }, {})
+  const installs = []
+  const panelProps = () => ({
+    title: map.detailName, assets: map.detailAssets, assetValue: map.detailAsset?.name, version: map.detailSelectedTag,
+  })
+  const { props, state: panel } = mountedComponent(t, ReleaseDetailPanel, panelProps(), {
+    onInstall: (...args) => installs.push(args),
+  })
+  const metadata = (name = panel.selectedAsset.name) => {
+    const [file, meta] = panel.renderAssetLabel({ value: name }).children
+    return [file.children, ...meta.children.filter(node => node.children && node.children !== '·').map(node => node.children)]
+  }
+  assert.deepEqual(metadata(), ['luoye_v0.4.0.zip', '755', '1.0 KB', '2026-11-24 13:36:53'])
+  assert.deepEqual(metadata('luoye_alternate.zip'), ['luoye_alternate.zip', '0', '1.0 KB', '2026-11-25 14:37:54'])
+  panel.runPrimaryAction()
+
+  map.detailSelectedAsset = 'luoye_alternate.zip'
+  props.value = panelProps()
+  await nextTick()
+  assert.deepEqual(metadata(), ['luoye_alternate.zip', '0', '1.0 KB', '2026-11-25 14:37:54'])
+  panel.runPrimaryAction()
+
+  map.detailSelectedTag = '0.3.0'
+  await nextTick()
+  props.value = panelProps()
+  await nextTick()
+  assert.deepEqual(metadata(), ['luoye_v0.3.0.zip', '—', '1.0 KB', '—'])
+  panel.runPrimaryAction()
+  assert.deepEqual(installs, [
+    ['0.4.0', 'luoye_v0.4.0.zip'], ['0.4.0', 'luoye_alternate.zip'], ['0.3.0', 'luoye_v0.3.0.zip'],
+  ])
+})
+
 test('panel waits for drawer readiness, opens the install tab and focuses the primary action without installation', async t => {
   const installs = [], focuses = []
   const { props, state } = mountedComponent(t, ReleaseDetailPanel, {

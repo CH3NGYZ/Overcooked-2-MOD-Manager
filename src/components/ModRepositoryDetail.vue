@@ -203,7 +203,7 @@ const selectedReleaseIsPrerelease = computed(() => {
     :versions="releaseOptions" :version="selectedTag" :version-fallback="version"
     :binding-repository="repo"
     :release-tag="selectedRelease?.tag_name || selectedRelease?.name || '—'"
-    :published-at="selectedRelease?.published_at ?? null" :prerelease="selectedReleaseIsPrerelease"
+    :prerelease="selectedReleaseIsPrerelease"
     :release-notes="releaseNotes"
     :assets="matchedAssets" :asset-value="primaryAsset?.name ?? null" :file-label="fileLabel"
     :disabled-label="disabledLabel" :installing="installing" :game-blocked="gameBlocked"

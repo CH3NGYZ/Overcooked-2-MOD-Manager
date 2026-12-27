@@ -13,16 +13,12 @@ import { selectLocalizedMarkdown } from '../localizedMarkdown'
 import { packageReleaseBody } from '../packageReleaseNotes'
 import { formatFileSize, formatLocalDateTime } from '../repositoryAssets'
 import { repositoryHomepage } from '../providers'
-import type { Provider } from '../types'
+import type { Provider, ReleaseAsset } from '../types'
 import DependencyTable, { type DependencyRow } from './DependencyTable.vue'
 import MarkdownBody from './MarkdownBody.vue'
 import { useReleasePanelFit } from '../composables/useReleasePanelFit'
 
-interface ReleaseDetailAsset {
-  name: string
-  size?: number | null
-  download_count?: number | null
-}
+type ReleaseDetailAsset = Pick<ReleaseAsset, 'name' | 'size' | 'download_count' | 'created_at'>
 
 interface ReleaseDetailVersion {
   label: string
@@ -61,8 +57,6 @@ const props = withDefaults(
     /* ===== 提交日志 ===== */
     /** 日志头部显示的 tag / 名称。 */
     releaseTag?: string
-    /** 发布时间（`ISO` 字符串，面板只取前 10 位日期）。 */
-    publishedAt?: string | null
     /** 预发布标记（元数据标记或版本号带 `-` 后缀，由调用方判定）。 */
     prerelease?: boolean
     /** 提交日志（Markdown 源）。 */
@@ -110,7 +104,6 @@ const props = withDefaults(
     version: null,
     versionFallback: '',
     releaseTag: '',
-    publishedAt: null,
     prerelease: false,
     releaseNotes: '',
     logEmptyText: '',
@@ -193,8 +186,6 @@ const versionBinding = computed(() => {
   if (!username || !repository || [username, repository].some(part => /^\.{1,2}$|[\s\\/:?#\p{Cc}]/u.test(part))) return null
   return { label: `${username}/${repository}`, href: repositoryHomepage(binding.provider, username, repository) }
 })
-/** 资产区用本地时间的时分秒；UTC 的 `published_at` 直接截日期会跨时区错位。 */
-const publishedDateTime = computed(() => formatLocalDateTime(props.publishedAt))
 const logText = computed(() => {
   const body = packageReleaseBody(props.releaseNotes, locale.value)
   return body.trim() ? body : ''
@@ -209,26 +200,18 @@ const assetOptions = computed<SelectOption[]>(() =>
   props.assets.map((asset) => ({ label: asset.name, value: asset.name })),
 )
 
-/**
- * 资产选项：文件名在左，发布时间 / 大小 / 下载次数在右。
- *
- * 这些信息原本是下拉外的一排标签，会挤占安装行宽度；收进选项后，收起状态
- * 只显示文件名（见下面 `.asset-option-meta` 的隐藏规则），展开时才带附属
- * 信息。菜单会 teleport 到 body，scoped 样式够不到，所以布局用内联样式。
- */
+/** 收起时显示当前附件，展开时每行显示各自的下载次数、大小和上传时间。 */
 function renderAssetLabel(option: SelectOption) {
   const asset = props.assets.find((item) => item.name === option.value)
   if (!asset) return String(option.label ?? '')
   const meta = [
     h(DownloadOutline, { width: 12, height: 12 }),
-    h('span', String(asset.download_count ?? 0)),
+    h('span', String(asset.download_count ?? '—')),
     h('span', { style: { opacity: '.55' } }, '·'),
     h('span', formatFileSize(asset.size)),
+    h('span', { style: { opacity: '.55' } }, '·'),
+    h('span', formatLocalDateTime(asset.created_at) || '—'),
   ]
-  if (publishedDateTime.value) {
-    meta.push(h('span', { style: { opacity: '.55' } }, '·'))
-    meta.push(h('span', publishedDateTime.value))
-  }
   return h(
     'div',
     {
@@ -241,7 +224,9 @@ function renderAssetLabel(option: SelectOption) {
       },
     },
     [
-      h('span', { class: 'mono', style: { fontSize: '12px' } }, asset.name),
+      h('span', { class: 'mono', title: asset.name, style: {
+        fontSize: '12px', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+      } }, asset.name),
       h(
         'span',
         {
@@ -734,8 +719,6 @@ const setLogBoxElement = (element: unknown) => { logBoxElement.value = element a
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 收起状态只显示文件名：附属信息留在展开的选项里 */
-.asset-select :deep(.n-base-selection-label .asset-option-meta) { display: none; }
 /* 分隔线由 Naive 的 n-divider 负责，这里只收紧它的上下间距 */
 .detail-tabs :deep(.n-divider) { margin: 2px 0; }
 /* 备注区与 README 用同一套 Markdown 样式，这里只补外层间距。 */

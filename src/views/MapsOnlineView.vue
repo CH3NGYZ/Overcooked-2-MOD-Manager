@@ -696,7 +696,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         :dependencies="detailDependencies"
         :versions="detailVersions" :version="detailSelectedTag"
         :binding-repository="detailMap.source_id?.startsWith('dev-local-') ? undefined : detailMap"
-        :release-tag="detailReleaseTag" :published-at="detailRelease?.published_at ?? null"
+        :release-tag="detailReleaseTag"
         :prerelease="detailPrerelease" :release-notes="detailRelease?.body ?? ''"
         :assets="detailAssets" :asset-value="detailAsset?.name ?? null"
         :primary-action="detailPrimaryAction"

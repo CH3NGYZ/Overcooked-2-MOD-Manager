@@ -39,20 +39,23 @@ fn mixed_prepared_risks_stay_visible_at_the_minimum_while_evidence_scrolls(
     let mut scroll = None;
     desktop.update(cx, |ui, _, _| scroll = ui.preview_modal_scroll());
     let scroll = scroll.unwrap();
-    let body = scroll.bounds();
     assert_eq!(scroll.offset().y, px(0.));
+    assert!(visual.debug_bounds("change-resources").is_none());
+    click(&desktop, cx, RESOURCES);
+    draw(&mut visual);
+    let body = scroll.bounds();
     assert!(scroll.max_offset().y > px(64.));
 
     let panel = visual.debug_bounds("modal-panel").unwrap();
     let header = visual.debug_bounds("change-phase").unwrap();
     let summary = visual.debug_bounds("change-risk-summary").unwrap();
-    let table = visual.debug_bounds("change-table-header").unwrap();
+    let projects = visual.debug_bounds("change-summary").unwrap();
     let button = visual.debug_bounds(APPLY).unwrap();
     assert!(panel.top() <= header.top() && header.bottom() <= summary.top());
     assert!(
         summary.bottom() <= body.top()
-            && body.top() <= table.top()
-            && table.bottom() <= body.bottom()
+            && body.top() <= projects.top()
+            && projects.bottom() <= body.bottom()
     );
     assert!(body.bottom() <= button.top() && button.bottom() <= panel.bottom());
     assert!(panel.bottom() <= minimum.height);
@@ -69,10 +72,7 @@ fn mixed_prepared_risks_stay_visible_at_the_minimum_while_evidence_scrolls(
         line
     });
 
-    let paths = [
-        "change-evidence-0-entry-15-path-0",
-        "change-evidence-1-entry-0-path-0",
-    ];
+    let paths = ["change-resource-path-42", "change-resource-path-43"];
     let path_bounds = paths.map(|selector| {
         let path = visual.debug_bounds(selector).expect(selector);
         assert!(
@@ -83,7 +83,7 @@ fn mixed_prepared_risks_stay_visible_at_the_minimum_while_evidence_scrolls(
         path
     });
 
-    let distance = path_bounds[1].bottom() - body.bottom() + px(12.);
+    let distance = path_bounds[1].bottom() - body.bottom() + px(72.);
     wheel(&mut visual, body.center(), -f32::from(distance));
     assert!(scroll.offset().y < px(0.));
     assert_eq!(visual.debug_bounds("change-risk-summary"), Some(summary));

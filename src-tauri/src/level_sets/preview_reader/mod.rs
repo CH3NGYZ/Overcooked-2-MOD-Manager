@@ -399,7 +399,7 @@ impl Context {
         let backing = self.documents[r.file]
             .backing
             .as_ref()
-            .map(|(path, node)| crate::unity_assets::Source::Bundle(path.clone(), node.clone()));
+            .map(|(path, node)| crate::unity_assets::BundleSource(path.clone(), node.clone()));
         let v = crate::unity_assets::object(file, object, backing.as_ref(), &mut self.blocks)?;
         let V::Map(m) = v else {
             return Err(failure());

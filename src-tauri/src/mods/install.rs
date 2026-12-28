@@ -177,7 +177,6 @@ pub(crate) fn install_downloaded_mod_repository(
     } else if !keep_recycled {
         /*
          * 安装成功且用户关闭了回收站：现在才清理暂存记录。
-         * 待迁移的旧 DIYChef 模型沿用同一记录保留，不因回收站设置而永久丢失。
          * 放在成功分支里而不是回收时立即删，是因为上面那段回滚依赖这些记录；
          * 提前清掉会让「安装失败 → 旧包也找不回来」变成数据丢失。
          */

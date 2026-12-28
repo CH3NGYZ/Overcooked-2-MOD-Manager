@@ -61,12 +61,6 @@ impl Manager {
                 .is_some_and(|d| d.kind == DialogKind::Config)
             {
                 ui.save_config(c);
-            } else if ui.dialog.is_none()
-                && ui.page == Page::Chefs
-                && !ui.chef.fitting()
-                && !ui.updates.locked
-            {
-                ui.save_chefs();
             }
         });
         bind::<ZoomIn>(handle, cx, |ui, _, _| ui.zoom_step(0.25));
@@ -84,10 +78,6 @@ impl Manager {
                 ui.close_popup(w, c);
             } else if ui.preview.is_some() {
                 ui.close_preview();
-            } else if ui.page == Page::Chefs && ui.chef.fitting() {
-                ui.chef.close_fitting();
-            } else if ui.page == Page::Chefs {
-                ui.chef.clear_selected();
             } else if ui.expanded.is_some() {
                 ui.expand_package(None);
             }
@@ -102,10 +92,6 @@ impl Manager {
                 }
                 return;
             }
-            if ui.page == Page::Chefs && ui.chef.fitting() {
-                ui.focus_hat_search(w, c);
-                return;
-            }
             if let Some(preview) = &ui.preview {
                 if !preview.inspecting() {
                     preview.search.update(c, |state, c| state.focus(w, c));
@@ -115,11 +101,7 @@ impl Manager {
             if (ui.expanded.is_none() || matches!(ui.page, Page::LocalMods | Page::LocalMaps))
                 && matches!(
                     ui.page,
-                    Page::Chefs
-                        | Page::LocalMaps
-                        | Page::LocalMods
-                        | Page::OnlineMaps
-                        | Page::OnlineMods
+                    Page::LocalMaps | Page::LocalMods | Page::OnlineMaps | Page::OnlineMods
                 )
             {
                 ui.search.update(c, |state, c| state.focus(w, c));
@@ -131,7 +113,6 @@ impl Manager {
                 && ui.dialog.is_none()
                 && ui.menu.is_none()
                 && ui.preview.is_none()
-                && !ui.chef.fitting()
             {
                 ui.reload();
             }

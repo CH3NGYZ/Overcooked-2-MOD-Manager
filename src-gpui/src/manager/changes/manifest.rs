@@ -26,14 +26,6 @@ impl Manager {
                     binding(&switch[key])
                 ));
             }
-            for key in ["installedPath", "targetPath"] {
-                if let Some(path) = switch[key].as_str() {
-                    lines.push(format!(
-                        "{}   {path}",
-                        self.tr(&format!("modChanges.manifestOverwrite.{key}"))
-                    ));
-                }
-            }
             lines.push(self.tr(if switch["installedPath"].is_string() {
                 "modChanges.manifestOverwrite.replaceInstalled"
             } else {
@@ -47,20 +39,47 @@ impl Manager {
         if !conflicts.is_empty() {
             lines.push(self.tr("modChanges.manifestOverwrite.removeConflicts"));
         }
-        for item in std::iter::once(offer).chain(conflicts) {
-            if let Some(path) = item["manifestPath"].as_str().filter(|s| !s.is_empty()) {
-                lines.push(format!("\n{path}"));
-            }
-            if !list(&item["recordedPaths"]).is_empty() {
-                lines.push(self.tr("modChanges.manifestOverwrite.paths"));
-                lines.extend(
-                    list(&item["recordedPaths"])
-                        .iter()
-                        .map(|v| format!("    {}", text(v))),
-                );
-            }
-        }
         lines.join("\n")
+    }
+
+    fn manifest_option(&self, index: usize) -> String {
+        format!(
+            "{} {}",
+            self.tr("modChanges.manifestOverwrite.title"),
+            index + 1
+        )
+    }
+
+    pub(super) fn manifest_paths<'a>(&self, offer: &'a Value) -> Vec<(String, &'a str)> {
+        let switch = &offer["sourceSwitch"];
+        let mut paths = ["installedPath", "targetPath"]
+            .map(|key| {
+                (
+                    self.tr(&format!("modChanges.manifestOverwrite.{key}")),
+                    text(&switch[key]),
+                )
+            })
+            .to_vec();
+        let conflicts = list(&offer["conflicts"]);
+        for (index, item) in conflicts
+            .iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .enumerate()
+        {
+            let label = if item.is_some() {
+                self.manifest_option(index)
+            } else {
+                self.tr("modChanges.manifestOverwrite.title")
+            };
+            let record = item.unwrap_or(offer);
+            paths.extend(
+                std::iter::once(&record["manifestPath"])
+                    .chain(list(&record["recordedPaths"]))
+                    .map(|path| (label.clone(), text(path))),
+            );
+        }
+        paths
     }
 
     pub(super) fn overwrite(&mut self, offer: Rc<Value>, selected: BTreeSet<String>) {
@@ -83,10 +102,10 @@ impl Manager {
                 "\n\n{}",
                 self.tr("modChanges.manifestOverwrite.selectConflicts")
             ));
-            for item in conflicts {
+            for (index, item) in conflicts.iter().enumerate() {
                 let id = text(&item["fingerprint"]).to_owned();
                 let mark = if selected.contains(&id) { "☑" } else { "☐" };
-                let label = format!("{mark}  {}", text(&item["manifestPath"]));
+                let label = format!("{mark}  {}", self.manifest_option(index));
                 let offer = offer.clone();
                 let mut next = selected.clone();
                 if !next.remove(&id) {
@@ -98,6 +117,7 @@ impl Manager {
                 ));
             }
         }
+        self.show_change_details(&self.manifest_paths(&offer), false);
         if keys.len() == selected.len() && keys.iter().all(|key| selected.contains(*key)) {
             let mut request = self.changes.request.clone();
             if !conflicts.is_empty() {

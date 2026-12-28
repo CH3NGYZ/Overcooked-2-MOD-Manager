@@ -7,7 +7,6 @@ use std::{
 
 pub(crate) const DIYLEVEL_GUID: &str = "dev.gua.overcooked.diylevel";
 pub(crate) const RUNTIME_WLOADER_GUID: &str = "oc2.oc2diylevelruntimewloader";
-pub(crate) const DIYCHEF_GUID: &str = "dev.gua.overcooked.diychef";
 
 pub(crate) fn candidates<'a>(mods: &'a [InstalledMod], guid: &str) -> Vec<&'a InstalledMod> {
     let mut values = mods
@@ -128,9 +127,9 @@ mod tests {
                 }),
             ),
             crate::mods::test_support::plain_mod(
-                "BepInEx/plugins/chef/A.dll",
+                "BepInEx/plugins/other/A.dll",
                 serde_json::json!({
-                    "guid": DIYCHEF_GUID, "version": "99.0", "enabled": true
+                    "guid": "fixture.other", "version": "99.0", "enabled": true
                 }),
             ),
         ];

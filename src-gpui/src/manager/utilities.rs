@@ -45,17 +45,12 @@ impl Manager {
             self.latest.insert("get_repository_avatars", self.next + 1);
             self.avatars = Default::default();
         }
-        if matches!(command, "clear_diychef_cache" | "clear_cache" | "reset_ui") {
-            self.latest.insert("native_chef_thumbnail", self.next + 1);
-            self.chef.clear_thumbnails();
-        }
     }
 
     pub(super) fn clear_one_cache(&mut self, command: &'static str, result: &Value) -> bool {
         let tag = match command {
             "clear_repository_avatars" => "tools.clearedCachedAvatarS",
             "clear_level_set_cache" => "tools.clearedCachedLevelInfoS",
-            "clear_diychef_cache" => "tools.clearedChefCache",
             _ => return false,
         };
         self.clear_display_cache(command);
@@ -95,7 +90,6 @@ impl Manager {
             "maps-online" => Page::OnlineMaps,
             "levels" => Page::LocalMaps,
             "rename" => Page::Rename,
-            "diychef" => Page::Chefs,
             "tools" => Page::Tools,
             "settings" => Page::Settings,
             _ => self
@@ -483,12 +477,6 @@ impl Manager {
                 "tools.deletesParsedMapInfoItWillBeReparsedTheNextTimeYouOpenTheMapPage",
                 "clear_level_set_cache",
             ),
-            (
-                "chef-hat",
-                "tools.clearChefCache",
-                "tools.clearChefCacheDescription",
-                "clear_diychef_cache",
-            ),
         ] {
             panel = panel.child(self.entry_row(icon, title, hint, cx, move |ui, _, _| {
                 ui.ask(title, hint, move |ui, _, _| {
@@ -553,10 +541,6 @@ impl Manager {
             ))
             .child(
                 self.entry_row("folder-input", "tools.migrateData", "", cx, |ui, w, c| {
-                    if ui.chef.dirty() {
-                        ui.report("diychef.leaveHint", true);
-                        return;
-                    }
                     ui.pick(true, w, c, |ui, path, _, _| {
                         let current = text(ui.data("get_manager_data_directory"))
                             .trim_end_matches(['/', '\\']);
@@ -587,10 +571,6 @@ impl Manager {
                     "tools.clearAllConfigDescription",
                     cx,
                     move |ui, _, _| {
-                        if ui.chef.dirty() {
-                            ui.report("diychef.leaveHint", true);
-                            return;
-                        }
                         let body = format!(
                             "{}\n{}\n{}",
                             ui.tr("tools.clearAllConfigConfirm"),

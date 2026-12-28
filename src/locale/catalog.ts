@@ -3,7 +3,6 @@ import { modChanges } from './modChanges.ts'
 import { modChangeEvidence } from './modChangeEvidence.ts'
 import { modChangeRecovery } from './modChangeRecovery.ts'
 import { mapVersion } from './mapVersion.ts'
-import { diychef } from './diychef/index.ts'
 import { startup } from './startup.ts'
 import { startupLanguage } from './startupLanguage.ts'
 import { common } from './common.ts'
@@ -51,7 +50,6 @@ import { renameUi } from './renameUi.ts'
 import { uiCommon } from './uiCommon.ts'
 import { refresh } from './refresh.ts'
 import { tutorialChrome } from './tutorialChrome.ts'
-import { tutorialDiyChef } from './tutorialDiyChef.ts'
 import { tutorialNavigation } from './tutorialNavigation.ts'
 import { tutorialMaps } from './tutorialMaps.ts'
 import { tutorialRename } from './tutorialRename.ts'
@@ -118,7 +116,6 @@ export const TABLES: DomainTable[] = [
   { domain: 'modChanges', messages: modChanges },
   { domain: 'modChanges', messages: modChangeEvidence },
   { domain: 'modChanges', messages: modChangeRecovery },
-  { domain: 'diychef', messages: diychef },
   { domain: 'levelPreview', messages: levelPreview },
   { domain: 'mapVersion', messages: mapVersion },
   { domain: 'startup', messages: startup },
@@ -140,7 +137,6 @@ export const TABLES: DomainTable[] = [
   { domain: 'readme', messages: readme },
   { domain: 'wine', messages: wine },
   { domain: 'tutorial', messages: tutorialChrome },
-  { domain: 'tutorial', messages: tutorialDiyChef },
   { domain: 'tutorial', messages: tutorialNavigation },
   { domain: 'tutorial', messages: tutorialMaps },
   { domain: 'tutorial', messages: tutorialRename },

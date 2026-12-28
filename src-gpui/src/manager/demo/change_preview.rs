@@ -1,12 +1,23 @@
 //! Local-only transaction fixtures for the renderer smoke example.
 use super::*;
 
+pub(in crate::manager) const OVERWRITE_ZIP: &str = "Overwrite-Snow.zip";
+pub(in crate::manager) const OVERWRITE_PATH: &str = "BepInEx/plugins/SnowKitchen/Presets/CommunityWinterFestivalEdition/SeasonalKitchenAccessibilityConfigurationWithAnIntentionallyLongUnbrokenName.json";
+const DROP_RECEIPT: &str = "fixture-snow-drop";
+const APPROVAL: &str = "fixture-snow-overwrite";
+
 pub(in crate::manager) fn reply(command: &str, args: &Value) -> Option<Value> {
     match command {
+        "classify_drop_source" if args["path"] == OVERWRITE_ZIP => {
+            Some(json!({"kind":"map","drop_id":DROP_RECEIPT}))
+        }
         "stage_map_source" => {
             let path = text(&args["source"]["value"]);
-            if !matches!(path, "Short-Snow.zip" | "Long-Snow.zip") {
+            if !matches!(path, "Short-Snow.zip" | "Long-Snow.zip" | OVERWRITE_ZIP) {
                 return None;
+            }
+            if path == OVERWRITE_ZIP {
+                assert!(args["source"]["kind"] == "local" && args["drop_id"] == DROP_RECEIPT);
             }
             Some(
                 json!({"path":path,"staged":false,"sets":[{"dir_name":"snow","name":"雪地厨房","version":"1.2.0"}]}),
@@ -16,6 +27,7 @@ pub(in crate::manager) fn reply(command: &str, args: &Value) -> Option<Value> {
             let size = match text(&args["request"]["map_import"]["zip_path"]) {
                 "Short-Snow.zip" => "short",
                 "Long-Snow.zip" => "long",
+                OVERWRITE_ZIP => "overwrite",
                 _ => return None,
             };
             Some(plan(size, false))
@@ -24,9 +36,17 @@ pub(in crate::manager) fn reply(command: &str, args: &Value) -> Option<Value> {
             let size = match text(&args["plan_id"]) {
                 "short-plan" => "short",
                 "long-plan" => "long",
+                "overwrite-plan" => "overwrite",
                 _ => return None,
             };
             Some(json!({"plan":plan(size, true)}))
+        }
+        "execute_mod_changes" if args["plan_id"] == "overwrite-plan" => {
+            Some(if args["overwrite_approval"] == APPROVAL {
+                json!({"ok":true})
+            } else {
+                json!({"ok":false,"message":"modChanges.overwriteApprovalRequired"})
+            })
         }
         _ => None,
     }
@@ -58,6 +78,18 @@ fn plan(size: &str, prepared: bool) -> Value {
             .map(|index| json!({"node_id":"map:snow","kind":"replaced","path":format!("BepInEx/cache/modmanager_disabled_maps/SnowKitchen/levels/雪地厨房_{index:02}.bundle")}))
             .collect::<Vec<_>>();
         value["file_changes"] = json!(files);
+        if size == "overwrite" {
+            value["roots"][0]["label"] = json!("庖厨绘录");
+            value["nodes"][0]["label"] = json!("庖厨绘录");
+            value["actions"][0]["kind"] = json!("upgrade");
+            value["actions"][0]["from_tag"] = json!("1.1.0");
+            value["actions"][0]["to_tag"] = json!("2.9.1");
+            value["file_changes"] = json!([
+                {"node_id":"map:snow","kind":"replaced","path":OVERWRITE_PATH},
+                {"node_id":"map-dll:runtime","kind":"added","path":"BepInEx/patchers/SnowKitchen/SnowRuntime.dll"}
+            ]);
+            value["overwrite_approval"] = json!({"token":APPROVAL,"paths":[OVERWRITE_PATH]});
+        }
         if size == "long" {
             let overlap = "BepInEx/plugins/SnowKitchen/CommunityWinterFestivalEdition/SeasonalKitchenRuntime/LocalOverrides/PreservedCustomGameplayAndAccessibilityConfiguration/SnowKitchenWinterFestivalRuntimeConfiguration.json";
             let mut overwrites = vec![

@@ -6,7 +6,6 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 use std::process::Command;
-use tauri::{AppHandle, Manager};
 use winapi::um::winuser::{IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW};
 
 pub(super) const UNAVAILABLE: &str = "update.adminInstallUnavailable";
@@ -78,17 +77,10 @@ pub(super) fn command(executable: &Path, work: &Path) -> io::Result<Command> {
 }
 
 pub(in crate::app_update) fn confirm(
-    app: &AppHandle,
     locale: &str,
     version: &str,
     destination: &Path,
 ) -> Result<bool, String> {
-    let owner = if crate::gpui_host::active(app) {
-        std::ptr::null_mut()
-    } else {
-        let window = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
-        window.hwnd().map_err(refused)?.0.cast()
-    };
     let source = std::env::current_exe().map_err(refused)?;
     let mut body = native_message("adminInstallConfirm", locale)
         .replace("{version}", version)
@@ -97,7 +89,7 @@ pub(in crate::app_update) fn confirm(
         body.push_str("\n\n");
         body.push_str(&repair_message(locale, version, &source, destination));
     }
-    ask(owner, &body)
+    ask(std::ptr::null_mut(), &body)
 }
 
 pub(super) fn confirm_repair(

@@ -6,7 +6,7 @@ use objc2::runtime::{AnyObject, AnyProtocol, Bool, Imp, Sel};
 use objc2::{MainThreadMarker, ffi, sel};
 use objc2_app_kit::{NSApp, NSApplication, NSApplicationTerminateReply};
 use std::sync::OnceLock;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
@@ -79,7 +79,7 @@ extern "C-unwind" fn should_terminate(
     _sender: &NSApplication,
 ) -> NSApplicationTerminateReply {
     if let Some(app) = APP.get()
-        && let Err(error) = crate::main_webview::request_quit(app)
+        && let Err(error) = app.emit("app-quit-requested", ())
     {
         log::error!("无法请求关闭管理器：{error}");
     }

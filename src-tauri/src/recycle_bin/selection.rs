@@ -283,7 +283,6 @@ pub(super) fn recycle_package_with_mods(
         actual,
         remaining.as_ref(),
         related_manifests,
-        false,
         &mut || Ok(()),
     )
     .map(Some)

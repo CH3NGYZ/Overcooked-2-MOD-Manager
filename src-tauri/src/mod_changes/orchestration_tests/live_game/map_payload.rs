@@ -104,6 +104,84 @@ async fn map_exclusive_resources_round_trip_preserves_unrelated_files() {
 }
 
 #[tokio::test]
+async fn drop_overwrite_map_resource_is_not_kept_in_recycle_payload() {
+    use crate::mod_changes::downloaded_source::{DownloadInspection, Source};
+    let fixture = setup(vec![], vec![]);
+    let resource = "BepInEx/plugins/FixtureAssets/themes/scene.dat";
+    let target = fixture.game.join(resource);
+    write(&target, b"unrecorded resource");
+    for (version, before, after) in [
+        (
+            "0.9.0",
+            b"unrecorded resource".as_slice(),
+            b"first source".as_slice(),
+        ),
+        (
+            "1.0.0",
+            b"first source".as_slice(),
+            b"second source".as_slice(),
+        ),
+    ] {
+        let mut request = import_version(&fixture, version, &[(resource, after)]);
+        let map = request.map_import.as_mut().unwrap();
+        let path = Path::new(&map.zip_path);
+        let reply = crate::commands::drop_source::classify(&fixture.state, &map.zip_path).unwrap();
+        assert_eq!(reply.kind, "map");
+        let id = uuid::Uuid::parse_str(&reply.drop_id.unwrap()).unwrap();
+        let receipts = &fixture.state.downloaded_sources;
+        let (path, expected) = receipts
+            .take_drop(Some(id), path, Source::DroppedMap)
+            .unwrap()
+            .unwrap();
+        let maps = crate::level_sets::inspect_zip(&path).unwrap();
+        receipts
+            .record_inspection(
+                id,
+                &path,
+                expected,
+                Source::LocalMapStage,
+                DownloadInspection {
+                    file_name: String::new(),
+                    maps: Some(maps),
+                },
+            )
+            .unwrap();
+        map.download_id = Some(id);
+        fixture.wait_for_external_edit();
+        let plan = planning::create(&fixture.state, request).unwrap();
+        let prepared = ready(prepare(&fixture, &plan).await);
+        let approval = prepared.overwrite_approval.as_ref().unwrap();
+        assert_eq!(approval.paths, [resource]);
+        assert_eq!(fs::read(&target).unwrap(), before);
+        let result = execution::execute(
+            None,
+            &fixture.state,
+            &prepared.plan_id,
+            None,
+            Some(&approval.token),
+            |_| {},
+        );
+        assert!(result.result.ok, "{}", result.result.message);
+        assert_eq!(fs::read(&target).unwrap(), after);
+        let recycle = fixture.state.config.mod_recycle_bin_dir();
+        let entries = crate::recycle_bin::list(&recycle).unwrap();
+        assert_eq!(entries.len(), usize::from(version == "1.0.0"));
+        for entry in entries {
+            assert!(!recycle.join(entry.id).join("files").join(resource).exists());
+        }
+        let config_path = fixture.state.config.config_path();
+        assert!(
+            !config_path
+                .parent()
+                .unwrap()
+                .join("backups/mod-reinstall")
+                .exists()
+        );
+        assert!(!has_retained_material(&journal_root(&fixture)).unwrap());
+    }
+}
+
+#[tokio::test]
 async fn map_upgrade_retires_nested_plugin_conflicting_with_new_version() {
     let path = "BepInEx/plugins/TingyuLevelRuntimeLoader/TingyuHotdog0.4.7.dll";
     let guid = "tingyu.hotdog";

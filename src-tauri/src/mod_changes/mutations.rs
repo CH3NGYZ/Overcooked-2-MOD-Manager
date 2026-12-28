@@ -618,6 +618,8 @@ impl Builder<'_> {
             }
         }
         let mut final_files = Vec::new();
+        let local_drop = payload.local_drop.is_some() && payload.is_zip && !payload.downloaded;
+        let map_resources = std::cell::OnceCell::new();
         let source_roots = TransactionRoots {
             game_root: payload.stage_root.clone(),
             data_root: self.roots.data_root.clone(),
@@ -703,7 +705,12 @@ impl Builder<'_> {
                 let canonical = mods::canonical_dll_name(&destination);
                 for variant in [&canonical, &mods::disabled_dll_file(&canonical)] {
                     let existing = Fingerprint::capture(&game(variant).resolve(&self.roots)?)?;
-                    if existing != Fingerprint::Missing && unowned {
+                    if existing != Fingerprint::Missing
+                        && unowned
+                        && !(local_drop
+                            && inventory::key(variant) == inventory::key(&destination)
+                            && matches!(existing, Fingerprint::File { .. }))
+                    {
                         return Err(occupied_target(&existing).report(&node.id, variant));
                     }
                 }
@@ -772,8 +779,41 @@ impl Builder<'_> {
             } else {
                 StagedFile::capture(path)?
             };
-            if expected != Fingerprint::Missing && unowned && loose.is_none() {
+            let local_replacement = local_drop && matches!(expected, Fingerprint::File { .. });
+            if expected != Fingerprint::Missing && unowned && loose.is_none() && !local_replacement
+            {
                 return Err(occupied_target(&expected).report(&node.id, &destination));
+            }
+            if local_replacement {
+                let registry = map_resources.get_or_init(|| {
+                    crate::level_sets::map_resources::MapResources::read(&self.roots)
+                });
+                if registry
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .entries
+                    .iter()
+                    .any(|entry| paths_overlap(&entry.path, &destination))
+                {
+                    return Err(InstallBlock::MapProtected.report(&node.id, &destination));
+                }
+                super::drop_overwrite::check_regular(&self.roots, &target, &node.id)?;
+                if expected == source.fingerprint {
+                    let id = format!("{:?}:{}", target.root, inventory::key(&target.relative));
+                    // An earlier removal of this same member is superseded by the unchanged file.
+                    if self.writes.get(&id).is_some_and(|(owner, old)| owner == &node.id
+                        && matches!(&old.mutation, Mutation::File(file) if file.source.is_none() && file.expected == expected))
+                    {
+                        self.writes.remove(&id);
+                    }
+                    self.ownership
+                        .entry(ownership_key)
+                        .or_default()
+                        .insert(node.id.clone());
+                    self.ownership_paths.insert(destination.clone());
+                    final_files.push(destination);
+                    continue;
+                }
             }
             // Do not re-sample either side after authorizing the untracked target.
             self.write(
@@ -783,7 +823,7 @@ impl Builder<'_> {
                     target,
                     source: Some(source),
                     expected,
-                    require_single_link: guarded,
+                    require_single_link: guarded || local_replacement,
                 },
             )?;
             self.ownership

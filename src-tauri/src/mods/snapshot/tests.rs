@@ -1,5 +1,5 @@
 use super::*;
-use crate::mods::plugin_target::{DIYCHEF_GUID, DIYLEVEL_GUID};
+use crate::mods::plugin_target::DIYLEVEL_GUID;
 use crate::{app_state::AppState, config::ConfigService, models::InstalledMod};
 use std::fs;
 
@@ -121,8 +121,8 @@ fn completed_real_scan_chooses_highest_disabled_dll_and_its_actual_directory() {
         false,
     );
     ws.plugin(
-        "BepInEx/plugins/DIYChef/Chef.dll",
-        DIYCHEF_GUID,
+        "BepInEx/plugins/Other/Other.dll",
+        "fixture.other",
         "99.0.0",
         true,
     );
@@ -187,8 +187,8 @@ fn no_plugin_keeps_package_absent_even_with_a_historical_levels_directory() {
     fs::create_dir_all(&historical).unwrap();
     fs::write(historical.join("info"), b"old map").unwrap();
     ws.plugin(
-        "BepInEx/plugins/ChefOnly/DIYChef.dll",
-        DIYCHEF_GUID,
+        "BepInEx/plugins/OtherOnly/Other.dll",
+        "fixture.other",
         "2.2.0",
         true,
     );
@@ -221,7 +221,7 @@ fn unpublished_files_cannot_replace_the_completed_backend_scan() {
     );
     assert_eq!(
         level_roots(&ws.state, &ws.game).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     ws.state
         .local_mod_snapshot
@@ -291,7 +291,7 @@ fn beginning_a_new_scan_revokes_old_leases_before_new_results_exist() {
     assert!(!worker_lease.load(Ordering::SeqCst));
     assert_eq!(
         level_roots(&ws.state, &ws.game).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     let mut snapshots = ws.state.local_mod_snapshot.lock().unwrap();
     assert!(snapshots.lease(first.generation, &canonical).is_err());
@@ -332,7 +332,7 @@ fn invalidation_revokes_current_lease_and_rejects_old_publication() {
     assert!(!lease.load(Ordering::SeqCst));
     assert_eq!(
         level_roots(&ws.state, &ws.game).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     let mut snapshots = ws.state.local_mod_snapshot.lock().unwrap();
     assert!(snapshots.get(first.generation, &canonical).is_err());
@@ -370,13 +370,13 @@ fn switching_game_root_requires_a_new_completed_scan_and_keeps_old_lease_revoked
     ws.state.config.save(&settings).unwrap();
     assert_eq!(
         level_roots(&ws.state, &other).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     ws.publish(&other, vec![]);
     assert!(!lease.load(Ordering::SeqCst));
     assert_eq!(
         level_roots(&ws.state, &ws.game).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     let (_, roots) = level_roots(&ws.state, &other).unwrap();
     assert_eq!(roots.game_root(), other.canonicalize().unwrap());

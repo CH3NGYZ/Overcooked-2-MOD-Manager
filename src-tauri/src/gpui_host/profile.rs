@@ -1,5 +1,6 @@
-//! One-time import from the compatibility UI. Use the same local origin in
-//! WebView2 and WKWebView instead of inspecting browser-specific databases.
+//! One-time import of allowlisted historic preferences, never a manager window.
+//! Use the installed application's old local origin instead of inspecting
+//! browser-specific storage databases.
 use serde_json::Value;
 use std::{
     io,
@@ -15,33 +16,33 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) struct PreviousInstall;
 
+fn legacy_profile_url() -> Option<url::Url> {
+    // Use the shipped manager's default scheme and storage partition, not a
+    // development URL, user input, or a retired main-window configuration.
+    let origin = if cfg!(windows) {
+        "http://tauri.localhost/"
+    } else {
+        "tauri://localhost/"
+    };
+    url::Url::parse(origin).ok()?.join(PAGE).ok()
+}
+
 fn import(app: &AppHandle) -> Option<Value> {
     if tauri::is_dev() || app.try_state::<PreviousInstall>().is_none() {
         return None;
     }
-    let mut config = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|entry| entry.label == "main")?
-        .clone();
-    let local = crate::main_webview::app_url(app.config(), false);
-    if !matches!(local.host_str(), Some("localhost" | "tauri.localhost")) {
-        return None;
-    }
-    let expected = local.join(PAGE).ok()?;
+    let expected = legacy_profile_url()?;
     let target = expected.clone();
-    config.label = "native-profile".into();
-    config.url = WebviewUrl::App(PAGE.into());
     let (send, receive) = mpsc::channel();
     // This runs on the dispatch worker. Neither platform event loop waits on
     // local storage. The page contains no scripts, network requests or UI.
-    let window = WebviewWindowBuilder::from_config(app, &config)
-        .ok()?
+    let window = WebviewWindowBuilder::new(app, "native-profile", WebviewUrl::App(PAGE.into()))
         .visible(false)
         .focused(false)
         .skip_taskbar(true)
+        .devtools(false)
+        .on_download(|_, _| false)
+        .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .on_navigation(move |url| *url == target)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_page_load(move |window, page| {

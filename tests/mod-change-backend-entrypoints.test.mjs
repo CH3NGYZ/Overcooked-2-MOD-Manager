@@ -118,11 +118,11 @@ test('inventory reads do not recover and background writes check the persistent 
   assert.match(read('manager_data.rs'), /transaction::has_retained_material/)
 })
 
-test('compression recovery IPC uses the generated Tauri argument names', () => {
+test('compression recovery IPC preserves the native recovery_id contract', () => {
   const commands = read('commands/levels.rs')
-  const service = readText(resolve('src/services/tauri.ts'))
+  const dispatch = read('gpui_host/dispatch.rs')
   for (const name of ['retry', 'ignore']) {
     assert.match(commands, new RegExp(`pub async fn ${name}_level_compression_recovery\\([\\s\\S]*?recovery_id: String`))
-    assert.match(service, new RegExp(`${name}LevelCompressionRecovery: \\(id: string\\) => invoke<LevelCompressionRecovery\\[]>\\('${name}_level_compression_recovery', \\{ recoveryId: id \\}\\)`))
+    assert.match(dispatch, new RegExp(`commands::levels::${name}_level_compression_recovery\s*=>\s*${name}_level_compression_recovery\([^)]*recovery_id`))
   }
 })

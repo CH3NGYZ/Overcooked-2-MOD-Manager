@@ -11,33 +11,9 @@ The [Cargo workspace](../Cargo.toml) has two desktop crates. Both use the root `
 
 The renderer has no Tauri dependency. Its [build script](build.rs) reads language and tutorial data from [src](../src/) through [locales.mjs](locales.mjs). You can build and test the renderer on its own without initializing the manager's resource submodule.
 
-## Window previews
+## Using the native window
 
-These Windows screenshots show OC2ModHub 2.6.9 with public data from the built-in sources. The MOD catalog uses the global region and the map catalog uses mainland China. Dependency checks are pending because no game directory was configured. See the [English screenshots](../README.md#screenshots) for the same catalogs in English.
-
-| MOD catalog | MODs by source and category |
-| --- | --- |
-| ![](<../assets/readme/mods-zh-CN.webp>) | ![](<../assets/readme/groups-zh-CN.webp>) |
-| [查看原图](<../assets/readme/mods-zh-CN.webp>) | [查看原图](<../assets/readme/groups-zh-CN.webp>) |
-
-| Version selection | MOD dependencies and conflicts |
-| --- | --- |
-| ![](<../assets/readme/versions-zh-CN.webp>) | ![](<../assets/readme/dependencies-zh-CN.webp>) |
-| [查看原图](<../assets/readme/versions-zh-CN.webp>) | [查看原图](<../assets/readme/dependencies-zh-CN.webp>) |
-
-| Custom maps in light mode | Map requirements and release notes |
-| --- | --- |
-| ![](<../assets/readme/maps-zh-CN.webp>) | ![](<../assets/readme/map-release-zh-CN.webp>) |
-| [查看原图](<../assets/readme/maps-zh-CN.webp>) | [查看原图](<../assets/readme/map-release-zh-CN.webp>) |
-
-| Framework controls | Repository sources |
-| --- | --- |
-| ![](<../assets/readme/framework-zh-CN.webp>) | ![](<../assets/readme/sources-zh-CN.webp>) |
-| [查看原图](<../assets/readme/framework-zh-CN.webp>) | [查看原图](<../assets/readme/sources-zh-CN.webp>) |
-
-### Using the native window
-
-- Scroll continuously through MODs, maps and chefs. The chef editor loads visible portraits first and preloads the adjacent rows. Zoom changes the content size without resizing the window.
+- Scroll continuously through MODs and maps. Zoom changes the content size without resizing the window.
 - Hover over a title bar tool to inspect it. Click to keep its panel open. The panel and its dropdowns follow their controls when you resize the window. Click outside or press Esc to return to the same search, filters and list position.
 - Filter by a status count, source or category. Choose the same filter again to clear it. The mouse wheel scrolls a long row of source filters horizontally. When sorting by name, click the source or category heading to collapse that branch.
 - Open a catalog card to read its full description. The install tab keeps the file selector and install action below the independently scrollable dependency table and release notes. A wrench in the status column opens a review of the proposed changes for that item. The host checks the selected version or installed owner again before planning.
@@ -82,17 +58,17 @@ cargo run --locked -p app --bin app
 
 This is a real manager session. It uses the configured game and manager data directories. The debug executable is written to `target/debug/`. Set `CARGO_TARGET_DIR` to use a different build directory.
 
-Only debug builds accept `--web-ui` for side-by-side development with the Vite server running. Release builds always start GPUI. The host retains the compatibility assets for automatic recovery if the renderer fails.
+Debug and release builds start the GPUI manager directly. The only embedded page is the one-time preference import page used for an eligible legacy installation.
 
-In the native window, open Developer Tools from Tools to inspect the GPUI element tree. Use Ctrl+Shift+I on Windows or Command+Option+I on macOS to toggle the inspector. The compatibility window retains its WebView developer console.
+In the native window, open Developer Tools from Tools to inspect the GPUI element tree. Use Ctrl+Shift+I on Windows or Command+Option+I on macOS to toggle the inspector. MOD and map management use two grouped pages. Each page and each child card inside a group keeps a 2.5 rem (40 logical px) group inset, which measures 60 physical px at 150% scaling. The right edge line stays in its existing position, and ungrouped cards keep their existing alignment.
 
 | Action | Windows | macOS |
 | --- | --- | --- |
-| Find in catalogs, chef lists or level previews | Ctrl+F | Command+F |
+| Find in catalogs or level previews | Ctrl+F | Command+F |
 | Refresh | F5 or Ctrl+R | F5 or Command+R |
-| Save the open configuration or chef changes | Ctrl+S | Command+S |
+| Save the open configuration | Ctrl+S | Command+S |
 | Zoom in, zoom out, reset zoom | Ctrl+plus, Ctrl+minus, Ctrl+0 | Command+plus, Command+minus, Command+0 |
-| Dismiss a dialog or clear a chef selection | Esc | Esc |
+| Dismiss a dialog | Esc | Esc |
 | Advance or rewind the tutorial | Right or Left arrow, mouse wheel | Right or Left arrow, mouse wheel |
 | Close with the unsaved changes check | Ctrl+W | Command+W or Command+Q |
 

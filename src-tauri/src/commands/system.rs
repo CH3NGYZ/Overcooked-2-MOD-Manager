@@ -14,16 +14,6 @@ pub fn open_external_page(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_devtools(window: tauri::WebviewWindow) -> Result<OperationResult, String> {
-    log::info!("打开开发者工具");
-    window.open_devtools();
-    Ok(OperationResult {
-        ok: true,
-        message: "tools.devConsoleOpened".into(),
-    })
-}
-
-#[tauri::command]
 pub async fn exit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     log::info!("收到退出应用请求");
     request_user_exit(app, state.inner().clone(), ExitAction::Quit).await
@@ -54,6 +44,42 @@ pub(super) async fn request_user_exit(
     state: AppState,
     action: ExitAction,
 ) -> Result<(), String> {
+    request_exit(app, state, action, 0).await
+}
+
+pub(crate) fn exit_renderer_session(app: AppHandle, failed: bool) {
+    use tauri::Manager;
+
+    crate::webview_download::close_for_exit(&app);
+    crate::gitee_webview::close_for_exit(&app);
+    let state = app.state::<AppState>().inner().clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) =
+            request_exit(app.clone(), state, ExitAction::Quit, i32::from(failed)).await
+        {
+            // The renderer is no longer available to display or retry a refusal.
+            // Notify before ending the unusable session, leaving recovery records
+            // and backups for the next launch. Do not treat it as a clean quit.
+            log::error!("GPUI 退出后的安全收尾未完成：{error}");
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                crate::manager_data::show_startup_error(&error);
+                exit_process(&app, 1);
+            })
+            .await;
+        }
+    });
+}
+
+async fn request_exit(
+    app: AppHandle,
+    state: AppState,
+    action: ExitAction,
+    code: i32,
+) -> Result<(), String> {
+    // The pipe can close while a guarded UI quit or handoff is already underway.
+    // Wait for that request to finish instead of interrupting its critical work.
+    static EXIT_REQUEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _exiting = EXIT_REQUEST.lock().await;
     tauri::async_runtime::spawn_blocking(move || {
         let _exit = archive::begin_app_update()?;
         let closing = state.app_updates.closing()?;
@@ -76,17 +102,17 @@ pub(super) async fn request_user_exit(
             }
         }
         closing.discard_ready();
-        exit_process(&app)
+        exit_process(&app, code)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
-fn exit_process(app: &AppHandle) -> ! {
+fn exit_process(app: &AppHandle, code: i32) -> ! {
     archive::save_download_checkpoints_before_exit();
     crate::app_update::staged::release_single_instance(app);
     log::logger().flush();
-    std::process::exit(0)
+    std::process::exit(code)
 }
 
 fn restore_map_compression_for_exit(

@@ -543,6 +543,7 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
     session.plan.recovery_conflicts = review.conflicts;
     session.plan.recovery_approval = review.approval;
     session.plan.file_changes = super::file_changes::planned_file_changes(&roots, &changes)?;
+    session.plan.overwrite_approval = super::drop_overwrite::review(session, &roots, &changes)?;
     session.mutations = Some(changes);
     Ok(())
 }
@@ -561,6 +562,7 @@ fn verify_preparation_freshness(
         return Err("levelSet.recoveryRequired".into());
     }
     if check_payloads {
+        super::drop_overwrite::verify_sources(session)?;
         verify_fingerprints(&session.payload_fingerprints)?;
     }
     freshness::check_revision(state, session, &root, &scope, frozen)
@@ -659,6 +661,11 @@ pub(super) fn approval_signature(session: &PlanSession) -> Result<Vec<u8>, Strin
         members,
         &session.plan.retired_mod_copies,
         &session.plan.untracked_overwrites,
+        session
+            .plan
+            .overwrite_approval
+            .as_ref()
+            .map(|approval| &approval.paths),
         session
             .plan
             .file_conflict_removals

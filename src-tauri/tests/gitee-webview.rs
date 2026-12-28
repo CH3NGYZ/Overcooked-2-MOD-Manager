@@ -11,8 +11,9 @@ mod dns {
 }
 
 mod gpui_host {
-    pub fn active<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> bool {
-        false
+    pub fn active<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+        use tauri::Manager;
+        app.get_webview_window("main").is_some()
     }
 }
 
@@ -20,8 +21,6 @@ mod gpui_host {
 mod archive;
 #[path = "../src/gitee_webview.rs"]
 mod gitee_webview;
-#[path = "../src/main_webview.rs"]
-mod main_webview;
 #[path = "../src/webview_download.rs"]
 mod webview_download;
 
@@ -37,7 +36,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, WebviewWindow, utils::config::FrontendDist};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use url::Url;
 
 static PRIVILEGED_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -467,16 +466,7 @@ fn run_native_validation(archive_download: bool) {
     let main_server = TopicServer::start();
     let main_url = Url::parse(&main_server.base).unwrap();
     let mut context = tauri::generate_context!();
-    context.config_mut().build.dev_url = Some(main_url.clone());
-    context.config_mut().build.frontend_dist = Some(FrontendDist::Url(main_url));
-    let main = context.config_mut().app.windows.first_mut().unwrap();
-    main.visible = false;
-    main.focus = false;
-    main.data_directory = Some(directory.join(if archive_download {
-        "profile"
-    } else {
-        "anchor"
-    }));
+    let anchor_profile = directory.join(if archive_download { "profile" } else { "anchor" });
     context.config_mut().identifier =
         format!("com.ch3ngyz.oc2.validation.run-{}", uuid::Uuid::new_v4());
     let identifier = context.config().identifier.clone();
@@ -488,14 +478,24 @@ fn run_native_validation(archive_download: bool) {
     let exit_code = tauri::Builder::default()
         .any_thread()
         .on_window_event(|window, event| {
-            gitee_webview::close_with_main(window, event);
-            webview_download::close_with_main(window, event);
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                gitee_webview::close_for_exit(window.app_handle());
+                webview_download::close_for_exit(window.app_handle());
+            }
         })
         .invoke_handler(tauri::generate_handler![privileged_probe])
         .setup(move |app| {
-            main_webview::create(app.handle())?;
+            // The loopback anchor is test-only. Production no longer ships a main webview.
+            let anchor_origin = main_url.origin();
+            let anchor = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(main_url.clone()))
+                .visible(false)
+                .focused(false)
+                .data_directory(anchor_profile.clone())
+                .on_navigation(move |target| target.origin() == anchor_origin)
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                .build()?;
             assert_eq!(app.path().app_local_data_dir()?, directory.join("profile"));
-            assert!(!app.get_webview_window("main").unwrap().is_visible()?);
+            assert!(!anchor.is_visible()?);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 // Always stop the event loop, including assertion panics and stalled WebViews.

@@ -78,6 +78,14 @@ pub(crate) struct UntrackedOverwrite {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct OverwriteApproval {
+    pub token: String,
+    pub paths: Vec<String>,
+    #[serde(skip)]
+    pub(super) targets: BTreeMap<String, crate::file_metadata::FileIdentity>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct ChangePlan {
     pub plan_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,6 +117,8 @@ pub(crate) struct ChangePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_approval: Option<String>,
     pub install_notes: Vec<InstallNote>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overwrite_approval: Option<OverwriteApproval>,
     pub prepared: bool,
 }
 
@@ -251,6 +261,7 @@ pub(crate) struct Payload {
     /// Exact files in a Release ZIP verified against its cached SHA-256.
     pub release_files: Option<Arc<HashMap<String, Fingerprint>>>,
     pub release_zip_sha256: Option<String>,
+    pub local_drop: Option<(PathBuf, Fingerprint)>,
     pub is_zip: bool,
     pub downloaded: bool,
     pub files: Vec<String>,
@@ -535,6 +546,7 @@ pub(crate) fn presentation(
         bundled_dlls: Default::default(),
         retired_mod_copies: BTreeMap::new(),
         untracked_overwrites: Vec::new(),
+        overwrite_approval: None,
         file_conflict_removals: Vec::new(),
         file_changes: Vec::new(),
         provider_choices: Vec::new(),

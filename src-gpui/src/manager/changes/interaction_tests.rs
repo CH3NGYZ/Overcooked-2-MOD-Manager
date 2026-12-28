@@ -37,7 +37,7 @@ fn reply(
 
 fn quiet(desktop: &Desktop) {
     if let Ok(request) = desktop.requests.try_recv() {
-        panic!("unexpected request {}: {}", request.command, request.args);
+        panic!("unexpected request {}", request.command);
     }
 }
 

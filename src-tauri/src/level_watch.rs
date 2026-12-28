@@ -38,7 +38,7 @@ pub(crate) fn watch_selected(state: &AppState, app: &AppHandle) {
         .watch(app, roots.as_ref().map(|(_, roots)| roots), false);
 }
 
-/// AppState owns the same shared OS watcher used by DIYChef files.
+/// AppState shares the OS watcher across the level and recycle observers.
 #[derive(Default)]
 pub struct LevelWatcher {
     directory: DirectoryWatcher<Vec<PathBuf>>,

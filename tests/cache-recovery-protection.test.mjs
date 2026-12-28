@@ -22,7 +22,7 @@ test('cache commands use the trusted cache root, share the reset traversal and n
   for (const command of ['get_cache_usage', 'clear_cache']) {
     const signature = new RegExp(`pub async fn ${command}\\(state: State<'_, AppState>\\)`)
     assert.match(source, signature)
-    assert.ok(read('lib.rs').includes(`commands::cache::${command},`))
+    assert.ok(read('gpui_host/dispatch.rs').includes(`commands::cache::${command},`))
   }
   const clear = source.match(/fn clear_cache_in\([\s\S]*?\n\}/)?.[0]
   assert.ok(clear)

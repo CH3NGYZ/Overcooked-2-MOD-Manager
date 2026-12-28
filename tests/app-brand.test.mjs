@@ -12,8 +12,6 @@ test('the desktop title and all tutorial locales show the same untranslated bran
   const { app } = JSON.parse(source('src-tauri/tauri.conf.json'))
   assert.equal(app.windows[0].title, APP_DISPLAY_NAME)
   assert.ok(source('index.html').includes(`<title>${APP_DISPLAY_NAME}</title>`))
-  assert.match(source('src/components/AppTitleBar.vue'), /<strong>\{\{ APP_DISPLAY_NAME \}\}<\/strong>/)
-  assert.match(source('src/views/SettingsView.vue'), /:title="APP_DISPLAY_NAME" data-testid="app-about"/)
   for (const code of LOCALE_CODES) assert.ok(tutorialChrome['intro.title'][code].includes(APP_DISPLAY_NAME), code)
 })
 

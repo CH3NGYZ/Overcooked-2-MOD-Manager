@@ -15,10 +15,8 @@ pub struct AppState {
     pub(crate) committed_watch_paths: Arc<crate::directory_watch::CommittedWatchPaths>,
     pub(crate) mod_changes: Arc<Mutex<crate::mod_changes::session::ChangeSessions>>,
     pub(crate) mod_change_recovery_events: tokio::sync::watch::Sender<(u64, u64)>,
-    pub(crate) downloaded_sources: Arc<crate::mod_changes::downloaded_source::Downloads>,
+    pub(crate) downloaded_sources: Arc<crate::mod_changes::downloaded_source::SourceReceipts>,
     pub(crate) download_history: Arc<crate::download::history::DownloadHistory>,
-    pub(crate) diychef_sessions: Arc<Mutex<crate::diychef::session::ChefSessions>>,
-    pub(crate) diychef_watch: Arc<crate::diychef::watch::ChefWatcher>,
     pub(crate) recycle_watch: Arc<crate::recycle_bin::watch::RecycleWatcher>,
     /*
      * 串行化「写游戏目录」的操作（安装、卸载、开关、回收站）。
@@ -68,7 +66,6 @@ impl AppState {
     }
 
     pub(crate) fn with_config(config: ConfigService) -> Self {
-        let diychef_watch = Arc::new(crate::diychef::watch::ChefWatcher::new(config.cache_dir()));
         let download_history = Arc::new(crate::download::history::DownloadHistory::new(
             config.cache_dir(),
         ));
@@ -81,8 +78,6 @@ impl AppState {
             mod_change_recovery_events: tokio::sync::watch::channel((0, 0)).0,
             downloaded_sources: Arc::default(),
             download_history,
-            diychef_sessions: Arc::default(),
-            diychef_watch,
             recycle_watch: Arc::default(),
             operation: Arc::new(Mutex::new(())),
             repository_cache: Arc::new(tokio::sync::Mutex::new(())),

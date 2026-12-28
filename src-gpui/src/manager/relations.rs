@@ -145,6 +145,9 @@ impl Manager {
     }
 
     pub(super) fn expand_package(&mut self, key: Option<String>) {
+        if key.is_some() {
+            self.trace_catalog_detail(crate::protocol::CatalogDetailStage::Expand);
+        }
         self.detail = Default::default();
         self.cards = Default::default();
         self.expanded = key;

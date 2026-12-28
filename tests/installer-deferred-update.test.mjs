@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -58,8 +57,10 @@ test('authenticated payload extraction returns before normal installer processin
   assert.match(installer, /\{\{#unless resources\}\}\s*\{\{#unless binaries\}\}\s*!if "\$\{INSTALLMODE\}" == "currentUser"\s*!define OC2_UPDATE_PAYLOAD\s*VIAddVersionKey \/LANG=1033 "OC2UpdatePayload" "1"/)
   assert.match(fn('.onInit'), /Function .onInit\n\s*Call OC2ExtractUpdate\n\s*Call OC2WaitForUpdateOwner/)
   const extraction = fn('OC2ExtractUpdate', deferred)
-  assert.match(extraction, /\/oname=\$EXEDIR\\update-main\.exe[\s\S]*?SetErrorLevel 0[\s\S]*?Quit/)
-  assert.doesNotMatch(extraction, /Exec|INSTDIR|WriteReg|CreateShortCut|NSIS_HOOK|MUI_LANGDLL_DISPLAY/)
+  assert.match(extraction, /StrCpy \$OC2UpdateMainDirectory \$EXEDIR\n\s*Call OC2ExtractUpdateMain[\s\S]*?SetErrorLevel 0[\s\S]*?Quit/)
+  const writer = fn('OC2ExtractUpdateMain', deferred)
+  assert.match(writer, /File "\/oname=\$OC2UpdateMainDirectory\\update-main\.exe" "\$\{MAINBINARYSRCPATH\}"/)
+  assert.doesNotMatch(extraction + writer, /\bExec(?:Wait)?\b|INSTDIR|WriteReg|CreateShortCut|NSIS_HOOK|MUI_LANGDLL_DISPLAY/)
   const wait = fn('OC2WaitForUpdateOwner', deferred)
   assert.match(wait, /GetOptions\} \$R0 "\/OC2AdminDeferred" \$R2\n\s*\$\{IfNot\} \$\{Errors\}\n\s*Goto oc2_update_wait_failed\n\s*\$\{EndIf\}\n\s*\$\{GetOptions\} \$R0 "\/OC2WaitForPid"/)
 })
@@ -67,12 +68,14 @@ test('authenticated payload extraction returns before normal installer processin
 test('native NSIS handoff waits, publishes the staged EXE and reports its result', {
   skip: nativeProbeAvailable ? false : 'requires Windows NSIS and .NET Framework compiler tools',
 }, async t => {
-  const directory = mkdtempSync(join(tmpdir(), 'installer-deferred-probe-'))
+  const temporary = fileURLToPath(new URL('../TMP/', import.meta.url))
+  mkdirSync(temporary, { recursive: true })
+  const directory = mkdtempSync(join(temporary, 'installer-deferred-probe-'))
   t.after(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5 }))
   const runtime = join(directory, 'runtime')
   mkdirSync(runtime)
   t.diagnostic('Isolated probe uses synthetic fixture bytes and a temporary occupant process')
-  const env = { ...process.env, TEMP: runtime, TMP: runtime }
+  const env = { ...process.env, TEMP: runtime, TMP: runtime, TMPDIR: runtime }
   const options = { cwd: directory, env, windowsHide: true }
   const run = (executable, args, overrides = {}) => {
     const result = spawnSync(executable, args, { ...options, ...overrides, encoding: 'utf8', timeout: 8000 })

@@ -171,17 +171,10 @@ impl Manager {
 
     fn menu_placement(&self, menu: &Menu, window: &Window) -> Option<Placement> {
         let size = window.viewport_size();
-        let trigger = if let Some(target) = self
-            .onboarding
-            .target
-            .as_ref()
-            .filter(|t| t.id == "diychef-more")
-        {
-            target.menu_anchor.get()?
-        } else if let Some((_, button)) = &menu.control {
+        let trigger = if let Some((_, button)) = &menu.control {
             button.get()
         } else {
-            // A context menu (right click on a chef) has no button.
+            // A context menu has no button.
             Bounds::new(menu.position, Size::default())
         };
         let gap = px(5.);
@@ -346,7 +339,6 @@ impl Manager {
                 panel
                     .id("menu-panel")
                     .debug_selector(|| "menu-panel".into())
-                    .tutorial_target(self, "diychef-more")
                     .occlude()
                     .track_focus(&menu.focus)
                     .on_key_down(cx.listener(Self::menu_key))

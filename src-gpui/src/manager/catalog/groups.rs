@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 const BRANCH_INDENT: f32 = 1.4;
 // The same spacing as pl_10: past the heading's padding, chevron and gap.
-const CARD_INDENT: f32 = 2.5;
+pub(super) const CARD_INDENT: f32 = 2.5;
 
 fn branch_indent(depth: usize) -> f32 {
     depth.min(4) as f32 * BRANCH_INDENT
@@ -275,6 +275,15 @@ impl<'a> Groups<'a> {
 
     pub fn card_indent(&self, ui: &Manager, index: usize) -> Pixels {
         let group = &self.entries[index];
+        // Local catch-all buckets keep the same left edge as the page.
+        if self.local
+            && matches!(
+                group.key.as_str(),
+                "__unbound__" | "__ungrouped__" | "::__ungrouped__"
+            )
+        {
+            return px(0.);
+        }
         let sources = group
             .sources
             .iter()

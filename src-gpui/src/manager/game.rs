@@ -36,7 +36,7 @@ impl Manager {
     }
 
     // Launching Steam is asynchronous. Use the lightweight game snapshot here
-    // so polling cannot invalidate MOD, map, or DIYChef editor generations.
+    // so polling cannot invalidate MOD or map generations.
     fn wait_for_game(&mut self, was_running: bool, attempts: u8) {
         if attempts == 0
             || self.updates.locked

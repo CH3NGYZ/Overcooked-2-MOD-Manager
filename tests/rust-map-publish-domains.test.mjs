@@ -55,7 +55,7 @@ const owners = {
 test('map publish IPC points at bounded domain owners with no compatibility forwarding', () => {
   const entry = read('../map_publish.rs').replace(/^\/\/.*$/gm, '').trim()
   assert.match(entry, /^(?:(?:pub\(crate\) )?mod [a-z_]+;\s*)+$/)
-  const paths = [...read('../lib.rs').matchAll(/\bmap_publish::([a-z_]+)::([a-z_]+),/g)]
+  const paths = [...read('../gpui_host/dispatch.rs').matchAll(/\bmap_publish::([a-z_]+)::([a-z_]+)\s*=>/g)]
   assert.deepEqual(paths.map(([, domain, name]) => [domain, name]), commands)
   const files = sourceFiles(root, ['.rs']).map(path => [path, readText(path)])
   const declared = files.flatMap(([path, source]) =>

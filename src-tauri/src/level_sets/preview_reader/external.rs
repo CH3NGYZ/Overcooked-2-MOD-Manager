@@ -29,7 +29,7 @@ impl Context {
             if self.documents.iter().any(|d| d.name == name) {
                 continue;
             }
-            let source = crate::unity_assets::Source::Bundle(path.into(), node.clone());
+            let source = crate::unity_assets::BundleSource(path.into(), node.clone());
             let file = crate::unity_assets::metadata(&source, &mut self.blocks)?;
             retained += file.data.len();
             if retained > crate::asset_bundle::MAX_MAP_METADATA_INPUT_BYTES {

@@ -117,6 +117,7 @@ fn session(candidate_id: &str) -> PlanSession {
             relation_labels: Default::default(),
             retired_mod_copies: Default::default(),
             untracked_overwrites: Vec::new(),
+            overwrite_approval: None,
             file_conflict_removals: Vec::new(),
             file_changes: Vec::new(),
             provider_choices: Vec::new(),

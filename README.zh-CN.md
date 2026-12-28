@@ -5,7 +5,7 @@
 # OC2ModHub
 
 《**胡闹厨房 2**》桌面模组管理器。<br />
-安装 MOD、探索自制地图、搭配厨师，在同一个界面管理你的厨房。
+安装 MOD、探索自制地图，在同一个界面管理你的厨房。
 
 **[English](README.md)** · **简体中文**
 
@@ -15,9 +15,6 @@
 **[官方网站](https://oc2modmanager.ch3ng.top/)** · **[下载管理器](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/latest)** · **[更新日志](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases)** · **[问题反馈](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/issues)**
 
 </div>
-
-![](<assets/readme/mods-zh-CN.webp>)
-[查看原图](<assets/readme/mods-zh-CN.webp>)
 
 ## 下载与开始使用
 
@@ -52,12 +49,11 @@
 | 功能 | 可以做什么 |
 | --- | --- |
 | 多彩名 | 逐字设置颜色和字号、预览效果、复制富文本、复用历史名字，并推送给正在运行且兼容的多彩名字 MOD。 |
-| 暖暖设置 | 预览原生和自定义厨师、启停、排序、设置默认厨师、搭配帽子、多选、撤销及设置大厅切换厨师。厨房暖暖 2.4.0 及以上支持游戏运行中保存。 |
 | 地图发布 | 准备地图 ZIP，编辑地图集信息与逐版本依赖，在已有 GitHub 或 GitCode 仓库中管理 Release 和 ZIP 附件。入口位于「工具 → 地图发布」。 |
 | 外观与语言 | 切换浅色、深色或跟随系统，选择主题色与界面缩放，支持 12 种界面语言。 |
 | 游戏设置 | 选择或检测游戏目录，配置启动行为，为选定的游戏安装管理框架。 |
 
-多彩名、暖暖设置和自制地图需要对应的游戏 MOD；管理器提供编辑和管理入口。
+多彩名和自制地图需要对应的游戏 MOD；管理器提供编辑和管理入口。
 
 ## 维护与设置
 
@@ -68,22 +64,8 @@
 | 源与下载 | 管理 MOD/地图源，导入、导出支持的源设置，配置 API 凭据、下载超时、网络访问和处理并发。 |
 | 管理器更新 | 检查更新、后台下载、阅读更新日志，并选择安装时间。 |
 | 日志与诊断 | 查看后端、前端和崩溃日志，查看 MOD 日志，打开开发者工具协助排查。 |
-| 数据与缓存 | 打开或迁移管理器数据目录，清理仓库头像、地图、厨师缓存，重置配置及恢复默认窗口布局。 |
+| 数据与缓存 | 打开或迁移管理器数据目录，清理仓库头像和地图缓存，重置配置及恢复默认窗口布局。 |
 | 帮助与反馈 | 按需查看教程，在工具页找到反馈渠道或支持开发。 |
-
-## 界面预览
-
-以下是 **2.6.9** 在 Windows 上的 [GPUI 原生界面](src-gpui/README.md#window-previews)。内容来自内置仓库源，可用条目、版本和下载量会随地区和时间变化。
-
-| 按来源和分类浏览 MOD | 地图安装（浅色主题） |
-| --- | --- |
-| ![](<assets/readme/groups-zh-CN.webp>) | ![](<assets/readme/maps-zh-CN.webp>) |
-| [查看原图](<assets/readme/groups-zh-CN.webp>) | [查看原图](<assets/readme/maps-zh-CN.webp>) |
-
-| MOD 依赖与冲突 | 地图依赖与更新日志 |
-| --- | --- |
-| ![](<assets/readme/dependencies-zh-CN.webp>) | ![](<assets/readme/map-release-zh-CN.webp>) |
-| [查看原图](<assets/readme/dependencies-zh-CN.webp>) | [查看原图](<assets/readme/map-release-zh-CN.webp>) |
 
 ## 从源码运行
 

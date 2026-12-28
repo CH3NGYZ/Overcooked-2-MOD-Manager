@@ -1,6 +1,6 @@
-//! Native calls share the web command implementations, including the update
-//! gate, filesystem locks, validation, staging and recovery. Arguments are
-//! deserialized into the function's Rust types. No script is evaluated.
+//! The native manager dispatches its private pipe to the host command layer.
+//! Calls use the update gate and existing filesystem locks, validation, staging
+//! and recovery. Arguments are decoded into Rust types; no script is evaluated.
 use super::Output;
 use crate::{app_state::AppState, native_notifications};
 use oc2_native::protocol::{Message, Request};
@@ -190,13 +190,12 @@ pub(super) fn dispatch(app: AppHandle, request: Request, output: Output) {
         task result gpui_host::document => native_document_image(url);
         blocking result gpui_host::map_status => native_map_status(state, installed);
         blocking result gpui_host::publish => native_publish_rules(metadata, version);
-        task result gpui_host::thumbnails => native_chef_thumbnail(state, session_id, chef_id, hat_id);
         task result gpui_host::catalog => native_refresh_sources(state, source_id, force, progress);
         task result commands::mod_changes => evaluate_mod_changes(state, subjects);
         task result commands::mod_changes => preview_mod_install_note(state, repository_id);
         task result commands::mod_changes => plan_mod_changes(state, request);
         task result commands::mod_changes => prepare_mod_changes(state, plan_id, progress);
-        task result commands::mod_changes => execute_mod_changes(app, state, plan_id, recovery_approval, progress);
+        task result commands::mod_changes => execute_mod_changes(app, state, plan_id, recovery_approval, overwrite_approval, progress);
         task result commands::mod_changes => cancel_mod_changes(state, plan_id);
         task result commands::mod_changes => get_mod_change_recoveries(state);
         task result commands::mod_changes => pause_mod_change_recovery(state, transaction_id, revision);
@@ -209,17 +208,6 @@ pub(super) fn dispatch(app: AppHandle, request: Request, output: Output) {
         task result commands::dashboard => get_local_mods(app, state);
         blocking value download::preferred_ip => get_preferred_ip_status();
         blocking value download::preferred_ip => restart_preferred_ip_benchmark();
-        task result commands::diychef_editor => open_diychef_editor(app, state, generation, target_id);
-        task result commands::diychef_editor => migrate_diychef_resources(state, generation, target_id);
-        task result commands::diychef_editor => initialize_diychef_config(state, session_id, expected_revision);
-        task result commands::diychef_editor => validate_diychef_draft(state, session_id, draft);
-        task result commands::diychef_editor => save_diychef_config(state, session_id, draft);
-        task result commands::diychef_editor => delete_diychef_resource(state, session_id, chef_id);
-        task result commands::diychef_preview => get_diychef_preview(state, session_id, chef_id, hat_id);
-        task result commands::diychef_preview => read_diychef_preview_asset(state, session_id, asset_id);
-        task result commands::diychef_preview => clear_diychef_cache();
-        task result commands::diychef_thumbnail => diychef_thumbnail_cache(key, png, partial);
-        task result commands::diychef_thumbnail => get_diychef_preview_fingerprint(state, session_id, chef_id, hat_id);
         blocking value commands::dashboard => rebind_local_mods(state, installed);
         blocking value commands::dashboard => get_mod_updates(state, installed);
         blocking result commands::settings => get_config(state);
@@ -235,12 +223,11 @@ pub(super) fn dispatch(app: AppHandle, request: Request, output: Output) {
         task result commands::logs => copy_log_file(kind, id);
         task result commands::logs => clear_log(kind, id);
         task result commands::logs => write_frontend_log(level, message);
-        blocking value commands::logs => record_ipc_failure(command, elapsed_ms, rejected, tag);
         blocking value commands::logs => record_file_drop(result, update_stage, file_type, count);
         blocking result commands::mods_local => save_mod_note(state, dll_file, note);
         task result commands::mods_local => install_local_mod(state, source_path);
         task result direct_mod => install_online_mod(app, state, url);
-        task result mod_preview::commands => analyze_mod_source(state, source, progress);
+        task result mod_preview::commands => analyze_mod_source(state, source, drop_id, progress);
         task result mod_preview::commands => confirm_mod_install(state, preview_id);
         blocking result mod_preview::commands => cancel_mod_preview(state, preview_id);
         task result commands::mods_local => uninstall_local_mod(state, dll_file, allow_unmanaged, duplicate_only);
@@ -331,7 +318,7 @@ pub(super) fn dispatch(app: AppHandle, request: Request, output: Output) {
         task result commands::levels => get_level_preview_detail(state, dir_name, enabled, index, part);
         blocking result commands::levels => set_level_set_enabled(state, dir_name, enabled);
         blocking result commands::levels => set_all_level_sets_enabled(state, enabled);
-        task result commands::drop_source => classify_drop_source(path);
+        task result commands::drop_source => classify_drop_source(state, path);
         task result commands::map_install => import_level_sets(app, state, zip_path, selected, origin);
         blocking result commands::levels => open_level_set_directory(state, dir_name, enabled);
         task result commands::levels => delete_level_set(state, dir_name, enabled);
@@ -346,7 +333,7 @@ pub(super) fn dispatch(app: AppHandle, request: Request, output: Output) {
         task result commands::maps => refresh_map_sources(state, pass_id, force, source_id, progress);
         task result commands::maps => refresh_map_releases(state, map_id, force, pass_id);
         task result commands::map_install => stage_map_release(app, state, map_id, tag, asset_name, locale, catalog_preview, progress);
-        task result commands::map_install => stage_map_source(app, state, source, progress);
+        task result commands::map_install => stage_map_source(app, state, source, drop_id, progress);
         blocking result commands::map_install => discard_map_source(state, path);
         task result commands::diy_level => set_diy_level_enabled(state, enabled);
         task result commands::diy_level => open_diy_level_directory(state);

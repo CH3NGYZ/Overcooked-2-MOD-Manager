@@ -161,7 +161,6 @@ pub(crate) fn requires_current(command: &str) -> bool {
             | "open_update_repository"
             | "exit_app"
             | "write_frontend_log"
-            | "record_ipc_failure"
             | "record_file_drop"
             | "get_mod_change_recoveries"
             | "pause_mod_change_recovery"
@@ -173,8 +172,6 @@ pub(crate) fn requires_current(command: &str) -> bool {
             | "ignore_level_compression_recovery"
             // Saving on close requires a session and revision obtained before
             // the gate closed. Opening, initializing and deleting stay blocked.
-            | "validate_diychef_draft"
-            | "save_diychef_config"
             | "cancel_mod_changes"
             | "cancel_download"
             | "cancel_startup_probe"
@@ -399,10 +396,11 @@ impl StagedInstaller {
             record.status.ensure_retryable()?;
         }
         #[cfg(windows)]
+        let _ = app;
+        #[cfg(windows)]
         if self.info.install_mode == AppUpdateInstallMode::Administrator {
             let language = crate::manager_data::native_notice_language(locale);
             if !windows::administrator::confirm(
-                app,
                 &language,
                 &self.info.version,
                 self.prepared.destination(),

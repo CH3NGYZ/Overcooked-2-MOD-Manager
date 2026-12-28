@@ -30,6 +30,7 @@ pub async fn stage_map_source(
     app: AppHandle,
     state: State<'_, AppState>,
     source: crate::mod_preview::ModSource,
+    drop_id: Option<uuid::Uuid>,
     on_update: tauri::ipc::Channel<archive::DownloadProgress>,
 ) -> Result<StagedMapSource, String> {
     let stage = uuid::Uuid::new_v4();
@@ -51,6 +52,9 @@ pub async fn stage_map_source(
                 (path, None)
             }
             crate::mod_preview::ModSourceKind::Url => {
+                if drop_id.is_some() {
+                    return Err("modChanges.targetChanged".into());
+                }
                 let (temp, file_name) = archive::channel_download_progress(
                     true,
                     on_update,
@@ -74,6 +78,7 @@ pub async fn stage_map_source(
             downloaded_file_name,
             None,
             stage,
+            drop_id,
         )
         .await
     }
@@ -96,6 +101,7 @@ async fn inspect_staged_zip(
     downloaded_file_name: Option<String>,
     release: Option<(MapRepositoryConfig, String)>,
     stage: uuid::Uuid,
+    drop_id: Option<uuid::Uuid>,
 ) -> Result<StagedMapSource, String> {
     let downloaded = downloaded_file_name.is_some();
     let zip = redact_text(&format!("{:?}", path.file_name()));
@@ -113,6 +119,7 @@ async fn inspect_staged_zip(
         },
     );
     let parsed = tauri::async_runtime::spawn_blocking(move || {
+        let local = downloaded_sources.take_drop(drop_id, &parse_path, Source::DroppedMap)?;
         let downloaded_fingerprint = downloaded
             .then(|| Fingerprint::capture(&parse_path))
             .transpose()?;
@@ -136,7 +143,23 @@ async fn inspect_staged_zip(
         } else {
             None
         };
-        if let Some((fingerprint, file_name)) = downloaded_fingerprint.zip(downloaded_file_name) {
+        if let Some((_, fingerprint)) = local {
+            if Fingerprint::capture(&parse_path)? != fingerprint {
+                return Err("modChanges.targetChanged".into());
+            }
+            downloaded_sources.record_inspection(
+                stage,
+                &parse_path,
+                fingerprint,
+                Source::LocalMapStage,
+                DownloadInspection {
+                    file_name: String::new(),
+                    maps: Some(inspected),
+                },
+            )?;
+        } else if let Some((fingerprint, file_name)) =
+            downloaded_fingerprint.zip(downloaded_file_name)
+        {
             if Fingerprint::capture(&parse_path)? != fingerprint {
                 return Err("modChanges.payloadChanged".into());
             }
@@ -187,7 +210,8 @@ async fn inspect_staged_zip(
     );
     Ok(StagedMapSource {
         path: display_path(&path),
-        download_id: downloaded.then_some(stage),
+        // A local receipt uses the same opaque slot, but never owns the original ZIP.
+        download_id: (downloaded || drop_id.is_some()).then_some(stage),
         staged: downloaded,
         sets,
         origin,
@@ -372,6 +396,7 @@ pub async fn stage_map_release(
             Some(file_name),
             source,
             stage,
+            None,
         )
         .await
     })

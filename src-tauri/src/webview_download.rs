@@ -20,7 +20,7 @@ const TIMED_OUT: &str = "source.webDownloadTimeout";
 const TOO_LARGE: &str = "source.webDownloadTooLarge";
 const INVALID: &str = "source.webDownloadAddressInvalid";
 const SIZE_POLL: Duration = Duration::from_millis(100);
-static MAIN_CLOSED: AtomicBool = AtomicBool::new(false);
+static SESSION_CLOSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct Request {
     pub url: Url,
@@ -216,13 +216,9 @@ impl<R: Runtime> Drop for DownloadGuard<R> {
     }
 }
 
-/// Called by the application's existing global window-event hook.
-pub(crate) fn close_with_main<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
-    if window.label() != "main" || !matches!(event, WindowEvent::Destroyed) {
-        return;
-    }
-    MAIN_CLOSED.store(true, Ordering::Release);
-    for (label, webview) in window.app_handle().webview_windows() {
+pub(crate) fn close_for_exit<R: Runtime>(app: &AppHandle<R>) {
+    SESSION_CLOSED.store(true, Ordering::Release);
+    for (label, webview) in app.webview_windows() {
         if label.starts_with(WINDOW_PREFIX) {
             let _ = webview.destroy();
         }
@@ -231,7 +227,7 @@ pub(crate) fn close_with_main<R: Runtime>(window: &tauri::Window<R>, event: &Win
 
 async fn cancelled(mut changes: watch::Receiver<Phase>) {
     loop {
-        if MAIN_CLOSED.load(Ordering::Acquire)
+        if SESSION_CLOSED.load(Ordering::Acquire)
             || matches!(*changes.borrow_and_update(), Phase::Cancelled)
         {
             return;
@@ -341,9 +337,7 @@ pub(crate) async fn download<R: Runtime>(
     app: &AppHandle<R>,
     request: Request,
 ) -> Result<Vec<u8>, String> {
-    if MAIN_CLOSED.load(Ordering::Acquire)
-        || (!crate::gpui_host::active(app) && app.get_webview_window("main").is_none())
-    {
+    if SESSION_CLOSED.load(Ordering::Acquire) || !crate::gpui_host::active(app) {
         return Err(CANCELLED.into());
     }
     let policy = Arc::new(Policy::new(&request)?);
@@ -398,7 +392,7 @@ pub(crate) async fn download<R: Runtime>(
                     url,
                     destination: actual,
                 } => {
-                    if !MAIN_CLOSED.load(Ordering::Acquire) && events.requested(&url, &policy) {
+                    if !SESSION_CLOSED.load(Ordering::Acquire) && events.requested(&url, &policy) {
                         *actual = destination.clone();
                         log::info!(
                             "已接管网页下载：域名={:?}，路径={}",
@@ -412,7 +406,7 @@ pub(crate) async fn download<R: Runtime>(
                         url.host_str(),
                         url.path(),
                         policy.download(&url),
-                        MAIN_CLOSED.load(Ordering::Acquire)
+                        SESSION_CLOSED.load(Ordering::Acquire)
                     );
                 }
                 tauri::webview::DownloadEvent::Finished { url, success, .. } => {
@@ -426,9 +420,7 @@ pub(crate) async fn download<R: Runtime>(
         .build()
         .map_err(|_| FAILED)?;
     guard.window = Some(window);
-    if MAIN_CLOSED.load(Ordering::Acquire)
-        || (!crate::gpui_host::active(app) && app.get_webview_window("main").is_none())
-    {
+    if SESSION_CLOSED.load(Ordering::Acquire) || !crate::gpui_host::active(app) {
         return Err(CANCELLED.into());
     }
     let closed = state.clone();

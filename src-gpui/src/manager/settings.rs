@@ -11,7 +11,7 @@ pub(super) struct Edits {
     pub zoom: Option<f32>,
 }
 
-const PERFORMANCE: [(&str, &str); 4] = [
+const PERFORMANCE: [(&str, &str); 3] = [
     (
         "mod_metadata_concurrency",
         "settings.modMetadataConcurrency",
@@ -20,10 +20,6 @@ const PERFORMANCE: [(&str, &str); 4] = [
     (
         "map_compression_concurrency",
         "settings.mapCompressionConcurrency",
-    ),
-    (
-        "diychef_preview_concurrency",
-        "settings.diyChefPreviewConcurrency",
     ),
 ];
 const NETWORK: [(&str, &str); 2] = [

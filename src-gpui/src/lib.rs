@@ -5,7 +5,7 @@ mod locale;
 mod manager;
 #[cfg(target_os = "macos")]
 pub use client::intercept_quit;
-pub use manager::{document_image, migrate_profile, render_thumbnail};
+pub use manager::{document_image, migrate_profile};
 pub mod protocol;
 #[cfg(feature = "visual-check")]
 pub use manager::visual_check;

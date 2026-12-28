@@ -292,7 +292,7 @@ pub(crate) fn enqueue_installed(
         if !queue.accepts(generation) {
             request_scan();
         }
-        return Err("diychef.staleScan".into());
+        return Err("mods.staleScan".into());
     }
     let workers = crate::concurrency::workers_from(config.map_compression_concurrency);
     for (job, signature) in jobs {

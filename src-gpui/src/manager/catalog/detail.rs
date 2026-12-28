@@ -2,6 +2,7 @@
 //! list index as the user's version or file choice: refreshes can reorder both.
 use super::*;
 use crate::manager::motion::Surface;
+use crate::protocol::{CatalogDetailKind, CatalogDetailStage, CatalogDetailTrace};
 
 /// Presentation from the last live frame. No control, reader entity or
 /// callback is kept mounted when the drawer is logically closed.
@@ -105,6 +106,20 @@ impl Manager {
             .then(|| text(&set["path"]).to_owned())
     }
 
+    pub(in crate::manager) fn trace_catalog_detail(&self, stage: CatalogDetailStage) {
+        if !self.detail_diagnostics {
+            return;
+        }
+        let kind = match self.page {
+            Page::OnlineMods => CatalogDetailKind::Mod,
+            Page::OnlineMaps => CatalogDetailKind::Map,
+            _ => return,
+        };
+        // Enqueue before changing the drawer. The host can only report frames
+        // it received; diagnostics must never block interaction on the pipe.
+        let _ = (self.out)(CatalogDetailTrace { kind, stage }.into_request());
+    }
+
     pub(in crate::manager) fn open_detail(&mut self, id: &str, install: bool) {
         self.expand_package(Some(id.to_owned()));
         self.detail.install = install;
@@ -144,9 +159,18 @@ impl Manager {
             let active = install_tab == install;
             let color = if active { p.text } else { p.muted };
             let tab = if let Some(cx) = cx {
-                self.clickable(cx, move |ui, _, _| ui.detail.install = install)
-                    .debug_selector(|| label.into())
-                    .aria_label(self.tr(label))
+                self.clickable(cx, move |ui, _, _| {
+                    if ui.detail.install != install {
+                        ui.trace_catalog_detail(if install {
+                            CatalogDetailStage::SelectInstall
+                        } else {
+                            CatalogDetailStage::SelectInfo
+                        });
+                        ui.detail.install = install;
+                    }
+                })
+                .debug_selector(|| label.into())
+                .aria_label(self.tr(label))
             } else {
                 div()
                     .id(label)
@@ -179,11 +203,11 @@ impl Manager {
         let repo = &frame.repo;
         let map = frame.map;
         let p = self.palette();
-        let mut content = self
-            .column()
-            .gap_4()
-            .p_5()
-            .child(self.heading(&self.title(repo)).text_lg());
+        let mut content = self.column().gap_4().px_6().py_5().child(
+            self.heading(&self.title(repo))
+                .text_lg()
+                .debug_selector(|| "detail-title".into()),
+        );
         let note = self.localized(repo, "note");
         let levels = list(&repo["level_names"]);
         if map && !levels.is_empty() {
@@ -194,6 +218,7 @@ impl Manager {
                 .border_1()
                 .border_color(rgb(p.line))
                 .p_3()
+                .debug_selector(|| "detail-level-names".into())
                 .child(
                     self.row()
                         .flex_nowrap()
@@ -504,12 +529,12 @@ impl Manager {
         let tag = frame.tag.as_deref();
         let release = releases(repo).find(|r| Some(text(&r["tag_name"])) == tag);
         let raw = !map && repo["download_mode"] == "repository_file";
-        let mut content = self.column().flex_1().min_h_0().gap_4().px_5().py_4();
+        let mut content = self.column().flex_1().min_h_0().gap_4().px_6().py_4();
         let mut footer = self
             .row()
             .flex_nowrap()
             .flex_shrink_0()
-            .px_5()
+            .px_6()
             .py_4()
             .gap_3()
             .border_t_1()
@@ -683,7 +708,7 @@ impl Manager {
         self.row()
             .flex_nowrap()
             .gap_2()
-            .px_5()
+            .px_6()
             .py_4()
             .flex_shrink_0()
             .border_b_1()

@@ -1,8 +1,61 @@
-use super::storage::{ResetPaths, ResetPhase, ResetRecord, wait_for_lock};
+use super::storage::{DataAction, ResetPaths, ResetPhase, ResetRecord, wait_for_lock};
 use super::*;
 use std::fs;
 use std::process::{Command, Stdio};
 use std::time::Instant;
+
+#[test]
+fn only_completed_native_clear_of_selected_root_disables_legacy_import() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join(crate::user_paths::DATA_DIRECTORY);
+    let paths = ResetPaths::new(&root).unwrap();
+    assert_eq!(completed_reset_token(None, &paths.root), None);
+    let token = uuid::Uuid::new_v4();
+    let mut record = ResetRecord {
+        token,
+        owner_pid: 0,
+        owner_started: 0,
+        phase: ResetPhase::Pending,
+        error: None,
+        reported: false,
+        locale: None,
+        failed_from: None,
+        action: DataAction::Clear,
+        fingerprint: None,
+        data_root: Some(paths.root.clone()),
+    };
+    for phase in [
+        ResetPhase::Pending,
+        ResetPhase::Deleting,
+        ResetPhase::Failed,
+        ResetPhase::Completed,
+    ] {
+        record.phase = phase;
+        paths.write_record(&record).unwrap();
+        assert_eq!(
+            completed_reset_token(paths.record().unwrap().as_ref(), &paths.root),
+            (phase == ResetPhase::Completed).then_some(token)
+        );
+    }
+    let other = paths
+        .parent
+        .join("other")
+        .join(crate::user_paths::DATA_DIRECTORY);
+    std::fs::create_dir(other.parent().unwrap()).unwrap();
+    let reselected = ResetPaths::with_control(&other, &paths.parent).unwrap();
+    assert_eq!(
+        completed_reset_token(reselected.record().unwrap().as_ref(), &reselected.root),
+        None
+    );
+    record.action = DataAction::Migrate {
+        source: paths.root.clone(),
+        target: reselected.root,
+    };
+    assert_eq!(completed_reset_token(Some(&record), &paths.root), None);
+    record.action = DataAction::Clear;
+    record.data_root = None;
+    assert_eq!(completed_reset_token(Some(&record), &paths.root), None);
+}
 
 #[cfg(windows)]
 #[path = "windows_startup_tests.rs"]

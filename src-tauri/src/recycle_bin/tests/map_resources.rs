@@ -70,7 +70,12 @@ fn snapshot(workspace: &Workspace, include_resource: bool) -> (String, PathBuf) 
 fn restores_map_resources_and_mixed_external_plugin_together() {
     let workspace = Workspace::new();
     let (id, record) = snapshot(&workspace, true);
+    use crate::recycle_bin::test_support::{OLD_MARKER, edit_journal};
+    edit_journal(&workspace.recycle, &id, |journal| {
+        journal[OLD_MARKER] = false.into()
+    });
     let claims = load_record(&record, &id).unwrap();
+    assert!(crate::recycle_bin::preflight_restore(&workspace.recycle, &id).is_ok());
     restore(
         &workspace.recycle,
         &workspace.manifests,

@@ -9,6 +9,7 @@ pub(in crate::manager) struct ModalEcho {
     document: documents::DocumentFrame,
     relations: Option<relations::RelationFrame>,
     change_review: Option<Rc<changes::ChangeReview>>,
+    change_resources_open: bool,
     change_phase: Option<changes::Phase>,
     change_caption: Option<String>,
     kind: DialogKind,
@@ -110,6 +111,7 @@ impl Manager {
                 .then(|| self.reviewed_relation_frame())
                 .flatten(),
             change_review: transaction.then(|| self.change_review_frame()).flatten(),
+            change_resources_open: transaction && self.changes.resources_open,
             change_phase,
             change_caption: transaction.then(|| self.change_stage_caption()).flatten(),
             kind: dialog.kind,
@@ -359,10 +361,14 @@ impl Manager {
             .border_color(rgb(p.line));
         let source_editor = matches!(frame.kind, DialogKind::SourceEditor { .. });
         let transaction = frame.change_phase.is_some();
+        let overwrite = frame.change_phase == Some(changes::Phase::Reviewing)
+            && frame
+                .change_review
+                .as_ref()
+                .is_some_and(|review| review.warns_overwrite());
         if frame.can_close
-            && !transaction
             && !frame.bottom
-            && (frame.labels.len() - first == 1 || source_editor)
+            && ((!transaction && (frame.labels.len() - first == 1 || source_editor)) || overwrite)
         {
             footer = footer.child(
                 self.button(
@@ -421,11 +427,11 @@ impl Manager {
             .dialog_content(frame, dialog, cx)
             .children(transfer)
             .when_some(frame.change_review.as_deref(), |content, review| {
-                let progress = if live { self.change_progress() } else { None };
                 content.child(self.paint_change_review(
                     review,
-                    progress,
-                    frame.change_phase == Some(changes::Phase::Executing),
+                    frame.change_resources_open,
+                    live,
+                    cx,
                 ))
             });
         let mut first_action = 0;
@@ -445,7 +451,7 @@ impl Manager {
                 | DialogKind::Announcements
         );
         let width = if frame.change_phase.is_some() {
-            920.
+            640.
         } else if frame.kind == DialogKind::DownloadFailure {
             480.
         } else if wide {
@@ -499,10 +505,17 @@ impl Manager {
             .shadow_xl()
             .child(header)
             .children(
-                frame
-                    .change_review
-                    .as_deref()
-                    .and_then(|review| self.paint_change_risks(review)),
+                matches!(
+                    frame.change_phase,
+                    Some(changes::Phase::Reviewing | changes::Phase::Executing)
+                )
+                .then(|| {
+                    frame
+                        .change_review
+                        .as_deref()
+                        .and_then(|review| self.paint_change_risks(review))
+                })
+                .flatten(),
             )
             .child(scroller)
             .when(first_action < frame.labels.len(), |panel| {

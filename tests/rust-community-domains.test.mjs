@@ -51,7 +51,7 @@ test('Community definitions have one real owner and IPC registers implementation
     assert.doesNotMatch(text, /crate::commands::/, path)
     if (path !== resolve(root, 'community/commands.rs')) assert.doesNotMatch(text, /#\[tauri::command\]/, path)
   }
-  const lib = read('lib.rs')
+  const lib = read('gpui_host/dispatch.rs')
   for (const name of owners.commands) assert.match(lib, new RegExp(`community::commands::${name}\\b`))
   assert.match(read('app_state.rs'), /community: Arc::new\(crate::community::CommunitySearch::default\(\)\)/)
   assert.match(read('gitee_community.rs'), /use crate::community::\{SearchRateLimits, SearchResults, repository_from_coordinates\};/)

@@ -35,7 +35,7 @@ test('v2 调用面覆盖核心命令', () => {
     'uninstall_local_mod', 'refresh_mod_repository',
     'evaluate_mod_changes', 'plan_mod_changes', 'prepare_mod_changes', 'execute_mod_changes', 'cancel_mod_changes',
     'get_app_distribution', 'check_app_update', 'stage_app_update', 'apply_staged_app_update', 'open_app_update_website_and_exit',
-    'save_settings', 'clear_diychef_cache', 'open_external_page', 'control_download_race']) {
+    'save_settings', 'open_external_page', 'control_download_race']) {
     assert.ok(invoked.has(required), `services/tauri.ts 缺少 ${required}`)
   }
 })

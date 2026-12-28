@@ -29,6 +29,7 @@ fn simple_toggle(request: &Value, plan: &Value) -> bool {
         || !root["enabled"].is_boolean()
         || plan["status"] != "ready"
         || !plan["recovery_approval"].is_null()
+        || !plan["overwrite_approval"].is_null()
         || [
             "install_notes",
             "notices",

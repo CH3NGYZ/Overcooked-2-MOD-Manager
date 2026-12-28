@@ -1,5 +1,6 @@
-//! Paint cached plan evidence and request-scoped status in the review body.
 use super::*;
+
+const RESOURCE_TOGGLE: &str = "change-resources-toggle";
 
 impl Manager {
     pub(in crate::manager) fn paint_change_risks(
@@ -11,22 +12,31 @@ impl Manager {
         }
         let p = self.palette();
         Some(
-            div()
+            self.row()
                 .id("change-risk-summary")
+                .flex_nowrap()
+                .items_start()
                 .flex_shrink_0()
-                .px_5()
+                .mx_5()
+                .mt_4()
+                .gap_2()
+                .px_3()
                 .py_2()
-                .border_b_1()
-                .border_color(rgb(p.line))
+                .rounded_md()
                 .bg(p.tint(p.danger))
                 .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
                 .debug_selector(|| "change-risk-summary".into())
-                .children(
-                    review
-                        .risks
-                        .iter()
-                        .map(|line| words(line).debug_selector(|| format!("change-risk: {line}"))),
+                .child(controls::glyph("triangle-alert", p.danger).mt(px(2.)))
+                .child(
+                    self.column()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .children(review.risks.iter().map(|line| {
+                            words(line)
+                                .font_weight(FontWeight::MEDIUM)
+                                .debug_selector(|| format!("change-risk: {line}"))
+                        })),
                 ),
         )
     }
@@ -34,232 +44,182 @@ impl Manager {
     pub(in crate::manager) fn paint_change_review(
         &self,
         review: &ChangeReview,
-        progress: Option<&Value>,
-        executing: bool,
+        resources_open: bool,
+        live: bool,
+        cx: &Cx,
     ) -> Div {
-        let progress = progress.filter(|p| {
-            !review.plan_id.is_empty()
-                && field(p, "plan_id") == review.plan_id
-                && (!executing || p.get("stage").is_none())
-        });
-        let application = progress.is_some_and(|p| p.get("stage").is_none());
-        let items: HashMap<_, _> = progress
-            .into_iter()
-            .flat_map(|p| list(&p["items"]))
-            .map(|i| {
-                (
-                    (
-                        field(i, "node_id"),
-                        field(
-                            i,
-                            if application {
-                                "member_key"
-                            } else {
-                                "candidate_id"
-                            },
-                        ),
-                    ),
-                    field(i, "stage"),
-                )
-            })
-            .collect();
         let p = self.palette();
         let mut view = self.column().w_full().min_w_0().gap_3().text_sm();
-        if !review.rows.is_empty() {
-            let header = div()
-                .id("change-table-header")
-                .role(Role::Row)
-                .flex()
-                .w_full()
-                .py_2()
-                .bg(rgb(p.tile))
-                .debug_selector(|| "change-table-header".into())
-                .children(review.columns.iter().enumerate().map(|(i, name)| {
-                    cell(i, true)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(words(name))
-                }));
-            let table = div()
-                .id("change-table")
-                .role(Role::Table)
-                .aria_label(review.title.clone())
-                .w_full()
-                .min_w_0()
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(p.line))
-                .overflow_hidden()
-                .debug_selector(|| "change-table".into())
-                .child(header)
-                .children(review.rows.iter().enumerate().map(|(index, row)| {
-                    let status = if !row.blocked.is_empty() {
-                        row.blocked.as_str()
-                    } else if let Some((id, member)) = &row.status_key {
-                        let stage = if application {
-                            items.get(&(id.as_str(), member.as_deref().unwrap_or_default()))
-                        } else {
-                            row.candidate
-                                .as_deref()
-                                .and_then(|candidate| items.get(&(id.as_str(), candidate)))
-                        };
-                        let stages = if application { 5..11 } else { 0..5 };
-                        let fallback = row
-                            .candidate
-                            .as_ref()
-                            .filter(|_| !executing)
-                            .map(|_| if review.prepared { 3 } else { 11 });
-                        stage
-                            .and_then(|stage| stages.into_iter().find(|&i| STAGES[i].0 == *stage))
-                            .or(fallback)
-                            .map(|i| review.stages[i].as_str())
-                            .unwrap_or_default()
-                    } else {
-                        ""
-                    };
-                    div()
-                        .id(("change-row", index))
-                        .role(Role::Row)
-                        .w_full()
-                        .min_w_0()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(rgb(p.line))
-                        .debug_selector(move || format!("change-row-{index}"))
-                        .child(
-                            div()
-                                .flex()
-                                .w_full()
-                                .min_w_0()
-                                .child(cell(0, false).child(words(&row.operation)))
-                                .child(
-                                    cell(1, false)
-                                        .text_color(rgb(p.muted))
-                                        .child(words(&row.category)),
-                                )
-                                .child(
-                                    cell(2, false)
-                                        .when(!row.blocked.is_empty(), |d| {
-                                            d.text_color(rgb(p.danger))
-                                        })
-                                        .child(words(status)),
-                                )
-                                .child(
-                                    cell(3, false)
-                                        .pl(px(4. + row.depth.min(4) as f32 * 10.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(words(&row.item)),
-                                )
-                                .child(
-                                    cell(4, false)
-                                        .text_color(rgb(p.muted))
-                                        .child(words(&row.version)),
-                                )
-                                .child(
-                                    cell(5, false)
-                                        .children(row.reasons.iter().map(|reason| words(reason))),
-                                ),
-                        )
-                        .children(
-                            row.paths
-                                .iter()
-                                .map(|path| words(path).pl_3().text_color(rgb(p.muted))),
-                        )
-                }));
-            view = view.child(table);
-        }
-        // The summary is pinned above the table; file and recovery details
-        // stay in the body, ahead of the potentially long resource list.
-        view = view.children(
-            review
-                .evidence
-                .iter()
-                .enumerate()
-                .filter(|(_, group)| group.before_resources)
-                .map(|(index, group)| group.paint(index, p.line, p.muted)),
-        );
-        if !review.resources.is_empty() {
+        if !review.projects.is_empty() || !review.more.is_empty() {
             view = view.child(
                 self.column()
-                    .id("change-resources")
-                    .role(Role::Table)
-                    .aria_label(review.resource_title.clone())
-                    .w_full()
+                    .id("change-summary")
+                    .role(Role::List)
+                    .aria_label(review.title.clone())
                     .min_w_0()
-                    .debug_selector(|| "change-resources".into())
-                    .child(words(&review.resource_title).font_weight(FontWeight::SEMIBOLD))
-                    .children(review.resources.iter().enumerate().map(|(index, group)| {
-                        div()
-                            .id(("change-resource", index))
-                            .role(Role::Row)
-                            .flex()
-                            .w_full()
+                    .gap_2()
+                    .debug_selector(|| "change-summary".into())
+                    .children(review.projects.iter().enumerate().map(|(index, project)| {
+                        self.row()
+                            .id(("change-project", index))
+                            .role(Role::ListItem)
                             .min_w_0()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(rgb(p.line))
-                            .debug_selector(move || format!("change-resource-{index}"))
-                            .child(
-                                div()
-                                    .id("resource-action")
-                                    .role(Role::Cell)
-                                    .flex_shrink_0()
-                                    .w(relative(0.15))
-                                    .min_w_0()
-                                    .px_1()
-                                    .debug_selector(|| "change-resource-action".into())
-                                    .child(words(&group.action)),
-                            )
-                            .child(
-                                div()
-                                    .id("resource-owner")
-                                    .role(Role::Cell)
-                                    .flex_shrink_0()
-                                    .w(relative(0.21))
-                                    .min_w_0()
-                                    .px_1()
-                                    .debug_selector(|| "change-resource-owner".into())
-                                    .child(words(&group.owner)),
-                            )
-                            .child(
-                                div()
-                                    .id("resource-paths")
-                                    .role(Role::Cell)
-                                    .flex_shrink_0()
-                                    .w(relative(0.64))
-                                    .min_w_0()
-                                    .px_1()
-                                    .debug_selector(|| "change-resource-paths".into())
-                                    .children(group.paths.iter().enumerate().map(
-                                        |(path_index, (from, path))| {
-                                            div()
-                                                .id(("change-resource-path", path_index))
-                                                .min_w_0()
-                                                .pb_1()
-                                                .debug_selector(move || {
-                                                    format!(
-                                                        "change-resource-{index}-path-{path_index}"
-                                                    )
-                                                })
-                                                .when(!from.is_empty(), |d| {
-                                                    d.child(words(from)).child("→")
-                                                })
-                                                .child(words(path))
+                            .gap_x_2()
+                            .gap_y_1()
+                            .debug_selector(move || format!("change-project-{index}"))
+                            .when(!project.action.is_empty(), |row| {
+                                row.child(
+                                    self.badge(
+                                        &project.action,
+                                        if project.disruptive {
+                                            p.danger
+                                        } else {
+                                            p.accent
                                         },
-                                    )),
-                            )
-                    })),
+                                    )
+                                    .debug_selector(
+                                        move || format!("change-project-action-{index}"),
+                                    ),
+                                )
+                            })
+                            .child(words(&project.name).font_weight(FontWeight::SEMIBOLD))
+                            .when(!project.version.is_empty(), |row| {
+                                row.child(words(&project.version).text_color(rgb(p.muted)))
+                            })
+                            .when(project.remains_disabled, |row| {
+                                row.child(self.sub("modChanges.remainsDisabled"))
+                            })
+                    }))
+                    .when(!review.more.is_empty(), |summary| {
+                        summary.child(words(&review.more).text_color(rgb(p.muted)))
+                    }),
             );
         }
-        if review.rows.is_empty() && review.resources.is_empty() && review.evidence.is_empty() {
-            view = view.child(words(&review.empty));
+        view = view.children(review.notes.iter().map(|line| words(line)));
+        if review.has_resources() {
+            view = view.child(self.resource_disclosure(review, resources_open, live, cx));
+        } else if review.projects.is_empty()
+            && review.more.is_empty()
+            && review.notes.is_empty()
+            && !review.empty.is_empty()
+        {
+            view = view.child(words(&review.empty).text_color(rgb(p.muted)));
         }
-        view.children(
-            review
-                .evidence
-                .iter()
-                .enumerate()
-                .filter(|(_, group)| !group.before_resources)
-                .map(|(index, group)| group.paint(index, p.line, p.muted)),
-        )
+        view
+    }
+
+    fn resource_disclosure(&self, review: &ChangeReview, open: bool, live: bool, cx: &Cx) -> Div {
+        let p = self.palette();
+        let row = self
+            .row()
+            .flex_nowrap()
+            .w_full()
+            .min_h_9()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .child(controls::glyph(
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
+                p.muted,
+            ))
+            .child(
+                words(&review.resources.title)
+                    .flex_1()
+                    .font_weight(FontWeight::MEDIUM),
+            );
+        let disclosure = self
+            .column()
+            .min_w_0()
+            .gap_0()
+            .rounded_lg()
+            .border_1()
+            .border_color(rgb(p.line));
+        let disclosure = if live {
+            let toggle = self.change_resource_toggle();
+            disclosure.child(
+                self.interactive_row(row, &review.resources.title, cx, move |ui, _, _| toggle(ui))
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_color(rgb(p.accent)))
+                    .aria_expanded(open)
+                    .debug_selector(|| RESOURCE_TOGGLE.into())
+                    .tutorial_target(self, RESOURCE_TOGGLE),
+            )
+        } else {
+            disclosure.child(row)
+        };
+        // Not hidden with CSS: paths and file rows do not exist in the tree
+        // until this specific snapshot is opened by the user.
+        disclosure.when(open, |disclosure| {
+            disclosure.child(
+                self.column()
+                    .id("change-resources")
+                    .role(Role::List)
+                    .min_w_0()
+                    .gap_0()
+                    .debug_selector(|| "change-resources".into())
+                    .children(
+                        review
+                            .resources
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .map(|(index, resource)| {
+                                self.column()
+                                    .id(("change-resource", index))
+                                    .role(Role::ListItem)
+                                    .min_w_0()
+                                    .gap_1()
+                                    .px_3()
+                                    .py_2()
+                                    .border_t_1()
+                                    .border_color(rgb(p.line))
+                                    .child(
+                                        words(&resource.action)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .debug_selector(move || {
+                                                format!("change-resource-action-{index}")
+                                            }),
+                                    )
+                                    .when(!resource.from.is_empty(), |row| {
+                                        row.child(words(&resource.from).text_color(rgb(p.muted)))
+                                            .child("→")
+                                    })
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .debug_selector(move || {
+                                                format!("change-resource-path-{index}")
+                                            })
+                                            .child(
+                                                words(&resource.path)
+                                                    .text_color(rgb(p.muted))
+                                                    .debug_selector(|| {
+                                                        format!(
+                                                            "change-resource-text: {}",
+                                                            resource.path
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                    .children(resource.facts.iter().map(|(label, detail)| {
+                                        self.column()
+                                            .gap_0()
+                                            .min_w_0()
+                                            .child(words(label))
+                                            .when(!detail.is_empty(), |row| {
+                                                row.child(words(detail).text_color(rgb(p.muted)))
+                                            })
+                                    }))
+                            }),
+                    ),
+            )
+        })
     }
 }

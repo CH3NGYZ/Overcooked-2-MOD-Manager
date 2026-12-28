@@ -24,20 +24,6 @@ impl Desktop {
         visual.run_until_parked();
     }
 
-    pub(in crate::manager) fn right_click(&self, cx: &mut TestAppContext, selector: &'static str) {
-        use gpui_kit::MouseButton;
-        let mut visual = gpui_kit::VisualTestContext::from_window(self.window.into(), cx);
-        visual.update(|w, c| {
-            w.refresh();
-            w.draw(c).clear(c);
-        });
-        let target = visual.debug_bounds(selector).unwrap().center();
-        visual.simulate_mouse_move(target, None, Default::default());
-        visual.simulate_mouse_down(target, MouseButton::Right, Default::default());
-        visual.simulate_mouse_up(target, MouseButton::Right, Default::default());
-        visual.run_until_parked();
-    }
-
     pub(in crate::manager) fn drag_between(
         &self,
         cx: &mut TestAppContext,
@@ -456,7 +442,6 @@ fn tools_rows_open_from_the_left_edge_and_cancelling_cache_cleanup_has_no_side_e
     for key in [
         "tools.clearAvatarCache",
         "tools.clearLevelCache",
-        "tools.clearChefCache",
         "tools.clearAllConfig",
     ] {
         desktop.click_at(cx, key, 0.03, 0.5);

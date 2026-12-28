@@ -404,19 +404,31 @@ FunctionEnd
 ; The destination is set by setup, not by an editable directory page.
 Var OC2MigrationPlan
 Var OC2MigrationTarget
+Var OC2LegacyImageReady
 
 Function OC2ValidateInstallDirectory
   Push $0
   Push $1
   Push $2
   InitPluginsDir
-  IfFileExists "$PLUGINSDIR\OC2InstallGuard.exe" oc2_guard_ready
-  File "/oname=$PLUGINSDIR\OC2InstallGuard.exe" "${MAINBINARYSRCPATH}"
-  oc2_guard_ready:
-  ; Appending \. avoids an escaped closing quote for paths ending in a slash.
-  nsExec::ExecToStack /TIMEOUT=10000 '"$PLUGINSDIR\OC2InstallGuard.exe" --validate-manager-install-dir "$INSTDIR\."'
-  Pop $0
-  Pop $1
+  ; Reuse only the image emitted by this installer invocation. A file already
+  ; present in the plugin directory does not establish its provenance.
+  ${If} $OC2LegacyImageReady != 1
+    StrCpy $OC2UpdateMainDirectory $PLUGINSDIR
+    Call OC2ExtractUpdateMain
+    ${IfNot} ${Errors}
+      StrCpy $OC2LegacyImageReady 1
+    ${EndIf}
+  ${EndIf}
+  ${If} $OC2LegacyImageReady = 1
+    ; Appending \. avoids an escaped closing quote for paths ending in a slash.
+    nsExec::ExecToStack /TIMEOUT=10000 '"$PLUGINSDIR\update-main.exe" --validate-manager-install-dir "$INSTDIR\."'
+    Pop $0
+    Pop $1
+  ${Else}
+    StrCpy $0 "error"
+    StrCpy $1 "Could not extract the bundled update image."
+  ${EndIf}
   ${If} $0 != 0
     DetailPrint "Install directory validation: directory=$INSTDIR; status=$0"
     DetailPrint "$1"
@@ -433,7 +445,7 @@ Function OC2ValidateInstallDirectory
       ${IfNot} ${Silent}
         MessageBox MB_OK|MB_ICONEXCLAMATION "$(OC2InstallDirectoryValidationFailed)" /SD IDOK
       ${EndIf}
-      Goto oc2_guard_allowed
+      Goto oc2_directory_check_done
     ${EndIf}
   ${EndIf}
   StrCpy $2 "$(OC2InvalidInstallDirectory)"
@@ -448,7 +460,7 @@ Function OC2ValidateInstallDirectory
     StrCpy $OC2MigrationTarget "$LOCALAPPDATA\${PRODUCTNAME}"
     !insertmacro SetContext
     DetailPrint "$(OC2Migrating)"
-    nsExec::ExecToStack '"$PLUGINSDIR\OC2InstallGuard.exe" --oc2-migrate-update prepare "$INSTDIR\." "$OC2MigrationTarget\." "$PLUGINSDIR\migration.json"'
+    nsExec::ExecToStack '"$PLUGINSDIR\update-main.exe" --oc2-migrate-update prepare "$INSTDIR\." "$OC2MigrationTarget\." "$PLUGINSDIR\migration.json"'
     Pop $0
     Pop $1
     ${If} $0 == 0
@@ -473,7 +485,7 @@ Function OC2ValidateInstallDirectory
     Pop $0
     Abort
   ${EndIf}
-  oc2_guard_allowed:
+  oc2_directory_check_done:
   SetErrorLevel 0
   Pop $2
   Pop $1
@@ -843,9 +855,9 @@ Function .onInstSuccess
     DetailPrint "$(OC2Migrating)"
     ${If} $OC2DeferredUpdate = 1
     ${AndIf} $OC2RestartAfterUpdate != 1
-      nsExec::ExecToStack '"$PLUGINSDIR\OC2InstallGuard.exe" --oc2-migrate-update finish "$OC2MigrationPlan" --no-restart'
+      nsExec::ExecToStack '"$PLUGINSDIR\update-main.exe" --oc2-migrate-update finish "$OC2MigrationPlan" --no-restart'
     ${Else}
-      nsExec::ExecToStack '"$PLUGINSDIR\OC2InstallGuard.exe" --oc2-migrate-update finish "$OC2MigrationPlan"'
+      nsExec::ExecToStack '"$PLUGINSDIR\update-main.exe" --oc2-migrate-update finish "$OC2MigrationPlan"'
     ${EndIf}
     Pop $0
     Pop $1
@@ -884,7 +896,7 @@ Function .onInstFailed
     Delete "$OC2StagedMain"
   ${EndIf}
   ${If} $OC2MigrationPlan != ""
-    nsExec::ExecToLog '"$PLUGINSDIR\OC2InstallGuard.exe" --oc2-migrate-update restore "$OC2MigrationPlan"'
+    nsExec::ExecToLog '"$PLUGINSDIR\update-main.exe" --oc2-migrate-update restore "$OC2MigrationPlan"'
     Pop $0
   ${EndIf}
 FunctionEnd

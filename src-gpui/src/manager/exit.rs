@@ -50,17 +50,8 @@ impl Manager {
         if self.exiting() {
             return;
         }
-        if self.applying() || self.changes.active() || self.chef_busy() || self.saving_config() {
+        if self.applying() || self.changes.active() || self.saving_config() {
             self.report("cache.busy", true);
-            cx.notify();
-            return;
-        }
-        if action == Exit::Quit
-            && self.chef.dirty()
-            && !self.config_dirty(cx)
-            && !self.draft_dirty()
-        {
-            self.quit_chefs();
             cx.notify();
             return;
         }
@@ -71,12 +62,8 @@ impl Manager {
         if self.draft_dirty() {
             messages.push(self.tr("mapPublish.discardDraftConfirm"));
         }
-        if self.chef.dirty() {
-            messages.push(self.tr("diychef.leaveHint"));
-        }
         let title = match action {
-            Exit::Quit if self.draft_dirty() => "mapPublish.discardDraftTitle",
-            Exit::Quit => "diychef.discard",
+            Exit::Quit => "mapPublish.discardDraftTitle",
             Exit::Install => {
                 messages.push(self.tr("update.installPending"));
                 "update.applyNow"
@@ -102,7 +89,6 @@ impl Manager {
     pub(super) fn confirm_exit(&mut self, action: Exit) {
         if self.exiting()
             || self.applying()
-            || self.chef_busy()
             || self.saving_config()
             || (action == Exit::Install && !self.updates.staged)
             || (action == Exit::Website && !self.may_exit_to_website())

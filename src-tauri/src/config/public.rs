@@ -26,7 +26,6 @@ impl ConfigService {
             developer: config.developer.clone(),
             map_info_concurrency: config.map_info_concurrency,
             map_compression_concurrency: config.map_compression_concurrency,
-            diychef_preview_concurrency: config.diychef_preview_concurrency,
             tutorial_watched_steps: config.tutorial_watched_steps.clone(),
             game: config.game.clone(),
             // with_runtime has already stripped invalid proxy addresses, even when disabled.

@@ -226,7 +226,7 @@ fn uninstall_local_mod_blocking(
         {
             /*
              * 用户关闭「删除 MOD 时优先放入回收站」后走 purge_* 系列：
-             * 同一套定位与共享文件保护逻辑，待迁移旧暖暖模型仍保留记录。
+             * 同一套定位与共享文件保护逻辑。
              */
             if config.recycle_deleted_mods {
                 recycle_bin::recycle_mod_dll(

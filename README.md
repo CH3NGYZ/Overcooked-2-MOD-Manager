@@ -5,7 +5,7 @@
 # OC2ModHub
 
 A desktop companion for **Overcooked! 2**.<br />
-Install MODs, explore custom maps, customize your chefs, and keep your setup organized.
+Install MODs, explore custom maps, and keep your setup organized.
 
 **English** · **[简体中文](README.zh-CN.md)**
 
@@ -15,9 +15,6 @@ Install MODs, explore custom maps, customize your chefs, and keep your setup org
 **[Website](https://oc2modmanager.ch3ng.top/)** · **[Download](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/latest)** · **[Release notes](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases)** · **[Report an issue](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/issues)**
 
 </div>
-
-![](<assets/readme/mods-en.webp>)
-[查看原图](<assets/readme/mods-en.webp>)
 
 ## Download & get started
 
@@ -52,12 +49,11 @@ The built-in guided tour introduces the main pages. You can replay the tour or o
 | Feature | What you can do |
 | --- | --- |
 | Colorful names | Style individual characters with colors and sizes, preview the result, copy rich-text output, reuse name history, and send it to a compatible running Colorful Name MOD. |
-| DIYChef Settings | Preview native and custom chefs, enable or disable them, reorder the lineup, choose a default, pair hats, use multi-selection, undo changes, and configure lobby chef switching. DIYChef 2.4.0 or later supports saving while the game is running. |
 | Map publishing | Prepare map ZIPs, edit collection information and version-specific dependencies, and manage releases and ZIP assets in an existing GitHub or GitCode repository. Open **Tools → Map publishing** to begin. |
 | Appearance & language | Choose light, dark, or system appearance, an accent color, and interface zoom. The interface supports 12 languages. |
 | Game setup | Select or detect the game directory, configure launch behavior, and manage the framework setup for the selected installation. |
 
-Colorful names, DIYChef customization, and custom maps use their corresponding game MODs. The manager provides the editing and management interface.
+Colorful names and custom maps use their corresponding game MODs. The manager provides the editing and management interface.
 
 ## Maintenance & settings
 
@@ -68,22 +64,8 @@ Colorful names, DIYChef customization, and custom maps use their corresponding g
 | Sources & downloads | Manage MOD/map sources, import or export supported source settings, configure API credentials, download timeouts, network access, and processing concurrency. |
 | Manager updates | Check for updates, download in the background, read the changelog, and choose when to install. |
 | Logs & diagnostics | View backend, frontend, and crash logs, inspect MOD logs, and open developer tools for troubleshooting. |
-| Data & caches | Open or migrate the manager data directory, clear repository-avatar/map/chef caches, reset configuration, and restore the default window layout. |
+| Data & caches | Open or migrate the manager data directory, clear repository avatar and map caches, reset configuration, and restore the default window layout. |
 | Help & feedback | Revisit tutorials, find feedback channels, and support development from the Tools page. |
-
-## Screenshots
-
-These screenshots show the [GPUI interface](src-gpui/README.md#window-previews) in **2.6.9** on Windows. The catalogs use public repository data. Available titles, versions and download counts vary by region and over time.
-
-| MODs by source and category | Custom maps in light mode |
-| --- | --- |
-| ![](<assets/readme/groups-en.webp>) | ![](<assets/readme/maps-en.webp>) |
-| [查看原图](<assets/readme/groups-en.webp>) | [查看原图](<assets/readme/maps-en.webp>) |
-
-| MOD dependencies and conflicts | Map requirements and release notes |
-| --- | --- |
-| ![](<assets/readme/dependencies-en.webp>) | ![](<assets/readme/map-release-en.webp>) |
-| [查看原图](<assets/readme/dependencies-en.webp>) | [查看原图](<assets/readme/map-release-en.webp>) |
 
 ## Building the desktop app
 

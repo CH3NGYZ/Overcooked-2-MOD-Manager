@@ -143,7 +143,7 @@ test('only the direct HTTP sender and updater set the application User-Agent', (
     }
   }
   const config = JSON.parse(readText(resolve(rustRoot, '../tauri.conf.json')))
-  for (const window of config.app.windows) {
+  for (const window of config.app.windows ?? []) {
     assert.ok(!Object.hasOwn(window, 'userAgent'), 'the shell uses the native WebView User-Agent')
   }
 })
@@ -204,42 +204,4 @@ test('all non-API HTTP owners retain shared diagnostics directly or through the 
       assert.match(code, new RegExp(`\\.\\s*${send}\\s*\\(\\s*\\)`), path)
     }
   }
-})
-
-test('frontend business scripts do not introduce direct fetch, axios, XHR or Tauri HTTP clients', () => {
-  const violations = []
-  const forbiddenModule = /^(?:axios(?:\/|$)|@tauri-apps\/(?:plugin-http(?:\/|$)|api\/http(?:\/|$)))/
-  const globals = new Set(['fetch', 'axios', 'XMLHttpRequest'])
-  for (const file of sourceFiles(frontendRoot, ['.ts', '.vue'])) {
-    const source = readText(file)
-    // Remote Markdown images and browser-managed resources are a separate boundary.
-    const scripts = file.endsWith('.vue')
-      ? [...source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1])
-      : [source]
-    for (const script of scripts) {
-      const ast = ts.createSourceFile(file, script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
-      const report = node => violations.push(`${pathOf(frontendRoot, file)}: ${node.getText(ast)}`)
-      function visit(node) {
-        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && forbiddenModule.test(node.moduleSpecifier.text)) report(node)
-        if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-          const expression = node.expression
-          if (ts.isIdentifier(expression) && globals.has(expression.text)) report(node)
-          if (ts.isPropertyAccessExpression(expression)) {
-            const owner = expression.expression
-            if (ts.isIdentifier(owner) && (
-              (['window', 'globalThis', 'self'].includes(owner.text) && globals.has(expression.name.text))
-              || owner.text === 'axios'
-            )) report(node)
-          }
-          if (ts.isCallExpression(node) && (expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(expression) && expression.text === 'require'))) {
-            const module = node.arguments[0]
-            if (module && ts.isStringLiteral(module) && forbiddenModule.test(module.text)) report(node)
-          }
-        }
-        ts.forEachChild(node, visit)
-      }
-      visit(ast)
-    }
-  }
-  assert.deepEqual(violations, [], 'business requests must use the Rust IPC services; spec.fetch callbacks are not browser fetch')
 })

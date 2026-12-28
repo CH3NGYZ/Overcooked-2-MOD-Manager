@@ -7,6 +7,7 @@ import type { DomainMessages } from './types'
  * 属于具体域，不要为了复用把语义磨平。
  */
 export const common: DomainMessages = {
+  clearFilters: { 'zh-CN': '清除筛选', 'zh-TW': '清除篩選', en: 'Clear filters', ko: '필터 해제', ja: '絞り込みを解除', de: "Filter zurücksetzen", fr: "Effacer les filtres", it: "Cancella filtri", 'es-ES': "Borrar filtros", ru: "Сбросить фильтры", pl: "Wyczyść filtry", 'pt-BR': "Limpar os filtros" },
   commandInterrupted: { 'zh-CN': "操作意外中断，请检查当前状态后重试。", 'zh-TW': "操作意外中斷，請檢查目前狀態後重試。", en: "The operation was interrupted. Check the current state before retrying.", ko: "작업이 중단되었습니다. 현재 상태를 확인한 후 다시 시도하세요.", ja: "処理が中断されました。現在の状態を確認してから再試行してください。", de: "Vorgang unterbrochen. Bitte vor dem nächsten Versuch den Status prüfen.", fr: "Opération interrompue. Vérifiez l’état avant de réessayer.", it: "Operazione interrotta. Controlla lo stato prima di riprovare.", 'es-ES': "Operación interrumpida. Comprueba el estado antes de volver a intentarlo.", ru: "Операция прервана. Проверьте состояние перед повторной попыткой.", pl: "Operacja przerwana. Sprawdź stan przed ponowieniem próby.", 'pt-BR': "Operação interrompida. Confira o estado antes de tentar novamente." },
   'action.ok': { 'zh-CN': '确定', 'zh-TW': '確定', en: 'OK', ko: '확인', ja: 'OK', de: "OK", fr: "OK", it: "OK", 'es-ES': "Aceptar", ru: "ОК", pl: "OK", 'pt-BR': "OK" },
   'action.cancel': { 'zh-CN': '取消', 'zh-TW': '取消', en: 'Cancel', ko: '취소', ja: 'キャンセル', de: "Abbrechen", fr: "Annuler", it: "Annulla", 'es-ES': "Cancelar", ru: "Отмена", pl: "Anuluj", 'pt-BR': "Cancelar" },

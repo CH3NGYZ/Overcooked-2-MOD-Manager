@@ -14,6 +14,8 @@ mod declared_mod_bundle;
 mod dependency_policy;
 #[path = "orchestration_tests/diagnostic_logs.rs"]
 mod diagnostic_logs;
+#[path = "orchestration_tests/drop_overwrite.rs"]
+mod drop_overwrite;
 #[path = "orchestration_tests/disable_fallback.rs"]
 mod disable_fallback;
 #[path = "orchestration_tests/duplicate_release_target.rs"]

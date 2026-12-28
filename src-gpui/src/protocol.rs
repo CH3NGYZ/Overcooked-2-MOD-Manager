@@ -13,6 +13,42 @@ pub struct Request {
     pub args: Value,
 }
 
+/// Diagnostic frames share the private renderer pipe, but never enter the
+/// command dispatcher or wait for a reply. They contain no catalog data.
+pub const CATALOG_DETAIL_TRACE: &str = "renderer_catalog_detail";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogDetailKind {
+    Mod,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogDetailStage {
+    Expand,
+    SelectInstall,
+    SelectInfo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogDetailTrace {
+    pub kind: CatalogDetailKind,
+    pub stage: CatalogDetailStage,
+}
+
+impl CatalogDetailTrace {
+    pub fn into_request(self) -> Request {
+        Request {
+            id: 0,
+            command: CATALOG_DETAIL_TRACE.into(),
+            args: serde_json::json!(self),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Message {
     Reply {

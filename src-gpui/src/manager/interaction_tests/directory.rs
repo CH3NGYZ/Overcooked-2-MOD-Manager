@@ -33,6 +33,8 @@ fn draw(visual: &mut VisualTestContext) {
     });
 }
 
+mod managed;
+
 #[gpui_kit::test]
 fn install_catalog_groups_indent_every_card_without_moving_the_right_edge(cx: &mut TestAppContext) {
     let desktop = Desktop::new(cx);

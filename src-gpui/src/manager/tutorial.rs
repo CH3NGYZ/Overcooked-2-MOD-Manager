@@ -10,7 +10,6 @@ mod view;
 pub(super) struct Target {
     pub id: &'static str,
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Target {
@@ -18,7 +17,6 @@ impl Target {
         Self {
             id,
             bounds: Rc::default(),
-            menu_anchor: Rc::default(),
         }
     }
 
@@ -28,34 +26,6 @@ impl Target {
 }
 
 pub(super) trait TutorialTarget: ParentElement + Styled + Sized {
-    // The demo opens the "more" menu without clicking it. Let the actual
-    // menu button anchor it, even after a resize or a scroll.
-    fn tutorial_menu_button(self, ui: &Manager) -> Self {
-        let Some(target) = ui
-            .onboarding
-            .target
-            .as_ref()
-            .filter(|t| t.id == "diychef-more")
-        else {
-            return self;
-        };
-        let anchor = target.menu_anchor.clone();
-        let scroll = ui.page_scroll.clone();
-        self.child(
-            canvas(
-                move |bounds, w, _| {
-                    reveal(&scroll, bounds, w);
-                    if anchor.replace(Some(bounds)) != Some(bounds) {
-                        w.request_animation_frame();
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
-    }
-
     fn tutorial_target(self, ui: &Manager, id: &str) -> Self {
         let Some(target) = ui
             .onboarding
@@ -73,10 +43,8 @@ pub(super) trait TutorialTarget: ParentElement + Styled + Sized {
                     if target.bounds.get().is_some() {
                         return;
                     }
-                    let overlay = matches!(
-                        target.id,
-                        "mods-online-detail" | "diychef-hats" | "diychef-more"
-                    ) || target.id.starts_with("mods-detail-");
+                    let overlay =
+                        target.id == "mods-online-detail" || target.id.starts_with("mods-detail-");
                     if !overlay
                         && !target.id.starts_with("sidebar")
                         && !target.id.starts_with("titlebar-")

@@ -34,7 +34,7 @@ fn decisive_action(
                 .body
                 .contains(&ui.tr("modChanges.transactionRecovery.title"))
         );
-        assert!(dialog.body.contains(PATH));
+        assert!(!dialog.body.contains(PATH));
         let (label, callback) = &dialog.actions[index];
         assert_eq!(label, &format!("{} · {id}", ui.tr(tag)));
         handler = Some(callback.clone());
@@ -478,8 +478,19 @@ fn approval_is_specific_to_the_reviewed_paths_and_never_survives_a_recovery_even
     );
     let old = action(&desktop, cx, CONFLICT);
     let mut visual = frame(&desktop, cx);
-    assert!(visual.debug_bounds("change-evidence-0-entry-0").is_some());
-    assert!(visual.debug_bounds("change-evidence-1-entry-0").is_some());
+    assert!(visual.debug_bounds("change-resources").is_none());
+    click(&desktop, cx, RESOURCES);
+    draw(&mut visual);
+    assert!(
+        visual
+            .debug_bounds("change-resource-text: BepInEx/plugins/retained.dll")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("change-resource-text: BepInEx/plugins/new.dll")
+            .is_some()
+    );
     quiet(&desktop);
     desktop.update(cx, |ui, w, c| {
         ui.receive(

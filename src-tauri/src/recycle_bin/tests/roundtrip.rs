@@ -292,7 +292,6 @@ fn map_recycle_restore_keeps_original_record_when_final_directory_is_occupied() 
         &workspace.game,
         &[relative.into()],
         "Verified Map".into(),
-        false,
     )
     .unwrap();
     assert!(workspace.active("map-assets").is_none());

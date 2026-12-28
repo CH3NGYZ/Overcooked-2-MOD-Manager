@@ -67,6 +67,7 @@ pub(crate) struct MapBatch {
     pub source_fingerprint: Fingerprint,
     recycle_relative: String,
     downloaded: bool,
+    local_drop: bool,
     pub node_ids: BTreeSet<String>,
     pub(crate) notices: Vec<String>,
     /// Candidate-specific roles for the staged maps and their registered DLLs.
@@ -81,6 +82,10 @@ pub(crate) struct MapBatch {
 }
 
 impl MapBatch {
+    pub(super) fn is_local_drop(&self) -> bool {
+        self.local_drop
+    }
+
     pub(super) fn projected_external_files<'a>(
         &'a self,
         solved: &'a Inventory,
@@ -245,23 +250,21 @@ fn stage(
         crate::http_diagnostics::redact_text(&format!("{:?}", request.origin)),
     );
     let source_fingerprint = Fingerprint::capture(&source)?;
-    let (dependency, inspection) = if let Some((id, candidate, inspected)) = dependency {
-        (Some((id, candidate)), Some(inspected))
+    let (dependency, inspection, local_drop) = if let Some((id, candidate, inspected)) = dependency
+    {
+        (Some((id, candidate)), Some(inspected), false)
     } else if let Some(id) = request.download_id {
-        (
-            None,
-            state.downloaded_sources.verify_inspection(
-                id,
-                &source,
-                &source_fingerprint,
-                &super::downloaded_source::Source::Map(request.origin.clone()),
-                true,
-            )?,
-        )
+        let (inspected, local_drop) = state.downloaded_sources.map_inspection(
+            id,
+            &source,
+            &source_fingerprint,
+            &request.origin,
+        )?;
+        (None, Some(inspected), local_drop)
     } else {
-        (None, None)
+        (None, None, false)
     };
-    let downloaded = inspection.is_some();
+    let downloaded = inspection.is_some() && !local_drop;
     match &source_fingerprint {
         Fingerprint::Missing => return Err("mods.fileMissing".into()),
         Fingerprint::Directory { .. } => return Err("modPreview.unsupportedType".into()),
@@ -394,6 +397,7 @@ fn stage(
             &state.config.mod_recycle_bin_dir(),
         )?,
         downloaded,
+        local_drop,
         node_ids: BTreeSet::new(),
         notices,
         member_roles: BTreeMap::new(),

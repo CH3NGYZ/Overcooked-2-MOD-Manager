@@ -11,7 +11,8 @@ fn known_archive(record: &Value) -> bool {
 
 impl Manager {
     pub(super) fn load_change_recovery(&mut self) {
-        self.set_change_dialog(Phase::Recovery, self.recovery_message(None), vec![]);
+        self.changes.review = None;
+        self.set_change_dialog(Phase::Recovery, self.recovery_message(), vec![]);
         self.submit_change(
             "get_mod_change_recoveries",
             Value::Null,
@@ -24,33 +25,39 @@ impl Manager {
         );
     }
 
-    fn recovery_message(&self, detail: Option<&str>) -> String {
-        let mut body = format!("{}\n\n{}", self.tr(REQUIRED), self.tr(TITLE));
-        if let Some(error) = detail {
-            body.push('\n');
-            body.push_str(&crate::locale::backend_message(&self.prefs.locale, error));
-        }
-        body
+    fn recovery_message(&self) -> String {
+        format!("{}\n\n{}", self.tr(REQUIRED), self.tr(TITLE))
     }
 
     pub(super) fn offer_change_recovery(&mut self, records: &Value, detail: Option<&str>) {
-        let mut body = self.recovery_message(detail);
+        let mut body = self.recovery_message();
+        let mut error_paths = vec![];
+        let mut diagnostic = |body: &mut String, error: &str| {
+            let (summary, paths) = crate::locale::change_diagnostic(&self.prefs.locale, error);
+            body.push('\n');
+            body.push_str(&summary);
+            error_paths.extend(paths);
+        };
+        if let Some(detail) = detail {
+            diagnostic(&mut body, detail);
+        }
         let active: Vec<_> = list(records).iter().filter(|r| !known_archive(r)).collect();
         let mut actions: Vec<(String, Handler)> = vec![];
+        let mut paths = vec![];
         for record in &active {
             let id = text(&record["id"]);
             let state = text(&record["state"]);
             let status = self.recovery_record_status(record);
-            body.push_str(&format!("\n\n{id} · {status}"));
-            let paths = self.recovery_record_paths(record);
-            if !paths.is_empty() {
-                body.push('\n');
-                body.push_str(&paths);
-            }
+            let heading = format!("{id} · {status}");
+            body.push_str(&format!("\n\n{heading}"));
+            paths.extend(
+                list(&record["paths"])
+                    .iter()
+                    .map(|path| (heading.clone(), text(&path["path"]))),
+            );
             for key in ["application_error", "recovery_error", "legacy_error"] {
                 if let Some(error) = record[key].as_str() {
-                    body.push('\n');
-                    body.push_str(&crate::locale::backend_message(&self.prefs.locale, error));
+                    diagnostic(&mut body, error);
                 }
             }
             if !yes(&record["can_decide"])
@@ -86,6 +93,12 @@ impl Manager {
                 Rc::new(|ui, _, _| ui.load_change_recovery()),
             ));
         }
+        paths.extend(
+            error_paths
+                .iter()
+                .map(|path| (self.tr("modChanges.category.file"), path.as_str())),
+        );
+        self.show_change_details(&paths, false);
         self.set_change_dialog(Phase::Recovery, body, actions);
     }
 
@@ -105,7 +118,7 @@ impl Manager {
             .dialog
             .as_ref()
             .map(|d| d.body.clone())
-            .unwrap_or_else(|| self.recovery_message(None));
+            .unwrap_or_else(|| self.recovery_message());
         let attempted = text(&args["transaction_id"]).to_owned();
         self.set_change_dialog(Phase::Recovering, body, vec![]);
         self.submit_change(command, args, false, move |ui, result, _, _| {

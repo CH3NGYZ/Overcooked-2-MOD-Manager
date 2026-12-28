@@ -55,17 +55,6 @@ fn tutorial_follows_every_example_target_including_scrolled_controls(cx: &mut Te
                         r.size.width > px(8.) && r.size.height > px(8.),
                         "{id} {r:?}"
                     );
-                    if id == "diychef-more" {
-                        let anchor = guide.target.menu_anchor.get().expect("ellipsis button");
-                        assert!(
-                            (anchor.left() - r.left()).abs() < px(4.) || r.right() > px(1268.),
-                            "{anchor:?} {r:?}"
-                        );
-                        assert!(
-                            r.top() >= anchor.bottom() || r.bottom() <= anchor.top(),
-                            "{anchor:?} {r:?}"
-                        );
-                    }
                     if id == "settings-data-sources" && zoom == 1.0 {
                         assert!(
                             r.bottom() < px(715.) && r.size.height > px(200.),

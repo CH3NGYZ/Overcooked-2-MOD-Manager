@@ -93,7 +93,13 @@ fn reserved(key: &str) -> bool {
 // Match the inline and legacy protocols in src/locale/backend.ts. Only a
 // reason can be another message. Interpolation never reinterprets a path,
 // package name, or braces in a user-supplied value as template syntax.
-fn render(locale: &str, input: &str, depth: u8, backend: bool) -> String {
+fn render(
+    locale: &str,
+    input: &str,
+    depth: u8,
+    backend: bool,
+    mut paths: Option<&mut Vec<String>>,
+) -> String {
     if depth > 12 {
         return input.into();
     }
@@ -106,7 +112,7 @@ fn render(locale: &str, input: &str, depth: u8, backend: bool) -> String {
                 LazyLock::new(|| regex::Regex::new(r":[ \t]+|：[ \t]*|\r?\n").unwrap());
             if let Some(boundary) = CONTEXT.find(input) {
                 let (prefix, tail) = input.split_at(boundary.end());
-                return format!("{prefix}{}", render(locale, tail, depth + 1, true));
+                return format!("{prefix}{}", render(locale, tail, depth + 1, true, paths));
             }
         }
         return input.into();
@@ -126,10 +132,25 @@ fn render(locale: &str, input: &str, depth: u8, backend: bool) -> String {
     }
     for (name, value) in &mut params {
         if name == "reason" {
-            *value = render(locale, value, depth + 1, true);
+            *value = render(locale, value, depth + 1, true, paths.as_deref_mut());
+        } else if let Some(paths) = paths.as_deref_mut()
+            && matches!(
+                name.as_str(),
+                "path" | "paths" | "manifests" | "from_path" | "target_path"
+            )
+        {
+            paths.extend(
+                value
+                    .lines()
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned),
+            );
+            *value = lookup(locale, "modChanges.category.file")
+                .unwrap_or_default()
+                .into();
         }
     }
-    let Some(template) = template else {
+    let Some(mut template) = template else {
         let fallback = lookup(locale, "error.backendMessageUnknown").unwrap_or(key);
         let detail = params
             .iter()
@@ -143,6 +164,17 @@ fn render(locale: &str, input: &str, depth: u8, backend: bool) -> String {
             format!("{fallback}: {detail}")
         };
     };
+    if paths.is_some()
+        && let Some((before, last)) = template.rsplit_once('\n')
+    {
+        if matches!(last, "{paths}" | "{manifests}") {
+            template = before
+                .rsplit_once('\n')
+                .map_or(before, |(summary, _)| summary);
+        } else if last.ends_with("{path}") {
+            template = before;
+        }
+    }
     if params.is_empty() {
         return template.into();
     }
@@ -175,11 +207,18 @@ pub fn translate(locale: &str, tag: &str) -> String {
     if !tag.contains(['?', ':', '：']) {
         return tag.into();
     }
-    render(locale, tag, 0, false)
+    render(locale, tag, 0, false, None)
 }
 
 pub fn backend_message(locale: &str, message: &str) -> String {
-    render(locale, message, 0, true)
+    render(locale, message, 0, true, None)
+}
+
+/// The transaction dialog discloses structured file locations separately.
+pub(crate) fn change_diagnostic(locale: &str, message: &str) -> (String, Vec<String>) {
+    let mut paths = Vec::new();
+    let summary = render(locale, message, 0, true, Some(&mut paths));
+    (summary, paths)
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@ fn manifest_review_requires_every_fingerprint_and_a_separate_confirmation(cx: &m
             dialog.actions[2].0,
             ui.tr("modChanges.manifestOverwrite.action")
         );
-        assert!(dialog.body.contains(first) && dialog.body.contains(second));
+        assert!(!dialog.body.contains(first) && !dialog.body.contains(second));
     });
     quiet(&desktop);
     click(&desktop, cx, "dialog-choice-2");
@@ -70,18 +70,23 @@ fn manifest_review_requires_every_fingerprint_and_a_separate_confirmation(cx: &m
     action(&desktop, cx, CONFIRM);
     desktop.update(cx, |ui, _, _| {
         let body = &ui.dialog.as_ref().unwrap().body;
-        assert!(body.contains(first) && body.contains(second));
+        assert!(!body.contains(first) && !body.contains(second));
     });
     let mut visual = frame(&desktop, cx);
+    assert!(visual.debug_bounds("change-resources").is_none());
+    click(&desktop, cx, RESOURCES);
+    draw(&mut visual);
     let panel = visual.debug_bounds("modal-panel").unwrap();
     let button = visual.debug_bounds(APPLY).unwrap();
-    let first_entry = "change-evidence-0-entry-0";
-    let last_entry = "change-evidence-0-entry-1";
-    let overflow = visual.debug_bounds(last_entry).unwrap().bottom() - button.top();
+    let selectors = [
+        "change-resource-text: BepInEx/plugins/first.dll",
+        "change-resource-text: BepInEx/plugins/nested/second.dll",
+    ];
+    let overflow = visual.debug_bounds(selectors[1]).unwrap().bottom() - button.top();
     if overflow >= px(0.) {
         wheel(&mut visual, panel.center(), -f32::from(overflow + px(36.)));
     }
-    for selector in [first_entry, last_entry] {
+    for selector in selectors {
         let entry = visual.debug_bounds(selector).unwrap();
         assert!(
             panel.contains(&entry.center()) && entry.bottom() <= button.top(),

@@ -115,7 +115,7 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
 
     let close = bounds(&desktop, cx, "dialog-close").unwrap().center();
     let confirm = bounds(&desktop, cx, "dialog-action-0").unwrap().center();
-    assert!(bounds(&desktop, cx, "change-table").is_some());
+    assert!(bounds(&desktop, cx, "change-summary").is_some());
     cx.simulate_keystrokes(desktop.window.into(), "escape");
     let cancel = desktop.request("cancel_mod_changes");
     assert_eq!(cancel.args, json!({"plan_id":"p"}));
@@ -131,10 +131,10 @@ fn modal_close_cancels_immediately_and_next_modal_reverses_without_stealing_focu
     assert!(exiting > 0. && exiting < 1.);
     assert!(bounds(&desktop, cx, "modal-shield").is_none());
     assert!(bounds(&desktop, cx, "modal-panel").is_none());
-    let table_alpha = alpha_at(&desktop, cx, "change-table-header", |ui| {
-        Hsla::from(rgb(ui.palette().tile))
+    let badge_alpha = alpha_at(&desktop, cx, "change-project-action-0", |ui| {
+        Hsla::from(ui.palette().tint(ui.palette().accent))
     });
-    assert!(table_alpha > 0. && table_alpha < 1.);
+    assert!(badge_alpha > 0. && badge_alpha < 1.);
     assert!(bounds(&desktop, cx, "dialog-close").is_none());
     assert!(bounds(&desktop, cx, "dialog-action-0").is_none());
     let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);

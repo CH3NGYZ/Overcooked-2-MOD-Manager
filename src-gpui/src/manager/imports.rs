@@ -131,7 +131,18 @@ impl Manager {
 
     pub(super) fn run_change_source(&mut self, step: SourceStep) {
         use changes::Phase;
-        self.changes.source = Some(step.clone());
+        self.changes.dropped_zip = step.args["drop_id"].is_string();
+        // A source-level retry must classify again, not resend the previous
+        // drop receipt. The plan recheck uses the staged source as before.
+        self.changes.source = Some(if self.changes.dropped_zip {
+            SourceStep::new(
+                "classify_drop_source",
+                json!({"path":step.args["source"]["value"]}),
+                None,
+            )
+        } else {
+            step.clone()
+        });
         self.set_change_dialog(Phase::Source, String::new(), vec![]);
         self.submit_change(
             step.command,
@@ -146,11 +157,20 @@ impl Manager {
                 Err(error) => ui.failed_plan(&error),
                 Ok(value) => match step.command {
                     "classify_drop_source" => match text(&value["kind"]) {
-                        "map" | "mod" => ui.run_change_source(SourceStep::file(
-                            value["kind"] == "map",
-                            "local",
-                            text(&step.args["path"]),
-                        )),
+                        "map" | "mod" => {
+                            let path = text(&step.args["path"]);
+                            let mut source =
+                                SourceStep::file(value["kind"] == "map", "local", path);
+                            if std::path::Path::new(path)
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                                && let Some(id) =
+                                    value["drop_id"].as_str().filter(|id| !id.is_empty())
+                            {
+                                source.args["drop_id"] = json!(id);
+                            }
+                            ui.run_change_source(source);
+                        }
                         _ => ui.finish_source_with("tools.unknownPackageHint", true),
                     },
                     "analyze_mod_source" => ui.preview_mod(value),

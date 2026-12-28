@@ -1,5 +1,5 @@
 use super::{Context, Map, Ref, V, basename, failure, int_of};
-use crate::unity_assets::Source;
+use crate::unity_assets::BundleSource;
 use base64::Engine;
 use image::{DynamicImage, ImageFormat, RgbaImage, imageops};
 use std::collections::HashMap;
@@ -40,13 +40,13 @@ fn stream_number(stream: &Map, field: &str) -> Option<usize> {
 }
 
 impl Context {
-    fn shared_texture_key(&self, r: Ref, stream: Option<&Source>) -> Option<String> {
+    fn shared_texture_key(&self, r: Ref, stream: Option<&BundleSource>) -> Option<String> {
         let document = self.documents.get(r.file)?;
         let (path, node) = document.backing.as_ref()?;
         let stamp = self.source_stamps.get(path)?;
         let stream_stamp = match stream {
-            Some(Source::Bundle(path, node)) => Some((path, node, self.source_stamps.get(path)?)),
-            _ => None,
+            Some(BundleSource(path, node)) => Some((path, node, self.source_stamps.get(path)?)),
+            None => None,
         };
         Some(format!(
             "{path:?}|{node:?}|{stamp:?}|{stream_stamp:?}|{}",
@@ -54,7 +54,7 @@ impl Context {
         ))
     }
 
-    fn texture_stream(&self, r: Ref, name: &str) -> Option<Source> {
+    fn texture_stream(&self, r: Ref, name: &str) -> Option<BundleSource> {
         let owner = self.documents[r.file]
             .backing
             .as_ref()
@@ -65,7 +65,7 @@ impl Context {
             .iter()
             .find(|(path, _)| Some(path) == owner)
             .or_else(|| candidates.last())
-            .map(|(path, node)| Source::Bundle(path.clone(), node.clone()))
+            .map(|(path, node)| BundleSource(path.clone(), node.clone()))
     }
     pub(super) fn image(&mut self, r: Ref, max_side: u32) -> Result<(String, u32, u32), String> {
         if let Some(image) = self.images.get(&(r.file, r.id, max_side)) {

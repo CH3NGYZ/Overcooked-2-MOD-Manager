@@ -6,6 +6,9 @@ use crate::recycle_bin;
 use std::path::PathBuf;
 use tauri::State;
 
+#[cfg(test)]
+mod tests;
+
 #[tauri::command]
 pub async fn get_mod_recycle_bin(
     state: State<'_, AppState>,
@@ -65,11 +68,11 @@ fn restore_recycled_mod_blocking(state: &AppState, id: &str) -> Result<Operation
         .operation
         .lock()
         .map_err(|_| "lock.poisoned".to_string())?;
-    crate::mod_changes::guard::ensure_recovered(&state)?;
+    let original = recycle_bin::preflight_restore(&state.config.mod_recycle_bin_dir(), id)?;
+    crate::mod_changes::guard::ensure_recovered(state)?;
     state.invalidate_local_mod_snapshot()?;
     let config = state.config.load_or_default();
     let game_root = PathBuf::from(game::detect_game(&config).path.ok_or("game.notFound")?);
-    let original = recycle_bin::original_game_path(&state.config.mod_recycle_bin_dir(), &id)?;
     game::ensure_game_stopped(&game_root)?;
     game::ensure_game_stopped(&original)?;
     recycle_bin::restore(

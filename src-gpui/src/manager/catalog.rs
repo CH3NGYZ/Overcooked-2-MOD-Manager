@@ -319,7 +319,7 @@ impl Manager {
             .tutorial_target(self, "mods-local-tags")
             .when(filtering, |line| {
                 line.child(
-                    self.tool("x", "diychef.clearFilters", cx, |ui, w, c| {
+                    self.tool("x", "common.clearFilters", cx, |ui, w, c| {
                         ui.filter.clear();
                         ui.catalog_scope.clear();
                         ui.search.update(c, |s, c| s.set_value("", w, c));
@@ -514,18 +514,20 @@ impl Manager {
         let columns = |available: f32| {
             ((available / (360. * self.zoom().max(0.75))).floor() as u16).clamp(1, 4)
         };
-        let grid = |tiles: Vec<Div>, group: Option<usize>| {
+        let section_cards = |tiles: Vec<Div>, group: Option<usize>| {
             let indent = group.map_or(px(0.), |index| groups.card_indent(self, index));
             div()
-                .grid()
-                .grid_cols(columns(width - f32::from(indent)))
+                .when(local, |cards| cards.flex().flex_col())
+                .when(!local, |cards| {
+                    cards.grid().grid_cols(columns(width - f32::from(indent)))
+                })
                 .items_start()
                 .gap_3()
                 .w_full()
                 .pl(indent)
                 .children(tiles)
         };
-        let single_column = local || (!grouped && columns(width) == 1);
+        let flat_single_column = !grouped && columns(width) == 1;
         let mut tiles = Vec::new();
         let mut last = None;
         let mut closed = false;
@@ -533,7 +535,7 @@ impl Manager {
             if grouped {
                 if last != Some(group) {
                     if !tiles.is_empty() {
-                        page = page.child(grid(std::mem::take(&mut tiles), last));
+                        page = page.child(section_cards(std::mem::take(&mut tiles), last));
                     }
                     page = page.children(groups.headings(self, group, last, filtering, cx));
                     last = Some(group);
@@ -550,14 +552,18 @@ impl Manager {
             } else {
                 self.catalog_card(item, local, map, None, cx)
             };
-            if single_column {
+            #[cfg(all(test, feature = "visual-check", debug_assertions))]
+            let card = card.when(local, |card| {
+                card.debug_selector(|| format!("managed-card-{}", row_key(item)))
+            });
+            if flat_single_column {
                 page = page.child(card.w_full());
             } else {
-                tiles.push(card);
+                tiles.push(card.when(local, |card| card.w_full()));
             }
         }
         if !tiles.is_empty() {
-            page = page.child(grid(tiles, last));
+            page = page.child(section_cards(tiles, last));
         }
         self.column()
             .gap_3()
@@ -638,6 +644,8 @@ impl Manager {
                 )
             });
         let target = key.clone();
+        #[cfg(all(test, feature = "visual-check", debug_assertions))]
+        let nested = parent.is_some();
         let parent = parent.map(str::to_owned);
         let header = self
             .interactive_row(header, &self.title(item), cx, move |ui, w, c| {
@@ -652,6 +660,10 @@ impl Manager {
             .overflow_hidden()
             .when(expanded, |card| card.border_color(rgb(p.accent)))
             .child(header);
+        #[cfg(all(test, feature = "visual-check", debug_assertions))]
+        let card = card.when(nested, |card| {
+            card.debug_selector(|| format!("managed-member-{key}"))
+        });
         let card = self
             .reveal_card(card, &key, expanded)
             .when(expanded, |card| {
@@ -660,10 +672,11 @@ impl Manager {
         if !expanded {
             return card;
         }
+        const BODY_PADDING: f32 = 1.;
         let mut content = self
             .column()
             .gap_3()
-            .px_4()
+            .px(rems(BODY_PADDING))
             .pb_4()
             .child(self.metadata_grid(item, true, map));
         let mut actions = self.row();
@@ -709,7 +722,11 @@ impl Manager {
         }
         if map {
             for plugin in list(&item["plugins"]) {
-                content = content.child(self.bundled_plugin(item, plugin, true, cx));
+                content = content.child(
+                    div()
+                        .pl(rems(groups::CARD_INDENT - BODY_PADDING))
+                        .child(self.bundled_plugin(item, plugin, true, cx)),
+                );
             }
         } else {
             let save = key.clone();

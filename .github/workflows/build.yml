@@ -141,10 +141,10 @@ jobs:
         shell: bash
         run: node scripts/build-cache.mjs restore "$CACHE_TARGET" legacy
 
-      - name: Install frontend dependencies
+      - name: Install the Tauri packaging and signing CLI
         run: npm ci
 
-      - name: Frontend and release-script regression tests
+      - name: Native, host, and release-script contracts
         run: npm test
 
       - name: Rust regression tests

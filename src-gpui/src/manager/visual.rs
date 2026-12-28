@@ -4,6 +4,7 @@ use super::*;
 use std::{path::PathBuf, time::Duration};
 
 mod change_preview;
+mod managed_catalog;
 
 pub fn visual_check() {
     // Without an output directory, keep the same fixture open for manual testing.
@@ -57,6 +58,7 @@ pub fn visual_check() {
                 match mode.as_deref().and_then(|mode| mode.to_str()) {
                     Some("--changes-only") => captures.change_tables(cx, minimum).await,
                     Some("--catalog-groups-only") => captures.catalog_groups(cx, minimum).await,
+                    Some("--managed-groups-only") => captures.managed_groups(cx).await,
                     _ => captures.run(cx).await,
                 }
                 // End the session through the same guarded exit as the interactive preview.
@@ -90,10 +92,6 @@ fn painted(image: &image::RgbaImage, matches: impl Fn(u8, u8, u8) -> bool) -> bo
             run >= 12
         })
     })
-}
-
-fn blue_shell(r: u8, g: u8, b: u8) -> bool {
-    b > 135 && g > 80 && b.saturating_sub(r) > 90
 }
 
 impl Captures {
@@ -246,15 +244,6 @@ impl Captures {
         .await;
     }
 
-    async fn chef_preview(&self, cx: &mut AsyncApp) {
-        self.update(cx, |ui, w, c| ui.select_chef("a".into(), w, c));
-        // Asset loading, rasterization and the GPUI upload finish separately.
-        // Wait for the sample robot's blue shell on the left side of the fitting dialog.
-        self.wait_for(cx, |ui| ui.chef.portrait_ready()).await;
-        self.save_when(cx, "ChefPreview", 100, |image| painted(image, blue_shell))
-            .await;
-    }
-
     async fn pages(&self, cx: &mut AsyncApp) {
         for page in [
             Page::Overview,
@@ -263,7 +252,6 @@ impl Captures {
             Page::OnlineMaps,
             Page::LocalMaps,
             Page::Rename,
-            Page::Chefs,
             Page::Tools,
             Page::Settings,
             Page::Publish,
@@ -305,18 +293,6 @@ impl Captures {
             });
             if page == Page::Overview {
                 self.overview(cx).await;
-                continue;
-            }
-            if page == Page::Chefs {
-                // The blue and green chefs are in separate scroll sections.
-                self.save_when(cx, "Chefs", 300, |image| {
-                    painted(image, blue_shell)
-                        && painted(image, |r, g, b| {
-                            g > 110 && g.saturating_sub(r) > 55 && g.saturating_sub(b) > 15
-                        })
-                })
-                .await;
-                self.chef_preview(cx).await;
                 continue;
             }
             self.save(cx, &format!("{page:?}"), 300).await;
@@ -487,7 +463,6 @@ impl Captures {
             ("TutorialSidebar", "sidebar"),
             ("TutorialVersion", "mods-detail-version"),
             ("Tutorial", "mods-local-card"),
-            ("TutorialMore", "diychef-more"),
             ("TutorialFeedback", "tools-feedback"),
             ("TutorialSettings", "settings-data-sources"),
         ] {

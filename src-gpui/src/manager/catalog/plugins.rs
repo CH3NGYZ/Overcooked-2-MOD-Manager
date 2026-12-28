@@ -97,6 +97,10 @@ impl Manager {
                     .on_click(|_, _, c| c.stop_propagation());
                 card.child(self.card_body(&key, body))
             });
+        #[cfg(all(test, feature = "visual-check", debug_assertions))]
+        let card = card.when(nested, |card| {
+            card.debug_selector(|| format!("managed-plugin-{key}"))
+        });
         self.reveal_card(card, &key, open)
     }
 }

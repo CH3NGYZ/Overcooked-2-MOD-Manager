@@ -4,8 +4,9 @@ use super::*;
 
 #[cfg(feature = "visual-check")]
 pub(super) mod change_preview;
-mod chef;
 mod kitchen;
+#[cfg(feature = "visual-check")]
+pub(super) mod managed_catalog;
 
 fn map_rules() -> Value {
     json!([
@@ -49,7 +50,7 @@ fn evaluation(args: &Value) -> Value {
 fn example_plan(prepared: bool) -> Value {
     json!({
         "plan_id":"sample","status":"ready","prepared":prepared,
-        "nodes":[{"node_id":"mod:a","label":"Kitchen Assistant"},{"node_id":"mod:b","label":"Chef Studio"}],
+        "nodes":[{"node_id":"mod:a","label":"Kitchen Assistant"},{"node_id":"mod:b","label":"Kitchen Timer"}],
         "actions":[
             {"node_id":"mod:a","kind":"upgrade","from_tag":"1.2.3","to_tag":"1.3.0","reason":"modChanges.reason.version"},
             {"node_id":"mod:b","kind":"enable","from_tag":"2.4.0","to_tag":"2.4.0","reason":"modChanges.reason.enable"}
@@ -98,7 +99,7 @@ fn reply(command: &str, args: &Value) -> Value {
                     "cached_releases":[{"tag_name":"1.3.0","body":"## 厨房助手\n\n- 新增菜谱搜索和快速切换。\n- 修复联机时的计时器显示。","published_at":"2026-09-12T03:37:10Z",
                         "assets":[{"name":"Kitchen.zip","size":1701265,"download_url":"https://example.invalid/Kitchen.zip","download_count":150},
                             {"name":"Kitchen-Lite.zip","size":843021,"download_url":"https://example.invalid/Lite.zip","download_count":61}]}]},
-                    {"id":"b","source_id":"team","name":"Chef Studio","plugin_guid":"demo.shared","group":"Kitchen","group_i18n":{"zh-CN":"厨房工具"},"enabled":true,"download_mode":"release","provider":"gitcode","username":"Team","repository":"ChefStudio","note":"厨师与帽子管理"},
+                    {"id":"b","source_id":"team","name":"Kitchen Timer","plugin_guid":"demo.shared","group":"Kitchen","group_i18n":{"zh-CN":"厨房工具"},"enabled":true,"download_mode":"release","provider":"gitcode","username":"Team","repository":"KitchenTimer","note":"厨房计时工具"},
                     {"id":"orders","source_id":"team","name":"Recipe Board","name_i18n":{"zh-CN":"记菜器"},"group":"Kitchen","group_i18n":{"zh-CN":"厨房工具"},"enabled":true,
                         "download_mode":"release","provider":"github","username":"Team","repository":"RecipeBoard",
                         "note":"显示当前关卡的菜谱与烹饪步骤，支持按玩家分组。\n\n**快捷键**\n\n- 按 `F6` 打开菜单。\n- 按住方向键移动菜谱，滚动鼠标滚轮调整大小。\n\n### 每关设置\n\n关卡会分别保存显示位置、缩放比例和分组方式。",
@@ -121,7 +122,7 @@ fn reply(command: &str, args: &Value) -> Value {
         }
         "get_local_mods" => json!({"generation":1,"mods":[
             {"dll_file":"Kitchen/Assistant.dll","name":"Kitchen Assistant","version":"1.2.3","enabled":true,"group":"Kitchen","has_config":true,"repository_id":"a","update_available":true,"original_filename":"Assistant.dll","version_source":"metadata","company":"Team","guid":"demo.assistant","title":"Kitchen Assistant","plugin_name":"Assistant","product_name":"KitchenAssistant"},
-            {"dll_file":"Chef/Editor.dll","name":"Chef Studio","version":"2.4.0","enabled":false,"group":"Kitchen","has_logs":true,"repository_id":"b"}]}),
+            {"dll_file":"Kitchen/Timer.dll","name":"Kitchen Timer","version":"2.4.0","enabled":false,"group":"Kitchen","has_logs":true,"repository_id":"b"}]}),
         "get_diy_level_info" => json!({"enabled":true,"installed":true,"version":"4.0"}),
         "get_level_sets" => {
             json!([{"dir_name":"winter","name":"Winter's Kitchen","author":"Studio",
@@ -197,21 +198,6 @@ fn reply(command: &str, args: &Value) -> Value {
             "deleted_at":"2026-09-12T03:37:10Z","files":["Kitchen/Utils.dll"]
         }]),
         "get_manager_data_directory" => json!("OC2ModManagerData"),
-        "native_chef_thumbnail" => chef::thumbnail(text(&args["chef_id"]), text(&args["hat_id"])),
-        "get_diychef_preview" => chef::scene(text(&args["chef_id"]), text(&args["hat_id"])),
-        "read_diychef_preview_asset" => chef::read(text(&args["asset_id"])),
-        "open_diychef_editor" => json!({"status":"ready","snapshot":{
-            "target":{"generation":1,"display_path":"Demo","supports_privacy":true},"session_id":"fixture","catalog_revision":"1",
-            "source":{"revision":"1","state":"present"},
-            "chefs":[{"id":"a","display_name":"Azure","source_kind":"native","resource_state":"valid"},
-                {"id":"b","display_name":"Amber","source_kind":"custom","resource_state":"valid"},
-                {"id":"c","display_name":"Jade","source_kind":"native","resource_state":"valid"}],
-            "hats":[{"id":"hat:","kind":"auto","resource_state":"valid"},
-                {"id":"hat:None","kind":"none","resource_state":"valid"},
-                {"id":"hat:Baseballcap","kind":"native","config_value":"Baseballcap","resource_state":"valid"},
-                {"id":"hat:Citrus","kind":"custom","display_name":"Citrus","config_value":"Hat_Citrus","resource_state":"valid"}],
-            "selection":{"entries":(["a","b"].map(|id|json!({"entry_id":id,"chef_ref":{"kind":"known","chef_id":id},
-                "hat_ref":{"kind":"known","hat_id":"hat:"}})))}}}),
         "colorful_name_ready" => json!(true),
         _ => Value::Null,
     }
@@ -298,12 +284,7 @@ impl Manager {
         example.update(cx, |ui, cx| {
             ui.onboarding.target = Some(guide.target.clone());
             ui.close_menu(window, cx);
-            ui.chef.close_fitting();
             if ui.page != page {
-                if page == Page::Chefs {
-                    let snapshot = reply("open_diychef_editor", &Value::Null)["snapshot"].take();
-                    ui.chef_snapshot(snapshot, window, cx);
-                }
                 ui.navigate(page, window, cx);
             }
             ui.dialog = None;
@@ -312,8 +293,6 @@ impl Manager {
                 "mods-online-detail" | "mods-detail-tabs" => ui.open_detail("a", false),
                 "mods-detail-version" | "mods-detail-install" => ui.open_detail("a", true),
                 "mods-local-card" => ui.expand_package(Some("Kitchen/Assistant.dll".into())),
-                "diychef-hats" => ui.select_chef("a".into(), window, cx),
-                "diychef-more" => ui.chef_menu("b", window, cx),
                 _ => {}
             }
             window.focus(&guide.focus, cx);

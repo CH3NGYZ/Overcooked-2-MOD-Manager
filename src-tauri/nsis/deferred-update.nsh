@@ -2,6 +2,7 @@ Var OC2DeferredUpdate
 Var OC2RestartAfterUpdate
 Var OC2StagedMain
 Var OC2UpdateOutcome
+Var OC2UpdateMainDirectory
 
 !ifndef OC2_UPDATE_EXIT_WAIT_MS
   !define OC2_UPDATE_EXIT_WAIT_MS 30000
@@ -36,6 +37,16 @@ Var OC2UpdateOutcome
 !macroend
 
 !macro OC2_DEFERRED_UPDATE_FUNCTIONS
+; One bundled update image serves both authenticated payload extraction and
+; setup's legacy-path checks. Only the installer chooses either destination.
+Function OC2ExtractUpdateMain
+  ClearErrors
+  ; The caller owns failure reporting; never retry or execute a partial image.
+  SetOverwrite try
+  File "/oname=$OC2UpdateMainDirectory\update-main.exe" "${MAINBINARYSRCPATH}"
+  SetOverwrite lastused
+FunctionEnd
+
 Function OC2ExtractUpdate
   ${GetParameters} $R0
   ${GetOptions} $R0 "/OC2ExtractUpdate" $R1
@@ -46,8 +57,8 @@ Function OC2ExtractUpdate
   ${If} $R0 == "/S /OC2ExtractUpdate"
   ${AndIf} ${Silent}
   ${AndIfNot} ${FileExists} "$EXEDIR\update-main.exe"
-    ClearErrors
-    File "/oname=$EXEDIR\update-main.exe" "${MAINBINARYSRCPATH}"
+    StrCpy $OC2UpdateMainDirectory $EXEDIR
+    Call OC2ExtractUpdateMain
     ${IfNot} ${Errors}
       SetErrorLevel 0
       Quit

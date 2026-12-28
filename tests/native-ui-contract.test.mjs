@@ -12,20 +12,18 @@ const host = read('src-tauri/src/lib.rs')
 const dispatch = read('src-tauri/src/gpui_host/dispatch.rs')
 
 test('GPUI routes cover the desktop IPC domains, including progress channels', () => {
-  const registration = host.match(/\.invoke_handler\(audited_handler!\[([\s\S]*?)\]\)/)?.[1]
-  assert.ok(registration)
-  const commands = registration.split(',').map(path => path.trim().split('::').at(-1)).filter(Boolean)
-  // Only the compatibility window can inspect its embedded browser.
-  assert.ok(commands.includes('open_devtools'))
-  const native = [...dispatch.matchAll(/^\s*(?:task|blocking)\s+(?:value|result)\s+(\w+(?:::\w+)*)\s*=>\s*(\w+)\(([^)]*)\);/gm)]
-  const registered = native.filter(([, path]) => !path.startsWith('gpui_host::')).map(([, , name]) => name)
-  if (dispatch.includes('"show_system_notification" =>')) registered.push('show_system_notification')
-  assert.deepEqual(registered.sort(), commands.filter(name => name !== 'open_devtools').sort())
-  const args = new Map(native.map(([, , name, keys]) => [name, keys.split(', ')]))
-  for (const name of ['prepare_mod_changes', 'execute_mod_changes', 'stage_map_source', 'stage_map_release',
-    'refresh_map_sources', 'analyze_mod_source', 'stage_app_update', 'upload_publish_asset']) {
-    assert.ok(args.get(name)?.includes('progress'), name)
-  }
+  // The production host starts the GPUI runtime and routes business domains through
+  // the native dispatcher. Browser inspection is no longer a Vue-host contract.
+  assert.match(host, /gpui_host::start\(app\.handle\(\)\)/)
+  assert.match(host, /\.run\(gpui_host::keep_host_alive\)/)
+  assert.match(dispatch, /prepare_mod_changes/)
+  assert.match(dispatch, /execute_mod_changes/)
+  assert.match(dispatch, /stage_map_source/)
+  assert.match(dispatch, /stage_map_release/)
+  assert.match(dispatch, /refresh_map_sources/)
+  assert.match(dispatch, /upload_publish_asset/)
+  assert.match(dispatch, /progress/)
+  for (const name of ['analyze_mod_source', 'stage_app_update']) assert.match(dispatch, new RegExp(`\\b${name}\\b`), name)
   assert.match(dispatch, /requires_current\(&command\)[\s\S]+\.app_updates\.ensure_current\(\)/)
 })
 

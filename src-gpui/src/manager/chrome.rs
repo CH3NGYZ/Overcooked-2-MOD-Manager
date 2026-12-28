@@ -10,7 +10,6 @@ impl Page {
             Self::OnlineMaps => "levelSet.download",
             Self::LocalMaps => "levelSet.title",
             Self::Rename => "rename.colorfulName",
-            Self::Chefs => "diychef.title",
             Self::Tools => "nav.tools",
             Self::Settings => "nav.settings",
             Self::Publish => "mapPublish.title",
@@ -38,7 +37,10 @@ impl Manager {
         let active = page == self.page;
         let label = self.tr(page.label());
         let tooltip = label.clone();
-        self.button_base(cx, move |ui, w, c| ui.navigate(page, w, c))
+        let button = self.button_base(cx, move |ui, w, c| ui.navigate(page, w, c));
+        #[cfg(all(test, feature = "visual-check", debug_assertions))]
+        let button = button.debug_selector(|| format!("rail-{}", page.label()));
+        button
             .relative()
             .w_full()
             .py_2()
@@ -133,10 +135,6 @@ impl Manager {
                             .child(
                                 item(Page::Rename, "wand-sparkles")
                                     .tutorial_target(self, "sidebar-rename"),
-                            )
-                            .child(
-                                item(Page::Chefs, "chef-hat")
-                                    .tutorial_target(self, "sidebar-diychef"),
                             ),
                     ),
             )
@@ -422,7 +420,6 @@ impl Manager {
             Page::Overview => self.overview(width, cx),
             // These pages own their heading row. Fade only the content below it.
             Page::Rename => return self.rename(opacity, cx),
-            Page::Chefs => return self.chefs(opacity, cx),
             Page::OnlineMaps | Page::OnlineMods | Page::LocalMaps | Page::LocalMods => {
                 return self.catalog(width, opacity, cx);
             }
@@ -507,7 +504,7 @@ impl Render for Manager {
             Page::LocalMods | Page::LocalMaps | Page::OnlineMods | Page::OnlineMaps
         );
         let mut page = self.column().gap_5().p(padding).w_full().when(
-            !listing && !matches!(self.page, Page::Rename | Page::Chefs),
+            !listing && !matches!(self.page, Page::Rename),
             |page| {
                 page.child(
                     div()
@@ -578,11 +575,6 @@ impl Render for Manager {
                         .vertical_scrollbar(&self.page_scroll),
                 ),
         );
-        if self.page == Page::Chefs
-            && let Some(fitting) = self.fitting_modal(window, cx)
-        {
-            root = root.child(fitting);
-        }
         // Review, preparation/download and confirmation hand off one scrim.
         // Logical overlays still switch immediately; only presentation lags.
         use motion::Surface::{Drawer, Modal};

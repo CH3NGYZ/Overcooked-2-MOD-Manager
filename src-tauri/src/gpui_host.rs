@@ -4,10 +4,11 @@
 mod catalog;
 mod dispatch;
 mod document;
+#[cfg(all(test, windows))]
+mod lifecycle_tests;
 mod map_status;
 mod profile;
 mod publish;
-mod thumbnails;
 
 pub(crate) use profile::PreviousInstall;
 
@@ -32,8 +33,25 @@ pub(crate) fn active<R: Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 pub(crate) fn start(app: &AppHandle) -> io::Result<()> {
-    let mut child = Command::new(std::env::current_exe()?)
-        .arg(RENDERER_ARG)
+    launch(
+        app,
+        Command::new(std::env::current_exe()?).arg(RENDERER_ARG),
+    )
+}
+
+pub(crate) fn keep_host_alive(_: &AppHandle, event: tauri::RunEvent) {
+    // Closing the last auxiliary webview must not end the GPUI session. The
+    // renderer and the guarded exit command own the host's lifetime instead.
+    if let tauri::RunEvent::ExitRequested {
+        code: None, api, ..
+    } = event
+    {
+        api.prevent_exit();
+    }
+}
+
+fn launch(app: &AppHandle, command: &mut Command) -> io::Result<()> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -56,7 +74,6 @@ pub(crate) fn start(app: &AppHandle) -> io::Result<()> {
         "level-set-compression-progress",
         "developer-assets-changed",
         "preferred-ip-status",
-        "diychef-files-changed",
     ] {
         let output = output.clone();
         subscriptions.push(app.listen(name, move |event| {
@@ -80,31 +97,33 @@ pub(crate) fn start(app: &AppHandle) -> io::Result<()> {
     });
     let handle = app.clone();
     std::thread::spawn(move || {
+        let mut crash = crate::commands::logs::RendererCrash::default();
         while let Ok(request) = read_frame::<Request>(&mut reader) {
-            dispatch::dispatch(handle.clone(), request, output.clone());
+            if !crash.observe(&request) {
+                dispatch::dispatch(handle.clone(), request, output.clone());
+            }
         }
         for subscription in subscriptions {
             handle.unlisten(subscription);
         }
         drop(output);
-        let status = child.wait();
-        // Normal exit is owned by commands::system::exit_app. Never leave
-        // an invisible manager behind if the renderer stops unexpectedly.
-        log::warn!("GPUI 窗口意外退出，尝试打开兼容界面：{status:?}");
-        #[cfg(target_os = "macos")]
-        let _ = handle.set_activation_policy(tauri::ActivationPolicy::Regular);
-        // WebView2 construction must not synchronously wait on the Tao event
-        // loop from within one of its own callbacks. Keep observers alive
-        // through the transition until the replacement window exists.
-        let restored = crate::main_webview::create(&handle);
+        let status = crash.wait(&mut child);
         handle.state::<Renderer>().0.store(false, Ordering::Release);
-        if let Err(error) = restored {
-            log::error!("无法恢复管理器窗口：{error}");
-            crate::request_guarded_exit(handle);
-            return;
-        }
-        crate::set_initial_window_size(&handle);
-        crate::present_startup_window(&handle);
+        let failed = match status {
+            Ok(status) if status.success() => {
+                log::info!("GPUI 子进程已正常退出");
+                false
+            }
+            Ok(status) => {
+                log::warn!("GPUI 子进程异常退出：{status}");
+                true
+            }
+            Err(error) => {
+                log::warn!("无法等待 GPUI 子进程退出：{error}");
+                true
+            }
+        };
+        crate::commands::system::exit_renderer_session(handle, failed);
     });
     Ok(())
 }

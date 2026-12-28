@@ -273,7 +273,12 @@ impl<'a> Package<'a> {
             .debug_selector(|| "package-row".into());
         let mut card = ui.card().p_0().gap_0().overflow_hidden().child(header);
         if opened {
-            let mut children = ui.column().gap_2().px_3().pb_3();
+            let mut children = ui
+                .column()
+                .gap_2()
+                .pl(rems(groups::CARD_INDENT))
+                .pr_3()
+                .pb_3();
             for item in visible {
                 children = children.child(ui.catalog_card(item, true, false, Some(&self.key), cx));
             }

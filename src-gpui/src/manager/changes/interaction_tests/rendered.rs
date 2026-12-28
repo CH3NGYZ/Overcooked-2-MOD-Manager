@@ -3,9 +3,11 @@ use crate::manager::Page;
 use gpui_kit::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, VisualTestContext, point, px};
 
 mod manifest;
+mod overwrite;
 mod recovery;
 mod risk;
 
+const RESOURCES: &str = "change-resources-toggle";
 const CONFIRM: &str = "native.confirmInstall";
 const APPLY: &str = "dialog-action-0";
 const CLOSE: &str = "dialog-close";
@@ -149,26 +151,24 @@ fn dropped_map_replaces_same_version_including_resources_and_dll_after_one_confi
     assert_eq!(modal(&desktop, cx, Phase::Reviewing), shell);
     action(&desktop, cx, CONFIRM);
     let mut visual = frame(&desktop, cx);
-    let panel = visual.debug_bounds("modal-panel").unwrap();
-    let table = visual.debug_bounds("change-table").unwrap();
-    let parent = visual.debug_bounds("change-row-0").unwrap();
-    let child = visual.debug_bounds("change-row-1").unwrap();
-    let resources = visual.debug_bounds("change-resources").unwrap();
-    let resource = visual.debug_bounds("change-resource-0-path-0").unwrap();
-    assert!(table.contains(&parent.center()) && table.contains(&child.center()));
-    assert!(parent.bottom() <= child.top() && child.bottom() <= resources.top());
+    let summary = visual.debug_bounds("change-summary").unwrap();
+    let project = visual.debug_bounds("change-project-0").unwrap();
+    let toggle = visual.debug_bounds(RESOURCES).unwrap();
+    assert!(summary.contains(&project.center()) && summary.bottom() < toggle.top());
     assert!(
-        visual.debug_bounds("change-row-2").is_none(),
-        "resources must not be package rows"
+        visual.debug_bounds("change-project-1").is_none(),
+        "bundled DLLs are not projects"
     );
+    assert!(visual.debug_bounds("change-table").is_none());
+    assert!(visual.debug_bounds("change-resources").is_none());
+    click(&desktop, cx, RESOURCES);
+    draw(&mut visual);
+    let panel = visual.debug_bounds("modal-panel").unwrap();
+    let resources = visual.debug_bounds("change-resources").unwrap();
+    let resource = visual.debug_bounds("change-resource-path-0").unwrap();
+    let action = visual.debug_bounds("change-resource-action-0").unwrap();
+    assert!(action.bottom() <= resource.top() && resource.right() <= panel.right());
     assert!(resources.contains(&resource.center()));
-    let operation = visual.debug_bounds("change-resource-action").unwrap();
-    let owner = visual.debug_bounds("change-resource-owner").unwrap();
-    let paths = visual.debug_bounds("change-resource-paths").unwrap();
-    assert_eq!(operation.top(), owner.top());
-    assert_eq!(operation.top(), paths.top());
-    assert!(operation.right() <= owner.left() && owner.right() <= paths.left());
-    assert!(paths.contains(&resource.center()));
     let button = visual.debug_bounds(APPLY).unwrap();
     assert!(panel.contains(&button.center()) && resources.bottom() > button.bottom());
     wheel(&mut visual, resource.center(), -500.);

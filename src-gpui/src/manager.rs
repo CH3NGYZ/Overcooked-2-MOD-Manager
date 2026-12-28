@@ -21,8 +21,6 @@ mod benchmark;
 mod catalog;
 mod catalog_status;
 mod changes;
-mod chef_draft;
-mod chefs;
 mod chrome;
 mod config_editor;
 mod controls;
@@ -44,7 +42,6 @@ mod notifications;
 mod onboarding;
 mod overview;
 mod popup;
-mod portrait;
 use popup::Panel;
 mod profile;
 pub use profile::migrate_profile;
@@ -69,15 +66,6 @@ pub use visual::visual_check;
 
 type Cx<'a> = Context<'a, Manager>;
 use controls::DialogKind;
-// Generate grid thumbnails alongside the session assets in the host. Only the
-// selected, interactive portrait needs to transfer its mesh to the UI process.
-pub fn render_thumbnail(
-    scene: &Value,
-    read: impl FnMut(&str) -> Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    portrait::Scene::read(scene, read)?.render(-22.)
-}
-
 type Submit = Box<dyn Fn(Request) -> bool + Send>;
 type Handler = Rc<dyn Fn(&mut Manager, &mut Window, &mut Cx)>;
 type Completion = Box<dyn FnOnce(&mut Manager, Result<Value, String>, &mut Window, &mut Cx)>;
@@ -90,7 +78,6 @@ enum Page {
     OnlineMaps,
     LocalMaps,
     Rename,
-    Chefs,
     Tools,
     Settings,
     Publish,
@@ -126,6 +113,7 @@ struct Pending {
 
 pub(crate) struct Manager {
     out: Submit,
+    detail_diagnostics: bool,
     next: u64,
     pending: HashMap<u64, Pending>,
     latest: HashMap<&'static str, u64>,
@@ -172,7 +160,6 @@ pub(crate) struct Manager {
     cards: catalog::Expansion,
     recycle_files: std::collections::HashSet<String>,
     name: rename::Editor,
-    chef: chefs::Editor,
     preview: Option<levels::Preview>,
     updates: startup::Updates,
     onboarding: onboarding::Onboarding,
@@ -208,13 +195,15 @@ impl Manager {
         release_order: crate::ReleaseOrder,
     ) -> Self {
         let (out, messages) = client::connect();
-        Self::with_client(
+        let mut manager = Self::with_client(
             window,
             cx,
             Box::new(move |request| out.send(request).is_ok()),
             messages,
             release_order,
-        )
+        );
+        manager.detail_diagnostics = true;
+        manager
     }
 
     fn with_client(
@@ -285,15 +274,13 @@ impl Manager {
                 if ui.page != Page::Publish {
                     ui.scroll_to_top();
                 }
-                if ui.page == Page::Chefs {
-                    ui.chef.clear_selected();
-                }
                 cx.notify();
             }
         })
         .detach();
         Self {
             out,
+            detail_diagnostics: false,
             next: 0,
             pending: HashMap::new(),
             latest: HashMap::new(),
@@ -340,7 +327,6 @@ impl Manager {
             cards: Default::default(),
             recycle_files: Default::default(),
             name: rename::Editor::new(window, cx),
-            chef: chefs::Editor::default(),
             preview: None,
             updates: startup::Updates::default(),
             onboarding: onboarding::Onboarding::default(),
@@ -478,7 +464,6 @@ impl Manager {
                 ui.load("get_diy_level_info");
                 ui.load("get_level_sets");
                 ui.load_updates(false);
-                ui.after_chef_scan();
             }
             _ => {
                 ui.data.insert(command, value);
@@ -516,7 +501,6 @@ impl Manager {
             Page::OnlineMods | Page::OnlineMaps => self.load_avatars(),
             Page::Rename => self.load("colorful_name_ready"),
             Page::Publish => self.load_publisher(),
-            Page::Chefs if self.chef.empty() => self.open_chefs(None),
             Page::Settings => {
                 self.load("permission_status");
                 self.load("get_manager_data_directory");
@@ -595,14 +579,12 @@ impl Manager {
                     self.game_revision += 1;
                     self.data.insert("game", value);
                     self.change_game_changed();
-                    self.initialize_missing_chefs();
                     if self.page == Page::Rename && !self.updates.locked {
                         self.load("colorful_name_ready");
                     }
                 }
                 "data-provider-changed" => self.provider_changed(),
                 _ if self.updates.locked => {}
-                "diychef-files-changed" => self.chef_changed(&value),
                 "local-mods-changed" => self.load("get_local_mods"),
                 "level-sets-changed" => self.load("get_level_sets"),
                 "level-set-scan-progress" | "level-set-zip-progress" => {
@@ -708,9 +690,6 @@ impl Manager {
             return;
         }
         self.status.clear();
-        if self.page == Page::Chefs && page != self.page && !self.leave_chefs(page) {
-            return;
-        }
         if self.page == Page::Publish && page != self.page {
             if self.draft_dirty() {
                 self.ask(

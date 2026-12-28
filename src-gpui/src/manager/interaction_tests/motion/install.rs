@@ -376,7 +376,7 @@ fn local_mod_review_preparation_confirmation_and_success_use_the_same_scrim(
     assert!(bounds(&desktop, cx, "download-panel").is_none());
     assert!(bounds(&desktop, cx, "busy-shield").is_none());
     assert!(bounds(&desktop, cx, "modal-shield").is_some());
-    assert!(bounds(&desktop, cx, "change-table").is_some());
+    assert!(bounds(&desktop, cx, "change-summary").is_some());
     assert!(bounds(&desktop, cx, "dialog-action-0").is_none());
     assert_eq!(scrim(&desktop, cx), steady);
     desktop.update(cx, |ui, _, _| {

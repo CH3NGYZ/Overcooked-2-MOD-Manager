@@ -121,13 +121,7 @@ pub(super) fn original_manifest(
             .removed_manifest_files
             .iter()
             .any(|removed| file_key(removed) == file_key(&file.relative));
-        if !in_manifest
-            && !super::legacy_resources::is_recorded_legacy_resource(
-                directory,
-                record,
-                &file.relative,
-            )?
-        {
+        if !in_manifest {
             return Err(INVALID_RECORD.into());
         }
     }

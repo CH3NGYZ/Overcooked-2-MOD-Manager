@@ -9,7 +9,7 @@ pub fn visual_check() {
     // Without an output directory, keep the same fixture open for manual testing.
     let mut args = std::env::args_os().skip(1);
     let directory = args.next().map(PathBuf::from);
-    let changes_only = args.next().is_some_and(|arg| arg == "--changes-only");
+    let mode = args.next();
     if let Some(path) = &directory {
         std::fs::create_dir_all(path).expect("create screenshot directory");
     }
@@ -54,10 +54,10 @@ pub fn visual_check() {
                     manager,
                     directory,
                 };
-                if changes_only {
-                    captures.change_tables(cx, minimum).await;
-                } else {
-                    captures.run(cx).await;
+                match mode.as_deref().and_then(|mode| mode.to_str()) {
+                    Some("--changes-only") => captures.change_tables(cx, minimum).await,
+                    Some("--catalog-groups-only") => captures.catalog_groups(cx, minimum).await,
+                    _ => captures.run(cx).await,
                 }
                 // End the session through the same guarded exit as the interactive preview.
                 captures.update(cx, Manager::quit);
@@ -613,6 +613,38 @@ impl Captures {
         });
         self.save(cx, "DownloadRetry", 300).await;
         self.update(cx, |ui, w, c| ui.dismiss(w, c));
+    }
+
+    async fn catalog_groups(&self, cx: &mut AsyncApp, minimum: Size<Pixels>) {
+        self.wait_for(cx, |ui| {
+            !ui.updates.locked
+                && !list(ui.data("get_maps")).is_empty()
+                && !list(&ui.data("config")["repositories"]).is_empty()
+        })
+        .await;
+        self.update(cx, |ui, _, _| {
+            ui.prefs.sort_modes = ["name".into(), "name".into()];
+        });
+        let (compact, _) = crate::window_sizes(size(px(840.), px(600.)));
+        for (page, name) in [
+            (Page::OnlineMods, "ModGroups"),
+            (Page::OnlineMaps, "MapGroups"),
+        ] {
+            self.update(cx, |ui, w, c| {
+                w.resize(size(px(1280.), px(800.)));
+                ui.navigate(page, w, c);
+            });
+            self.save(cx, name, 350).await;
+            self.update(cx, |_, w, _| w.resize(minimum));
+            self.save(cx, &format!("{name}Minimum"), 250).await;
+            self.update(cx, |_, w, _| w.resize(compact));
+            self.save(cx, &format!("{name}Compact"), 250).await;
+            self.update(cx, |ui, _, _| {
+                let scroll = &ui.page_scroll;
+                scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+            });
+            self.save(cx, &format!("{name}CompactBottom"), 250).await;
+        }
     }
 
     async fn run(&self, cx: &mut AsyncApp) {

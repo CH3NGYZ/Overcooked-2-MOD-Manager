@@ -147,7 +147,8 @@ fn reply(command: &str, args: &Value) -> Value {
         },
         "get_maps" => {
             json!(["雪地厨房","北门","星光餐厅","夜市"].iter().enumerate().map(|(index,title)|json!({
-                "id":format!("winter-{index}"),"map_identity":format!("winter-{index}"),"source_id":"winter","name":title,"group":"Studio","provider":"github","username":"Studio",
+                "id":format!("winter-{index}"),"map_identity":format!("winter-{index}"),"source_id":"winter","name":title,
+                "group":if index < 3 { "Studio" } else { "" },"provider":"github","username":"Studio",
                 "repository":"Demo","enabled":true,"release_derived":true,"latest_tag":"1.2.0",
                 "note":if index == 0 {
                     "从山脚出发，乘升降台把热汤送到雪山上的车站。\n\n### 通关提示\n\n- 两侧厨房共用一台升降机。\n- 提前分好食材，别忘了把空盘运回山脚。\n- 第三轮开始会有暴风雪，记得留意路面的冰块。"

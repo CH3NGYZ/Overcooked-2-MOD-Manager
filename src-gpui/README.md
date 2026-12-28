@@ -128,6 +128,8 @@ node scripts/native-ui-smoke.mjs
 cargo run --locked --manifest-path src-gpui/Cargo.toml --features visual-check --example visual-check -- .tmp/native-captures
 ```
 
+Append `--catalog-groups-only` after the screenshot directory to capture the MOD Install and Map Install group views at the default, window minimum, and compact sizes. The compact captures include the end of each list.
+
 Append `--changes-only` after the screenshot directory to capture only the transaction dialog. The in-memory short and long map plans cover a same-version replacement, a bundled DLL, grouped resource paths, and an untracked overwrite with its backup path. The example captures the window minimum and a compact logical display, then dispatches a wheel event inside the dialog. No installation is performed.
 
 The [Native desktop workflow](../.github/workflows/native-ui.yml) runs on pull requests and manual dispatches. It checks the command and translation contracts, runs interaction tests, links the application and runs the manager tests on each OS. On Mac runners with an active Metal display it also starts the real GPUI renderer with fixture data and saves the sample windows in the `native-captures-<target>` artifact. A runner without a display records the skipped window checks in its summary. The normal release workflow handles signing and packaging separately.

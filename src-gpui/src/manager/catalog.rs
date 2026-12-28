@@ -511,20 +511,21 @@ impl Manager {
                     }),
             );
         }
-        let columns = if local {
-            1
-        } else {
-            ((width / (360. * self.zoom().max(0.75))).floor() as u16).clamp(1, 4)
+        let columns = |available: f32| {
+            ((available / (360. * self.zoom().max(0.75))).floor() as u16).clamp(1, 4)
         };
-        let grid = |tiles: Vec<Div>| {
+        let grid = |tiles: Vec<Div>, group: Option<usize>| {
+            let indent = group.map_or(px(0.), |index| groups.card_indent(self, index));
             div()
                 .grid()
-                .grid_cols(columns)
+                .grid_cols(columns(width - f32::from(indent)))
                 .items_start()
                 .gap_3()
                 .w_full()
+                .pl(indent)
                 .children(tiles)
         };
+        let single_column = local || (!grouped && columns(width) == 1);
         let mut tiles = Vec::new();
         let mut last = None;
         let mut closed = false;
@@ -532,7 +533,7 @@ impl Manager {
             if grouped {
                 if last != Some(group) {
                     if !tiles.is_empty() {
-                        page = page.child(grid(std::mem::take(&mut tiles)));
+                        page = page.child(grid(std::mem::take(&mut tiles), last));
                     }
                     page = page.children(groups.headings(self, group, last, filtering, cx));
                     last = Some(group);
@@ -549,14 +550,14 @@ impl Manager {
             } else {
                 self.catalog_card(item, local, map, None, cx)
             };
-            if columns == 1 {
+            if single_column {
                 page = page.child(card.w_full());
             } else {
                 tiles.push(card);
             }
         }
         if !tiles.is_empty() {
-            page = page.child(grid(tiles));
+            page = page.child(grid(tiles, last));
         }
         self.column()
             .gap_3()
@@ -616,7 +617,10 @@ impl Manager {
                 })
                 .debug_selector(|| "online-card".into())
                 .tutorial_target(self, "mods-online-card");
-            return self.column().child(tile);
+            let card = self.column().child(tile);
+            #[cfg(all(test, feature = "visual-check", debug_assertions))]
+            let card = card.debug_selector(|| format!("catalog-card-{}", row_key(item)));
+            return card;
         }
         let note = self.localized(item, "note");
         let header = self

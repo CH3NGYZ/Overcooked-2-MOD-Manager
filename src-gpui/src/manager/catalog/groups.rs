@@ -3,6 +3,14 @@
 use super::*;
 use std::collections::HashSet;
 
+const BRANCH_INDENT: f32 = 1.4;
+// The same spacing as pl_10: past the heading's padding, chevron and gap.
+const CARD_INDENT: f32 = 2.5;
+
+fn branch_indent(depth: usize) -> f32 {
+    depth.min(4) as f32 * BRANCH_INDENT
+}
+
 #[derive(Clone)]
 struct Source {
     id: String,
@@ -265,6 +273,25 @@ impl<'a> Groups<'a> {
             .find(|key| closed.contains(*key))
     }
 
+    pub fn card_indent(&self, ui: &Manager, index: usize) -> Pixels {
+        let group = &self.entries[index];
+        let sources = group
+            .sources
+            .iter()
+            .filter(|source| !source.transparent())
+            .count();
+        // Community cards sit directly below the last visible source heading.
+        let heading_depth = if group.flat {
+            let Some(depth) = sources.checked_sub(1) else {
+                return px(0.);
+            };
+            depth
+        } else {
+            sources
+        };
+        ui.rem_size() * (branch_indent(heading_depth) + CARD_INDENT)
+    }
+
     pub fn headings(
         &self,
         ui: &Manager,
@@ -384,6 +411,14 @@ impl Manager {
         } = branch;
         let label = self.tr(name);
         let title = label.clone();
+        let heading = div()
+            .min_w_0()
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate()
+            .when(!source, |name| name.text_sm().text_color(rgb(p.accent)))
+            .child(label);
+        #[cfg(all(test, feature = "visual-check", debug_assertions))]
+        let heading = heading.debug_selector(|| format!("directory-label-{key}"));
         let mut row = self
             .row()
             .gap_2()
@@ -409,14 +444,7 @@ impl Manager {
                     p.muted,
                 ))
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .when(!source, |name| name.text_sm().text_color(rgb(p.accent)))
-                    .child(label),
-            )
+            .child(heading)
             .child(self.badge(&count.to_string(), p.muted));
         if !note.trim().is_empty() {
             let full = note.to_owned();
@@ -432,7 +460,7 @@ impl Manager {
             );
         }
         row = row.child(div().flex_1()).children(refresh);
-        let wrapper = div().w_full().pl(rems((indent.min(4) as f32) * 1.4));
+        let wrapper = div().w_full().pl(rems(branch_indent(indent)));
         if filtering {
             // Search and filters force matching sections open temporarily.
             return wrapper.child(row);

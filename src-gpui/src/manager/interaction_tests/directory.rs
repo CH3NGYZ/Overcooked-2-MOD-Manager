@@ -34,6 +34,143 @@ fn draw(visual: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
+fn install_catalog_groups_indent_every_card_without_moving_the_right_edge(cx: &mut TestAppContext) {
+    let desktop = Desktop::new(cx);
+    desktop.overview_fixture(cx);
+    desktop.update(cx, |ui, _, c| {
+        ui.prefs.locale = "zh-CN".into();
+        ui.prefs.sort_modes = ["name".into(), "name".into()];
+        let cards = (0..8)
+            .map(|i| {
+                json!({
+                    "id": format!("tile-{i}"), "name": format!("Kitchen {i}"), "enabled": true,
+                    "source_id": if i < 6 { "studio" } else { "kitchen-community" },
+                    "group": if i < 4 { "snow" } else { "" }
+                })
+            })
+            .collect::<Value>();
+        let config = ui.data.get_mut("config").unwrap();
+        config["repository_sources"] = json!([
+            {"id":"official-repository-index","nickname":"Index"},
+            {"id":"studio","nickname":"Studio","parent_id":"official-repository-index"},
+            {"id":"kitchen-community","nickname":"Community"}
+        ]);
+        config["repositories"] = cards.clone();
+        ui.refresh.map_tree.nodes = vec![
+            json!({"id":"official-map-index","label":"Index"}),
+            json!({"id":"studio","label":"Studio","parent_id":"official-map-index"}),
+            json!({"id":"kitchen-community","label":"Community"}),
+        ];
+        ui.data.insert("get_maps", cards);
+        ui.reindex(false);
+        ui.reindex(true);
+        c.notify();
+    });
+    let cards = [
+        "catalog-card-tile-0",
+        "catalog-card-tile-1",
+        "catalog-card-tile-2",
+        "catalog-card-tile-3",
+        "catalog-card-tile-4",
+        "catalog-card-tile-5",
+        "catalog-card-tile-6",
+        "catalog-card-tile-7",
+    ];
+    for (entry, page) in [
+        ("nav.modInstall", Page::OnlineMods),
+        ("levelSet.download", Page::OnlineMaps),
+    ] {
+        desktop.update(cx, |ui, w, c| ui.navigate(Page::Overview, w, c));
+        desktop.click_at(cx, entry, 0.5, 0.5);
+        desktop.update(cx, |ui, _, _| assert_eq!(ui.page, page));
+        for (width, height, columns) in [(1280., 800., 2), (1280., 720., 2), (840., 600., 1)] {
+            let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+            visual.simulate_resize(size(px(width), px(height)));
+            draw(&mut visual);
+            let source = visual.debug_bounds("directory-source:studio").unwrap();
+            for (title, label, tiles) in [
+                (
+                    "directory-studio::group:snow",
+                    "directory-label-studio::group:snow",
+                    &cards[..4],
+                ),
+                (
+                    "directory-studio::__ungrouped__",
+                    "directory-label-studio::__ungrouped__",
+                    &cards[4..6],
+                ),
+                (
+                    "directory-source:kitchen-community",
+                    "directory-label-source:kitchen-community",
+                    &cards[6..],
+                ),
+            ] {
+                let heading = visual.debug_bounds(title).unwrap();
+                let label = visual.debug_bounds(label).unwrap();
+                let mut first_left = None;
+                let mut row_top = heading.bottom();
+                let mut previous_right = heading.left();
+                for (i, selector) in tiles.iter().enumerate() {
+                    let card = visual.debug_bounds(selector).unwrap();
+                    assert!(
+                        card.left() > label.left(),
+                        "{page:?} {width} {title}: {card:?} starts before {label:?}"
+                    );
+                    let column = i % columns;
+                    if column == 0 {
+                        let indent = card.left() - heading.left();
+                        assert!(
+                            (indent - px(40.)).abs() <= px(1.),
+                            "{page:?} {width} {title}, indentation {indent:?}"
+                        );
+                        assert_eq!(card.left(), *first_left.get_or_insert(card.left()));
+                        assert!(card.top() > row_top, "{card:?} not below {row_top:?}");
+                        row_top = card.top();
+                    } else {
+                        assert_eq!(card.top(), row_top);
+                        assert!(card.left() > previous_right);
+                    }
+                    assert!(card.right() <= source.right() + px(1.));
+                    if column == columns - 1 {
+                        assert!((source.right() - card.right()).abs() <= px(1.));
+                    }
+                    previous_right = card.right();
+                }
+            }
+            let grouped_left = visual.debug_bounds("catalog-card-tile-0").unwrap().left();
+            desktop.click_at(cx, "catalog-sort", 0.5, 0.5);
+            let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+            draw(&mut visual);
+            assert!(
+                visual
+                    .debug_bounds("directory-studio::group:snow")
+                    .is_none()
+            );
+            let first = visual.debug_bounds("catalog-card-tile-0").unwrap();
+            assert_eq!(first.left(), source.left());
+            assert!(first.left() < grouped_left);
+            let second = visual.debug_bounds("catalog-card-tile-1").unwrap();
+            assert_eq!(first.top(), second.top(), "flat still has two columns");
+            assert!((source.right() - second.right()).abs() <= px(1.));
+            desktop.click_at(cx, "catalog-sort", 0.5, 0.5);
+        }
+        let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+        visual.simulate_resize(size(px(1280.), px(800.)));
+        draw(&mut visual);
+        let first = visual.debug_bounds("catalog-card-tile-0").unwrap();
+        desktop.click_at(cx, "directory-studio::group:snow", 0.5, 0.5);
+        let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+        draw(&mut visual);
+        assert!(visual.debug_bounds("catalog-card-tile-0").is_none());
+        assert!(visual.debug_bounds("catalog-card-tile-4").is_some());
+        desktop.click_at(cx, "directory-studio::group:snow", 0.5, 0.5);
+        let mut visual = VisualTestContext::from_window(desktop.window.into(), cx);
+        draw(&mut visual);
+        assert_eq!(visual.debug_bounds("catalog-card-tile-0"), Some(first));
+    }
+}
+
+#[gpui_kit::test]
 fn vertical_mouse_wheel_reaches_offscreen_source_filters_without_moving_the_catalog(
     cx: &mut TestAppContext,
 ) {

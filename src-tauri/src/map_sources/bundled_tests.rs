@@ -90,6 +90,32 @@ fn builtin_map_index_declares_only_sources() {
     let kx = declaration("maps-zhang-kx23-kx");
     assert_eq!(kx.mode, MapSourceMode::Document);
     assert_eq!(kx.url, "maps/maps-zhang-kx23.toml");
+
+    let keyboard = declaration("keyi-chai-blame-the-keyboard");
+    assert_eq!(keyboard.mode, MapSourceMode::ReleaseTags);
+    assert_eq!(keyboard.provider, Some(crate::models::Provider::Github));
+    assert_eq!(keyboard.username, format!("{}-{}", "keyi", "chai"));
+    assert_eq!(keyboard.repository, "OC2-Blame-the-Keyboard");
+    assert_eq!(
+        keyboard.nickname_i18n.get("zh-CN").map(String::as_str),
+        Some("sry的地图源")
+    );
+    assert!(
+        keyboard.map.is_none(),
+        "release-tags 从每个 tag 的 OC2 map 块读取"
+    );
+
+    let keyboard_position = doc
+        .map_sources
+        .iter()
+        .position(|source| source.id == keyboard.id)
+        .expect("自制地图源应在索引中");
+    let community_position = doc
+        .map_sources
+        .iter()
+        .position(|source| source.id == "community-maps")
+        .unwrap();
+    assert_eq!(keyboard_position + 1, community_position);
     assert!(
         doc.map_sources
             .iter()

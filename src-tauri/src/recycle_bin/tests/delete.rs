@@ -1,8 +1,30 @@
 use crate::recycle_bin::delete::purge_mod_dll;
 use crate::recycle_bin::delete::purge_package;
+use crate::recycle_bin::delete::{Payload, remove_entry_directory};
 use crate::recycle_bin::records::list;
+use std::fs;
 
 use super::{A, DATA, Workspace};
+
+#[test]
+fn a_file_arriving_after_rollback_blocks_cleanup_without_losing_the_journal() {
+    let workspace = Workspace::new();
+    let directory = workspace.directory.canonicalize().unwrap().join("entry");
+    let folder = directory.join("files/plugins");
+    fs::create_dir_all(&folder).unwrap();
+    let added = folder.join("Late.dll.tmp");
+    let record = directory.join("record.json");
+    let manifest = directory.join("manifest.toml");
+    fs::write(&added, b"user data").unwrap();
+    fs::write(&record, b"journal").unwrap();
+    fs::write(&manifest, b"snapshot").unwrap();
+    assert!(remove_entry_directory(&directory, Payload::Vacated).is_err());
+    assert_eq!(fs::read(&added).unwrap(), b"user data");
+    assert_eq!(fs::read(&record).unwrap(), b"journal");
+    assert_eq!(fs::read(&manifest).unwrap(), b"snapshot");
+    remove_entry_directory(&directory, Payload::Purge).unwrap();
+    assert!(!directory.exists());
+}
 
 /*
  * 直接删除（用户关闭「优先放入回收站」）：

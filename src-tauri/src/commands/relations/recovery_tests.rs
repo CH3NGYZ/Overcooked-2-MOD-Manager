@@ -8,7 +8,7 @@ use crate::models::{Provider, RelationKind, RepositoryRelation};
 use std::fs;
 
 #[test]
-fn dependency_snapshot_sync_preserves_manifests_when_recovery_conflicts_with_its_path() {
+fn dependency_snapshot_sync_defers_pending_recovery_without_writes() {
     let temporary = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(temporary.path()).unwrap();
     let game = root.join("game");
@@ -55,62 +55,109 @@ fn dependency_snapshot_sync_preserves_manifests_when_recovery_conflicts_with_its
     manifest.release_tag = "v2.0.0".into();
     let source = data.join("replacement.toml");
     fs::write(&source, toml::to_string_pretty(&manifest).unwrap()).unwrap();
+    let relative_dll = "BepInEx/plugins/fixture.dll";
+    let dll = game.join(relative_dll);
+    let replacement_dll = data.join("replacement.dll");
+    fs::write(&dll, b"original plugin").unwrap();
+    fs::write(&replacement_dll, b"interrupted plugin").unwrap();
+    let original_manifest = fs::read(&target).unwrap();
     let journal_root = data.join("mod-change-transactions");
     let pending = transaction::prepare(
         &journal_root,
         &TransactionRoots {
-            game_root: game,
+            game_root: game.clone(),
             data_root: data.clone(),
         },
-        vec![Mutation::File(FileChange {
-            target: TransactionPath {
-                root: RootKind::Data,
-                relative: target
-                    .strip_prefix(&data)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            },
-            source: Some(StagedFile::capture(source.clone()).unwrap()),
-            expected: Fingerprint::capture(&target).unwrap(),
-            require_single_link: false,
-        })],
+        vec![
+            Mutation::File(FileChange {
+                target: TransactionPath {
+                    root: RootKind::Data,
+                    relative: "manifests/recovery-relations.toml".into(),
+                },
+                source: Some(StagedFile::capture(source.clone()).unwrap()),
+                expected: Fingerprint::capture(&target).unwrap(),
+                require_single_link: false,
+            }),
+            Mutation::File(FileChange {
+                target: TransactionPath {
+                    root: RootKind::Game,
+                    relative: relative_dll.into(),
+                },
+                source: Some(StagedFile::capture(replacement_dll).unwrap()),
+                expected: Fingerprint::capture(&dll).unwrap(),
+                require_single_link: false,
+            }),
+        ],
     )
     .unwrap();
-    drop(pending);
-
-    // Simulate a crash after the live write, then an external edit before restart.
-    let directory = fs::read_dir(&journal_root)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let journal_path = directory.join("journal.json");
-    let mut journal: serde_json::Value =
-        serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-    journal["state"] = "applying".into();
-    journal["records"][0]["phase"] = "applied".into();
-    fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let mut edited = fs::read(&source).unwrap();
-    edited.extend_from_slice(b"\n# Keep the user's post-crash edit.\n");
-    fs::write(&target, &edited).unwrap();
+    let directory = journal_root.join(pending.id());
+    // Interrupt a real publication. Temporarily withhold both originals so the
+    // automatic rollback of this test write leaves both records in the journal.
+    let held = [
+        target.with_file_name(format!(".oc2-batch-{}-0.tmp", pending.id())),
+        dll.with_file_name(format!(".oc2-batch-{}-1.tmp", pending.id())),
+    ];
+    let failure = pending
+        .apply_checked(
+            || false,
+            || Ok(()),
+            || {
+                for (index, held) in held.iter().enumerate() {
+                    fs::remove_file(held).unwrap();
+                    fs::rename(
+                        directory.join(format!("before/{index}")),
+                        root.join(format!("parked-{index}")),
+                    )
+                    .unwrap();
+                }
+                Err("modChanges.targetChanged".into())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert!(transaction::needs_recovery(&failure), "{failure}");
+    for index in 0..held.len() {
+        fs::rename(
+            root.join(format!("parked-{index}")),
+            directory.join(format!("before/{index}")),
+        )
+        .unwrap();
+    }
+    assert_eq!(fs::read(&dll).unwrap(), b"interrupted plugin");
+    assert_eq!(fs::read(&target).unwrap(), fs::read(&source).unwrap());
     let snapshots = manifests.join("map-relations.json");
     let snapshot_bytes = br#"{"schema_version":1,"entries":{"old-map":{"repository_id":"old-map","level_set_name":"Map","level_set_name_zh":"","author":"Fixture","relations":[{"kind":"requires","guid":"fixture-map-dependency"}]}}}"#;
     fs::write(&snapshots, snapshot_bytes).unwrap();
-    let config_before = fs::read(state.config.config_path()).unwrap();
-
+    let live = [&game, &data];
+    let before = live.map(|path| Fingerprint::capture(path).unwrap());
+    let result = sync_dependency_snapshots_in(&state);
     assert_eq!(
-        sync_dependency_snapshots_in(&state).unwrap_err(),
-        "modChanges.recoveryMaterialProtected"
+        live.map(|path| Fingerprint::capture(path).unwrap()),
+        before,
+        "background sync wrote to the game, data or pending journal"
     );
+    assert_eq!(result.unwrap_err(), "modChanges.recoveryRequired");
 
-    assert_eq!(fs::read(&target).unwrap(), edited);
-    assert_eq!(fs::read(&snapshots).unwrap(), snapshot_bytes);
-    assert_eq!(fs::read(state.config.config_path()).unwrap(), config_before);
-    assert!(transaction::has_pending(&journal_root).unwrap());
-    assert!(directory.join("before").join("0").is_file());
-    assert!(directory.join("after").join("0").is_file());
+    // The same recovered files can change only via a separately requested Retry.
+    let entries = crate::mod_changes::guard::list(&state).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("expected the one interrupted journal");
+    };
+    let recoveries = crate::mod_changes::guard::decide(
+        &state,
+        &entry.id,
+        &entry.revision,
+        crate::mod_changes::guard::Decision::Retry,
+    )
+    .unwrap();
+    assert!(recoveries.is_empty(), "{recoveries:?}");
+    assert_eq!(fs::read(&dll).unwrap(), b"original plugin");
+    assert_eq!(fs::read(&target).unwrap(), original_manifest);
+    assert!(!directory.exists());
+    assert_eq!(
+        sync_dependency_snapshots_in(&state).unwrap().mods_updated,
+        1
+    );
 }
 
 #[test]

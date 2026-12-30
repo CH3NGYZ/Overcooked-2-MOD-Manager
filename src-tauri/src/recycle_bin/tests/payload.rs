@@ -1,22 +1,22 @@
 use super::Workspace;
 use crate::file_check;
-use crate::recycle_bin::errors::VERIFY_FILES;
+use crate::recycle_bin::errors::{INVALID_RECORD, VERIFY_FILES};
 use crate::recycle_bin::records::{RecordState, load_record, save_record};
-use crate::recycle_bin::staging::stage_with_related_manifests;
+use crate::recycle_bin::test_support::{LegacyRecord, OLD_MARKER, edit_journal};
 use crate::recycle_bin::{
-    restore, set_diychef_resources_imported, stage, verified_payload_records,
+    delete, list, preflight_restore, restore, stage, verified_payload_records,
 };
 use std::fs;
 
-const FILE: &str = "BepInEx/plugins/DIYChef.dll";
+const FILE: &str = "BepInEx/plugins/Fixture.dll";
 
-fn stage_legacy_chef(workspace: &Workspace) -> String {
-    workspace.write(FILE, b"legacy chef dll");
+fn stage_fixture(workspace: &Workspace) -> String {
+    workspace.write(FILE, b"fixture dll");
     stage(
         &workspace.recycle,
         &workspace.manifests,
         &workspace.game,
-        "DIYChef legacy fixture".into(),
+        "ordinary fixture".into(),
         None,
         None,
         Vec::new(),
@@ -31,7 +31,7 @@ fn stage_legacy_chef(workspace: &Workspace) -> String {
 #[test]
 fn verified_payload_records_require_canonical_game_root_match() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     let records = verified_payload_records(&workspace.recycle, &workspace.game, |_| true).unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].id, id);
@@ -41,10 +41,7 @@ fn verified_payload_records_require_canonical_game_root_match() {
     );
     assert_eq!(records[0].files.len(), 1);
     assert_eq!(records[0].files[0].relative, FILE);
-    assert_eq!(
-        fs::read(&records[0].files[0].path).unwrap(),
-        b"legacy chef dll"
-    );
+    assert_eq!(fs::read(&records[0].files[0].path).unwrap(), b"fixture dll");
     assert_eq!(
         verified_payload_records(
             &workspace.recycle,
@@ -68,8 +65,8 @@ fn verified_payload_records_require_canonical_game_root_match() {
 #[test]
 fn changed_payload_fingerprint_is_not_exposed() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
-    for changed in [b"changed".as_slice(), b"LEGACY CHEF DLL".as_slice()] {
+    let id = stage_fixture(&workspace);
+    for changed in [b"changed".as_slice(), b"FIXTURE DLL".as_slice()] {
         fs::write(
             workspace.recycle.join(&id).join("files").join(FILE),
             changed,
@@ -87,7 +84,7 @@ fn changed_payload_fingerprint_is_not_exposed() {
 #[test]
 fn restore_logs_expected_and_actual_fingerprints_without_logging_payload_bytes() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     let record_dir = workspace.recycle.join(&id);
     let staged = record_dir.join("files").join(FILE);
     let record = load_record(&record_dir, &id).unwrap();
@@ -111,7 +108,7 @@ fn restore_logs_expected_and_actual_fingerprints_without_logging_payload_bytes()
     assert_eq!(messages.len(), 1);
     let message = &messages[0];
     assert!(message.contains(VERIFY_FILES));
-    assert!(message.contains("DIYChef.dll"));
+    assert!(message.contains("Fixture.dll"));
     assert!(message.contains(&format!("预期字节数={}", record.files[0].size)));
     assert!(message.contains(&format!("实际字节数={actual_size}")));
     assert!(message.contains(&record.files[0].sha256));
@@ -124,7 +121,7 @@ fn restore_logs_expected_and_actual_fingerprints_without_logging_payload_bytes()
 #[test]
 fn missing_or_undeclared_payload_files_are_not_exposed() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     let payload = workspace.recycle.join(&id).join("files");
     fs::remove_file(payload.join(FILE)).unwrap();
     assert!(
@@ -133,7 +130,7 @@ fn missing_or_undeclared_payload_files_are_not_exposed() {
             .is_empty()
     );
 
-    fs::write(payload.join(FILE), b"legacy chef dll").unwrap();
+    fs::write(payload.join(FILE), b"fixture dll").unwrap();
     fs::write(payload.join("unrecorded.obj"), b"undeclared resource").unwrap();
     assert!(
         verified_payload_records(&workspace.recycle, &workspace.game, |_| true)
@@ -149,7 +146,7 @@ fn missing_or_undeclared_payload_files_are_not_exposed() {
 #[test]
 fn missing_or_wrong_type_payload_reports_the_exact_staged_file() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     let staged = workspace.recycle.join(&id).join("files").join(FILE);
     fs::remove_file(&staged).unwrap();
     for reason in [file_check::MISSING, file_check::TYPE] {
@@ -179,9 +176,9 @@ fn missing_or_wrong_type_payload_reports_the_exact_staged_file() {
 #[test]
 fn case_only_extra_payload_file_is_rejected_on_case_sensitive_volumes() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     let payload = workspace.recycle.join(&id).join("files");
-    let alias = payload.join("BepInEx/plugins/diychef.dll");
+    let alias = payload.join("BepInEx/plugins/fixture.dll");
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -213,9 +210,9 @@ fn case_only_extra_payload_file_is_rejected_on_case_sensitive_volumes() {
 }
 
 #[test]
-fn non_ready_records_are_not_exposed_or_marked() {
+fn non_ready_records_are_not_exposed() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     let directory = workspace.recycle.join(&id);
     let mut record = load_record(&directory, &id).unwrap();
     for state in [RecordState::Preparing, RecordState::Restored] {
@@ -226,7 +223,6 @@ fn non_ready_records_are_not_exposed_or_marked() {
                 .unwrap()
                 .is_empty()
         );
-        assert!(set_diychef_resources_imported(&workspace.recycle, &id, true).is_err());
         assert_eq!(load_record(&directory, &id).unwrap().state, state);
     }
 }
@@ -234,13 +230,13 @@ fn non_ready_records_are_not_exposed_or_marked() {
 #[test]
 fn invalid_records_do_not_hide_valid_siblings() {
     let workspace = Workspace::new();
-    let invalid_id = stage_legacy_chef(&workspace);
+    let invalid_id = stage_fixture(&workspace);
     fs::write(
         workspace.recycle.join(&invalid_id).join("record.json"),
         b"invalid json",
     )
     .unwrap();
-    let valid_id = stage_legacy_chef(&workspace);
+    let valid_id = stage_fixture(&workspace);
 
     let records = verified_payload_records(&workspace.recycle, &workspace.game, |_| true).unwrap();
     assert_eq!(records.len(), 1);
@@ -250,7 +246,7 @@ fn invalid_records_do_not_hide_valid_siblings() {
 #[test]
 fn relative_path_filter_selects_candidates_before_complete_payload_verification() {
     let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
+    let id = stage_fixture(&workspace);
     assert!(
         verified_payload_records(&workspace.recycle, &workspace.game, |relative| {
             relative.ends_with("Unrelated.dll")
@@ -284,7 +280,7 @@ fn relative_path_filter_selects_candidates_before_complete_payload_verification(
 fn records_are_sorted_by_newest_instant_then_id() {
     let workspace = Workspace::new();
     let mut ids = (0..3)
-        .map(|_| stage_legacy_chef(&workspace))
+        .map(|_| stage_fixture(&workspace))
         .collect::<Vec<_>>();
     ids.sort();
     for (id, deleted_at) in [
@@ -307,111 +303,102 @@ fn records_are_sorted_by_newest_instant_then_id() {
 }
 
 #[test]
-fn initial_imported_marker_is_part_of_preparing_and_ready_journal() {
-    let workspace = Workspace::new();
-    workspace.write(FILE, b"legacy chef dll");
-    let entry = stage_with_related_manifests(
-        &workspace.recycle,
-        &workspace.manifests,
-        &workspace.game,
-        "already imported".into(),
-        None,
-        None,
-        vec![],
-        vec![FILE.into()],
-        None,
-        vec![],
-        true,
-        &mut || {
-            let entry = fs::read_dir(&workspace.recycle)
-                .unwrap()
-                .next()
-                .unwrap()
+fn ordinary_records_with_or_without_the_old_false_marker_list_restore_and_delete() {
+    for with_marker in [false, true] {
+        let workspace = Workspace::new();
+        for should_restore in [true, false] {
+            let id = stage_fixture(&workspace);
+            edit_journal(&workspace.recycle, &id, |journal| {
+                assert!(
+                    journal.get(OLD_MARKER).is_none(),
+                    "new records must omit the retired field"
+                );
+                if with_marker {
+                    journal[OLD_MARKER] = false.into();
+                }
+            });
+            assert_eq!(list(&workspace.recycle).unwrap()[0].id, id);
+            assert!(preflight_restore(&workspace.recycle, &id).is_ok());
+            if should_restore {
+                restore(
+                    &workspace.recycle,
+                    &workspace.manifests,
+                    &workspace.game,
+                    &id,
+                )
                 .unwrap();
-            let id = entry.file_name().to_str().unwrap().to_owned();
-            let record = load_record(&entry.path(), &id).unwrap();
-            assert_eq!(record.state, RecordState::Preparing);
-            assert!(record.diychef_resources_imported);
-            Ok(())
-        },
-    )
-    .unwrap();
-    let record = load_record(&workspace.recycle.join(&entry.id), &entry.id).unwrap();
-    assert_eq!(record.state, RecordState::Ready);
-    assert!(record.diychef_resources_imported);
-    assert!(
-        verified_payload_records(&workspace.recycle, &workspace.game, |_| true)
-            .unwrap()
-            .is_empty()
-    );
+                assert_eq!(fs::read(workspace.game.join(FILE)).unwrap(), b"fixture dll");
+            } else {
+                delete(&workspace.recycle, &id).unwrap();
+                assert!(!workspace.game.join(FILE).exists());
+            }
+            assert!(!workspace.recycle.join(id).exists());
+        }
+    }
 }
 
 #[test]
-fn directory_recycle_preserves_initial_imported_marker() {
+fn old_marker_neither_allows_unknown_fields_nor_out_of_bounds_paths() {
     let workspace = Workspace::new();
-    workspace.write(FILE, b"legacy chef dll");
-    let entry = crate::recycle_bin::recycle_directories(
-        &workspace.recycle,
-        &workspace.manifests,
-        &workspace.game,
-        &["BepInEx/plugins".into()],
-        "already imported directory".into(),
-        true,
-    )
-    .unwrap();
-    let record = load_record(&workspace.recycle.join(&entry.id), &entry.id).unwrap();
-    assert_eq!(record.state, RecordState::Ready);
-    assert!(record.diychef_resources_imported);
-}
-
-#[test]
-fn imported_marker_hides_record_can_be_cleared_and_does_not_change_restore() {
-    let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
-
-    set_diychef_resources_imported(&workspace.recycle, &id, true).unwrap();
-    assert!(
-        verified_payload_records(&workspace.recycle, &workspace.game, |_| true)
-            .unwrap()
-            .is_empty()
-    );
-
-    set_diychef_resources_imported(&workspace.recycle, &id, false).unwrap();
+    let id = stage_fixture(&workspace);
+    edit_journal(&workspace.recycle, &id, |journal| {
+        journal[OLD_MARKER] = false.into();
+        journal["unknown_field"] = true.into();
+    });
     assert_eq!(
-        verified_payload_records(&workspace.recycle, &workspace.game, |_| true)
-            .unwrap()
-            .len(),
-        1
+        preflight_restore(&workspace.recycle, &id).unwrap_err(),
+        INVALID_RECORD
     );
-
-    set_diychef_resources_imported(&workspace.recycle, &id, true).unwrap();
-    restore(
-        &workspace.recycle,
-        &workspace.manifests,
-        &workspace.game,
-        &id,
-    )
-    .unwrap();
-    assert_eq!(
-        fs::read(workspace.game.join(FILE)).unwrap(),
-        b"legacy chef dll"
+    edit_journal(&workspace.recycle, &id, |journal| {
+        journal.as_object_mut().unwrap().remove("unknown_field");
+        journal["files"][0]["relative"] = "../outside.dll".into();
+    });
+    assert!(preflight_restore(&workspace.recycle, &id).is_err());
+    assert!(list(&workspace.recycle).unwrap().is_empty());
+    assert!(delete(&workspace.recycle, &id).is_err());
+    assert!(
+        workspace
+            .recycle
+            .join(&id)
+            .join("files")
+            .join(FILE)
+            .is_file()
     );
+    assert!(!workspace.game.join(FILE).exists());
 }
 
 #[test]
-fn old_record_without_import_marker_remains_readable() {
-    let workspace = Workspace::new();
-    let id = stage_legacy_chef(&workspace);
-    let record_path = workspace.recycle.join(&id).join("record.json");
-    let mut record: serde_json::Value =
-        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
-    record
-        .as_object_mut()
-        .unwrap()
-        .remove("diychef_resources_imported");
-    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
-
-    let records = verified_payload_records(&workspace.recycle, &workspace.game, |_| true).unwrap();
-    assert_eq!(records.len(), 1);
-    assert!(!records[0].diychef_resources_imported);
+fn lower_level_restore_also_refuses_both_legacy_formats_without_moving_files() {
+    for case in [LegacyRecord::Archive, LegacyRecord::PackageWithExtraModel] {
+        let workspace = Workspace::new();
+        let id = case.write_fixture(&workspace.recycle, &workspace.manifests, &workspace.game);
+        let entry = workspace.recycle.join(&id);
+        let fingerprint = crate::mod_changes::transaction::Fingerprint::capture;
+        let paths = [
+            workspace.game.as_path(),
+            workspace.manifests.as_path(),
+            entry.as_path(),
+        ];
+        let before = paths.map(|path| fingerprint(path).unwrap());
+        assert_eq!(
+            preflight_restore(&workspace.recycle, &id).unwrap_err(),
+            INVALID_RECORD
+        );
+        assert_eq!(
+            restore(
+                &workspace.recycle,
+                &workspace.manifests,
+                &workspace.game,
+                &id
+            )
+            .unwrap_err(),
+            INVALID_RECORD
+        );
+        assert_eq!(paths.map(|path| fingerprint(path).unwrap()), before);
+        assert!(
+            case.files()
+                .iter()
+                .all(|file| !workspace.game.join(file).exists())
+        );
+    }
 }

@@ -171,21 +171,24 @@ fn stage_asset(
     } = input;
     archive::validate_asset_file_name(file_name)?;
     let source_fingerprint = Fingerprint::capture(source)?;
-    let downloaded = if let SourceOrigin::Manual(preview) = &origin {
-        use super::downloaded_source::Source;
-        state
-            .downloaded_sources
-            .verify(
-                uuid::Uuid::parse_str(preview).map_err(|_| "modPreview.invalidId")?,
-                source,
-                &source_fingerprint,
-                &Source::ModUrl,
-                false,
-            )?
-            .is_some()
+    let (downloaded, local_drop) = if let SourceOrigin::Manual(preview) = &origin {
+        let (downloaded, original) = state.downloaded_sources.mod_preview_source(
+            uuid::Uuid::parse_str(preview).map_err(|_| "modPreview.invalidId")?,
+            source,
+            &source_fingerprint,
+        )?;
+        (
+            downloaded,
+            original.map(|path| (path, source_fingerprint.clone())),
+        )
     } else {
-        downloaded
+        (downloaded, None)
     };
+    if let Some((original, expected)) = &local_drop
+        && (&source_fingerprint != expected || Fingerprint::capture(original)? != *expected)
+    {
+        return Err("modChanges.targetChanged".into());
+    }
     let Fingerprint::File { size, sha256, .. } = &source_fingerprint else {
         return Err("archive.pathEscape".into());
     };
@@ -501,6 +504,7 @@ fn stage_asset(
             release_files,
             release_zip_sha256: (downloaded && is_zip && release_asset.is_some())
                 .then(|| sha256.clone()),
+            local_drop,
             is_zip,
             downloaded,
             files,

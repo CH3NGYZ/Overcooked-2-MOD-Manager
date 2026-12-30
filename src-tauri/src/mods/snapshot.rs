@@ -30,7 +30,7 @@ impl LocalModSnapshots {
         mods: Vec<crate::models::InstalledMod>,
     ) -> Result<LocalModSnapshot, String> {
         if self.active != generation || self.root.as_deref() != root {
-            return Err("diychef.staleScan".into());
+            return Err("mods.staleScan".into());
         }
         let diy_level_target =
             super::plugin_target::unique(&mods, super::plugin_target::DIYLEVEL_GUID)
@@ -45,9 +45,9 @@ impl LocalModSnapshots {
     }
     pub(crate) fn get(&self, generation: u64, root: &Path) -> Result<LocalModSnapshot, String> {
         if self.active != generation || self.root.as_deref() != Some(root) {
-            return Err("diychef.staleScan".into());
+            return Err("mods.staleScan".into());
         }
-        self.value.clone().ok_or_else(|| "diychef.staleScan".into())
+        self.value.clone().ok_or_else(|| "mods.staleScan".into())
     }
     pub(crate) fn invalidate(&mut self) {
         self.valid.store(false, Ordering::SeqCst);

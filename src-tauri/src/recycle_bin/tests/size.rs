@@ -26,7 +26,7 @@ fn record_with_sizes(sizes: &[u64]) -> RecycleRecord {
             })
             .collect(),
         state: RecordState::Ready,
-        diychef_resources_imported: false,
+        legacy_archive: false,
     }
 }
 

@@ -59,6 +59,20 @@ fn fastinit_release_fixture(
     enabled_guid: &str,
     disabled_guid: &str,
 ) -> Fixture {
+    fastinit_with_enabled_copy(
+        asset_name,
+        required_guid,
+        (OLDER, enabled_guid, "1.3"),
+        disabled_guid,
+    )
+}
+
+fn fastinit_with_enabled_copy(
+    asset_name: &str,
+    required_guid: &str,
+    (path, guid, version): (&str, &str, &str),
+    disabled_guid: &str,
+) -> Fixture {
     let mut repo = repository(FASTINIT, GUID, &["1.9.6"], vec![]);
     repo.asset_rules[0].value = asset_name.into();
     repo.cached_releases[0].assets[0].name = asset_name.into();
@@ -76,7 +90,7 @@ fn fastinit_release_fixture(
         &f.game.join(CURRENT),
         &installed_fastinit_bytes(GUID, "1.9.5"),
     );
-    retained_repo_copy(&f, "FastInit-legacy-enabled", OLDER, enabled_guid, "1.3");
+    retained_repo_copy(&f, "FastInit-legacy-enabled", path, guid, version);
     retained_repo_copy(
         &f,
         "FastInit-legacy-disabled",

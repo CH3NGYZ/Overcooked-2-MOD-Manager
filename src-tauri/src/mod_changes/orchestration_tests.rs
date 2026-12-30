@@ -14,6 +14,8 @@ mod declared_mod_bundle;
 mod dependency_policy;
 #[path = "orchestration_tests/diagnostic_logs.rs"]
 mod diagnostic_logs;
+#[path = "orchestration_tests/drop_overwrite.rs"]
+mod drop_overwrite;
 #[path = "orchestration_tests/disable_fallback.rs"]
 mod disable_fallback;
 #[path = "orchestration_tests/duplicate_release_target.rs"]
@@ -53,6 +55,33 @@ struct Fixture {
     _temp: tempfile::TempDir,
     state: AppState,
     game: std::path::PathBuf,
+}
+
+impl Fixture {
+    // On Windows the directory timestamp can settle after removing or renaming
+    // a file, even after the original name has disappeared. Establish a stable
+    // fixture before planning. Do not retry a plan or a transaction.
+    fn wait_for_external_edit(&self) {
+        use std::time::{Duration, Instant};
+        let revision = || inventory::disk_revision(&self.state, &self.game, "fixture");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut last = revision();
+        let mut stable_since = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(15));
+            let current = revision();
+            if current.is_err() || current != last {
+                last = current;
+                stable_since = Instant::now();
+            } else if stable_since.elapsed() >= Duration::from_millis(60) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture is still changing: {last:?}"
+            );
+        }
+    }
 }
 
 fn fixture(repositories: Vec<ModRepositoryConfig>) -> Fixture {

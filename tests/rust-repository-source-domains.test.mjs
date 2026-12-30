@@ -169,12 +169,12 @@ test('startup shares the official root without eagerly expanding builtin map or 
   assert.match(read('../community.rs'), /const\s+DISCOVERY_ENABLED:\s*bool\s*=\s*false/)
 })
 
-test('native archive downloads are registered and closed with the main window', () => {
+test('native archive downloads are registered and closed on manager exit', () => {
   const lib = read('../lib.rs'), browser = read('../webview_download.rs')
   assert.match(lib, /^\s*mod\s+webview_download\s*;/m)
-  assert.match(lib, /webview_download::close_with_main\(window,\s*event\)/)
+  assert.match(lib, /webview_download::close_for_exit\(/)
   ordered(lib, ['let proxy_config = state.config.clone()', 'proxy_config.set_source_browser(app.handle().clone())', 'app.manage(state.clone())', 'async_runtime::spawn(async move {', 'proxy_config.refresh_proxies().await'])
-  assert.match(browser, /window\.label\(\)\s*!=\s*"main"\s*\|\|\s*!matches!\(event,\s*WindowEvent::Destroyed\)/)
+  assert.match(browser, /fn close_for_exit\(/)
   assert.match(browser, /label\.starts_with\(WINDOW_PREFIX\)/)
   assert.match(browser, /webview\.destroy\(\)/)
   assert.match(browser, /\.on_download\(/)

@@ -3,6 +3,14 @@ use super::relations::RepositoryRelation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LocalModSnapshot {
+    pub generation: u64,
+    pub mods: Vec<InstalledMod>,
+    #[serde(default)]
+    pub diy_level_target: Option<String>,
+}
+
 /// 一个 DLL 在安装预览里的角色：真正的 BepInEx 插件，还是纯依赖。
 ///
 /// 这个枚举是角色判定的唯一权威：MOD 预览与地图包里的随包插件都按同一份

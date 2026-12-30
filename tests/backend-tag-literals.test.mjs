@@ -47,7 +47,7 @@ const NON_TAG = new Set([
   'dev.gua.overcooked.diylevel',
   // 历史随包成员退休回归中的真实 IngredientSplitter GUID，不是用户错误 tag。
   'dev.gua.overcooked.diylevel.ingredientsplittermod',
-  // DIYChef uses the same GUID across original and FastInit implementations.
+  // 旧回收记录的清单外模型回归须使用历史插件 GUID；不是错误 tag。
   'dev.gua.overcooked.diychef',
   // 地图发布关系往返测试里的 FastInit 插件 GUID，不是用户错误 tag
   'oc2.diylevel.fastinit',
@@ -68,8 +68,6 @@ const NON_TAG = new Set([
   'bundled.example', 'disabled.example', 'fast.example', 'first.example',
   'invalid.example', 'raw.example', 'release.example', 'remote.example',
   'second.example', 'selected.example', 'slow.example', 'halfwritten.json.tmp', 'stage.tmp',
-  // 暖暖目录监听应忽略的原子写盘临时文件名，不是用户错误 tag。
-  'prefer.txt.tmp',
   'dll.disabled',
   // Unity's streamed texture file and the rendered-cache eviction fixtures.
   'resources.assets.resS', 'current.bin', 'old.bin',

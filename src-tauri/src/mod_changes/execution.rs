@@ -14,10 +14,11 @@ use std::{fs, path::Path, time::Instant};
 use tauri::{AppHandle, Emitter};
 
 pub(crate) fn execute(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     state: &AppState,
     id: &str,
     recovery_approval: Option<&str>,
+    overwrite_approval: Option<&str>,
     mut report: impl FnMut(ChangeApplicationProgress),
 ) -> ChangeApplicationOutcome {
     let mut progress = ChangeApplicationProgress::new(id);
@@ -27,6 +28,7 @@ pub(crate) fn execute(
         state,
         id,
         recovery_approval,
+        overwrite_approval,
         |update| {
             progress.retain_terminal(&update);
             report(update);
@@ -41,17 +43,24 @@ pub(crate) fn execute(
 }
 
 fn execute_inner(
-    app: &AppHandle,
+    app: Option<&AppHandle>,
     state: &AppState,
     id: &str,
     recovery_approval: Option<&str>,
+    overwrite_approval: Option<&str>,
     report: impl FnMut(ChangeApplicationProgress),
     replan_available: &mut bool,
 ) -> Result<OperationResult, String> {
     let mut lease = SessionLease::take(state, id)?;
     let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
     let was_prepared = session.plan.prepared;
-    if let Err(error) = commit_with_recovery(state, session, recovery_approval, report) {
+    if let Err(error) = commit_approved(
+        state,
+        session,
+        recovery_approval,
+        overwrite_approval,
+        report,
+    ) {
         if was_prepared && !session.plan.prepared {
             finish_session(state, &mut lease);
             return Err("modChanges.transactionApplyFailed".into());
@@ -75,10 +84,12 @@ fn execute_inner(
             })
         });
     finish_session(state, &mut lease);
-    let _ = app.emit(
-        "mod-changes-applied",
-        serde_json::json!({ "map_toggle_only": map_toggle_only }),
-    );
+    if let Some(app) = app {
+        let _ = app.emit(
+            "mod-changes-applied",
+            serde_json::json!({ "map_toggle_only": map_toggle_only }),
+        );
+    }
     Ok(OperationResult {
         ok: true,
         message: "modChanges.completed".into(),
@@ -129,10 +140,21 @@ pub(super) fn commit(
     commit_with_recovery(state, session, None, report)
 }
 
+#[cfg(test)]
 pub(super) fn commit_with_recovery(
     state: &AppState,
     session: &mut PlanSession,
     recovery_approval: Option<&str>,
+    report: impl FnMut(ChangeApplicationProgress),
+) -> Result<(), String> {
+    commit_approved(state, session, recovery_approval, None, report)
+}
+
+fn commit_approved(
+    state: &AppState,
+    session: &mut PlanSession,
+    recovery_approval: Option<&str>,
+    overwrite_approval: Option<&str>,
     report: impl FnMut(ChangeApplicationProgress),
 ) -> Result<(), String> {
     let op = session.operation_id().to_owned();
@@ -145,7 +167,15 @@ pub(super) fn commit_with_recovery(
         session.mutations.as_ref().map_or(0, Vec::len)
     );
     let mut step = "validate_plan";
-    let outcome = commit_inner(state, session, recovery_approval, report, &trace, &mut step);
+    let outcome = commit_inner(
+        state,
+        session,
+        recovery_approval,
+        overwrite_approval,
+        report,
+        &trace,
+        &mut step,
+    );
     match &outcome {
         Ok(()) => log::info!(
             "整链应用完成 op={op} plan={plan} elapsed_ms={}",
@@ -160,6 +190,7 @@ fn commit_inner(
     state: &AppState,
     session: &mut PlanSession,
     recovery_approval: Option<&str>,
+    overwrite_approval: Option<&str>,
     report: impl FnMut(ChangeApplicationProgress),
     trace: &OperationTrace<'_>,
     step: &mut &'static str,
@@ -192,6 +223,7 @@ fn commit_inner(
             .verify(state, session, solved)?;
     }
     *step = "verify_frozen_payloads";
+    super::drop_overwrite::verify_sources(session)?;
     preparation::verify_fingerprints(&session.payload_fingerprints)?;
     *step = "validate_solution";
     inventory::validate_solution(state, session, solved, &session.unbound_toggle_roots())?;
@@ -225,14 +257,7 @@ fn commit_inner(
     };
     check_game()?;
     *step = "verify_installed_revision";
-    freshness::check_revision(
-        state,
-        session,
-        &root,
-        &scope,
-        false,
-        session.mutations.as_deref(),
-    )?;
+    freshness::check_revision(state, session, &root, &scope, session.mutations.as_deref())?;
     *step = "verify_recovery_scope";
     let verify_recovery = |session: &PlanSession,
                            changes: &[super::application_progress::OwnedMutation],
@@ -248,6 +273,8 @@ fn commit_inner(
             .ok_or("modChanges.notPrepared")?,
         None,
     )?;
+    *step = "verify_overwrite_approval";
+    super::drop_overwrite::authorize(session, &roots, overwrite_approval)?;
     *step = "consume_approval";
     let changes = session.mutations.take().ok_or("modChanges.notPrepared")?;
     // Consuming frozen mutations consumes approval, including prepare failures.
@@ -340,6 +367,8 @@ fn commit_inner(
         let check_targets = || -> Result<(), String> {
             transaction_stage.set("verify_live_claims_before_write");
             check_game()?;
+            super::drop_overwrite::verify_sources(session)?;
+            super::drop_overwrite::verify_identities(session, &roots)?;
             let claims_started = Instant::now();
             let _phase = time_phase(op, "chain_verify_live_claims");
             verify_recovery(session, &changes, Some(&transaction_id))?;

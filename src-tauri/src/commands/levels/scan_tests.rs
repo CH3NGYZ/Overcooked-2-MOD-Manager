@@ -65,7 +65,7 @@ fn migration_requires_current_completed_plugin_scan_and_pure_scanning_never_move
     let ws = Workspace::new();
     assert_eq!(
         prepare_level_set_scan(&ws.state).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     assert!(ws.legacy().is_dir());
     ws.publish(true);
@@ -79,7 +79,7 @@ fn migration_requires_current_completed_plugin_scan_and_pure_scanning_never_move
     ws.state.invalidate_local_mod_snapshot().unwrap();
     assert_eq!(
         prepare_level_set_scan(&ws.state).unwrap_err(),
-        "diychef.staleScan"
+        "mods.staleScan"
     );
     assert!(
         ws.legacy().is_dir(),

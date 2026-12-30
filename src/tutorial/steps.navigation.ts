@@ -26,10 +26,6 @@ export const sidebarNavSteps = {
     id: 'sidebar-rename', titleKey: 'tutorial.chrome.rename.title', bodyKey: 'tutorial.chrome.rename.body',
     target: '[data-tutorial="nav-rename"]', placement: 'right', padding: 0,
   },
-  diychef: {
-    id: 'sidebar-diychef', titleKey: 'tutorial.chrome.diychef.title', bodyKey: 'tutorial.chrome.diychef.body',
-    target: '[data-tutorial="nav-diychef"]', placement: 'right', padding: 0,
-  },
   tools: {
     id: 'sidebar-tools', titleKey: 'tutorial.chrome.tools.title', bodyKey: 'tutorial.chrome.tools.body',
     target: '[data-tutorial="nav-tools"]', placement: 'right', padding: 0,

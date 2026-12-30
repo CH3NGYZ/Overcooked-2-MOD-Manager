@@ -54,11 +54,14 @@ pub(crate) fn list(state: &AppState) -> Result<Vec<RecoveryEntry>, String> {
 }
 
 fn can_plan(entry: &RecoveryEntry) -> bool {
-    entry.archived || entry.scope_known && entry.state != RecoveryDecisionState::Abandoned
+    entry.archived || entry.scope_known && entry.state == RecoveryDecisionState::Paused
 }
 
-fn blocks_unscoped_write(entry: &RecoveryEntry) -> bool {
-    !entry.archived && (entry.state != RecoveryDecisionState::Automatic || !entry.scope_known)
+fn blocks_unscoped_write(entry: &RecoveryEntry, allow_automatic: bool) -> bool {
+    !entry.archived
+        && (!allow_automatic
+            || entry.state != RecoveryDecisionState::Automatic
+            || !entry.scope_known)
         || entry.archived
             && entry
                 .paths
@@ -66,26 +69,51 @@ fn blocks_unscoped_write(entry: &RecoveryEntry) -> bool {
                 .any(|path| path.kind != transaction::RecoveryPathKind::Journal)
 }
 
+/// This gate never replays recovery. Only a known pause or an archive can
+/// coexist with a new plan. Committing also checks current path overlaps.
 pub(super) fn records_for_plan(
     state: &AppState,
     own_transaction: Option<&str>,
 ) -> Result<Vec<RecoveryEntry>, String> {
-    let mut entries = list(state).map_err(gate_error)?;
-    entries.retain(|entry| Some(entry.id.as_str()) != own_transaction);
-    if !entries.iter().all(can_plan) {
-        return Err(REQUIRED.into());
+    let transaction_root = state.config.mod_change_transactions_dir();
+    let read = |roots: Option<&TransactionRoots>| {
+        let mut entries =
+            transaction::list_recoveries(&transaction_root, roots).map_err(gate_error)?;
+        entries.retain(|entry| Some(entry.id.as_str()) != own_transaction);
+        if !entries.iter().all(can_plan) {
+            return Err(REQUIRED.into());
+        }
+        Ok(entries)
+    };
+    // Reject a pending Automatic journal before loading settings (which can
+    // repair or migrate config). Keep the selected-root scope check for reviewed records.
+    let entries = read(None)?;
+    if entries.is_empty() {
+        return Ok(entries);
     }
-    Ok(entries)
+    match selected_roots(state) {
+        Ok(roots) => read(Some(&roots)),
+        Err(_) => Ok(entries), // Preserve inspection against the journal's own roots.
+    }
 }
 
-/// Call while holding operation. Failed automatic recovery is retried without a global gate.
+/// Call while holding operation. The caller may already have tried recovery.
 pub(crate) fn check_unscoped_write(state: &AppState) -> Result<(), String> {
+    check_unscoped(state, true)
+}
+
+/// Background writes must defer rather than recover an unreviewed transaction.
+pub(crate) fn check_background_write(state: &AppState) -> Result<(), String> {
+    check_unscoped(state, false)
+}
+
+fn check_unscoped(state: &AppState, allow_automatic: bool) -> Result<(), String> {
     // Journal protection does not depend on the selected game. Avoid loading a
     // configuration here: loading can repair or migrate it even on rejection.
     if transaction::list_recoveries(&state.config.mod_change_transactions_dir(), None)
         .map_err(gate_error)?
         .iter()
-        .any(blocks_unscoped_write)
+        .any(|entry| blocks_unscoped_write(entry, allow_automatic))
     {
         return Err(REQUIRED.into());
     }
@@ -97,14 +125,6 @@ pub(crate) fn protect_recovery_material(
     paths: &[std::path::PathBuf],
 ) -> Result<(), String> {
     super::recovery_scope::protect_unscoped_writes(state, paths)
-}
-
-/// Call while holding operation. Known pauses/archives only allow planning;
-/// committing requires an independent, fresh path check.
-pub(super) fn ensure_plannable(state: &AppState) -> Result<bool, String> {
-    let recovered = try_automatic(state)?;
-    records_for_plan(state, None)?;
-    Ok(recovered)
 }
 
 pub(crate) fn ensure_recovered(state: &AppState) -> Result<bool, String> {

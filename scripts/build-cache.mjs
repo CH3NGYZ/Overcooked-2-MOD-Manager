@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { BUILD_KEYS, RELEASE_OWNER, RELEASE_REPO } from './release-lib.mjs'
 
 export const MAX_CACHE_BYTES = 1800 * 1024 * 1024
-export const CACHE_DIRECTORY = 'src-tauri/target/ci-build-cache-artifact'
+export const CACHE_DIRECTORY = 'target/ci-build-cache-artifact'
+// Existing Actions caches restore into the pre-workspace directory.
 const legacyDirectory = 'src-tauri/target/ci-build-cache'
 const manifestReserve = 64 * 1024
 const prefix = 'oc2-build-v2-'
@@ -18,7 +19,7 @@ const workflow = '.github/workflows/build.yml'
 // Only the migration fallback uses the lockfile-based Actions cache key.
 function dependencyHash(root) {
   const hash = createHash('sha256')
-  for (const file of ['package-lock.json', 'src-tauri/Cargo.lock']) {
+  for (const file of ['package-lock.json', 'Cargo.lock']) {
     hash.update(readFileSync(join(root, file)))
   }
   return hash.digest('hex').slice(0, 12)
@@ -67,10 +68,10 @@ function entryPath(base, path) {
 }
 
 export function cacheContext({ root = process.cwd(), target, cargoHome = process.env.CARGO_HOME || join(homedir(), '.cargo'),
-  npmCache = process.env.NPM_CONFIG_CACHE || join(process.env.RUNNER_TEMP || join(root, 'src-tauri/target'), 'oc2-npm-cache'), rustc } = {}) {
+  npmCache = process.env.NPM_CONFIG_CACHE || join(process.env.RUNNER_TEMP || join(root, 'target'), 'oc2-npm-cache'), rustc } = {}) {
   cacheKeyPrefix(target)
   root = resolve(root)
-  const targetRoot = join(root, 'src-tauri/target')
+  const targetRoot = join(root, 'target')
   const cache = join(root, CACHE_DIRECTORY)
   noLinks(root, cache)
   return {
@@ -93,7 +94,7 @@ function accepted(scope, path, legacy = false) {
   if (['npm', 'crates', 'index', 'sources'].includes(scope)) return true
   const [directory, name] = path.split('/')
   // Old Actions caches could include build/app and binaries named after the product.
-  const appOutput = legacy ? /^(lib)?app[-_.]/ : /^(?:lib)?(?:app|OC2ModManager)(?:$|[-_.])/i
+  const appOutput = legacy ? /^(lib)?app[-_.]/ : /^(?:lib)?(?:app|OC2ModManager|oc2[-_]native)(?:$|[-_.])/i
   return ['deps', 'build', '.fingerprint'].includes(directory) && name
     && !appOutput.test(name) && !path.endsWith('.lock')
 }

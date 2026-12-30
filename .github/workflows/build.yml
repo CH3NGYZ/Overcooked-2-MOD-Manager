@@ -141,21 +141,21 @@ jobs:
         shell: bash
         run: node scripts/build-cache.mjs restore "$CACHE_TARGET" legacy
 
-      - name: Install frontend dependencies
+      - name: Install the Tauri packaging and signing CLI
         run: npm ci
 
-      - name: Frontend and release-script regression tests
+      - name: Native, host, and release-script contracts
         run: npm test
 
       - name: Rust regression tests
         shell: bash
         run: |
-          mkdir -p src-tauri/target/verification/tmp
-          export TEMP="$PWD/src-tauri/target/verification/tmp"
+          mkdir -p target/verification/tmp
+          export TEMP="$PWD/target/verification/tmp"
           export TMP="$TEMP"
           export TMPDIR="$TEMP"
-          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-          cargo test --manifest-path src-tauri/Cargo.toml --lib --locked --jobs 1
+          cargo fmt --all -- --check
+          cargo test --locked -p app --lib --jobs 1 -- --test-threads=1
 
       - name: Prepare and verify signing for non-release package tests
         if: inputs.mode == 'test'
@@ -180,7 +180,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.signing == 'configured' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.signing == 'configured' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
-          node scripts/build-release.mjs build --target ${{ matrix.target }} --bundles ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'nsis' || 'app,dmg' }} 2>&1 | tee src-tauri/target/verification/package-test/tauri-build.log
+          node scripts/build-release.mjs build --target ${{ matrix.target }} --bundles ${{ matrix.target == 'x86_64-pc-windows-msvc' && 'nsis' || 'app,dmg' }} 2>&1 | tee target/verification/package-test/tauri-build.log
           node scripts/ci-packages.mjs collect ${{ matrix.target }}
 
       - name: Upload package-test artifacts
@@ -188,7 +188,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: package-test-${{ matrix.target }}
-          path: src-tauri/target/verification/package-test/artifacts/
+          path: target/verification/package-test/artifacts/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -198,7 +198,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: package-build-log-${{ matrix.target }}
-          path: src-tauri/target/verification/package-test/tauri-build.log
+          path: target/verification/package-test/tauri-build.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -251,7 +251,7 @@ jobs:
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'src-tauri/target' }
+          $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
           $binary = (Get-Item -LiteralPath (Join-Path $targetRoot 'x86_64-pc-windows-msvc/release/OC2ModManager.exe')).FullName
           $output = Join-Path $env:RUNNER_TEMP "oc2-msix-$([guid]::NewGuid().ToString('N'))"
           $package = & ./scripts/package-msix.ps1 -BinaryPath $binary -Version $env:RELEASE_VERSION -OutputDirectory $output
@@ -323,14 +323,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: package-test-*
-          path: src-tauri/target/verification/package-test/downloads
+          path: target/verification/package-test/downloads
       - name: Verify all three builds and three signed updater formats
         env:
           OC2_CI_SIGNING_MODE: ${{ inputs.signing || 'configured' }}
-        run: node scripts/ci-packages.mjs verify src-tauri/target/verification/package-test/downloads
+        run: node scripts/ci-packages.mjs verify target/verification/package-test/downloads
       - uses: actions/upload-artifact@v7
         with:
           name: three-platform-package-summary
-          path: src-tauri/target/verification/package-test/summary/
+          path: target/verification/package-test/summary/
           if-no-files-found: error
           retention-days: 7

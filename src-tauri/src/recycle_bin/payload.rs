@@ -1,32 +1,40 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use walkdir::WalkDir;
 
-use super::errors::{UNSAFE_PATH, VERIFY_FILES, io_error};
-use super::file_io::matches_fingerprint;
-use super::paths::{
-    checked_path_for, is_link, record_directory, validate_absolute_path, validate_absolute_path_for,
+use super::errors::{UNSAFE_PATH, VERIFY_FILES};
+use super::paths::{is_link, validate_absolute_path_for};
+use super::records::RecycleRecord;
+#[cfg(test)]
+use super::{
+    errors::io_error,
+    file_io::matches_fingerprint,
+    paths::{checked_path_for, record_directory, validate_absolute_path},
+    records::load_record,
 };
-use super::records::{RecycleRecord, load_record};
 use crate::file_check;
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct VerifiedPayloadFile {
     pub(crate) relative: String,
     pub(crate) path: PathBuf,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct VerifiedPayloadRecord {
     pub(crate) id: String,
     pub(crate) deleted_at: String,
     pub(crate) game_path: PathBuf,
     pub(crate) files: Vec<VerifiedPayloadFile>,
-    pub(crate) diychef_resources_imported: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn verified_payload_records(
     root: &Path,
     game_root: &Path,
@@ -69,7 +77,7 @@ pub(crate) fn verified_payload_records(
                 continue;
             }
         };
-        if record.state != super::records::RecordState::Ready || record.diychef_resources_imported {
+        if record.state != super::records::RecordState::Ready {
             continue;
         }
         // Metadata filtering only selects candidates. A matching record still
@@ -110,6 +118,7 @@ pub(crate) fn verified_payload_records(
     Ok(verified)
 }
 
+#[cfg(test)]
 fn verify_record_payload(
     root: &Path,
     id: &str,
@@ -137,7 +146,6 @@ fn verify_record_payload(
         deleted_at: record.deleted_at.clone(),
         game_path,
         files,
-        diychef_resources_imported: record.diychef_resources_imported,
     })
 }
 

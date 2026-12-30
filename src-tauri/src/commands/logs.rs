@@ -10,10 +10,11 @@ use std::sync::{Mutex, OnceLock};
 use tauri_plugin_log::{Target, TargetKind, fern};
 
 mod audit;
+mod crash;
 mod files;
 mod history;
 
-pub(crate) use audit::{trace_ipc, trace_native_drop};
+pub(crate) use crash::RendererCrash;
 
 static HISTORY: OnceLock<Mutex<History>> = OnceLock::new();
 
@@ -175,25 +176,6 @@ pub async fn write_frontend_log(level: String, message: String) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn record_ipc_failure(command: String, elapsed_ms: u32, rejected: bool, tag: Option<String>) {
-    let Some(command) = audit::command_name(&command) else {
-        return;
-    };
-    let tag = tag
-        .as_deref()
-        .filter(|tag| crate::locale_tag::is_bare_tag(tag))
-        .unwrap_or("unclassified");
-    let status = if rejected {
-        "rejected"
-    } else {
-        "returned_not_ok"
-    };
-    log::warn!(
-        "[ipc] 命令未成功：command={command}，status={status}，tag={tag}，elapsed_ms={elapsed_ms}（界面回执）"
-    );
-}
-
-#[tauri::command]
 pub fn record_file_drop(
     result: audit::FileDropResult,
     update_stage: audit::UpdateStage,
@@ -215,11 +197,7 @@ pub(crate) fn install_panic_logger() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         previous(panic);
-        let line = format!(
-            "[{}][panic] {panic}\n",
-            Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
-        );
-        let line = mask_owned_proxy_hosts(&line);
+        let line = crash::host_panic_report(panic);
         // A panic could be unwinding the thread currently holding HISTORY.
         if let Some(mut history) = HISTORY.get().and_then(|history| history.try_lock().ok())
             && history.append(LogKind::Crash, line.as_bytes()).is_ok()

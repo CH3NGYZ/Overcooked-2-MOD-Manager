@@ -9,7 +9,11 @@ fn main() {
     embed_publish_config();
     embed_gitcode_oauth();
     link_windows_test_manifest();
-    tauri_build::build()
+    // GPUI already embeds a per-monitor DPI manifest with Common Controls v6.
+    // Keep Tauri's version and icon resources, but only one RT_MANIFEST.
+    let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+        .expect("build desktop resources")
 }
 
 fn embed_download_defaults() {

@@ -54,8 +54,6 @@ fn locked_ipc_allows_update_recovery_and_quit_but_not_new_work_or_unknown_comman
         "open_app_update_website_and_exit",
         "exit_app",
         "cancel_download",
-        "validate_diychef_draft",
-        "save_diychef_config",
         "retry_mod_change_recovery",
     ] {
         assert!(!requires_current(allowed), "{allowed}");
@@ -63,10 +61,6 @@ fn locked_ipc_allows_update_recovery_and_quit_but_not_new_work_or_unknown_comman
     for denied in [
         "evaluate_mod_changes",
         "execute_mod_changes",
-        "open_diychef_editor",
-        "initialize_diychef_config",
-        "delete_diychef_resource",
-        "migrate_diychef_resources",
         "install_local_mod",
         "launch_normal",
         "launch_no_mod",
@@ -75,7 +69,6 @@ fn locked_ipc_allows_update_recovery_and_quit_but_not_new_work_or_unknown_comman
         "migrate_manager_data",
         "clear_all_config",
         "relaunch_as_admin",
-        "open_devtools",
         "future_business_command",
     ] {
         assert!(requires_current(denied), "{denied}");

@@ -1,4 +1,4 @@
-//! Platform resource discovery shared by map and chef preview providers.
+//! Platform resource discovery for map previews.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::Metadata,
@@ -57,7 +57,7 @@ pub(crate) fn game_sources(game: &Path) -> Vec<PathBuf> {
 
 /// The source list and its metadata come from the same enumeration. Callers
 /// that need invalidation must not rediscover and stat every file afterwards.
-pub(crate) fn game_source_metadata(
+fn game_source_metadata(
     game: &Path,
     max_files: usize,
     max_path_bytes: usize,

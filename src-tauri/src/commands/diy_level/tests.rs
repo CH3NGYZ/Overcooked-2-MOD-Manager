@@ -89,7 +89,7 @@ fn pending_or_ambiguous_scans_do_not_choose_a_historical_or_first_directory() {
     let first = fixture.plugin("First", "2.0", true);
     let second = fixture.plugin("Second", "2.0", false);
     assert!(
-        matches!(get_diy_level_info_blocking(&fixture.state), Err(error) if error == "diychef.staleScan")
+        matches!(get_diy_level_info_blocking(&fixture.state), Err(error) if error == "mods.staleScan")
     );
     fixture.publish(vec![first, second]);
     assert!(

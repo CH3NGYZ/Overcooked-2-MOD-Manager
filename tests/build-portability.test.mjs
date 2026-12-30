@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { BUILD_KEYS, PLATFORM_KEYS, RELEASE_OWNER, RELEASE_REPO, updateAssetKey } from '../scripts/release-lib.mjs'
+import { BUILD_KEYS, PLATFORM_KEYS, RELEASE_OWNER, RELEASE_REPO, readProject, updateAssetKey } from '../scripts/release-lib.mjs'
 import { buildUpdateKeys, updateFiles } from '../scripts/build-release.mjs'
 import { BuildCacheAPI, cacheContext, cacheKeyPrefix, hydrateCache, snapshotCache } from '../scripts/build-cache.mjs'
 
@@ -13,6 +13,16 @@ test('Cargo config does not require an unprovisioned local compiler wrapper', ()
   const config = source('src-tauri/.cargo/config.toml')
   const active = config.split('\n').filter(line => !line.trimStart().startsWith('#')).join('\n')
   assert.doesNotMatch(active, /^\s*rustc(?:-workspace)?-wrapper\s*=\s*["'][^"']+["']/m)
+})
+
+test('release validation and compiler caching use the desktop workspace', () => {
+  const root = process.cwd()
+  assert.equal(readProject(root).version, JSON.parse(source('package.json')).version)
+  const target = 'x86_64-pc-windows-msvc'
+  const { scopes } = cacheContext({ root, target })
+  assert.equal(scopes.release, join(root, 'target', target, 'release'))
+  assert.equal(scopes.hostRelease, join(root, 'target', 'release'))
+  assert.equal(scopes.debug, join(root, 'target', 'debug'))
 })
 
 test('proxy fixture explicitly restores blocking socket IO with bounded reads and writes', () => {
@@ -34,8 +44,7 @@ test('the release workflow builds Windows x64 and both macOS architectures', () 
   const build = workflow.split('\n  build:\n')[1].split('\n  updater-manifest:')[0]
   assert.match(build, /^    timeout-minutes: 120$/m)
   assert.doesNotMatch(workflow, /apt-get|libwebkit2gtk|libappindicator|libfuse/)
-  const capabilities = JSON.parse(source('src-tauri/capabilities/default.json'))
-  assert.deepEqual(capabilities.platforms.slice().sort(), ['macOS', 'windows'])
+  assert.equal(existsSync(new URL('../src-tauri/capabilities/default.json', import.meta.url)), false)
   assert.match(workflow, /--bundles \$\{\{ matrix\.target == 'x86_64-pc-windows-msvc' && 'nsis' \|\| 'app,dmg' \}\}/)
   assert.match(build, /node scripts\/build-release\.mjs build --target \$\{\{ matrix\.target \}\} --bundles \$\{\{ matrix\.target == 'x86_64-pc-windows-msvc' && 'nsis' \|\| 'app,dmg' \}\}/)
   assert.match(workflow, /Attach unsigned Microsoft Store MSIX to the release draft/)
@@ -193,6 +202,9 @@ test('cache files exclude the shipped application and only restore compiler outp
   put('release', '.fingerprint/dependency-123/lib-dependency')
   put('release', 'build/app-123/out/github_app.rs')
   put('release', 'deps/libapp_lib-123.rlib')
+  put('release', 'deps/liboc2_native-123.rlib')
+  put('hostRelease', 'build/oc2-native-123/out/messages.json')
+  put('debug', '.fingerprint/oc2-native-123/lib-oc2_native')
   put('release', 'deps/OC2ModManager.exe')
   put('release', 'bundle/nsis/manager.exe')
   const manifest = snapshotCache(context)

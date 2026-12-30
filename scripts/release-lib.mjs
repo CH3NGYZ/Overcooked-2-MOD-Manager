@@ -59,7 +59,7 @@ export function readProject(root = process.cwd()) {
     packageLock: json('package-lock.json'),
     tauri,
     cargo: readFileSync(join(root, 'src-tauri/Cargo.toml'), 'utf8'),
-    cargoLock: readFileSync(join(root, 'src-tauri/Cargo.lock'), 'utf8'),
+    cargoLock: readFileSync(join(root, 'Cargo.lock'), 'utf8'),
   })
   return { version, publicKey: tauri.plugins.updater.pubkey }
 }

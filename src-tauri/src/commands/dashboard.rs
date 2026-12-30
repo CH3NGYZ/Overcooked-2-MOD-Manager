@@ -49,7 +49,7 @@ pub async fn get_local_mods(
                 .lock()
                 .map_err(|_| "lock.poisoned".to_string())?;
             if state.config.load_or_default().game != config.game {
-                return Err("diychef.staleScan".into());
+                return Err("mods.staleScan".into());
             }
             state
                 .local_mod_watch
@@ -81,7 +81,7 @@ pub async fn get_local_mods(
         let latest = game::detect_game(&latest_config);
         if latest_config.game != config.game || latest.path.as_deref() != game_info.path.as_deref()
         {
-            return Err("diychef.staleScan".into());
+            return Err("mods.staleScan".into());
         }
         let installed = reconcile_local_mods(&state, installed);
         let snapshot = state

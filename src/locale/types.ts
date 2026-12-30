@@ -43,7 +43,6 @@ export type DomainMessages = Record<string, Localized>
  */
 export const DOMAINS = [
   'modChanges',
-  'diychef',
   'levelPreview',
   'mapVersion',
   'startup',     // 启动地区与源可达性预检

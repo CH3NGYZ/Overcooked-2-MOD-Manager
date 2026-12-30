@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    fs,
+    fs, io,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -633,6 +633,76 @@ fn framework_directory_migration_and_sibling_package_replacement_commit_together
             .exists()
     );
     assert!(!has_pending(&w.journal_root).unwrap());
+}
+
+#[test]
+fn pending_child_deletion_retries_only_the_empty_directory_operation() {
+    let workspace = Workspace::new();
+    let directory = workspace.stage.join("empty");
+    fs::create_dir(&directory).unwrap();
+    let mut attempts = 0;
+    durable::remove_empty_directory_with(&directory, || {
+        attempts += 1;
+        if attempts == 1 {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        fs::remove_dir(&directory)
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert!(!directory.exists());
+}
+
+#[test]
+fn a_replaced_directory_cannot_be_removed_by_a_late_retry() {
+    let workspace = Workspace::new();
+    let root = workspace.stage;
+    let directory = root.join("empty");
+    fs::create_dir(&directory).unwrap();
+    let mut attempts = 0;
+    let result = durable::remove_empty_directory_with(&directory, || {
+        attempts += 1;
+        fs::rename(&directory, root.join("original"))?;
+        fs::create_dir(&directory)?;
+        Err(io::ErrorKind::DirectoryNotEmpty.into())
+    });
+    assert_eq!(result.unwrap_err(), paths::UNSAFE);
+    assert_eq!(attempts, 1);
+    assert!(directory.is_dir());
+}
+
+#[test]
+fn cleanup_does_not_retry_without_an_initial_directory_identity() {
+    let workspace = Workspace::new();
+    let directory = workspace.stage.join("late");
+    let mut attempts = 0;
+    let result = durable::remove_empty_directory_with(&directory, || {
+        attempts += 1;
+        fs::create_dir(&directory)?;
+        Err(io::ErrorKind::DirectoryNotEmpty.into())
+    });
+    assert_eq!(result.unwrap_err(), paths::IO_ERROR);
+    assert_eq!(attempts, 1);
+    assert!(directory.is_dir());
+}
+
+#[test]
+fn new_children_survive_cleanup_and_unrelated_errors_are_not_retried() {
+    let workspace = Workspace::new();
+    let directory = workspace.stage.join("payload");
+    fs::create_dir(&directory).unwrap();
+    let added = directory.join("new.txt");
+    fs::write(&added, b"keep").unwrap();
+    assert!(remove_empty_directory(&directory).is_err());
+    assert_eq!(fs::read(added).unwrap(), b"keep");
+
+    let mut attempts = 0;
+    let result = durable::remove_empty_directory_with(&directory, || {
+        attempts += 1;
+        Err(io::ErrorKind::PermissionDenied.into())
+    });
+    assert!(result.is_err());
+    assert_eq!(attempts, 1);
 }
 
 #[test]

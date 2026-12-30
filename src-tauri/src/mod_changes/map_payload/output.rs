@@ -267,6 +267,29 @@ pub(in crate::mod_changes) fn mutations(
             ));
             continue;
         }
+        if batch.local_drop && old.is_some_and(|old| key(old) == key(&target)) {
+            let target = game(&target);
+            crate::mod_changes::drop_overwrite::check_regular(roots, &target, &external.node_id)?;
+            let expected = if has_active {
+                active_before
+            } else {
+                inactive_before
+            };
+            let source = StagedFile::capture(source)?;
+            reserve(&mut targets, &target, &external.node_id)?;
+            if expected != source.fingerprint {
+                result.push(OwnedMutation::for_node(
+                    Mutation::File(FileChange {
+                        target,
+                        source: Some(source),
+                        expected,
+                        require_single_link: true,
+                    }),
+                    &external.node_id,
+                ));
+            }
+            continue;
+        }
         if let Some(old) = old {
             if key(old) != key(&target) {
                 push_file(

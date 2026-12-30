@@ -26,7 +26,6 @@ fn directory_records_restore_related_manifests_but_cannot_claim_unmoved_files() 
         &workspace.game,
         &["BepInEx/plugins/Bundle".into()],
         "directory".into(),
-        false,
     )
     .unwrap();
     let directory = workspace.recycle.join(&record.id);

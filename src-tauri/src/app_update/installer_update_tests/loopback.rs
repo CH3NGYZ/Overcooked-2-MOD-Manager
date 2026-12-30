@@ -1,4 +1,5 @@
 use super::*;
+use crate::http_diagnostics::HttpRequestExt;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -117,8 +118,11 @@ impl Server {
                             let _ = socket.write_all(body);
                         }
                     } else {
-                        let _ = socket
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        // Each worker reads one request. The next mirror must use a new
+                        // connection even if it starts before this worker drops the socket.
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
                     }
                 }));
             }
@@ -156,6 +160,18 @@ impl Drop for Server {
         self.stop.store(true, Ordering::Release);
         self.worker.take().unwrap().join().unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_missing_mirror_does_not_offer_its_socket_for_reuse() {
+    let server = Server::new(HashMap::new());
+    let reply = client()
+        .get(format!("{}/missing", server.base))
+        .send_logged_metadata()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 404);
+    assert_eq!(reply.headers()["connection"], "close");
 }
 
 #[tokio::test]

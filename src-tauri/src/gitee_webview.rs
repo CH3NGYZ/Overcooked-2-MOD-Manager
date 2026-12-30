@@ -107,11 +107,8 @@ pub(crate) struct TopicBrowser<R: Runtime> {
     options: BrowserOptions,
 }
 
-pub(crate) fn close_with_main<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
-    if window.label() != "main" || !matches!(event, WindowEvent::Destroyed) {
-        return;
-    }
-    for (label, webview) in window.app_handle().webview_windows() {
+pub(crate) fn close_for_exit<R: Runtime>(app: &AppHandle<R>) {
+    for (label, webview) in app.webview_windows() {
         if label.starts_with(WINDOW_PREFIX) && webview.destroy().is_err() {
             log::debug!("管理器已关闭，Gitee 验证窗口已结束或无法再次关闭");
         }

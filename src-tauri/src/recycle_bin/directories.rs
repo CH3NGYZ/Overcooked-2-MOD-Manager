@@ -2,18 +2,25 @@
 use super::{
     errors::io_error,
     file_io::write_atomic,
-    manifests::{all_active_manifests, original_manifest, read_active_manifest},
-    paths::{checked_path, file_key, is_link, normalize_relative, record_directory},
-    records::{RecordState, RecycleRecord, RelatedManifest, StagedFile, load_record, save_record},
+    manifests::original_manifest,
+    paths::{checked_path, file_key, normalize_relative, record_directory},
+    records::{RecordState, RecycleRecord, StagedFile, load_record, save_record},
+};
+#[cfg(test)]
+use super::{
+    manifests::{all_active_manifests, read_active_manifest},
+    paths::is_link,
+    records::RelatedManifest,
     staging::stage_with_related_manifests,
 };
+#[cfg(test)]
+use crate::models::ModRecycleEntry;
 use crate::{
     archive::InstallManifest,
     level_sets::{RegisteredLevelSetPlugin, map_resources::MapResource},
     mod_changes::transaction::{
         Fingerprint, StagedFile as TransactionFile, copy_verified, stage_tree_with_fingerprints,
     },
-    models::ModRecycleEntry,
 };
 use std::{
     collections::HashSet,
@@ -21,7 +28,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) fn directory_files(game: &Path, relative: &str) -> Result<Vec<String>, String> {
+#[cfg(test)]
+fn directory_files(game: &Path, relative: &str) -> Result<Vec<String>, String> {
     let directory = checked_path(game, relative)?;
     if !directory.is_dir() {
         return Err("mods.fileMissing".into());
@@ -198,7 +206,7 @@ fn finish_snapshot(
         map_plugins: Vec::new(),
         files,
         state: RecordState::Ready,
-        diychef_resources_imported: false,
+        legacy_archive: false,
     };
     match snapshot {
         Snapshot::Map(resources, plugins) => {
@@ -232,13 +240,13 @@ fn finish_snapshot(
     Ok((id, record_dir))
 }
 
+#[cfg(test)]
 pub(crate) fn recycle_directories(
     root: &Path,
     manifests: &Path,
     game: &Path,
     directories: &[String],
     name: String,
-    diychef_resources_imported: bool,
 ) -> Result<ModRecycleEntry, String> {
     let files = directories
         .iter()
@@ -290,7 +298,6 @@ pub(crate) fn recycle_directories(
         files,
         None,
         related,
-        diychef_resources_imported,
         &mut || Ok(()),
     )?;
     for directory in directories {

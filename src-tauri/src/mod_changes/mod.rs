@@ -5,6 +5,7 @@ pub(crate) mod bundled_display;
 pub(crate) mod candidates;
 pub(crate) mod diy_repair;
 pub(crate) mod downloaded_source;
+mod drop_overwrite;
 pub(crate) mod evaluate;
 pub(crate) mod evidence;
 pub(crate) mod execution;

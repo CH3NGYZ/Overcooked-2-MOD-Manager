@@ -23,7 +23,6 @@ mod concurrency;
 mod config;
 mod direct_mod;
 mod diy_maintenance;
-mod diychef;
 // 展示用路径归一化：送给前端的路径只从这里出口，不参与 I/O
 mod display_path;
 mod dns;
@@ -39,6 +38,7 @@ mod gitee_community;
 mod gitee_webview;
 mod github_proxies;
 mod github_proxy_runtime;
+mod gpui_host;
 mod http_diagnostics;
 mod http_user_agent;
 mod install_guard;
@@ -48,7 +48,6 @@ mod level_sets;
 mod directory_watch;
 mod level_watch;
 mod locale_tag;
-mod main_webview;
 mod manager_data;
 // 地图仓库源（与 repository_sources 对称：源树、相对路径、Release 刷新）
 mod map_sources;
@@ -93,13 +92,16 @@ mod wine;
 use tauri::{Emitter, Manager};
 use tauri_plugin_log::{Target, TargetKind};
 
-macro_rules! audited_handler {
-    ($($command:path),* $(,)?) => {
-        commands::logs::trace_ipc(tauri::generate_handler![$($command),*], &[$(stringify!($command)),*])
-    };
-}
-
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(oc2_native::protocol::RENDERER_ARG.as_ref()) {
+        oc2_native::run(crate::releases::compare_release_versions, || {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = app_update::staged::mac_quit::install_renderer() {
+                eprintln!("无法为 GPUI 注册 macOS 退出处理：{error}");
+            }
+        });
+        return;
+    }
     #[cfg(windows)]
     app_update::staged::windows::run_if_requested();
     install_guard::run_if_requested();
@@ -119,6 +121,7 @@ pub fn run() {
     };
     #[cfg(target_os = "macos")]
     let skip_legacy_migration = _data_session.skip_legacy_migration;
+    let allow_legacy_preferences = _data_session.completed_reset_token.is_none();
     let data_startup = _data_session.startup_diagnostics.clone();
     let data_operation_completed = _data_session.completed_operation_diagnostics.clone();
     let data_operation_failure = _data_session.failure_diagnostics.clone();
@@ -138,29 +141,11 @@ pub fn run() {
      * 以管理员身份重启（见 `relaunch_as_admin` 命令）。
      */
     let context = tauri::generate_context!();
-    let preference_reset =
-        manager_data::webview_reset_script(_data_session.completed_reset_token, context.config());
     let mut builder = tauri::Builder::default()
-        .append_invoke_initialization_script(preference_reset)
-        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
-        .plugin(tauri_plugin_dialog::init())
-        .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                }
-                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
-                    event
-                {
-                    commands::logs::trace_native_drop(paths);
-                }
-            }
-            // Keep the main window alive even before the frontend close owner
-            // has registered. App confirms drafts, then calls exit_app; that
-            // command restores pending map files before allowing process exit.
-            gitee_webview::close_with_main(window, event);
-            webview_download::close_with_main(window, event);
-        });
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            let _ = app.emit("manager-activate", ());
+        }))
+        .plugin(tauri_plugin_dialog::init());
     // An MSIX package must never expose updater plugin IPCs that can launch an
     // independent installer. Keep the same policy as check/install commands.
     match app_update::distribution::current() {
@@ -185,6 +170,14 @@ pub fn run() {
                 user_paths::migrate_legacy_root()
             };
             let data_root = user_paths::root()?;
+            if allow_legacy_preferences
+                && config::existing_config_path(&data_root)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                app.manage(gpui_host::PreviousInstall);
+            }
             let logs_directory = user_paths::logs_dir()?;
             let history_target = commands::logs::start(&logs_directory, &data_root)?;
             app.handle().plugin(
@@ -228,7 +221,8 @@ pub fn run() {
                 .asset_watch
                 .sync(app.handle(), &state.config.load_or_default().developer);
             download::preferred_ip::start(app.handle().clone(), proxy_config.clone());
-            main_webview::create(app)?;
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let mut recovery_changes = state.mod_change_recovery_events.subscribe();
             let mut latest = *recovery_changes.borrow_and_update();
             let recovery_events = app.handle().clone();
@@ -292,259 +286,18 @@ pub fn run() {
                     crate::file_check::log_path(&logs_directory)
                 );
             }
-            set_initial_window_size(app);
-            present_startup_window(app);
-            game_state::start_observer(app.handle().clone());
+            match gpui_host::start(app.handle()) {
+                Ok(()) => game_state::start_observer(app.handle().clone()),
+                Err(error) => {
+                    log::error!("无法启动 GPUI 窗口：{error}");
+                    commands::system::exit_renderer_session(app.handle().clone(), true);
+                }
+            }
             Ok(())
         })
-        .invoke_handler(audited_handler![
-            commands::mod_changes::evaluate_mod_changes,
-            commands::mod_changes::preview_mod_install_note,
-            commands::mod_changes::plan_mod_changes,
-            commands::mod_changes::prepare_mod_changes,
-            commands::mod_changes::execute_mod_changes,
-            commands::mod_changes::cancel_mod_changes,
-            commands::mod_changes::get_mod_change_recoveries,
-            commands::mod_changes::pause_mod_change_recovery,
-            commands::mod_changes::retry_mod_change_recovery,
-            commands::mod_changes::abandon_mod_change_recovery,
-            commands::diy_maintenance::inspect_diy_maintenance,
-            commands::diy_maintenance::repair_diy_levels,
-            commands::diy_maintenance::backup_diy_savefiles,
-            commands::dashboard::get_dashboard,
-            commands::dashboard::get_local_mods,
-            download::preferred_ip::get_preferred_ip_status,
-            download::preferred_ip::restart_preferred_ip_benchmark,
-            commands::diychef_editor::open_diychef_editor,
-            commands::diychef_editor::migrate_diychef_resources,
-            commands::diychef_editor::initialize_diychef_config,
-            commands::diychef_editor::validate_diychef_draft,
-            commands::diychef_editor::save_diychef_config,
-            commands::diychef_editor::delete_diychef_resource,
-            commands::diychef_preview::get_diychef_preview,
-            commands::diychef_preview::read_diychef_preview_asset,
-            commands::diychef_preview::clear_diychef_cache,
-            commands::diychef_thumbnail::diychef_thumbnail_cache,
-            commands::diychef_thumbnail::get_diychef_preview_fingerprint,
-            commands::dashboard::rebind_local_mods,
-            commands::dashboard::get_mod_updates,
-            commands::settings::get_config,
-            commands::settings::get_install_language,
-            commands::cache::get_cache_usage,
-            commands::cache::clear_cache,
-            commands::manager_data::get_manager_data_directory,
-            commands::manager_data::open_manager_data_directory,
-            commands::manager_data::clear_all_config,
-            commands::manager_data::migrate_manager_data,
-            commands::logs::list_log_files,
-            commands::logs::read_log,
-            commands::logs::copy_log_file,
-            commands::logs::clear_log,
-            commands::logs::write_frontend_log,
-            commands::logs::record_ipc_failure,
-            commands::logs::record_file_drop,
-            commands::mods_local::save_mod_note,
-            commands::mods_local::install_local_mod,
-            direct_mod::install_online_mod,
-            mod_preview::commands::analyze_mod_source,
-            mod_preview::commands::confirm_mod_install,
-            mod_preview::commands::cancel_mod_preview,
-            commands::mods_local::uninstall_local_mod,
-            commands::mods_local::uninstall_mod_dll,
-            commands::recycle::get_mod_recycle_bin,
-            commands::recycle::restore_recycled_mod,
-            commands::recycle::delete_recycled_mod,
-            commands::recycle::delete_all_recycled_mods,
-            commands::mods_local::toggle_local_mod,
-            commands::mods_local::toggle_local_mod_package,
-            commands::mods_local::set_all_local_mods_enabled,
-            commands::settings::save_settings,
-            commands::settings::refresh_github_proxies,
-            commands::settings::save_tokens,
-            commands::game::detect_game,
-            commands::game::check_crossover_running,
-            commands::game::set_game_path,
-            commands::game::reset_game_path,
-            commands::mod_repository_releases::refresh_mod_repository,
-            commands::relations::sync_dependency_snapshots,
-            community::commands::refresh_community_repositories,
-            community::commands::cancel_community_search,
-            map_publish::authorization::start_publish_authorization,
-            map_publish::authorization::poll_publish_authorization,
-            map_publish::authorization::cancel_publish_authorization,
-            map_publish::session::map_publish_state,
-            map_publish::session::check_publish_session,
-            map_publish::session::sign_out_map_publish,
-            map_publish::repositories::list_publish_repositories,
-            map_publish::releases::list_publish_releases,
-            map_publish::releases::save_publish_release,
-            map_publish::releases::delete_publish_release,
-            map_publish::assets::upload_publish_asset,
-            map_publish::assets::delete_publish_asset,
-            map_publish::zip::inspect_publish_zip,
-            map_publish::zip::stage_publish_zip,
-            repository_readme::get_repository_readme,
-            repository_readme::cancel_repository_readme,
-            commands::mod_repository_releases::get_repository_releases,
-            commands::bepinex::install_bepinex,
-            commands::bepinex::repair_native_bepinex_overlay,
-            commands::bepinex::uninstall_bepinex,
-            commands::bepinex::backup_bepinex,
-            commands::bepinex::restore_bepinex,
-            commands::bepinex::delete_bepinex_backup,
-            commands::mod_repository_install::install_mod_repository,
-            commands::download::cancel_download,
-            commands::download::control_download_race,
-            commands::mod_repository_install::uninstall_repository,
-            commands::mod_repositories::export_mod_repositories,
-            commands::mod_repositories::export_mod_repositories_to_file,
-            commands::mod_repositories::copy_mod_repositories,
-            commands::clipboard::read_clipboard,
-            commands::clipboard::copy_text,
-            commands::clipboard::copy_image,
-            commands::colorful_name::colorful_name_ready,
-            commands::colorful_name::push_colorful_name,
-            commands::mod_repositories::preview_mod_repository_import,
-            commands::mod_repositories::import_mod_repositories,
-            commands::repository_sources::clear_repository_source_cache,
-            commands::repository_sources::import_repository_source,
-            commands::repository_sources::save_repository_source,
-            commands::repository_sources::save_repository_sources,
-            commands::repository_sources::delete_repository_source,
-            commands::repository_sources::reorder_repository_sources,
-            commands::mod_repositories::save_mod_repository,
-            commands::mod_repositories::delete_mod_repository,
-            commands::game::launch_normal,
-            commands::game::stop_game,
-            commands::game::refresh_game_state,
-            commands::game::launch_no_mod,
-            commands::game::restore_mod,
-            commands::game::switch_winhttp,
-            commands::paths::open_game_directory,
-            commands::paths::open_mod_directory,
-            commands::paths::open_bepinex_directory,
-            commands::avatars::get_repository_avatars,
-            commands::avatars::clear_repository_avatars,
-            commands::diy_level::get_diy_level_info,
-            commands::levels::get_level_sets,
-            commands::levels::get_level_compression_progress,
-            commands::levels::inspect_level_common_cleanup,
-            commands::levels::apply_level_common_cleanup,
-            commands::levels::get_level_compression_recoveries,
-            commands::levels::retry_level_compression_recovery,
-            commands::levels::ignore_level_compression_recovery,
-            commands::levels::get_level_set_preview,
-            commands::levels::get_level_preview_detail,
-            commands::levels::set_level_set_enabled,
-            commands::levels::set_all_level_sets_enabled,
-            commands::drop_source::classify_drop_source,
-            commands::map_install::import_level_sets,
-            commands::levels::open_level_set_directory,
-            commands::levels::delete_level_set,
-            commands::levels::flatten_level_sets,
-            commands::levels::clear_level_set_cache,
-            commands::developer::change_developer_source,
-            commands::developer::probe_developer_source,
-            commands::developer::refresh_developer_source,
-            commands::maps::get_maps,
-            commands::maps::discover_map_sources,
-            api_scheduler::set_repository_api_focus,
-            commands::maps::refresh_map_sources,
-            commands::maps::refresh_map_releases,
-            commands::map_install::stage_map_release,
-            commands::map_install::stage_map_source,
-            commands::map_install::discard_map_source,
-            commands::diy_level::set_diy_level_enabled,
-            commands::diy_level::open_diy_level_directory,
-            commands::diy_level::backup_diy_level,
-            commands::diy_level::restore_diy_level,
-            commands::diy_level::delete_diy_level_backup,
-            commands::diy_level::uninstall_diy_level,
-            commands::mod_settings::open_mod_file_location,
-            commands::mod_settings::open_mod_logs_directory,
-            commands::mod_settings::read_mod_config,
-            commands::mod_settings::save_mod_config,
-            commands::mod_settings::read_bepinex_config,
-            commands::mod_settings::save_bepinex_config,
-            commands::paths::open_backup_directory,
-            commands::system::open_external_page,
-            commands::announcements::get_announcements,
-            commands::system_notifications::show_system_notification,
-            commands::update::open_release_page,
-            commands::update::get_app_distribution,
-            commands::update::open_app_update_website,
-            commands::update::open_update_repository,
-            commands::system::exit_app,
-            commands::system::open_devtools,
-            commands::settings::reset_ui,
-            commands::system::permission_status,
-            commands::system::refresh_user_region,
-            commands::system::probe_startup_source,
-            commands::system::cancel_startup_probe,
-            commands::system::relaunch_as_admin,
-            commands::update::check_app_update,
-            commands::update::stage_app_update,
-            commands::update::open_app_update_website_and_exit,
-            commands::system::apply_staged_app_update,
-        ])
         .build(context)
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested {
-                code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
-                let _ = main_webview::request_quit(app);
-            }
-        });
-}
-
-/// Start the manager at 80% of the current monitor's work area while keeping
-/// the configured 1280x720 minimum. This runs once during startup; later UI
-/// zoom changes are handled inside the webview and never resize the window.
-fn set_initial_window_size<R: tauri::Runtime>(app: &tauri::App<R>) {
-    let Some(window) = app.get_webview_window("main") else {
-        log::warn!("Unable to find the main window while applying startup size");
-        return;
-    };
-    if window.is_maximized().unwrap_or(false) {
-        return;
-    }
-    let Ok(Some(monitor)) = window.current_monitor() else {
-        log::warn!("Unable to detect the current monitor while applying startup size");
-        return;
-    };
-    let work_area = monitor.work_area();
-    let scale_factor = monitor.scale_factor().max(1.0);
-    let width = (f64::from(work_area.size.width) * 0.8 / scale_factor).max(1280.0);
-    let height = (f64::from(work_area.size.height) * 0.8 / scale_factor).max(720.0);
-    if let Err(error) = window.set_size(tauri::LogicalSize::new(width, height)) {
-        log::warn!("Unable to apply startup window size: {error}");
-        return;
-    }
-    if let Err(error) = window.center() {
-        log::warn!("Unable to center startup window: {error}");
-    }
-}
-
-/// Bring the manager to the foreground once during startup without changing
-/// its normal z-order. `show` and `set_focus` only request foreground focus;
-/// the window is never made always-on-top.
-fn present_startup_window<R: tauri::Runtime>(app: &tauri::App<R>) {
-    let Some(window) = app.get_webview_window("main") else {
-        log::warn!("Unable to find the main window while presenting it at startup");
-        return;
-    };
-    if let Err(error) = window.unminimize() {
-        log::debug!("Unable to restore the main window before startup focus: {error}");
-    }
-    if let Err(error) = window.show() {
-        log::warn!("Unable to show the main window at startup: {error}");
-    }
-    if let Err(error) = window.set_focus() {
-        log::warn!("Unable to focus the main window at startup: {error}");
-    }
+        .run(gpui_host::keep_host_alive);
 }
 
 /// 当前进程是否已具备管理员权限。

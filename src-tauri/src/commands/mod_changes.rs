@@ -70,6 +70,7 @@ pub(crate) async fn execute_mod_changes(
     state: State<'_, AppState>,
     plan_id: String,
     recovery_approval: Option<String>,
+    overwrite_approval: Option<String>,
     on_update: tauri::ipc::Channel<ChangeApplicationProgress>,
 ) -> Result<ChangeApplicationOutcome, String> {
     let state = state.inner().clone();
@@ -78,10 +79,11 @@ pub(crate) async fn execute_mod_changes(
     tauri::async_runtime::spawn_blocking(move || {
         let _cache = cache;
         crate::mod_changes::execution::execute(
-            &app,
+            Some(&app),
             &state,
             &plan_id,
             recovery_approval.as_deref(),
+            overwrite_approval.as_deref(),
             move |progress| {
                 // Closing the UI cannot abort or invalidate the filesystem transaction.
                 let _ = on_update.send(progress);

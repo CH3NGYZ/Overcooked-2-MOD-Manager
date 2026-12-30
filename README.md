@@ -5,7 +5,7 @@
 # OC2ModHub
 
 A desktop companion for **Overcooked! 2**.<br />
-Install MODs, explore custom maps, customize your chefs, and keep your setup organized.
+Install MODs, explore custom maps, and keep your setup organized.
 
 **English** · **[简体中文](README.zh-CN.md)**
 
@@ -15,8 +15,6 @@ Install MODs, explore custom maps, customize your chefs, and keep your setup org
 **[Website](https://oc2modmanager.ch3ng.top/)** · **[Download](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases/latest)** · **[Release notes](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/releases)** · **[Report an issue](https://github.com/CH3NGYZ/Overcooked-2-MOD-Manager/issues)**
 
 </div>
-
-![Overview in English](assets/readme/overview-en.webp)
 
 ## Download & get started
 
@@ -51,12 +49,11 @@ The built-in guided tour introduces the main pages. You can replay the tour or o
 | Feature | What you can do |
 | --- | --- |
 | Colorful names | Style individual characters with colors and sizes, preview the result, copy rich-text output, reuse name history, and send it to a compatible running Colorful Name MOD. |
-| DIYChef Settings | Preview native and custom chefs, enable or disable them, reorder the lineup, choose a default, pair hats, use multi-selection, undo changes, and configure lobby chef switching. DIYChef 2.4.0 or later supports saving while the game is running. |
 | Map publishing | Prepare map ZIPs, edit collection information and version-specific dependencies, and manage releases and ZIP assets in an existing GitHub or GitCode repository. Open **Tools → Map publishing** to begin. |
 | Appearance & language | Choose light, dark, or system appearance, an accent color, and interface zoom. The interface supports 12 languages. |
 | Game setup | Select or detect the game directory, configure launch behavior, and manage the framework setup for the selected installation. |
 
-Colorful names, DIYChef customization, and custom maps use their corresponding game MODs. The manager provides the editing and management interface.
+Colorful names and custom maps use their corresponding game MODs. The manager provides the editing and management interface.
 
 ## Maintenance & settings
 
@@ -67,18 +64,12 @@ Colorful names, DIYChef customization, and custom maps use their corresponding g
 | Sources & downloads | Manage MOD/map sources, import or export supported source settings, configure API credentials, download timeouts, network access, and processing concurrency. |
 | Manager updates | Check for updates, download in the background, read the changelog, and choose when to install. |
 | Logs & diagnostics | View backend, frontend, and crash logs, inspect MOD logs, and open developer tools for troubleshooting. |
-| Data & caches | Open or migrate the manager data directory, clear repository-avatar/map/chef caches, reset configuration, and restore the default window layout. |
+| Data & caches | Open or migrate the manager data directory, clear repository avatar and map caches, reset configuration, and restore the default window layout. |
 | Help & feedback | Revisit tutorials, find feedback channels, and support development from the Tools page. |
 
-## Screenshots
+## Building the desktop app
 
-Captured from the **2.5.13 frontend** in English using the built-in tutorial sample data. The screenshots show the current interface with a consistent dark theme.
-
-| Installed MODs | Custom-map catalog |
-| --- | --- |
-| [![Installed MODs in English](assets/readme/mods-en.webp)](assets/readme/mods-en.webp) | [![Custom-map catalog in English](assets/readme/maps-en.webp)](assets/readme/maps-en.webp) |
-| **DIYChef Settings** | **Colorful names** |
-| [![DIYChef Settings in English](assets/readme/diychef-en.webp)](assets/readme/diychef-en.webp) | [![Colorful names in English](assets/readme/rename-en.webp)](assets/readme/rename-en.webp) |
+The [Cargo workspace](Cargo.toml) builds the GPUI interface in [src-gpui](src-gpui/) and the manager host in [src-tauri](src-tauri/). The [native development guide](src-gpui/README.md) covers Windows and macOS setup, running the full application and trying the interface offline.
 
 ## Sources & feedback
 

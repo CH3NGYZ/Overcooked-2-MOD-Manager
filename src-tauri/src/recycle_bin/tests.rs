@@ -109,7 +109,6 @@ fn duplicate_plugin(file: &str, version: &str) -> crate::models::InstalledMod {
 mod delete;
 mod duplicates;
 mod file_io;
-mod legacy_resources;
 mod links;
 mod map_resources;
 mod payload;

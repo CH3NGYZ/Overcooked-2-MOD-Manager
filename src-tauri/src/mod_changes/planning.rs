@@ -246,7 +246,6 @@ fn create_inner(
     let mut lease = SessionLease::creating(state)?;
     let recovery_revisions = {
         let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
-        super::guard::ensure_plannable(state)?;
         super::recovery_scope::revisions(&super::guard::records_for_plan(state, None)?)
     };
     *step = "installed_inventory";

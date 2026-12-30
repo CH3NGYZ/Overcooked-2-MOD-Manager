@@ -93,9 +93,23 @@ pub(super) fn prepare(
         };
         entry.check_available(records)?;
         if let Some(source) = entry.current(roots)? {
-            let snapshot = changes.previous.entry(map.node_id.clone()).or_default();
-            snapshot.files.push(source.clone());
-            snapshot.entries.push(entry.clone());
+            let exact_drop_replacement = batches.iter().any(|batch| {
+                batch.local_drop
+                    && batch
+                        .maps
+                        .iter()
+                        .any(|candidate| candidate.node_id == map.node_id)
+                    && batch.exclusive_resource_owner.is_some()
+                    && batch
+                        .extra_files
+                        .iter()
+                        .any(|path| path_key(Path::new(path)) == compared_path)
+            });
+            if !exact_drop_replacement {
+                let snapshot = changes.previous.entry(map.node_id.clone()).or_default();
+                snapshot.files.push(source.clone());
+                snapshot.entries.push(entry.clone());
+            }
             retiring.insert(compared_path, (&map.node_id, index, source.fingerprint));
             dropped.insert(index);
         }
@@ -134,15 +148,21 @@ pub(super) fn prepare(
             dropped.insert(index);
         }
         let target = game(prior.map_or(relative.as_str(), |(_, entry)| entry.path.as_str()));
+        let local_exact = batch.local_drop && exclusive.is_some();
         let expected = if let Some((_, _, fingerprint)) = retiring.remove(&compared_path) {
             fingerprint
         } else {
             let existing = Fingerprint::capture(&target.resolve(roots)?)?;
-            if existing != Fingerprint::Missing {
+            if existing != Fingerprint::Missing
+                && !(local_exact && matches!(existing, Fingerprint::File { .. }))
+            {
                 return Err(occupied_target(&existing).report("map-import", &target.relative));
             }
-            Fingerprint::Missing
+            existing
         };
+        if local_exact && expected != Fingerprint::Missing {
+            crate::mod_changes::drop_overwrite::check_regular(roots, &target, "map-import")?;
+        }
         let source = StagedFile::capture(batch.stage_root.join(relative))?;
         let item = if let Some((owner, map)) = exclusive {
             let entry = MapResource::capture(target.relative.clone(), owner.clone(), &source)?;
@@ -153,6 +173,9 @@ pub(super) fn prepare(
             None
         };
         reserve(targets, &target, "map-import")?;
+        if local_exact && expected == source.fingerprint {
+            continue;
+        }
         changes.writes.push(OwnedMutation::new(
             Mutation::File(FileChange {
                 target,
@@ -214,8 +237,8 @@ fn prepare_plugins(
         let target_key = path_key(Path::new(&crate::mods::canonical_dll_name(&plugin.dll)));
         let replacement = batches
             .iter()
-            .flat_map(|batch| &batch.external)
-            .find(|external| {
+            .flat_map(|batch| batch.external.iter().map(|external| (*batch, external)))
+            .find(|(_, external)| {
                 session
                     .trusted
                     .files
@@ -248,10 +271,19 @@ fn prepare_plugins(
             return Err(InstallBlock::PathOwned.report(&map.node_id, &path));
         }
 
-        if replacement.is_some() {
-            let previous = changes.previous.entry(map.node_id.clone()).or_default();
-            previous.files.push(file);
-            previous.plugins.push(plugin.clone());
+        if let Some((batch, external)) = replacement {
+            let canonical = crate::mods::canonical_dll_name(&external.target);
+            let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
+            let target = if output::external_enabled(solved, external)? {
+                canonical
+            } else {
+                crate::mods::disabled_dll_file(&canonical)
+            };
+            if !batch.local_drop || key(&target) != key(&path) {
+                let previous = changes.previous.entry(map.node_id.clone()).or_default();
+                previous.files.push(file);
+                previous.plugins.push(plugin.clone());
+            }
         } else {
             let target = game(&path);
             reserve(targets, &target, &map.node_id)?;

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { updateFiles } from './build-release.mjs'
 import { BUILD_KEYS, PLATFORM_KEYS, RELEASE_OWNER, RELEASE_REPO, collectUpdateAssets, readProject, updateManifest, verifyUpdateSignature } from './release-lib.mjs'
 
-const workDirectory = 'src-tauri/target/verification/package-test'
+const workDirectory = 'target/verification/package-test'
 const reportName = 'package-test-report.json'
 
 function checkedWorkspacePath(root, relative) {
@@ -106,7 +106,7 @@ export function collectPackageTest(target, root = process.cwd(), commit = proces
   checkedCommit(commit)
   checkedSigningMode(signingMode)
   if (!BUILD_KEYS[target]) throw new Error('Unsupported package-test build target')
-  const targetRoot = resolve(root, process.env.CARGO_TARGET_DIR || 'src-tauri/target')
+  const targetRoot = resolve(root, process.env.CARGO_TARGET_DIR || 'target')
   const bundle = join(targetRoot, target, 'release/bundle')
   const staging = checkedWorkspacePath(root, `${workDirectory}/artifacts`)
   rmSync(staging, { recursive: true, force: true })

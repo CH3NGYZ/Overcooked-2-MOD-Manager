@@ -379,10 +379,7 @@ impl PreparedTransaction {
         }
         if let Err(error) = remove_temporary(&cleaned.join(recovery_control::DECISION_FILE), true)
             .and_then(|()| remove_temporary(&cleaned.join(durable::JOURNAL_FILE), true))
-            .and_then(|()| {
-                fs::remove_dir(&cleaned)
-                    .map_err(|error| paths::io_at(&cleaned, "remove_cleaned_transaction", error))
-            })
+            .and_then(|()| durable::remove_empty_directory(&cleaned))
         {
             diagnostics::transaction(
                 &self.journal,
@@ -440,7 +437,7 @@ pub(crate) fn remove_private_tree(path: &Path) -> Result<(), String> {
         for entry in fs::read_dir(path).map_err(read_error)? {
             remove_private_tree(&entry.map_err(read_error)?.path())?;
         }
-        fs::remove_dir(path).map_err(|error| paths::io_at(path, "private_cleanup_rmdir", error))?;
+        durable::remove_empty_directory(path)?;
         durable::sync_parent(path)
     } else if metadata.is_file() {
         if metadata.permissions().readonly() {

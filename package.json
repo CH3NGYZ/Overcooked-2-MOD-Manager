@@ -4,37 +4,10 @@
   "version": "2.6.10",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vue-tsc -b && vite build",
-    "preview": "vite preview",
     "tauri": "tauri",
     "test": "node --test \"tests/**/*.test.mjs\""
   },
-  "dependencies": {
-    "@tauri-apps/api": "^2.12.1",
-    "@tauri-apps/plugin-dialog": "^2.8.1",
-    "@types/markdown-it": "^14.2.0",
-    "@vicons/ionicons5": "^0.13.0",
-    "canvas-confetti": "^1.9.4",
-    "highlight.js": "^11.12.0",
-    "html-to-image": "^1.11.13",
-    "markdown-it": "^15.0.3",
-    "mermaid": "^12.2.0",
-    "naive-ui": "^2.42.0",
-    "three": "0.180.0",
-    "vue": "^3.5.42",
-    "vue-i18n": "^11.4.22",
-    "vue-router": "^4.5.0"
-  },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.1",
-    "@types/canvas-confetti": "^1.9.0",
-    "@types/node": "^24.13.3",
-    "@types/three": "0.180.0",
-    "@vitejs/plugin-vue": "^6.0.8",
-    "@vue/tsconfig": "^0.9.0",
-    "typescript": "~6.0.2",
-    "vite": "^8.3.8",
-    "vue-tsc": "^3.3.11"
+    "@tauri-apps/cli": "^2.12.1"
   }
 }

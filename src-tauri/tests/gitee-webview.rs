@@ -1,11 +1,26 @@
 #![cfg(target_os = "windows")]
 
+// The isolated loopback harness does not start the manager's DNS service.
+// This is the same path as production with no WebView proxy configured.
+mod dns {
+    pub fn with_webview_proxy<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+        builder: tauri::WebviewWindowBuilder<'a, R, M>,
+    ) -> tauri::WebviewWindowBuilder<'a, R, M> {
+        builder
+    }
+}
+
+mod gpui_host {
+    pub fn active<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+        use tauri::Manager;
+        app.get_webview_window("main").is_some()
+    }
+}
+
 #[path = "gitee-webview/archive.rs"]
 mod archive;
 #[path = "../src/gitee_webview.rs"]
 mod gitee_webview;
-#[path = "../src/main_webview.rs"]
-mod main_webview;
 #[path = "../src/webview_download.rs"]
 mod webview_download;
 
@@ -21,7 +36,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, WebviewWindow, utils::config::FrontendDist};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use url::Url;
 
 static PRIVILEGED_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -285,6 +300,24 @@ async fn verify_windows(app: &AppHandle, directory: &Path, live: bool) -> Result
         },
     )?;
     let window = discovery_window(app);
+    // A fresh WebView2 profile can still be starting its renderer. Measure the
+    // short interaction deadline from a loaded challenge, not process creation.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let ready = evaluate(
+                &window,
+                "location.pathname === '/waiting' && document.readyState === 'complete'",
+            )
+            .await;
+            if ready.as_deref() == Ok("true") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| "local verification challenge did not finish loading")?;
+    assert!(!window.is_visible().unwrap());
     let read = browser.read_page(waiting.clone(), false);
     let shown = async {
         for _ in 0..50 {
@@ -296,7 +329,10 @@ async fn verify_windows(app: &AppHandle, directory: &Path, live: bool) -> Result
         panic!("verification that needs interaction must become visible");
     };
     let (timeout, _) = tokio::join!(read, shown);
-    assert!(timeout.is_err());
+    assert_eq!(
+        timeout.as_deref().unwrap_err(),
+        "community.giteeVerifyTimeout"
+    );
     drop(browser);
     assert_closed(app).await;
 
@@ -430,16 +466,7 @@ fn run_native_validation(archive_download: bool) {
     let main_server = TopicServer::start();
     let main_url = Url::parse(&main_server.base).unwrap();
     let mut context = tauri::generate_context!();
-    context.config_mut().build.dev_url = Some(main_url.clone());
-    context.config_mut().build.frontend_dist = Some(FrontendDist::Url(main_url));
-    let main = context.config_mut().app.windows.first_mut().unwrap();
-    main.visible = false;
-    main.focus = false;
-    main.data_directory = Some(directory.join(if archive_download {
-        "profile"
-    } else {
-        "anchor"
-    }));
+    let anchor_profile = directory.join(if archive_download { "profile" } else { "anchor" });
     context.config_mut().identifier =
         format!("com.ch3ngyz.oc2.validation.run-{}", uuid::Uuid::new_v4());
     let identifier = context.config().identifier.clone();
@@ -451,14 +478,24 @@ fn run_native_validation(archive_download: bool) {
     let exit_code = tauri::Builder::default()
         .any_thread()
         .on_window_event(|window, event| {
-            gitee_webview::close_with_main(window, event);
-            webview_download::close_with_main(window, event);
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                gitee_webview::close_for_exit(window.app_handle());
+                webview_download::close_for_exit(window.app_handle());
+            }
         })
         .invoke_handler(tauri::generate_handler![privileged_probe])
         .setup(move |app| {
-            main_webview::create(app)?;
+            // The loopback anchor is test-only. Production no longer ships a main webview.
+            let anchor_origin = main_url.origin();
+            let anchor = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(main_url.clone()))
+                .visible(false)
+                .focused(false)
+                .data_directory(anchor_profile.clone())
+                .on_navigation(move |target| target.origin() == anchor_origin)
+                .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                .build()?;
             assert_eq!(app.path().app_local_data_dir()?, directory.join("profile"));
-            assert!(!app.get_webview_window("main").unwrap().is_visible()?);
+            assert!(!anchor.is_visible()?);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 // Always stop the event loop, including assertion panics and stalled WebViews.

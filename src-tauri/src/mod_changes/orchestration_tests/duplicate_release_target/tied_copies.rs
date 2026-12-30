@@ -12,9 +12,7 @@ fn exact_upgrade_cleans_a_renamed_copy_tied_in_version() {
 }
 
 fn assert_tied_copies_upgrade(extra: &str) {
-    let f = same_guid_fastinit_fixture();
-    fs::remove_file(f.game.join(OLDER)).unwrap();
-    retained_repo_copy(&f, "FastInit-legacy-enabled", extra, GUID, "1.9.5");
+    let f = fastinit_with_enabled_copy("FastInit.dll", GUID, (extra, GUID, "1.9.5"), GUID);
     let before = game_and_manifest_bytes(&f);
     let plan = planning::create(&f.state, request(FASTINIT, Some(TARGET), true)).unwrap();
     assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);

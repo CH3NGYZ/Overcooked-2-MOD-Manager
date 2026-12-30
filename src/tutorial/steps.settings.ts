@@ -1,4 +1,4 @@
-import { isMacWindow } from '../platform'
+import { isMacWindow } from '../platform.ts'
 import type { TutorialStep } from './types'
 
 // 先让管理器找到游戏与框架，再讲通用、来源、下载和本地处理性能。

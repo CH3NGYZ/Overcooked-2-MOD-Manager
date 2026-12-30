@@ -106,6 +106,19 @@ async fn direct_download_recovers_from_a_truncated_range_and_preserves_bytes() {
                         assert!(std::time::Instant::now() < deadline, "prefix not written");
                         std::thread::sleep(Duration::from_millis(5));
                     }
+                } else if range == Some((0, BLOCK - 1))
+                    || range == Some((BLOCK + PREFIX, SIZE - 1))
+                {
+                    // Keep both slots busy until neither tail can be split. Otherwise
+                    // a slow runner can turn this retry into several helper requests.
+                    let (body, last) = bytes.split_at(bytes.len() - 1);
+                    socket.write_all(body).unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+                    while observed.transferred() < (SIZE - 2) as u64 {
+                        assert!(std::time::Instant::now() < deadline, "range not written");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    socket.write_all(last).unwrap();
                 } else if range.is_none() {
                     socket.write_all(&bytes).unwrap();
                 } else {

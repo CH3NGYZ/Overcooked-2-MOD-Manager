@@ -123,9 +123,6 @@ pub fn save_settings(
     if let Some(value) = patch.mod_metadata_concurrency {
         config.mod_metadata_concurrency = crate::concurrency::clamp_stored_concurrency(value);
     }
-    if let Some(value) = patch.diychef_preview_concurrency {
-        config.diychef_preview_concurrency = crate::concurrency::clamp_stored_concurrency(value);
-    }
     if let Some(value) = patch.map_compression_concurrency {
         config.map_compression_concurrency = crate::concurrency::clamp_stored_concurrency(value);
     }
@@ -144,7 +141,6 @@ pub fn save_settings(
         .config
         .save_with_selection(&mut config, patch.region.as_deref(), patch.data_provider)
         .map_err(|e| e.to_string())?;
-    crate::diychef::preview::configure_concurrency(config.diychef_preview_concurrency);
     if let Some(previous_path) = previous_game_path {
         log::info!(
             "[config] 游戏设置已保存：运行方式={previous_game_runtime:?}→{:?}，游戏路径={previous_path}→{}",

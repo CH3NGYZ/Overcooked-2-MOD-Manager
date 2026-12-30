@@ -1,4 +1,4 @@
-use super::delete::remove_entry_directory;
+use super::delete::{Payload, remove_entry_directory};
 use super::errors::{VERIFY_FILES, WRITE_RESTORED_FILE, io_error, log_failure, log_path};
 use super::file_io::matches_fingerprint;
 use super::file_io::move_tracked;
@@ -23,6 +23,25 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+/// Read-only journal gate; run before recovering any pending game changes.
+pub(crate) fn preflight_restore(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let directory = record_directory(root, id)?;
+    let record = load_record(&directory, id)?;
+    ensure_restorable(&record)?;
+    original_manifest(&directory, &record)?;
+    Ok(PathBuf::from(record.game_path))
+}
+
+fn ensure_restorable(record: &super::records::RecycleRecord) -> Result<(), String> {
+    if record.state == RecordState::Restored {
+        return Err("recycle.recordMissing".into());
+    }
+    if record.legacy_archive && record.package_id.is_none() {
+        return Err(super::errors::INVALID_RECORD.into());
+    }
+    Ok(())
+}
+
 pub fn restore(
     root: &Path,
     manifests_dir: &Path,
@@ -34,14 +53,7 @@ pub fn restore(
         record_directory(root, id).inspect_err(|error| failed("定位回收记录", root, error))?;
     let mut record = load_record(&directory, id)
         .inspect_err(|error| failed("读取回收记录", &directory, error))?;
-    if record.state == RecordState::Restored {
-        failed(
-            "读取回收记录（已恢复）",
-            &directory,
-            "recycle.recordMissing",
-        );
-        return Err("recycle.recordMissing".into());
-    }
+    ensure_restorable(&record).inspect_err(|error| failed("检查回收记录", &directory, error))?;
     validate_absolute_path(game_root)
         .inspect_err(|error| failed("检查当前游戏目录", game_root, error))?;
     let recorded_game = PathBuf::from(&record.game_path);
@@ -227,7 +239,7 @@ pub fn restore(
         return Err(error);
     }
     // The restored journal is hidden if cleanup fails; recovered files are never deleted.
-    if let Err(error) = remove_entry_directory(&directory) {
+    if let Err(error) = remove_entry_directory(&directory, Payload::Vacated) {
         failed(
             "清理已恢复的回收目录（已恢复文件保持原位）",
             &directory,

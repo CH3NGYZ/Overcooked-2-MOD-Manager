@@ -21,7 +21,6 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -111,8 +110,9 @@ pub(super) struct RecycleRecord {
     pub(super) map_plugins: Vec<RegisteredLevelSetPlugin>,
     pub(super) files: Vec<StagedFile>,
     pub(super) state: RecordState,
-    #[serde(default)]
-    pub(super) diychef_resources_imported: bool,
+    // Persisted by older builds even for ordinary records. Accept it only on read.
+    #[serde(rename = "diychef_resources_imported", default, skip_serializing)]
+    pub(super) legacy_archive: bool,
 }
 
 impl RecycleRecord {
@@ -243,20 +243,6 @@ pub(super) fn load_record(directory: &Path, id: &str) -> Result<RecycleRecord, S
     Ok(record)
 }
 
-pub(crate) fn set_diychef_resources_imported(
-    root: &Path,
-    id: &str,
-    imported: bool,
-) -> Result<(), String> {
-    let directory = record_directory(root, id)?;
-    let mut record = load_record(&directory, id)?;
-    if record.state != RecordState::Ready {
-        return Err(INVALID_RECORD.into());
-    }
-    record.diychef_resources_imported = imported;
-    save_record(&directory, &record)
-}
-
 pub fn list(root: &Path) -> Result<Vec<ModRecycleEntry>, String> {
     log::debug!("读取 MOD 回收站");
     validate_absolute_path(root)?;
@@ -276,10 +262,4 @@ pub fn list(root: &Path) -> Result<Vec<ModRecycleEntry>, String> {
     }
     entries.sort_by(|left, right| right.deleted_at.cmp(&left.deleted_at));
     Ok(entries)
-}
-
-pub fn original_game_path(root: &Path, id: &str) -> Result<PathBuf, String> {
-    let directory = record_directory(root, id)?;
-    let record = load_record(&directory, id)?;
-    Ok(PathBuf::from(record.game_path))
 }

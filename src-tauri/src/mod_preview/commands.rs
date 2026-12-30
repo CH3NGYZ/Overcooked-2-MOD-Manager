@@ -14,33 +14,58 @@ use uuid::Uuid;
 pub async fn analyze_mod_source(
     state: State<'_, AppState>,
     source: ModSource,
+    drop_id: Option<Uuid>,
     on_update: tauri::ipc::Channel<crate::archive::DownloadProgress>,
 ) -> Result<ModPreview, String> {
-    cleanup_stale_previews(&state);
-    let (local_path, file_name) = match source.kind {
-        ModSourceKind::Local => {
-            let path = PathBuf::from(source.value.trim());
-            if !path.is_file() {
-                return Err("mods.fileMissing".into());
-            }
-            let name = path
-                .file_name()
-                .and_then(|value| value.to_str())
-                .ok_or("mods.invalidFileName")?
-                .to_string();
-            (path, name)
-        }
-        ModSourceKind::Url => {
-            let (path, name) = crate::archive::channel_download_progress(
-                true,
-                on_update,
-                crate::direct_mod::download_for_preview(&state, &source.value),
-            )
-            .await?;
-            (path, name)
-        }
-    };
-    let downloaded = matches!(source.kind, ModSourceKind::Url)
+    if matches!(source.kind, ModSourceKind::Local) {
+        let state = state.inner().clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            analyze_local(&state, &source.value, drop_id)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    if drop_id.is_some() {
+        return Err("modChanges.targetChanged".into());
+    }
+    let (path, name) = crate::archive::channel_download_progress(
+        true,
+        on_update,
+        crate::direct_mod::download_for_preview(&state, &source.value),
+    )
+    .await?;
+    analyze_staged(&state, path, name, ModSourceKind::Url, None)
+}
+
+pub(crate) fn analyze_local(
+    state: &AppState,
+    value: &str,
+    drop_id: Option<Uuid>,
+) -> Result<ModPreview, String> {
+    let path = PathBuf::from(value.trim());
+    if !path.is_file() {
+        return Err("mods.fileMissing".into());
+    }
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or("mods.invalidFileName")?
+        .to_owned();
+    let dropped = state
+        .downloaded_sources
+        .take_drop(drop_id, &path, Source::DroppedMod)?;
+    analyze_staged(state, path, name, ModSourceKind::Local, dropped)
+}
+
+fn analyze_staged(
+    state: &AppState,
+    local_path: PathBuf,
+    file_name: String,
+    kind: ModSourceKind,
+    dropped: Option<(PathBuf, Fingerprint)>,
+) -> Result<ModPreview, String> {
+    cleanup_stale_previews(state);
+    let downloaded = matches!(kind, ModSourceKind::Url)
         .then(|| Fingerprint::capture(&local_path))
         .transpose()?;
     let extension = source_extension(&file_name).ok_or("modPreview.unknownType")?;
@@ -48,11 +73,7 @@ pub async fn analyze_mod_source(
         return Err("modPreview.unsupportedType".into());
     }
 
-    log::info!(
-        "开始解析 MOD 安装源：类型={:?}，文件名={}",
-        source.kind,
-        file_name
-    );
+    log::info!("开始解析 MOD 安装源：类型={:?}，文件名={}", kind, file_name);
     let workers =
         crate::concurrency::workers_from(state.config.load_or_default().mod_metadata_concurrency);
     let mut preview = if extension == "dll" {
@@ -78,6 +99,22 @@ pub async fn analyze_mod_source(
             &path,
             fingerprint,
             Source::ModUrl,
+            &preview.file_name,
+        )?;
+    }
+    if let Some((original, expected)) = dropped {
+        let path = preview_root(state)
+            .join(&preview.preview_id)
+            .join(&preview.file_name);
+        let fingerprint = Fingerprint::capture(&path)?;
+        if fingerprint != expected || Fingerprint::capture(&original)? != expected {
+            return Err("modChanges.targetChanged".into());
+        }
+        state.downloaded_sources.record(
+            Uuid::parse_str(&preview.preview_id).map_err(|_| "modPreview.invalidId")?,
+            &path,
+            fingerprint,
+            Source::LocalModPreview(original),
             &preview.file_name,
         )?;
     }

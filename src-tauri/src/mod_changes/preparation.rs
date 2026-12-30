@@ -55,28 +55,30 @@ async fn prepare_session(
     step: &mut &'static str,
 ) -> Result<ChangePlan, PreparationError> {
     let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
-    if session.plan.prepared {
-        log::info!(
-            "整链复用已准备方案 op={} plan={}",
-            trace.op,
-            session.plan.plan_id
-        );
-        return Ok(session.plan.clone());
-    }
     if session.plan.result.status != SolveStatus::Ready {
         return Err("modChanges.notPrepared".into());
     }
-    progress.synchronize(session);
-    let before = approval_signature(session)?;
-    let initial_plan = session.plan.plan_id.clone();
-    let initial_actions = session.plan.result.actions.len();
+    if !session.plan.prepared {
+        progress.synchronize(session);
+    }
     // Check the live target before resolving. Recheck inputs early when the
     // next round can start network work. Otherwise freezing checks them once
     // the solver has selected the payloads it will use.
     let fresh_state = state.clone();
-    *step = "verify_initial_revision_and_payloads";
+    *step = if session.plan.prepared {
+        "verify_reused_recovery_scope"
+    } else {
+        "verify_initial_revision_and_payloads"
+    };
     let session = lease.session.take().ok_or("modChanges.planExpired")?;
     let (session, outcome) = tauri::async_runtime::spawn_blocking(move || {
+        if session.plan.prepared {
+            let outcome = (|| {
+                let _operation = fresh_state.operation.lock().map_err(|_| "lock.poisoned")?;
+                recovery_scope::check_plan_revisions(&fresh_state, &session, None).map(drop)
+            })();
+            return (session, outcome);
+        }
         let may_download = session.solved.as_ref().is_none_or(|solved| {
             solved.nodes.iter().any(|node| {
                 node.current
@@ -92,6 +94,17 @@ async fn prepare_session(
     lease.session = Some(session);
     outcome?;
     let session = lease.session.as_mut().ok_or("modChanges.planExpired")?;
+    if session.plan.prepared {
+        log::info!(
+            "整链复用已准备方案 op={} plan={}",
+            trace.op,
+            session.plan.plan_id
+        );
+        return Ok(session.plan.clone());
+    }
+    let before = approval_signature(session)?;
+    let initial_plan = session.plan.plan_id.clone();
+    let initial_actions = session.plan.result.actions.len();
     archive::start_download();
     for (node, payload) in &session.payloads {
         session.verified_payloads.insert(
@@ -530,6 +543,7 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
     session.plan.recovery_conflicts = review.conflicts;
     session.plan.recovery_approval = review.approval;
     session.plan.file_changes = super::file_changes::planned_file_changes(&roots, &changes)?;
+    session.plan.overwrite_approval = super::drop_overwrite::review(session, &roots, &changes)?;
     session.mutations = Some(changes);
     Ok(())
 }
@@ -541,7 +555,6 @@ fn verify_preparation_freshness(
     check_payloads: bool,
 ) -> Result<(), String> {
     let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
-    let recovered = guard::ensure_plannable(state)?;
     recovery_scope::check_plan_revisions(state, session, None)?;
     let (root, config) = freshness::current_target(state)?;
     let scope = freshness::check_scope(state, session, &root, &config)?;
@@ -549,14 +562,15 @@ fn verify_preparation_freshness(
         return Err("levelSet.recoveryRequired".into());
     }
     if check_payloads {
+        super::drop_overwrite::verify_sources(session)?;
         verify_fingerprints(&session.payload_fingerprints)?;
     }
-    freshness::check_revision(state, session, &root, &scope, recovered, frozen)
+    freshness::check_revision(state, session, &root, &scope, frozen)
 }
 
 pub(crate) fn ensure_fresh(state: &AppState, expected: &str) -> Result<(), String> {
     let _operation = state.operation.lock().map_err(|_| "lock.poisoned")?;
-    guard::ensure_plannable(state)?;
+    guard::records_for_plan(state, None)?;
     let (root, config) = freshness::current_target(state)?;
     if inventory::revision(state, &root, &config)? != expected {
         return Err("modChanges.targetChanged".into());
@@ -647,6 +661,11 @@ pub(super) fn approval_signature(session: &PlanSession) -> Result<Vec<u8>, Strin
         members,
         &session.plan.retired_mod_copies,
         &session.plan.untracked_overwrites,
+        session
+            .plan
+            .overwrite_approval
+            .as_ref()
+            .map(|approval| &approval.paths),
         session
             .plan
             .file_conflict_removals

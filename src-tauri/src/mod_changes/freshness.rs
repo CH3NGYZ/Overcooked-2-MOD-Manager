@@ -47,7 +47,6 @@ pub(super) fn check_revision(
     session: &PlanSession,
     root: &Path,
     scope: &str,
-    recovered: bool,
     frozen: Option<&[super::application_progress::OwnedMutation]>,
 ) -> Result<(), String> {
     let disk = inventory::disk_revision(state, root, scope)?;
@@ -59,14 +58,13 @@ pub(super) fn check_revision(
     }
     // The session solves and downloads against its frozen catalog. A refresh may
     // add unrelated releases, but it must not change the approved inputs or disk.
-    if !recovered
-        && inventory::revision_for_disk(&session.trusted.config, disk)? == session.trusted.revision
+    if inventory::revision_for_disk(&session.trusted.config, disk)? == session.trusted.revision
         && release_evidence_unchanged(session, &config)?
     {
         return Ok(());
     }
     live_game::check_plan(state, session)?;
-    if recovered || !session.may_replan_inventory() {
+    if !session.may_replan_inventory() {
         return Err(TARGET_CHANGED.into());
     }
     let roots = mutations::transaction_roots(state, session)?;

@@ -232,6 +232,7 @@ fn dependency_upgrade_replaces_the_canonical_dll_only_after_confirmation() {
 fn only_historical_guids() -> Fixture {
     let f = scenario();
     fs::remove_file(f.game.join(RENAMED_CURRENT)).unwrap();
+    f.wait_for_external_edit();
     retained_repo_copy(
         &f,
         "FastInit-second-legacy",
@@ -284,6 +285,7 @@ fn web_requires_modern_fastinit_and_retires_all_proven_old_guid_copies() {
 fn a_single_historical_fastinit_can_be_replaced_directly_or_as_a_dependency() {
     let f = scenario();
     fs::remove_file(f.game.join(RENAMED_CURRENT)).unwrap();
+    f.wait_for_external_edit();
     let before = game_and_manifest_bytes(&f);
     for (repo, tag) in [(FASTINIT, TARGET), (WEB, "v4.0.0")] {
         let plan = planning::create(&f.state, request(repo, Some(tag), true)).unwrap();

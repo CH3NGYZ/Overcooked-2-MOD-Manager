@@ -6,18 +6,9 @@ const source = path => readFileSync(new URL(`../src-tauri/src/${path}`, import.m
 const commands = source('commands/update.rs')
 const distribution = source('app_update/distribution.rs')
 
-test('About reads the native version at startup while update initialization waits for first-run language confirmation', () => {
-  assert.match(commands, /#\[tauri::command\]\s*pub fn get_app_distribution\(\) -> Result<AppDistribution, String> \{\s*distribution::current\(\)\s*\}/)
-  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
-  const mount = app.slice(app.indexOf('onMounted(() => {'), app.indexOf('</script>'))
-  assert.match(mount, /getVersion\(\)\.then\([\s\S]*?if \(!choosingLanguage\.value\) initializeAppUpdates\(\)/)
-  assert.doesNotMatch(mount, /startOnboarding\(|api\.config\(|startGameWatch\(/)
-  assert.match(app, /function finishLanguageSelection\(\) \{\s*choosingLanguage\.value = false\s*initializeAppUpdates\(\)\s*\}/)
-  assert.match(app, /<StartupLanguageDialog v-if="choosingLanguage" @confirmed="finishLanguageSelection" \/>/)
-  const service = readFileSync(new URL('../src/composables/useAppUpdates.ts', import.meta.url), 'utf8')
-  const startup = service.slice(service.indexOf('export function initializeAppUpdates()'))
-  assert.match(startup, /if \(updatePreview \|\| distribution\) return\s*distribution = api\.getAppDistribution\(\)\.then\(setAppDistribution\)[^]*?void checkForAppUpdate\(false\)/)
-  assert.match(service, /await distribution\s*if \(generation !== checkGeneration\) return\s*if \(appUpdateState\.distribution === 'microsoft_store'\)/)
+test('native settings can read the real distribution before choosing an update path', () => {
+  assert.match(commands, /pub fn get_app_distribution\(\) -> Result<AppDistribution, String>/)
+  assert.match(source('gpui_host/dispatch.rs'), /commands::update::get_app_distribution\s*=>\s*get_app_distribution/)
 })
 
 test('Store checks and installs stop before standalone cache, network or update locks', () => {

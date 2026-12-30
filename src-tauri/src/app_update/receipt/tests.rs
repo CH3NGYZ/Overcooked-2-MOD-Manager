@@ -220,6 +220,29 @@ fn msi_reboot_required_is_not_marked_as_a_failed_apply_before_reboot() {
 }
 
 #[test]
+fn cleanup_of_a_completed_update_preserves_unrecognized_files() {
+    let fixture = Fixture::new("app");
+    fixture.attempt.record_outcome(Outcome::Installed).unwrap();
+    let work = &fixture.attempt.work;
+    let other = work.join("keep.txt");
+    fs::write(&other, b"unrelated").unwrap();
+
+    assert_eq!(
+        fixture.inspect(
+            &fixture.destination,
+            "app",
+            "99.1.0",
+            fixture.attempt.boot_time
+        ),
+        None
+    );
+    for name in [LOCK, OUTCOME, ATTEMPT] {
+        assert!(!work.join(name).exists());
+    }
+    assert_eq!(fs::read(other).unwrap(), b"unrelated");
+}
+
+#[test]
 fn mac_bundle_identity_applies_even_if_the_executable_name_changes() {
     let fixture = Fixture::new("app");
     fixture

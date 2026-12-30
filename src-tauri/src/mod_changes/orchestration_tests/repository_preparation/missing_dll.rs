@@ -125,6 +125,7 @@ async fn online_reinstall_restores_manually_deleted_dll_and_replaces_its_record(
             test.write_record(&record);
         }
         fs::remove_file(&target).unwrap();
+        test.fixture.wait_for_external_edit();
         let before = test.fingerprints();
 
         let ready = prepared_plan(test.prepare().await, TAG);

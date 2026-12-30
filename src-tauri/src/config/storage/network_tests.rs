@@ -47,6 +47,52 @@ fn network_settings_survive_save_cache_public_projection_and_restart() {
 }
 
 #[test]
+fn retired_preview_setting_is_ignored_without_losing_ordinary_settings() {
+    const RETIRED: &str = "diychef_preview_concurrency";
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(CONFIG_FILE);
+    let mut config = default_config();
+    config.mod_metadata_concurrency = 2;
+    config.map_info_concurrency = 3;
+    config.map_compression_concurrency = 4;
+    config.recycle_deleted_mods = false;
+    config.network.api_timeout_seconds = 17;
+    let mut old = toml::Value::try_from(config).unwrap();
+    old.as_table_mut().unwrap().insert(RETIRED.into(), 7.into());
+    fs::write(&path, toml::to_string(&old).unwrap()).unwrap();
+
+    let service = ConfigService::open(root.path().into()).unwrap();
+    let mut loaded = service.load().unwrap();
+    assert_eq!(loaded.mod_metadata_concurrency, 2);
+    assert_eq!(loaded.map_info_concurrency, 3);
+    assert_eq!(loaded.map_compression_concurrency, 4);
+    assert!(!loaded.recycle_deleted_mods);
+    assert_eq!(loaded.network.api_timeout_seconds, 17);
+    loaded.map_info_concurrency = 5;
+    service.save(&loaded).unwrap();
+    let saved: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved.get(RETIRED).is_none());
+
+    drop(service);
+    let restarted = ConfigService::open(root.path().into()).unwrap();
+    let config = restarted.load().unwrap();
+    assert_eq!(config.mod_metadata_concurrency, 2);
+    assert_eq!(config.map_info_concurrency, 5);
+    assert_eq!(config.map_compression_concurrency, 4);
+    assert!(!config.recycle_deleted_mods);
+    assert_eq!(config.network, loaded.network);
+    let public = serde_json::to_value(restarted.public_config(&config)).unwrap();
+    assert!(public.get(RETIRED).is_none());
+    assert_eq!(public["map_info_concurrency"], 5);
+    assert!(
+        !restarted
+            .export_bundle(&config, None)
+            .unwrap()
+            .contains(RETIRED)
+    );
+}
+
+#[test]
 fn invalid_download_settings_are_normalized_and_written_back_once() {
     let root = tempfile::tempdir().unwrap();
     let mut config = default_config();

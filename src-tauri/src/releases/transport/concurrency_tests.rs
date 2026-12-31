@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 #[tokio::test]
-async fn repository_read_holds_the_slot_through_body_wait_and_releases_it_on_cancel() {
+async fn repository_read_starts_while_another_read_waits_for_its_body() {
     let fixture_timeout = Duration::from_secs(30);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -57,23 +57,20 @@ async fn repository_read_holds_the_slot_through_body_wait_and_releases_it_on_can
     let next = ApiTestServer::new(vec![("200 OK", "[]")]);
     let client = api_test_client();
     let target = RepositoryApiTarget::new(&next.url, &Provider::Gitcode, None);
-    let mut queued = Box::pin(fetch_release_api_with_retries(&client, target));
-    // Longer than the start-rate window: that gate alone cannot keep this read queued.
-    assert!(
-        tokio::time::timeout(Duration::from_millis(1250), &mut queued)
-            .await
-            .is_err()
-    );
-    assert!(next.requests().is_empty());
+    let (releases, received, _) = tokio::time::timeout(
+        Duration::from_secs(5),
+        fetch_release_api_with_retries(&client, target),
+    )
+    .await
+    .expect("the second read must complete while the first body is blocked")
+    .unwrap();
+    assert!(releases.is_empty());
+    assert_eq!(received, 0);
+    assert_eq!(next.requests().len(), 1);
+    assert!(!first.is_finished());
 
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
-    let (releases, _, _) = tokio::time::timeout(fixture_timeout, queued)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(releases.is_empty());
-    assert_eq!(next.requests().len(), 1);
     drop(keep_open);
     worker.join().unwrap();
 }

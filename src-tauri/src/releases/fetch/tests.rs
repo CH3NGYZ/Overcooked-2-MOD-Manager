@@ -55,15 +55,14 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
     repo.repository = "Mixed-Repository".into();
     repo.network_plan = toml::from_str("mainland = 'github-mainland'").unwrap();
 
-    let resolved = resolve_release_route(&repo, "cn", None, 10).unwrap();
-    assert_eq!(
+    let resolved = resolve_release_route(&repo, "cn", None, 30).unwrap();
+    assert_eq!(resolved.route.release_perpage, 30);
+    assert_ne!(
         resolved.key,
-        resolve_release_route(&repo, "cn", None, RELEASE_PAGE_SIZE)
-            .unwrap()
-            .key
+        resolve_release_route(&repo, "cn", None, 10).unwrap().key
     );
     let (first, targets) = resolved.first;
-    let second = release_page_url(&repo, 2, 10).unwrap();
+    let second = release_page_url(&repo, 2, 30).unwrap();
     for (page, official, targets) in [
         ("1", first, targets),
         (
@@ -89,7 +88,7 @@ fn release_route_preserves_repository_spelling_on_direct_and_proxy_pages() {
             assert!(
                 target
                     .query_pairs()
-                    .any(|(name, value)| name == "per_page" && value == "10")
+                    .any(|(name, value)| name == "per_page" && value == "30")
             );
             assert!(
                 target
@@ -112,30 +111,43 @@ fn private_qingyu_api_route_uses_configured_anonymous_proxy_targets() {
 
     let route = RepositoryApiRoute::resolve(&repo, "cn").unwrap();
     assert!(route.is_private());
-    let official = release_page_url(&repo, 1, 10).unwrap();
+    assert_eq!(route.max_parallelism, 5);
+    assert_eq!(route.release_perpage, 30);
+    let official = release_page_url(&repo, 1, route.release_perpage).unwrap();
     let targets = route
         .targets(&official, Some("client-token-must-not-be-forwarded"))
         .unwrap();
     let expected = [
         (
-            "gh-api-qingyu-private-cf",
-            "https://qingxue-private-map-bundle-api.ch3ng.top/",
+            "eo-cf-vercel-custom",
+            "https://qingxue-private-map-bundle-api-vercel.ch3ng.top/https/ghapi.ch3ng.top",
         ),
-        ("gh-api-qingyu-private-eo-cf", "https://ghapi.ch3ng.top/"),
-        ("gh-api-qingyu-private-eo", "https://ghapi.5882778.xyz/"),
+        (
+            "eo-cf-vercel",
+            "https://vercel-api-proxy-ox7a.vercel.app/https/ghapi.ch3ng.top",
+        ),
+        ("eo-cf-remon", "https://x1.remon.cyou"),
+        ("eo-cf", "https://ghapi.ch3ng.top"),
+        ("eo", "https://ghapi.5882778.xyz"),
+        ("cf", "https://qingxue-private-map-bundle-api.ch3ng.top"),
     ];
     assert_eq!(targets.len(), expected.len());
-    let official = Url::parse(&official).unwrap();
-    for ((url, token, proxy_id), (id, base)) in targets.into_iter().zip(expected) {
+    for ((url, token, proxy_id), (suffix, base)) in targets.into_iter().zip(expected) {
+        let id = format!("gh-api-qingyu-private-{suffix}");
         assert_eq!(token, None);
-        assert_eq!(proxy_id.as_deref(), Some(id));
-        let target = Url::parse(&url).unwrap();
-        assert_eq!(target.origin(), Url::parse(base).unwrap().origin());
-        assert_eq!(
-            target.path(),
-            "/repos/QingyuQingxue/OC2-Map-Bundle/releases"
+        assert_eq!(proxy_id.as_deref(), Some(id.as_str()));
+        let prefix = if suffix == "eo-cf-remon" {
+            let policy = NetworkPolicy::active().unwrap();
+            let template = &policy.proxies[&id].template;
+            assert!(template.starts_with(base));
+            template.strip_suffix("/{url_path}").unwrap().to_string()
+        } else {
+            base.to_owned()
+        };
+        let expected = format!(
+            "{prefix}/repos/QingyuQingxue/OC2-Map-Bundle/releases?per_page=30&page=1&direction=desc&sort=created"
         );
-        assert_eq!(target.query(), official.query());
+        assert!(url == expected, "wrong route endpoint or query: {suffix}");
     }
 }
 
@@ -195,7 +207,23 @@ async fn release_cache_shares_equivalent_routes_and_separates_distinct_routes() 
         map_repo.username = "owner".into();
         map_repo.repository = "repo".into();
         map_repo.kind = RepositoryKind::Map;
+        for repo in [&mod_repo, &map_repo] {
+            assert_eq!(
+                RepositoryApiRoute::resolve(repo, "cn")
+                    .unwrap()
+                    .release_perpage,
+                30
+            );
+        }
         let authenticated = release_cache_key_for_test(&mod_repo, "cn", Some("fixture-a"));
+        let mut different_page = map_repo.clone();
+        different_page.network_plan =
+            toml::from_str("mainland = { id = 'github-public', api = { release_perpage = 10 } }")
+                .unwrap();
+        assert_ne!(
+            authenticated,
+            release_cache_key_for_test(&different_page, "cn", Some("fixture-a"))
+        );
         assert_eq!(
             authenticated,
             release_cache_key_for_test(&map_repo, "cn", Some("fixture-a"))
@@ -396,9 +424,9 @@ async fn release_api_fallback_keeps_token_on_official_request_even_with_a_slow_e
 }
 
 #[tokio::test]
-async fn gitee_official_403_skips_token_and_proxy_success_stops_fallback() {
-    let official = ApiTestServer::new(vec![("403 Forbidden", "")]);
-    let proxy = ApiTestServer::new(vec![("500 Internal Server Error", ""), ("200 OK", "[]")]);
+async fn gitee_listing_deduplicates_official_url_and_proxy_success_stops_fallback() {
+    let official = ApiTestServer::new(vec![("403 Forbidden", ""), ("200 OK", "[]")]);
+    let proxy = ApiTestServer::new(vec![("200 OK", r#"[{"tag_name":"proxy-winner"}]"#)]);
     let remaining = ApiTestServer::new(vec![("200 OK", "[]")]);
     let targets = vec![
         (official.url.clone(), None, None),
@@ -410,18 +438,24 @@ async fn gitee_official_403_skips_token_and_proxy_success_stops_fallback() {
             Some("fixture-remaining".into()),
         ),
     ];
-    assert!(
-        fetch_releases_from_targets(
-            &api_test_client(),
-            &api_test_repository(),
-            &official.url,
-            targets,
-        )
-        .await
-        .is_ok()
-    );
-    assert_eq!(official.requests().len(), 1);
-    assert_eq!(proxy.requests().len(), 2);
+    let (releases, received, _) = fetch_releases_from_targets_with_expiry(
+        &api_test_client(),
+        &api_test_repository(),
+        &official.url,
+        targets,
+        60,
+        false,
+        Some(30),
+        1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(received, 1);
+    assert_eq!(releases[0].tag_name, "proxy-winner");
+    let official_requests = official.requests();
+    assert_eq!(official_requests.len(), 1);
+    assert!(!official_requests[0].contains("test-token"));
+    assert_eq!(proxy.requests().len(), 1);
     assert!(remaining.requests().is_empty());
     assert!(proxy.requests().iter().all(|request| {
         !request.to_ascii_lowercase().contains("authorization:") && !request.contains("test-token")
@@ -611,11 +645,18 @@ async fn all_providers_advance_api_paths_after_403_or_429() {
                 ];
                 let client = api_test_client();
                 let result = match api {
-                    "releases" => {
-                        fetch_releases_from_targets(&client, &repo, &official.url, targets)
-                            .await
-                            .map(|_| ())
-                    }
+                    "releases" => fetch_releases_from_targets_with_expiry(
+                        &client,
+                        &repo,
+                        &official.url,
+                        targets,
+                        60,
+                        false,
+                        Some(30),
+                        1,
+                    )
+                    .await
+                    .map(|_| ()),
                     "tags" => fetch_tags_from_targets_with_expiry(
                         &client,
                         &repo,

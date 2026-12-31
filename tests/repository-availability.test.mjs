@@ -313,8 +313,7 @@ test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库�
   const macOnly = []
   const expectedWindowsOnly = new Set([
     'kfyangc/Overcooked2-AutoAudioDevice',
-    'CH3NGY2/Overcooked-2-RandomSize',
-    'emomc/Overcooked-2-MOD-DLC-Grid',
+    'OrderNumberLabel',
   ])
   for (const file of files) {
     const text = readFileSync(new URL(file, dir), 'utf8').replace(/\r\n/g, '\n')
@@ -328,7 +327,8 @@ test('内置仓库源每项都声明 platform，Windows 和 macOS 专用仓库�
       const owner = block.match(/^username = "(.*)"$/m)?.[1]
       const target = platform?.[1].trim()
       if (target === 'macos') macOnly.push(repo ?? '(unknown)')
-      if (expectedWindowsOnly.delete(`${owner}/${repo}`)) {
+      if (repo === 'Overcooked-2-MOD-DLC-Grid') assert.equal(target, '', 'DLC Grid declares no platform restriction')
+      if (expectedWindowsOnly.delete(`${owner}/${repo}`) || expectedWindowsOnly.delete(repo)) {
         assert.equal(target, 'windows', `${repo} 仅支持 Windows`)
       } else if (target && target !== 'macos') {
         assert.fail(`${file} 出现非预期平台限定：${target}`)

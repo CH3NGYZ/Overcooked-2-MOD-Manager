@@ -183,7 +183,7 @@ pub struct ModRepositoryConfig {
     /// binding a local plugin to this repository.
     #[serde(default)]
     pub version_regex: String,
-    #[serde(default = "default_max_release_count")]
+    #[serde(default = "default_max_release_count", alias = "max_release")]
     pub max_release_count: u32,
     #[serde(default = "default_download_threads", skip_serializing)]
     pub download_threads: u32,
@@ -284,7 +284,7 @@ pub struct ModRepositoryExport {
     pub channel: Channel,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<ReplacedModRepository>,
-    #[serde(default = "default_max_release_count")]
+    #[serde(default = "default_max_release_count", alias = "max_release")]
     pub max_release_count: u32,
     #[serde(default = "default_download_threads", skip_serializing)]
     pub download_threads: u32,
@@ -388,7 +388,7 @@ pub struct ModRepositoryPatch {
     pub release_relations: Option<Vec<ReleaseRelationOverride>>,
     #[serde(default)]
     pub version_regex: String,
-    #[serde(default = "default_max_release_count")]
+    #[serde(default = "default_max_release_count", alias = "max_release")]
     pub max_release_count: u32,
     #[serde(default = "default_download_threads", skip_serializing)]
     pub download_threads: u32,

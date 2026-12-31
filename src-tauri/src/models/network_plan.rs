@@ -34,6 +34,10 @@ pub struct RouteOverride {
     pub download_threads: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_seconds: Option<u32>,
+    /// API page size used by Release pagination. Kept on API because it is
+    /// shared by all Release verbs for a provider route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_perpage: Option<u32>,
 }
 
 impl RouteOverride {
@@ -44,6 +48,7 @@ impl RouteOverride {
             max_parallelism: self.max_parallelism.or(parent.max_parallelism),
             download_threads: self.download_threads.or(parent.download_threads),
             cache_seconds: self.cache_seconds.or(parent.cache_seconds),
+            release_perpage: self.release_perpage.or(parent.release_perpage),
         }
     }
 }

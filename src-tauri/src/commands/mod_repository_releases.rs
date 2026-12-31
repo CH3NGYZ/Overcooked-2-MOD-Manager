@@ -1,16 +1,23 @@
 use crate::app_state::AppState;
-use crate::models::{ModRepositoryReleaseSnapshot, ReleaseInfo};
+use crate::models::{ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot, ReleaseInfo};
 use crate::mods::repository_releases;
 use tauri::State;
 
-/// 普通 MOD 使用完整分页历史；只有整批刷新跳过尚未到期的缓存。
+/// 普通 MOD 逐页加载配置范围内的最新 Release。
 #[tauri::command]
 pub async fn refresh_mod_repository(
     state: State<'_, AppState>,
     repository_id: String,
     force: Option<bool>,
+    on_update: tauri::ipc::Channel<ModRepositoryReleaseProgress>,
 ) -> Result<ModRepositoryReleaseSnapshot, String> {
-    repository_releases::refresh(state.inner(), repository_id, force.unwrap_or(false)).await
+    repository_releases::refresh(
+        state.inner(),
+        repository_id,
+        force.unwrap_or(false),
+        Some(on_update),
+    )
+    .await
 }
 
 #[tauri::command]

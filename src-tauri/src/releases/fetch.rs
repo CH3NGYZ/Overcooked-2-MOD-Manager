@@ -1,7 +1,7 @@
 use super::error::ReleaseError;
 use super::error::release_error_kind;
 use super::gitcode_webapi::GitcodeWebApi;
-use super::pagination::{PageObserver, RELEASE_PAGE_SIZE, listing_page_size};
+use super::pagination::{PageObserver, RELEASE_PAGE_SIZE};
 use super::transport::api_target_kind;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
 use super::transport::{fetch_api_with_retries, fetch_release_api_with_retries};
@@ -11,7 +11,6 @@ use crate::models::ReleaseInfo;
 use crate::network_policy::NetworkPolicy;
 use crate::providers::repository_file_url;
 use crate::providers::repository_release_api_url;
-use crate::providers::repository_release_api_url_page;
 use crate::release_cache::RepoReleaseCache;
 use crate::releases::RepositoryRequest;
 use reqwest::Client;
@@ -29,7 +28,7 @@ pub(crate) async fn cached_releases_with_expiry(
     force: bool,
     previous_tag_times: Option<&crate::release_cache::TagTimes>,
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
-    cached_releases_with_pages(
+    cached_releases_with_limit(
         cache,
         client,
         repo,
@@ -38,6 +37,32 @@ pub(crate) async fn cached_releases_with_expiry(
         pass_id,
         force,
         previous_tag_times,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn cached_releases_with_limit(
+    cache: &RepoReleaseCache,
+    client: &Client,
+    repo: &RepositoryRequest,
+    region: &str,
+    token: Option<&str>,
+    pass_id: Option<&str>,
+    force: bool,
+    previous_tag_times: Option<&crate::release_cache::TagTimes>,
+    max_release: Option<u32>,
+) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
+    cached_releases_with_pages_limit(
+        cache,
+        client,
+        repo,
+        region,
+        token,
+        pass_id,
+        force,
+        previous_tag_times,
+        max_release,
         None,
     )
     .await
@@ -54,18 +79,65 @@ pub(crate) async fn cached_releases_with_pages(
     previous_tag_times: Option<&crate::release_cache::TagTimes>,
     observer: PageObserver<'_>,
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
+    cached_releases_with_pages_limit(
+        cache,
+        client,
+        repo,
+        region,
+        token,
+        pass_id,
+        force,
+        previous_tag_times,
+        None,
+        observer,
+    )
+    .await
+}
+
+pub(crate) async fn cached_releases_with_pages_limit(
+    cache: &RepoReleaseCache,
+    client: &Client,
+    repo: &RepositoryRequest,
+    region: &str,
+    token: Option<&str>,
+    pass_id: Option<&str>,
+    force: bool,
+    previous_tag_times: Option<&crate::release_cache::TagTimes>,
+    max_release: Option<u32>,
+    observer: PageObserver<'_>,
+) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
+    let initial = resolve_release_route(repo, region, token, RELEASE_PAGE_SIZE)
+        .map_err(|error| error.to_string())?;
+    let page_size = max_release
+        .filter(|limit| *limit < initial.route.release_perpage)
+        .unwrap_or(initial.route.release_perpage);
     let ResolvedReleaseRoute { route, first, key } =
-        resolve_release_route(repo, region, token, listing_page_size(observer))
-            .map_err(|error| error.to_string())?;
-    // A document integrity check stays on v5 and must not share a web snapshot.
-    let prefer_web = route.prefers_web(previous_tag_times.is_some());
-    let key = web_api_cache_key(key, prefer_web);
+        resolve_release_route(repo, region, token, page_size).map_err(|error| error.to_string())?;
+    // Catalogue readers pass tag history; document integrity probes stay v5-only.
+    let allow_web_fallback = route.allows_web_fallback(previous_tag_times.is_some());
+    let mut key = web_api_cache_key(key, allow_web_fallback);
+    if let Some(limit) = max_release {
+        use std::fmt::Write;
+        let _ = write!(key, ":limit={limit}");
+    }
+    let release_route = &route;
     let (releases, release_expires_at) = cache
-        .list_with_expiry(key, pass_id, force, || async {
-            let web = prefer_web.then(GitcodeWebApi::new).flatten();
-            fetch_release_snapshot(client, repo, &route, first, token, web.as_ref(), observer)
-                .await
-                .map_err(|error| error.to_string())
+        .list_with_pages(key, pass_id, force, observer, |pages| async move {
+            let web = allow_web_fallback.then(GitcodeWebApi::new).flatten();
+            let publish = |releases: &[ReleaseInfo]| pages.publish(releases);
+            fetch_release_snapshot_with_limit(
+                client,
+                repo,
+                release_route,
+                first,
+                token,
+                web.as_ref(),
+                page_size,
+                Some(&publish),
+                max_release,
+            )
+            .await
+            .map_err(|error| error.to_string())
         })
         .await?;
     let Some(previous_tag_times) = previous_tag_times else {
@@ -159,10 +231,22 @@ pub async fn fetch_releases(
     region: &str,
     token: Option<&str>,
 ) -> Result<Vec<ReleaseInfo>, ReleaseError> {
-    let result = resolve_release_route(repo, region, token, RELEASE_PAGE_SIZE)?;
-    fetch_releases_on_route(client, repo, &result.route, result.first, token, None)
-        .await
-        .map(|(releases, _)| releases)
+    let route = RepositoryApiRoute::resolve(repo, region)?;
+    let page_size = route.release_perpage;
+    let result = resolve_release_route(repo, region, token, page_size)?;
+    fetch_release_snapshot_with_limit(
+        client,
+        repo,
+        &result.route,
+        result.first,
+        token,
+        None,
+        page_size,
+        None,
+        None,
+    )
+    .await
+    .map(|(releases, _)| releases)
 }
 
 struct ResolvedReleaseRoute<'a> {
@@ -177,21 +261,10 @@ fn resolve_release_route<'a>(
     token: Option<&'a str>,
     page_size: u32,
 ) -> Result<ResolvedReleaseRoute<'a>, ReleaseError> {
-    let official = release_page_url(repo, 1, page_size)?;
     let route = RepositoryApiRoute::resolve(repo, region)?;
+    let official = release_page_url(repo, 1, page_size)?;
     let targets = route.targets(&official, token)?;
-    // Page size is a transfer detail; only complete lists are shared across readers.
-    let cache_url = repository_release_api_url_page(
-        &repo.provider,
-        &repo.username.to_lowercase(),
-        &repo.repository.to_lowercase(),
-        Some(1),
-    )?;
-    let key = if cache_url == official {
-        release_route_cache_key(repo, &official, &targets)
-    } else {
-        release_route_cache_key(repo, &cache_url, &route.targets(&cache_url, token)?)
-    };
+    let key = release_route_cache_key(repo, &official, &targets);
     Ok(ResolvedReleaseRoute {
         route,
         first: (official, targets),
@@ -214,10 +287,15 @@ fn release_route_cache_key(
         &repo.provider,
         repo.source_id.as_deref(),
     ))]);
+    let owner = repo.username.trim();
+    let name = repo.repository.trim();
     for (url, token, _) in targets {
         hash.update([u8::from(url == official), u8::from(token.is_some())]);
-        hash.update((url.len() as u64).to_le_bytes());
-        hash.update(url);
+        // Share equivalent coordinates without lowercasing a proxy path or query.
+        let coordinate = format!("/{owner}/{name}/");
+        let normalized = url.replace(&coordinate, &coordinate.to_lowercase());
+        hash.update((normalized.len() as u64).to_le_bytes());
+        hash.update(normalized);
         if let Some(token) = token {
             hash.update((token.len() as u64).to_le_bytes());
             hash.update(token);
@@ -241,8 +319,11 @@ pub(crate) fn release_cache_key_for_test(
     region: &str,
     token: Option<&str>,
 ) -> String {
-    let resolved = resolve_release_route(repo, region, token, RELEASE_PAGE_SIZE).unwrap();
-    web_api_cache_key(resolved.key, resolved.route.prefers_web(true))
+    let page_size = RepositoryApiRoute::resolve(repo, region)
+        .unwrap()
+        .release_perpage;
+    let resolved = resolve_release_route(repo, region, token, page_size).unwrap();
+    web_api_cache_key(resolved.key, resolved.route.allows_web_fallback(true))
 }
 
 async fn fetch_tags_on_route(
@@ -374,86 +455,89 @@ async fn fetch_tags_from_targets_with_expiry(
     Err(last_error.unwrap_or_else(|| ReleaseError::Http("proxy.validationFailed".into())))
 }
 
-async fn fetch_release_snapshot(
+async fn fetch_release_snapshot_with_limit(
     client: &Client,
     repo: &RepositoryRequest,
     route: &RepositoryApiRoute,
     first: (String, ApiTargets<'_>),
     token: Option<&str>,
     web: Option<&GitcodeWebApi>,
+    page_size: u32,
     observer: PageObserver<'_>,
-) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
-    if let Some(web) = web {
-        match web
-            .releases_with_pages(repo, route.cache_seconds(), observer)
-            .await
-        {
-            Ok((releases, expires_at)) => {
-                log::info!(
-                    "Release API 获取成功: repository_id={} provider=Gitcode target_kind=webapi release_count={}",
-                    repo.id,
-                    releases.len()
-                );
-                return Ok((releases, expires_at));
-            }
-            Err(error) => {
-                if let Some(publish) = observer {
-                    publish(&[]);
-                }
-                log::warn!(
-                    "GitCode 网页 Release 读取失败，切换到下一条线路: repository_id={} error_kind={}",
-                    repo.id,
-                    release_error_kind(&error)
-                );
-            }
-        }
-    }
-    fetch_releases_on_route(client, repo, route, first, token, observer).await
-}
-
-async fn fetch_releases_on_route(
-    client: &Client,
-    repo: &RepositoryRequest,
-    route: &RepositoryApiRoute,
-    first: (String, ApiTargets<'_>),
-    token: Option<&str>,
-    observer: PageObserver<'_>,
+    max_release: Option<u32>,
 ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
     let mut first = Some(first);
     let cache_seconds = route.cache_seconds();
-    let page_size = listing_page_size(observer);
-    super::pagination::collect_release_pages_with_expiry(page_size, |page| {
+    collect_listing(repo, cache_seconds, page_size, max_release, observer, web, |page, size| {
         let target: Result<_, ReleaseError> = first.take().map(Ok).unwrap_or_else(|| {
-            let official = release_page_url(repo, page, page_size)?;
+            let official = release_page_url(repo, page, size)?;
             let targets = route.targets(&official, token)?;
             Ok((official, targets))
         });
         async move {
             let (official, request_targets) = target?;
             log::debug!(
-                "开始获取 Release: repository_id={} provider={:?} per_page={} page={} token_configured={} api_target_count={}",
-                repo.id,
-                repo.provider,
-                page_size,
-                page,
-                token.is_some(),
-                request_targets.len()
+                "开始获取 Release: repository_id={} provider={:?} per_page={} page={} api_target_count={}",
+                repo.id, repo.provider, size, page, request_targets.len()
             );
             fetch_releases_from_targets_with_expiry(
-                client,
-                repo,
-                &official,
-                request_targets,
-                cache_seconds,
-                route.is_private()
-                    && repo.provider == Provider::Github
+                client, repo, &official, request_targets, cache_seconds,
+                route.is_private() && repo.provider == Provider::Github
                     && repo.kind == crate::models::RepositoryKind::Map,
-                observer.map(|_| page_size),
-            )
-            .await
+                Some(size), route.max_parallelism,
+            ).await
         }
-    }, |releases| { if let Some(publish) = observer { publish(releases); } })
-    .await
+    }).await
+}
+
+async fn collect_listing<F, Fut>(
+    repo: &RepositoryRequest,
+    cache_seconds: u32,
+    page_size: u32,
+    max_release: Option<u32>,
+    observer: PageObserver<'_>,
+    web: Option<&GitcodeWebApi>,
+    mut fetch_v5: F,
+) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError>
+where
+    F: FnMut(u32, u32) -> Fut,
+    Fut: std::future::Future<Output = Result<ReleasePageResult, ReleaseError>>,
+{
+    // The two GitCode APIs order and even expose different sets of releases.
+    // Without a successful first page we may try an independent WebAPI listing.
+    // After any accepted page never switch API families or mask later failures.
+    let mut fetched_later_page = false;
+    let result = super::pagination::collect_release_window(
+        page_size,
+        max_release,
+        |page, size| {
+            fetched_later_page |= page > 1;
+            fetch_v5(page, size)
+        },
+        observer,
+    )
+    .await;
+    let (Err(v5_error), Some(web), false) = (&result, web, fetched_later_page) else {
+        return result;
+    };
+    log::warn!(
+        "GitCode v5 首分页失败，独立尝试 WebAPI: repository_id={} error_kind={}",
+        repo.id,
+        release_error_kind(v5_error)
+    );
+    let fallback = super::pagination::collect_release_window(
+        page_size,
+        max_release,
+        |page, size| web.release_page(repo, page, size, cache_seconds),
+        observer,
+    )
+    .await?;
+    // WebAPI has been observed returning an empty listing for populated repos.
+    // It cannot prove absence when no v5 route is available.
+    if fallback.0.is_empty() {
+        return result;
+    }
+    Ok(fallback)
 }
 
 fn release_page_url(
@@ -491,43 +575,53 @@ async fn fetch_releases_from_targets(
             .unwrap_or(300),
         false,
         None,
+        1,
     )
     .await
     .map(|(releases, received, _)| (releases, received))
 }
 
-async fn fetch_releases_from_targets_with_expiry(
+type ReleasePageResult = (Vec<ReleaseInfo>, usize, i64);
+
+async fn fetch_releases_from_targets_with_expiry<'a>(
     client: &Client,
     repo: &RepositoryRequest,
     official: &str,
-    request_targets: ApiTargets<'_>,
+    request_targets: ApiTargets<'a>,
     cache_seconds: u32,
     private_assets: bool,
-    progressive_page_size: Option<u32>,
-) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
-    let mut last_error = None;
-    let mut skip_official = false;
-    for (index, (url, request_token, proxy_id)) in request_targets.into_iter().enumerate() {
-        if skip_official && url == official {
-            continue;
-        }
-        let target_kind = api_target_kind(official, &url, request_token);
-        log::debug!(
-            "尝试 Release API: repository_id={} provider={:?} target_kind={} target_index={} token_attached={}",
-            repo.id,
-            repo.provider,
-            target_kind,
-            index + 1,
-            request_token.is_some()
-        );
-        let target = RepositoryApiTarget::new(&url, &repo.provider, request_token)
+    size: Option<u32>,
+    max_parallelism: usize,
+) -> Result<ReleasePageResult, ReleaseError> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut unique = std::collections::HashSet::new();
+    let mut candidates = request_targets
+        .into_iter()
+        .filter(|(url, _, _)| unique.insert(url.clone()));
+    let fetch = |(url, token, proxy_id): (String, Option<&'a str>, Option<String>)| async move {
+        let kind = api_target_kind(official, &url, token);
+        let mut target = RepositoryApiTarget::new(&url, &repo.provider, token)
             .with_proxy_id(proxy_id.as_deref())
             .with_kind(repo.kind)
             .with_cache_seconds(cache_seconds)
-            .with_private_assets(private_assets)
-            .with_progressive_page(progressive_page_size);
-        match fetch_release_api_with_retries(client, target).await {
-            Ok((mut releases, received, expires_at)) => {
+            .with_private_assets(private_assets);
+        if let Some(size) = size {
+            target = target.with_listing_page(size);
+        }
+        Ok((fetch_release_api_with_retries(client, target).await?, kind))
+    };
+    let mut in_flight: FuturesUnordered<_> = candidates
+        .by_ref()
+        .take(max_parallelism)
+        .map(fetch)
+        .collect();
+    let mut last_error = None;
+    while let Some(result) = in_flight.next().await {
+        match result {
+            Ok(((mut releases, received, expires_at), kind)) => {
+                // These are owned futures, not spawned jobs: dropping them also
+                // cancels queued, resolving and body-reading requests.
+                drop(in_flight);
                 for release in &mut releases {
                     release.assets.retain(|asset| {
                         !crate::community::is_source_archive(
@@ -542,39 +636,26 @@ async fn fetch_releases_from_targets_with_expiry(
                     "Release API 获取成功: repository_id={} provider={:?} target_kind={} release_count={}",
                     repo.id,
                     repo.provider,
-                    target_kind,
+                    kind,
                     releases.len()
                 );
                 return Ok((releases, received, expires_at));
             }
             Err(error) => {
                 log::warn!(
-                    "Release API 目标失败: repository_id={} provider={:?} target_kind={} error_kind={}",
+                    "Release API 目标失败: repository_id={} provider={:?} error_kind={}",
                     repo.id,
                     repo.provider,
-                    target_kind,
                     release_error_kind(&error)
                 );
-                if url == official && error.should_advance_network_path() {
-                    log::debug!(
-                        "官方 API 返回 403/429，跳过剩余官方目标并切换 network plan 路径: repository_id={} provider={:?}",
-                        repo.id,
-                        repo.provider
-                    );
-                    skip_official = true;
-                }
                 last_error = Some(error);
+                if let Some(candidate) = candidates.next() {
+                    in_flight.push(fetch(candidate));
+                }
             }
         }
     }
-    let error = last_error.unwrap_or_else(|| ReleaseError::Http("proxy.validationFailed".into()));
-    log::error!(
-        "Release API 所有目标均失败: repository_id={} provider={:?} error_kind={}",
-        repo.id,
-        repo.provider,
-        release_error_kind(&error)
-    );
-    Err(error)
+    Err(last_error.unwrap_or_else(|| ReleaseError::Http("proxy.validationFailed".into())))
 }
 
 pub async fn fetch_repository_default_branch(

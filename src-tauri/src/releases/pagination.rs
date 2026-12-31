@@ -1,17 +1,8 @@
 use std::future::Future;
 
 pub(crate) const RELEASE_PAGE_SIZE: u32 = 100;
-const MAP_PAGE_SIZE: u32 = 10;
 
 pub(super) type PageObserver<'a> = Option<&'a (dyn Fn(&[crate::models::ReleaseInfo]) + Sync)>;
-
-pub(super) fn listing_page_size(observer: PageObserver<'_>) -> u32 {
-    if observer.is_some() {
-        MAP_PAGE_SIZE
-    } else {
-        RELEASE_PAGE_SIZE
-    }
-}
 
 /// The raw response count controls pagination, before invalid releases or source
 /// assets are filtered. Errors never turn an incomplete snapshot into success.
@@ -56,6 +47,55 @@ where
             return Ok((all, expires_at));
         }
         page += 1;
+    }
+}
+
+/// Provider offsets are (page - 1) * per_page. Reduce only the final
+/// bounded window, preserving the offset without fetching beyond the cap.
+fn page_at(offset: u64, per_page: u32, limit: Option<u32>) -> (u32, u32) {
+    let remaining = limit.map_or(per_page, |limit| {
+        per_page.min((u64::from(limit) - offset) as u32)
+    });
+    let size = (1..=remaining)
+        .rev()
+        .find(|size| offset.is_multiple_of(u64::from(*size)))
+        .expect("nonempty window");
+    ((offset / u64::from(size) + 1) as u32, size)
+}
+
+pub(super) async fn collect_release_window<E, F, Fut>(
+    per_page: u32,
+    limit: Option<u32>,
+    mut fetch: F,
+    observer: PageObserver<'_>,
+) -> Result<(Vec<crate::models::ReleaseInfo>, i64), E>
+where
+    F: FnMut(u32, u32) -> Fut,
+    Fut: Future<Output = Result<(Vec<crate::models::ReleaseInfo>, usize, i64), E>>,
+{
+    let mut all = Vec::new();
+    let mut tags = std::collections::HashSet::new();
+    let mut offset = 0;
+    let mut expiry = i64::MAX;
+    loop {
+        let (number, size) = page_at(offset, per_page, limit);
+        let (items, received, page_expiry) = fetch(number, size).await?;
+        let before = all.len();
+        all.extend(
+            items
+                .into_iter()
+                .filter(|item| tags.insert(item.tag_name.clone())),
+        );
+        expiry = expiry.min(page_expiry);
+        if all.len() != before
+            && let Some(publish) = observer
+        {
+            publish(&all);
+        }
+        offset += received as u64;
+        if received < size as usize || limit.is_some_and(|cap| offset >= u64::from(cap)) {
+            return Ok((all, expiry));
+        }
     }
 }
 
@@ -119,7 +159,7 @@ mod tests {
     async fn complete_list_expires_when_its_earliest_page_expires() {
         let mut snapshots = Vec::new();
         let result = collect_release_pages_with_expiry(
-            MAP_PAGE_SIZE,
+            10,
             |page| {
                 std::future::ready(Ok::<_, ()>((
                     vec![page],

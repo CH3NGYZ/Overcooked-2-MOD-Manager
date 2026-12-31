@@ -96,6 +96,7 @@ const NOT_REPOSITORY_DOCUMENTS: &[&str] = &[
     "repositories-proxies.toml",
     "proxies.toml",
     "network-plans.toml",
+    "release-api.toml",
     "proxies/proxies-avatar.toml",
     "proxies/proxies-gcapi.toml",
     "proxies/proxies-ghapi.toml",

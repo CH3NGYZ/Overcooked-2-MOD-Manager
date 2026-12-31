@@ -9,7 +9,7 @@ const owners = {
   assets: ['asset_matches', 'select_install_asset'],
   client: ['build_client', 'build_download_client'],
   error: ['release_error_kind'],
-  fetch: ['cached_releases_with_expiry', 'resolve_release_route', 'fetch_release_snapshot', 'fetch_releases_on_route', 'fetch_releases_from_targets', 'fetch_repository_default_branch'],
+  fetch: ['cached_releases_with_expiry', 'cached_releases_with_pages_limit', 'resolve_release_route', 'fetch_release_snapshot_with_limit', 'fetch_releases_from_targets_with_expiry', 'fetch_repository_default_branch'],
   gitcode_webapi: ['into_release_json', 'into_asset_json'],
   projection: ['parse_release_json', 'filter_channel'],
   transport: ['api_target_kind', 'repository_api_targets', 'fetch_api_with_retries', 'fetch_release_api_with_retries', 'fetch_api_json'],
@@ -57,7 +57,7 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(read('error.rs'), /Self::Http\(error\.without_url\(\)\.to_string\(\)\)/)
   assert.match(transport, /let attempts = target\.attempts/)
   assert.match(transport, /attempts: REPOSITORY_API_ATTEMPTS/)
-  assert.match(transport, /fn with_progressive_page[\s\S]*?self\.attempts = 4;/)
+  assert.match(transport, /fn with_listing_page[\s\S]*?self\.attempts = 1;/)
   assert.match(transport, /for attempt in 0\.\.attempts/)
   assert.match(transport, /fn gitcode_web\([\s\S]*?web: true,[\s\S]*?Self::new\(url, &Provider::Gitcode, None\)/)
   assert.match(read('gitcode_webapi.rs'), /\.redirect\(Policy::none\(\)\)/)
@@ -66,13 +66,16 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   const fetch = read('fetch.rs')
   assert.match(fetch, /fetch_releases_from_targets_with_expiry\(/)
   assert.match(fetch, /fetch_default_branch_from_targets\([\s\S]*?cache_seconds/)
-  assert.match(fetch, /collect_release_pages_with_expiry/)
+  assert.match(fetch, /collect_release_window\(\s*page_size,\s*max_release,/)
+  assert.match(fetch, /candidates\s*\.by_ref\(\)\s*\.take\(max_parallelism\)/)
+  assert.match(fetch, /drop\(in_flight\)/)
   assert.match(fetch, /release_route_cache_key\(repo, &official, &targets\)/)
-  assert.match(fetch, /release_route_cache_key\(repo, &cache_url, &route\.targets\(&cache_url, token\)\?\)/)
+  assert.match(fetch, /release_route_cache_key\(&tag_repository, &tags_official, &tag_targets\)/)
+  assert.match(fetch, /write!\(key, ":limit=\{limit\}"\)/)
   const pagination = read('pagination.rs')
   assert.match(pagination, /RELEASE_PAGE_SIZE: u32 = 100/)
   assert.match(pagination, /let \(items, received, page_expires_at\) = fetch\(page\).await\?/)
-  assert.match(pagination, /MAP_PAGE_SIZE: u32 = 10/)
+  assert.match(transport, /pub\(super\) release_perpage: u32/)
   assert.match(pagination, /received < page_size as usize/)
   assert.doesNotMatch(fetch, /filter_channel\(/)
   for (const file of ['fetch.rs', 'assets.rs']) {
@@ -89,7 +92,7 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(read('../mods/status.rs'), /crate::releases::compare_release_versions\(&release\.tag_name, local\)/)
   assert.match(read('../map_sources/releases.rs'), /crate::releases::cached_releases_with_expiry\(/)
   assert.match(read('../map_sources/release_tags.rs'), /crate::releases::cached_releases_with_pages\(/)
-  assert.match(read('../mods/repository_releases.rs'), /releases::cached_releases_with_expiry\(/)
+  assert.match(read('../mods/repository_releases.rs'), /releases::cached_releases_with_pages_limit\(/)
   assert.match(read('../repository_readme.rs'), /releases::fetch_repository_default_branch\(/)
 })
 

@@ -4,13 +4,10 @@
 use crate::http_diagnostics::BodyPreview;
 use crate::models::{Provider, RepositoryKind};
 use reqwest::StatusCode;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
-
-const MAX_STARTS_PER_WINDOW: usize = 10;
 
 pub(crate) fn unavailable_status(status: StatusCode) -> bool {
     matches!(
@@ -44,13 +41,10 @@ impl RequestScope {
 struct Queue {
     next: u64,
     waiting: Vec<(u64, String, RequestScope, Option<RepositoryKind>)>,
-    started: VecDeque<Instant>,
-    read_in_flight: bool,
 }
 
 #[derive(Default)]
 struct SharedAdmission {
-    cloudflare_in_flight: Mutex<bool>,
     prefer_mods: std::sync::atomic::AtomicBool,
     changed: Notify,
 }
@@ -84,7 +78,6 @@ fn shared_admission() -> &'static Arc<SharedAdmission> {
 struct Scheduler {
     queue: Mutex<Queue>,
     shared: Arc<SharedAdmission>,
-    window: Duration,
 }
 
 fn installed() -> &'static Mutex<HashMap<&'static str, HashSet<String>>> {
@@ -149,7 +142,6 @@ fn scheduler(provider: &Provider) -> &'static Arc<Scheduler> {
             Arc::new(Scheduler {
                 queue: Mutex::new(Queue::default()),
                 shared: shared_admission().clone(),
-                window: Duration::from_secs(1),
             })
         })
     })[match provider {
@@ -176,31 +168,13 @@ impl Drop for Ticket<'_> {
 }
 
 pub(crate) struct ApiInFlight<'a> {
-    scheduler: &'a Scheduler,
-    scope: RequestScope,
+    _scheduler: std::marker::PhantomData<&'a Scheduler>,
 }
 
 impl Drop for ApiInFlight<'_> {
     fn drop(&mut self) {
-        if self.scope == RequestScope::Other {
-            return;
-        }
-        let mut queue = self
-            .scheduler
-            .queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        queue.read_in_flight = false;
-        if self.scope == RequestScope::CloudflareRead {
-            *self
-                .scheduler
-                .shared
-                .cloudflare_in_flight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = false;
-        }
-        drop(queue);
-        self.scheduler.shared.changed.notify_waiters();
+        // API admission has no artificial in-flight slot; provider and CF routes
+        // may race on the same page and cancellation is handled by future drop.
     }
 }
 
@@ -235,29 +209,12 @@ impl Scheduler {
                 let keys = installed().lock().unwrap_or_else(|e| e.into_inner());
                 let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Instant::now();
-                while q
-                    .started
-                    .front()
-                    .is_some_and(|at| now.duration_since(*at) >= self.window)
-                {
-                    q.started.pop_front();
-                }
-                // Admit and count a start only when all required slots are free.
-                // A blocked read cannot reserve capacity or block eligible callers.
-                let mut cloudflare = self
-                    .shared
-                    .cloudflare_in_flight
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                // API reads are admitted by the provider/shared in-flight slots only.
+                // The old fixed starts-per-second gate made same-page route races impossible.
                 let preferred = self.shared.preferred_kind();
                 let first = q
                     .waiting
                     .iter()
-                    .filter(|(_, _, scope, _)| match scope {
-                        RequestScope::Other => true,
-                        RequestScope::RepositoryRead => !q.read_in_flight,
-                        RequestScope::CloudflareRead => !q.read_in_flight && !*cloudflare,
-                    })
                     .min_by_key(|(id, key, _, kind)| {
                         (
                             kind.is_some_and(|kind| kind != preferred),
@@ -266,29 +223,22 @@ impl Scheduler {
                         )
                     })
                     .map(|(id, _, _, _)| *id);
-                if first == Some(ticket.id) && q.started.len() < MAX_STARTS_PER_WINDOW {
+                if first == Some(ticket.id) {
                     q.waiting.retain(|(id, _, _, _)| *id != ticket.id);
-                    q.started.push_back(now);
-                    if scope != RequestScope::Other {
-                        q.read_in_flight = true;
-                    }
-                    if scope == RequestScope::CloudflareRead {
-                        *cloudflare = true;
-                    }
-                    return (
+                    Some((
                         now,
                         ApiInFlight {
-                            scheduler: self,
-                            scope,
+                            _scheduler: std::marker::PhantomData,
                         },
-                    );
+                    ))
+                } else {
+                    None
                 }
-                q.started
-                    .front()
-                    .map(|at| *at + self.window)
-                    .unwrap_or(now + self.window)
             };
-            tokio::select! { _ = notified => {}, _ = tokio::time::sleep_until(wake) => {} }
+            if let Some(admitted) = wake {
+                return admitted;
+            }
+            notified.await;
         }
     }
 

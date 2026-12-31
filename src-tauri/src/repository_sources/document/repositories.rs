@@ -47,6 +47,7 @@ pub(super) fn check_tables(root: &toml_edit::Table) -> Result<(), String> {
                             | "file_path"
                             | "channel"
                             | "max_release_count"
+                            | "max_release"
                             | "download_threads"
                             | "network_plan"
                             | "version_regex"
@@ -67,6 +68,17 @@ pub(super) fn check_tables(root: &toml_edit::Table) -> Result<(), String> {
         let mut common = entry.clone();
         common.remove("repositories");
         relation_tables::check_namespace(&common, relation_tables::MOD)?;
+    }
+    Ok(())
+}
+
+// Normalize within each declaration before inheritance so opposite spellings
+// can override each other without silently accepting a duplicate in one scope.
+fn normalize_release_limit(table: &mut Table) -> Result<(), String> {
+    if let Some(limit) = table.remove("max_release") {
+        if table.insert("max_release_count".into(), limit).is_some() {
+            return Err("max_release and max_release_count are mutually exclusive".into());
+        }
     }
     Ok(())
 }
@@ -119,6 +131,7 @@ pub(super) fn expand(
         };
         // Backup fields never allow a source to join another declaration.
         common.remove("repository_group");
+        normalize_release_limit(&mut common)?;
         relation_tables::unpack(&mut common, relation_tables::MOD)?;
         let Some(Value::Array(members)) = common.remove("repositories") else {
             output.push(decode(common)?);
@@ -142,6 +155,7 @@ pub(super) fn expand(
             let Value::Table(mut member) = member else {
                 return Err("请使用 [[mods.repositories]]".into());
             };
+            normalize_release_limit(&mut member)?;
             // Default relations and the full version override list inherit independently.
             relation_tables::unpack(&mut member, relation_tables::MOD)?;
             let mut table = common.clone();

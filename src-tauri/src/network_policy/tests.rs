@@ -230,7 +230,8 @@ fn bundled_typed_registry_and_plans_form_one_closed_snapshot() {
         };
         assert_eq!(v5_route, expected_api, "{plan_id}");
         assert_eq!(plan.api.cache_seconds, Some(60), "{plan_id}");
-        assert_eq!(plan.api.max_parallelism, 1);
+        assert_eq!(plan.api.max_parallelism, 5);
+        assert_eq!(plan.api.release_perpage, Some(30));
         assert!(!plan.api.race);
     }
     for id in ["github-global", "github-public", "github-public-map"] {
@@ -376,32 +377,42 @@ fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
         );
         assert_eq!(plan.access, Access::Private);
         assert_eq!(plan.api.cache_seconds, Some(60));
-        let api_route = vec![
-            proxy_step("gh-api-qingyu-private-cf"),
-            proxy_step("gh-api-qingyu-private-eo-cf"),
-            proxy_step("gh-api-qingyu-private-eo"),
-        ];
-        let file_max_parallelism = 1;
-        let file_race = false;
+        let order = if region == "cn" {
+            [
+                "eo-cf-vercel-custom",
+                "eo-cf-vercel",
+                "eo-cf-remon",
+                "eo-cf",
+                "eo",
+                "cf",
+            ]
+        } else {
+            [
+                "eo",
+                "eo-cf",
+                "eo-cf-remon",
+                "cf",
+                "eo-cf-vercel",
+                "eo-cf-vercel-custom",
+            ]
+        };
+        let api_route = order
+            .map(|suffix| proxy_step(format!("gh-api-qingyu-private-{suffix}")))
+            .to_vec();
+        assert_eq!(plan.api.release_perpage, Some(30));
         for (route, expected, threads, max_parallelism, race) in [
-            (&plan.api, api_route, 1, 1, false),
+            (&plan.api, api_route, 1, 5, false),
             (
                 &plan.release,
                 vec![
-                    proxy_step("gh-release-qingyu-private-eo-cf"),
                     proxy_step("gh-release-qingyu-private-eo"),
+                    proxy_step("gh-release-qingyu-private-eo-cf"),
                 ],
                 16,
-                file_max_parallelism,
-                file_race,
+                2,
+                true,
             ),
-            (
-                &plan.raw,
-                vec![Step::Direct],
-                1,
-                file_max_parallelism,
-                file_race,
-            ),
+            (&plan.raw, vec![Step::Direct], 1, 1, false),
         ] {
             assert_eq!(route.route, expected, "{region}: {expected:?}");
             assert_eq!(route.max_parallelism, max_parallelism);
@@ -427,17 +438,24 @@ fn bundled_community_maps_use_private_edgeone_api_and_asset_routes() {
 }
 
 #[test]
-fn api_cache_seconds_can_be_overridden_without_changing_the_base_plan() {
+fn api_options_can_be_overridden_without_changing_the_base_plan() {
     let (index, documents, plans) = fixture();
     let policy = NetworkPolicy::parse(&index, &documents, &plans).unwrap();
-    let selection: NetworkPlanSelection =
-        toml::from_str("mainland = { id = 'test', api = { cache_seconds = 45 } }").unwrap();
+    let selection: NetworkPlanSelection = toml::from_str(
+        "mainland = { id = 'test', api = { cache_seconds = 45, release_perpage = 10, max_parallelism = 2 } }",
+    )
+    .unwrap();
     let overridden = policy
         .resolve(&Provider::Github, RepositoryKind::Mod, "cn", &selection)
         .unwrap();
     assert_eq!(overridden.api.cache_seconds, Some(45));
+    assert_eq!(overridden.api.release_perpage, Some(10));
+    assert_eq!(overridden.api.max_parallelism, 2);
     assert_eq!(overridden.release.cache_seconds, None);
-    assert_eq!(policy.plans["test"].api.cache_seconds, Some(60));
+    let base = &policy.plans["test"].api;
+    assert_eq!(base.cache_seconds, Some(60));
+    assert_eq!(base.release_perpage, None);
+    assert_eq!(base.max_parallelism, 1);
 }
 
 #[test]

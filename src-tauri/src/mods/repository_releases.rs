@@ -1,14 +1,16 @@
 //! Refresh and persist the Release snapshot of one explicitly named MOD repository.
 use crate::app_state::AppState;
 use crate::config::{explicit_repository::selectable, unique_mod_repository_by_id};
-use crate::models::{ModDownloadMode, ModRepositoryReleaseSnapshot};
+use crate::models::{ModDownloadMode, ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot};
 use crate::release_cache::freshness::{RELEASE_CACHE_TTL_MS, cache_is_fresh_until, now_millis};
 use crate::releases;
+use tauri::ipc::Channel;
 
 pub(crate) async fn refresh(
     state: &AppState,
     repository_id: String,
     force: bool,
+    on_update: Option<Channel<ModRepositoryReleaseProgress>>,
 ) -> Result<ModRepositoryReleaseSnapshot, String> {
     let snapshot = state.config.load_or_default();
     let policy = snapshot
@@ -24,6 +26,7 @@ pub(crate) async fn refresh(
         );
         // Keep region, credentials and network policy from the same entry snapshot.
         let config = snapshot;
+        let progress_channel = on_update.clone();
         let repo = unique_mod_repository_by_id(&config, &repository_id)
             .ok_or("source.repositoryMissing")?;
         // 这里只刷新指定 ID；默认调度仍只枚举当前地区的可用仓库。
@@ -54,6 +57,15 @@ pub(crate) async fn refresh(
                 repo.cached_releases.len(),
                 repo.releases_cached_at
             );
+            if let Some(channel) = &progress_channel {
+                let _ = channel.send(ModRepositoryReleaseProgress {
+                    repository_id: repository_id.clone(),
+                    page: 0,
+                    releases: repo.cached_releases.clone(),
+                    complete: true,
+                    error: None,
+                });
+            }
             return Ok(ModRepositoryReleaseSnapshot {
                 cached_releases: repo.cached_releases.clone(),
                 cached_releases_complete: repo.cached_releases_complete,
@@ -70,7 +82,23 @@ pub(crate) async fn refresh(
             repo.provider
         );
         let previous_tag_times = releases::tag_times_from_releases(&repo.cached_releases, None);
-        let fetched = releases::cached_releases_with_expiry(
+        let progress_page = std::sync::atomic::AtomicU32::new(0);
+        let publish_page = |releases: &[crate::models::ReleaseInfo]| {
+            if let Some(channel) = &progress_channel {
+                let page = progress_page.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let _ = channel.send(ModRepositoryReleaseProgress {
+                    repository_id: repository_id.clone(),
+                    page,
+                    releases: releases::filter_channel(releases.to_vec(), &repo.channel),
+                    complete: false,
+                    error: None,
+                });
+            }
+        };
+        let page_observer = progress_channel
+            .as_ref()
+            .map(|_| &publish_page as &(dyn Fn(&[crate::models::ReleaseInfo]) + Sync));
+        let fetched = releases::cached_releases_with_pages_limit(
             &state.release_cache,
             &client,
             &releases::RepositoryRequest::from(repo),
@@ -79,6 +107,8 @@ pub(crate) async fn refresh(
             None,
             force,
             Some(&previous_tag_times),
+            Some(repo.max_release_count.max(1)),
+            page_observer,
         )
         .await
         .map(|(snapshot, expires_at)| {
@@ -105,6 +135,8 @@ pub(crate) async fn refresh(
             || latest_repo.provider != repo.provider
             || latest_repo.channel != repo.channel
             || latest_repo.download_mode != repo.download_mode
+            || latest_repo.max_release_count != repo.max_release_count
+            || latest_repo.network_plan != repo.network_plan
         {
             return Err("source.repositoryConfigChanged".into());
         }
@@ -130,6 +162,15 @@ pub(crate) async fn refresh(
                     .config
                     .save(&latest_config)
                     .map_err(|error| error.to_string())?;
+                if let Some(channel) = &progress_channel {
+                    let _ = channel.send(ModRepositoryReleaseProgress {
+                        repository_id: repository_id.clone(),
+                        page: progress_page.load(std::sync::atomic::Ordering::Relaxed),
+                        releases: snapshot.cached_releases.clone(),
+                        complete: true,
+                        error: None,
+                    });
+                }
                 log::info!(
                     "仓库 Release 刷新完成：仓库={}，数量={}",
                     repo.name,
@@ -144,6 +185,15 @@ pub(crate) async fn refresh(
                     .config
                     .save(&latest_config)
                     .map_err(|save_error| save_error.to_string())?;
+                if let Some(channel) = &progress_channel {
+                    let _ = channel.send(ModRepositoryReleaseProgress {
+                        repository_id: repository_id.clone(),
+                        page: progress_page.load(std::sync::atomic::Ordering::Relaxed),
+                        releases: Vec::new(),
+                        complete: true,
+                        error: Some(error.clone()),
+                    });
+                }
                 Err(error)
             }
         }

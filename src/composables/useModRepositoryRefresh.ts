@@ -167,6 +167,12 @@ function store() {
 function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchSpec<ModRepository, ModRepositoryReleaseSnapshot> {
   const force = options.force ?? false
   const skipped = new Set<string>()
+  const previous = new Map<string, ModRepositoryReleaseSnapshot>()
+  const currentRepository = (item: ModRepository) => dashboardStore.config.value?.repositories.find(repo =>
+    repo.id === item.id && repo.source_id === item.source_id && repo.repository_group === item.repository_group
+    && repo.provider === item.provider && repo.username === item.username && repo.repository === item.repository
+    && repo.channel === item.channel && repo.download_mode === item.download_mode
+    && repo.max_release_count === item.max_release_count)
   return {
     fetch: (item) => {
       if (demoActive.value || isDemoId(item.id)) {
@@ -174,10 +180,28 @@ function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchS
         return Promise.resolve({ cached_releases: item.cached_releases ?? [], cached_releases_complete: item.cached_releases_complete === true,
           release_prerelease_metadata: item.release_prerelease_metadata ?? {} })
       }
-      return api.refreshModRepository(item.id, force)
+      const generation = state.generation.value
+      let pending = true
+      return api.refreshModRepository(item.id, force, page => {
+        if (!pending || page.complete || page.repository_id !== item.id
+          || state.generation.value !== generation) return
+        const current = currentRepository(item)
+        if (!current) return
+        if (!previous.has(item.id)) previous.set(item.id, {
+          cached_releases: current.cached_releases ?? [],
+          cached_releases_complete: current.cached_releases_complete === true,
+          release_prerelease_metadata: current.release_prerelease_metadata ?? {},
+        })
+        patchRepository(item.id, {
+          cached_releases: page.releases,
+          cached_releases_complete: false,
+          release_prerelease_metadata: {},
+        })
+      }).finally(() => { pending = false })
     },
     apply: (item, snapshot) => {
-      if (skipped.has(item.id)) return
+      previous.delete(item.id)
+      if (skipped.has(item.id) || !currentRepository(item)) return
       patchRepository(item.id, {
         ...snapshot,
         cached_releases_complete: snapshot.cached_releases_complete === true,
@@ -186,9 +210,11 @@ function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchS
     },
     // Failure preserves the previous successful platform verdicts. last_error
     // still controls the unavailable conclusion and prevents fresh cache hits.
-    fail: (item, message) => patchRepository(item.id, {
-      last_error: message,
-    }),
+    fail: (item, message) => {
+      const snapshot = previous.get(item.id)
+      previous.delete(item.id)
+      if (currentRepository(item)) patchRepository(item.id, { ...snapshot, last_error: message })
+    },
     // 原因来自后端，可能是 tag —— 拼进展示串之前必须翻译
     errorText: (item, reason) => `${item.name}: ${backendMessageOf(reason)}`,
   }

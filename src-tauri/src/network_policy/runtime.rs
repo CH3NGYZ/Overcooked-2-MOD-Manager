@@ -163,6 +163,14 @@ impl NetworkPolicy {
             documents.insert(path.clone(), read(base, &path, region, network).await?);
         }
         let plans = read(base, "network-plans.toml", region, network).await?;
-        Self::parse(&index, &documents, &plans)
+        let package = crate::repository_sources::SourcePackage::active();
+        Self::parse_with_release_api(
+            &index,
+            &documents,
+            &plans,
+            package
+                .as_deref()
+                .and_then(crate::repository_sources::SourcePackage::release_api_config),
+        )
     }
 }

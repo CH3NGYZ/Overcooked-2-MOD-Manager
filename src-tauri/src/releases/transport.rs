@@ -44,6 +44,8 @@ pub(super) struct RepositoryApiRoute {
     steps: Vec<Step>,
     access: Access,
     cache_seconds: u32,
+    pub(super) max_parallelism: usize,
+    pub(super) release_perpage: u32,
 }
 
 impl RepositoryApiRoute {
@@ -60,6 +62,14 @@ impl RepositoryApiRoute {
             steps: plan.api.route,
             access: plan.access,
             cache_seconds: plan.api.cache_seconds.unwrap_or(DEFAULT_API_CACHE_SECONDS),
+            max_parallelism: plan.api.max_parallelism as usize,
+            release_perpage: plan.api.release_perpage.unwrap_or(
+                if repo.kind == RepositoryKind::Map {
+                    10
+                } else {
+                    super::pagination::RELEASE_PAGE_SIZE
+                },
+            ),
         })
     }
 
@@ -71,7 +81,7 @@ impl RepositoryApiRoute {
         self.access == Access::Private
     }
 
-    pub(super) fn prefers_web(&self, release_listing: bool) -> bool {
+    pub(super) fn allows_web_fallback(&self, release_listing: bool) -> bool {
         release_listing && self.steps.first() == Some(&Step::WebApi)
     }
 
@@ -83,7 +93,7 @@ impl RepositoryApiRoute {
         let mut targets = Vec::new();
         for step in &self.steps {
             match step {
-                // The web route owns the complete Release list, not v5 pages or other API verbs.
+                // WebAPI is an independent listing fallback, not a v5 route.
                 Step::WebApi => continue,
                 Step::Official => targets.push((official.to_string(), token, None)),
                 Step::Proxy { id } => {
@@ -163,11 +173,9 @@ impl<'a> RepositoryApiTarget<'a> {
         self
     }
 
-    pub(super) fn with_progressive_page(mut self, page_size: Option<u32>) -> Self {
-        self.progressive_page_size = page_size;
-        if page_size.is_some() {
-            self.attempts = 4; // Initial request plus three retries of this page.
-        }
+    pub(super) fn with_listing_page(mut self, size: u32) -> Self {
+        self.progressive_page_size = Some(size);
+        self.attempts = 1;
         self
     }
 

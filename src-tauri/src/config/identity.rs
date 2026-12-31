@@ -183,7 +183,7 @@ pub(crate) fn mod_repository_from_export(
         relations: repo.relations.clone(),
         release_relations: repo.release_relations.clone(),
         version_regex: repo.version_regex.clone(),
-        max_release_count: repo.max_release_count.clamp(1, 100),
+        max_release_count: repo.max_release_count.max(1),
         download_threads: repo.download_threads,
         github_token: String::new(),
         gitee_token: String::new(),

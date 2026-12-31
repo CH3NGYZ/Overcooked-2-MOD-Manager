@@ -38,6 +38,7 @@ import type {
   PublicConfig,
   ReleaseInfo,
   ModRepositoryReleaseSnapshot,
+  ModRepositoryReleaseProgress,
   RepositoryReadme,
   RepositorySourceImportResult,
   LogFileEntry,
@@ -211,8 +212,15 @@ export const api = {
    * 读缓存，不再逐仓打 API。只有右下角整批刷新才传 `force: true`；
    * 卡片、分组、源级与检查更新入口均复用五分钟快照。
    */
-  refreshModRepository: (repositoryId: string, force = false) =>
-    invoke<ModRepositoryReleaseSnapshot>('refresh_mod_repository', { repositoryId, force }),
+  refreshModRepository: async (
+    repositoryId: string,
+    force = false,
+    onProgress?: (value: ModRepositoryReleaseProgress) => void,
+  ) => {
+    const onUpdate = new Channel<ModRepositoryReleaseProgress>()
+    if (onProgress) onUpdate.onmessage = onProgress
+    return invoke<ModRepositoryReleaseSnapshot>('refresh_mod_repository', { repositoryId, force, onUpdate })
+  },
   /**
    * 把线上依赖声明同步进本地清单（MOD 安装清单 + 地图依赖清单）。
    *

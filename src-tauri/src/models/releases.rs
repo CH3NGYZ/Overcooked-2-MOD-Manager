@@ -42,6 +42,18 @@ pub struct ModRepositoryReleaseSnapshot {
     pub release_prerelease_metadata: std::collections::BTreeMap<String, bool>,
 }
 
+/// Per-page MOD refresh notification. `complete` is only true after the
+/// complete snapshot has been persisted; an error event is never a success.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModRepositoryReleaseProgress {
+    pub repository_id: String,
+    pub page: u32,
+    pub releases: Vec<ReleaseInfo>,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     pub name: String,

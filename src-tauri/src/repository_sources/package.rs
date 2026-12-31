@@ -34,6 +34,11 @@ impl SourcePackage {
         }))
     }
 
+    /// Clients predating configurable Release pagination ignore this optional member.
+    pub(crate) fn release_api_config(&self) -> Option<&str> {
+        self.documents.get("release-api.toml").map(String::as_str)
+    }
+
     pub(crate) fn read(&self, path: &str) -> Result<&str, ConfigError> {
         let decoded = decode_path(path)?;
         let path = member_path(&decoded, false)?;

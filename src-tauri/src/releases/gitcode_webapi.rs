@@ -1,6 +1,5 @@
 //! Anonymous GitCode website Release lists, adapted to the existing Release projection.
 use super::error::ReleaseError;
-use super::pagination::{PageObserver, RELEASE_PAGE_SIZE, listing_page_size};
 use super::projection::parse_release_json;
 use super::transport::{RepositoryApiTarget, fetch_api_with_retries};
 use crate::archive::normalize_sha256;
@@ -10,12 +9,10 @@ use crate::releases::RepositoryRequest;
 use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 use url::Url;
 
 const PROJECTS_URL: &str = "https://web-api.gitcode.com/api/v2/projects";
-// shortcut: web API reads at most 10,000 releases; larger repositories fall back to v5.
-const RELEASE_LIMIT: u32 = 10_000;
 
 pub(super) struct GitcodeWebApi {
     projects: Url,
@@ -35,82 +32,45 @@ impl GitcodeWebApi {
         })
     }
 
-    #[cfg(test)]
-    pub(super) async fn releases(
+    pub(super) async fn release_page(
         &self,
         repo: &RepositoryRequest,
+        number: u32,
+        size: u32,
         cache_seconds: u32,
-    ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
-        self.releases_with_pages(repo, cache_seconds, None).await
-    }
-
-    pub(super) async fn releases_with_pages(
-        &self,
-        repo: &RepositoryRequest,
-        cache_seconds: u32,
-        observer: PageObserver<'_>,
-    ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
-        let kind = repo.kind;
-        let (owner, repo) = repository_coordinates(&repo.username, &repo.repository)?;
-        let page_size = listing_page_size(observer);
+    ) -> Result<(Vec<ReleaseInfo>, usize, i64), ReleaseError> {
+        let (owner, repository) = repository_coordinates(&repo.username, &repo.repository)?;
         let mut endpoint = self.projects.clone();
         endpoint
             .path_segments_mut()
             .expect("hierarchical GitCode projects URL")
-            .push(&format!("{owner}/{repo}"))
+            .push(&format!("{owner}/{repository}"))
             .push("releases");
-
-        let mut previous = None;
-        let mut releases = Vec::new();
-        let mut tags = HashSet::new();
-        let mut expires_at = i64::MAX;
-        let page_limit = RELEASE_LIMIT / page_size;
-        for number in 1..=page_limit {
-            let mut url = endpoint.clone();
-            url.query_pairs_mut()
-                .append_pair("page", &number.to_string())
-                .append_pair("per_page", &page_size.to_string());
-            let target = RepositoryApiTarget::gitcode_web(url.as_str())
-                .with_kind(kind)
-                .with_cache_seconds(cache_seconds)
-                .with_progressive_page(observer.map(|_| page_size));
-            let ((pagination, page_tags, projected), page_expires_at) =
-                fetch_api_with_retries(&self.client, target, |value| {
-                    let page = serde_json::from_value::<Page>(value).map_err(|_| invalid())?;
-                    let pagination = page.validate(number, previous, page_limit)?;
-                    if observer.is_some() && page.page_size != page_size {
-                        return Err(invalid());
-                    }
-                    let mut page_tags = HashSet::new();
-                    let mut projected = Vec::with_capacity(page.content.len());
-                    for release in page.content {
-                        if tags.contains(&release.tag_name)
-                            || !page_tags.insert(release.tag_name.clone())
-                        {
-                            return Err(invalid());
-                        }
-                        projected.push(release.into_release_json(&owner, &repo)?);
-                    }
-                    Ok((
-                        pagination,
-                        page_tags,
-                        parse_release_json(&Value::Array(projected), &Provider::Gitcode)?,
-                    ))
-                })
-                .await?;
-            expires_at = expires_at.min(page_expires_at);
-            tags.extend(page_tags);
-            let has_items = !projected.is_empty();
-            releases.extend(projected);
-            if has_items && let Some(publish) = observer {
-                publish(&releases);
-            }
-            if number >= pagination.2 {
-                return Ok((releases, expires_at));
-            }
-            previous = Some(pagination);
-        }
-        Err(invalid())
+        endpoint
+            .query_pairs_mut()
+            .append_pair("page", &number.to_string())
+            .append_pair("per_page", &size.to_string());
+        let target = RepositoryApiTarget::gitcode_web(endpoint.as_str())
+            .with_kind(repo.kind)
+            .with_cache_seconds(cache_seconds)
+            .with_listing_page(size);
+        let ((releases, count), expires_at) =
+            fetch_api_with_retries(&self.client, target, |value| {
+                let page = serde_json::from_value::<Page>(value).map_err(|_| invalid())?;
+                page.validate(number, size)?;
+                let count = page.content.len();
+                let entries = page
+                    .content
+                    .into_iter()
+                    .map(|release| release.into_release_json(&owner, &repository))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((
+                    parse_release_json(&Value::Array(entries), &Provider::Gitcode)?,
+                    count,
+                ))
+            })
+            .await?;
+        Ok((releases, count, expires_at))
     }
 
     #[cfg(test)]
@@ -132,36 +92,20 @@ struct Page {
 }
 
 impl Page {
-    fn validate(
-        &self,
-        number: u32,
-        previous: Option<(u32, u32, u32)>,
-        page_limit: u32,
-    ) -> Result<(u32, u32, u32), ReleaseError> {
-        let shape = (self.total, self.page_size, self.page_count);
+    fn validate(&self, number: u32, size: u32) -> Result<(), ReleaseError> {
+        let offset = (u64::from(number) - 1) * u64::from(size);
+        let count = u64::from(self.total)
+            .saturating_sub(offset)
+            .min(u64::from(size));
         if self.page_num != number
-            || !(1..=RELEASE_PAGE_SIZE).contains(&self.page_size)
-            || self.page_count > page_limit
-            || previous.is_some_and(|first| first != shape)
+            || self.page_size != size
+            || (self.page_count != self.total.div_ceil(size)
+                && !(self.total == 0 && self.page_count == 1))
+            || self.content.len() != count as usize
         {
             return Err(invalid());
         }
-        // A real empty project still reports the requested page and nonzero page size.
-        let page_count = self.total.div_ceil(self.page_size);
-        if self.total == 0 {
-            if number != 1 || self.page_count > 1 || !self.content.is_empty() {
-                return Err(invalid());
-            }
-        } else if self.page_count != page_count
-            || number > page_count
-            || self.content.len()
-                != self
-                    .page_size
-                    .min(self.total - (number - 1) * self.page_size) as usize
-        {
-            return Err(invalid());
-        }
-        Ok(shape)
+        Ok(())
     }
 }
 

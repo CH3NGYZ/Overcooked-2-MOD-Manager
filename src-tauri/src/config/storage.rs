@@ -364,7 +364,7 @@ impl ConfigService {
                 changed |= Self::normalize_configured_regions(&mut config);
                 for repository in &mut config.repositories {
                     changed |= migrate_repository_i18n(repository);
-                    let normalized = repository.max_release_count.clamp(1, 100);
+                    let normalized = repository.max_release_count.max(1);
                     if repository.max_release_count != normalized {
                         repository.max_release_count = normalized;
                         changed = true;

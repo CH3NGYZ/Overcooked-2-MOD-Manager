@@ -49,12 +49,49 @@ pub struct RepoReleaseCache {
 }
 
 type FetchResult = Result<(Arc<Vec<ReleaseInfo>>, i64), String>;
+pub(crate) type ReleasePageReader<'a> = dyn Fn(&[ReleaseInfo]) + Sync + 'a;
+type PageSender = tokio::sync::watch::Sender<Option<Arc<Vec<ReleaseInfo>>>>;
+
+#[derive(Clone)]
+pub(crate) struct ReleasePages(PageSender);
+
+impl ReleasePages {
+    pub(crate) fn publish(&self, releases: &[ReleaseInfo]) {
+        // Even when the first caller does not render progress, a subscriber
+        // joining an in-flight request can immediately render the last page.
+        self.0.send_replace(Some(Arc::new(releases.to_vec())));
+    }
+
+    async fn receive(
+        &self,
+        observer: &ReleasePageReader<'_>,
+        work: impl Future<Output = FetchResult>,
+    ) -> FetchResult {
+        let mut pages = self.0.subscribe();
+        if let Some(snapshot) = pages.borrow_and_update().as_ref() {
+            observer(snapshot);
+        }
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                Ok(()) = pages.changed() => {
+                    if let Some(snapshot) = pages.borrow_and_update().as_ref() {
+                        observer(snapshot);
+                    }
+                }
+                result = &mut work => return result,
+            }
+        }
+    }
+}
 pub(crate) type TagTimes = BTreeMap<String, Option<String>>;
 pub(crate) type CachedTagTimes = (Option<Arc<TagTimes>>, i64);
 type TagFetchResult = CachedTagTimes;
 
 struct Inflight {
     result: Arc<tokio::sync::OnceCell<FetchResult>>,
+    pages: ReleasePages,
     users: usize,
     retain_until: Option<Instant>,
 }
@@ -314,6 +351,7 @@ impl RepoReleaseCache {
         .map(|(releases, _)| releases)
     }
 
+    #[cfg(test)]
     pub async fn list_with_expiry<F, Fut>(
         &self,
         key: String,
@@ -325,17 +363,30 @@ impl RepoReleaseCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(Vec<ReleaseInfo>, i64), String>>,
     {
+        self.list_with_pages(key, pass_id, force, None, |_| fetch())
+            .await
+    }
+
+    pub(crate) async fn list_with_pages<F, Fut>(
+        &self,
+        key: String,
+        pass_id: Option<&str>,
+        force: bool,
+        observer: Option<&ReleasePageReader<'_>>,
+        fetch: F,
+    ) -> FetchResult
+    where
+        F: FnOnce(ReleasePages) -> Fut,
+        Fut: Future<Output = Result<(Vec<ReleaseInfo>, i64), String>>,
+    {
         // A forced failure invalidates only the cache entry it began with.
         if let Some(hit) = self.hit(&key, force) {
             log::debug!("Release 列表命中仓库缓存：仓库={}", key);
             return Ok(hit);
         }
         let previous = if force { self.snapshot(&key) } else { None };
-        let inflight_key = pass_id.map(|pass_id| (key.clone(), pass_id.to_owned()));
-        let Some(inflight_key) = inflight_key else {
-            return self.fetch_and_store(&key, fetch, previous).await;
-        };
-        let result_cell = {
+        let inflight_key = (key.clone(), pass_id.unwrap_or_default().to_owned());
+        let (result_cell, pages) = {
             let mut inflight = self.inflight.lock().unwrap_or_else(|error| {
                 log::warn!("Release 请求合并锁中毒，继续使用：{error}");
                 error.into_inner()
@@ -348,6 +399,7 @@ impl RepoReleaseCache {
                 .entry(inflight_key.clone())
                 .or_insert_with(|| Inflight {
                     result: Arc::new(tokio::sync::OnceCell::new()),
+                    pages: ReleasePages(tokio::sync::watch::channel(None).0),
                     users: 0,
                     retain_until: inflight_key
                         .1
@@ -358,17 +410,31 @@ impl RepoReleaseCache {
             if let Some(until) = &mut entry.retain_until {
                 *until = now + STALE_RETENTION;
             }
-            entry.result.clone()
+            (entry.result.clone(), entry.pages.clone())
         };
         let _guard = InflightGuard {
             cache: self,
             key: inflight_key,
             result: result_cell.clone(),
         };
-        result_cell
-            .get_or_init(|| async { self.fetch_and_store(&key, fetch, previous).await })
-            .await
-            .clone()
+        let work = async {
+            result_cell
+                .get_or_init(|| async {
+                    pages.0.send_replace(None);
+                    let result = self
+                        .fetch_and_store(&key, || fetch(pages.clone()), previous)
+                        .await;
+                    pages.0.send_replace(None);
+                    result
+                })
+                .await
+                .clone()
+        };
+        if let Some(observer) = observer {
+            pages.receive(observer, work).await
+        } else {
+            work.await
+        }
     }
 
     async fn fetch_and_store<F, Fut>(

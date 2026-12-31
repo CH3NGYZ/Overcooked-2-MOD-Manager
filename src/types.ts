@@ -76,6 +76,13 @@ export interface ModRepositoryReleaseSnapshot {
   cached_releases_complete?: boolean
   release_prerelease_metadata: Record<string, boolean>
 }
+export interface ModRepositoryReleaseProgress {
+  repository_id: string
+  page: number
+  releases: ReleaseInfo[]
+  complete: boolean
+  error?: string
+}
 /**
  * MOD 与另一个插件之间的关系种类。
  *

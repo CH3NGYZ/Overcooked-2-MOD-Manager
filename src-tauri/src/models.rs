@@ -71,7 +71,10 @@ pub(crate) use relations::{
 pub use relations::{
     DependencySyncResult, RelationKind, ReleaseRelationOverride, RepositoryRelation,
 };
-pub use releases::{ModRepositoryReleaseSnapshot, ReleaseAsset, ReleaseInfo, UpdateStatus};
+pub use releases::{
+    ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot, ReleaseAsset, ReleaseInfo,
+    UpdateStatus,
+};
 pub use repositories::{
     AssetRule, AssetRuleType, AvatarRequest, Channel, CommunityDiscovery, CommunityMapRepository,
     ImportPreview, Provider, RepositorySource, RepositorySourceImportResult, StagedReleaseCache,

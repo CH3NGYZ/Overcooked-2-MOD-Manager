@@ -1,285 +1,308 @@
 use super::super::test_support::{ApiTestServer, api_test_client, api_test_repository};
 use super::*;
+use std::time::Duration;
 
-const WEB_ONE: &str = r#"{
-    "page_num":1,"page_size":100,"page_count":1,"total":1,
-    "content":[{
-        "tag_name":"v1.0.0","name":"Version 1","description":"Notes",
-        "release_status":2,"created_at":"2026-12-01T00:00:00Z","assets":{"links":[]}
-    }]
-}"#;
-const WEB_EMPTY: &str = r#"{"page_num":1,"page_size":100,"page_count":0,"total":0,"content":[]}"#;
-const WEB_FIRST_OF_TWO: &str = r#"{
-    "page_num":1,"page_size":1,"page_count":2,"total":2,
-    "content":[{
-        "tag_name":"v1.0.0","name":"Version 1","description":"Notes",
-        "release_status":0,"created_at":"2026-12-01T00:00:00Z","assets":{"links":[]}
-    }]
-}"#;
-const WEB_SECOND_OF_TWO: &str = r#"{
-    "page_num":2,"page_size":1,"page_count":2,"total":2,
-    "content":[{
-        "tag_name":"v2.0.0","name":"Version 2","description":"Notes",
-        "release_status":2,"created_at":"2026-12-02T00:00:00Z","assets":{"links":[]}
-    }]
-}"#;
-
-fn gitcode_repository() -> RepositoryRequest {
-    let mut repo = api_test_repository();
-    repo.provider = Provider::Gitcode;
-    repo
+fn page_url(base: &str, number: u32, size: u32) -> String {
+    format!("{base}?per_page={size}&page={number}")
 }
 
-async fn read_fixture(
-    web: &ApiTestServer,
-    v5: &ApiTestServer,
-    token: Option<&str>,
-) -> Vec<ReleaseInfo> {
-    let repo = gitcode_repository();
-    let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
-    let mut url = Url::parse(&v5.url).unwrap();
-    url.query_pairs_mut().append_pair("page", "1");
-    let url = url.to_string();
-    let base = web.url.replace("/releases", "/api/v2/projects");
-    let web_api = GitcodeWebApi::for_test(&base, api_test_client());
-    let (releases, _) = fetch_release_snapshot(
-        &api_test_client(),
-        &repo,
-        &route,
-        (url.clone(), vec![(url, token, None)]),
-        token,
-        route.prefers_web(true).then_some(&web_api),
-        None,
-    )
-    .await
-    .unwrap();
-    releases
+fn web_page(number: u32, size: u32, total: u32, tags: &[&str]) -> &'static str {
+    serde_json::json!({
+        "page_num": number, "page_size": size, "total": total, "page_count": total.div_ceil(size),
+        "content": tags.iter().map(|tag| serde_json::json!({
+            "tag_name": tag, "name": "Version", "description": "Notes", "release_status": 2,
+            "created_at": "2026-12-01T00:00:00Z", "assets": { "links": [] },
+        })).collect::<Vec<_>>(),
+    })
+    .to_string()
+    .leak()
 }
 
 #[tokio::test]
-async fn gitcode_web_single_page_and_real_empty_need_no_v5_or_tags() {
-    for (body, count) in [(WEB_ONE, 1), (WEB_EMPTY, 0)] {
-        let web = ApiTestServer::new(vec![("200 OK", body)]);
-        let v5 = ApiTestServer::new(vec![]);
-        assert_eq!(read_fixture(&web, &v5, None).await.len(), count);
-        let requests = web.requests();
-        assert_eq!(requests.len(), 1);
-        assert!(
-            requests[0]
-                .starts_with("GET /api/v2/projects/owner%2Frepo/releases?page=1&per_page=100 ")
-        );
-        let request = requests[0].to_ascii_lowercase();
-        assert!(
-            !request.contains("authorization:")
-                && !request.contains("cookie:")
-                && !request.contains("access_token=")
-        );
-        assert!(v5.requests().is_empty());
+async fn initial_race_admits_three_four_or_five_without_starting_reserve() {
+    for count in [3, 4, 6] {
+        let fixtures: Vec<_> = (0..count)
+            .map(|index| {
+                ApiTestServer::with_body_delay(
+                    vec![("200 OK", r#"[{"tag_name":"winner"}]"#)],
+                    Duration::from_millis(if index == 0 { 180 } else { 500 }),
+                )
+            })
+            .collect();
+        let targets = fixtures
+            .iter()
+            .map(|srv| (page_url(&srv.url, 1, 30), None, None))
+            .collect();
+        let repo = api_test_repository();
+        let client = api_test_client();
+        let (rows, count_received, _) = tokio::time::timeout(
+            Duration::from_millis(480),
+            fetch_releases_from_targets_with_expiry(
+                &client,
+                &repo,
+                &fixtures[0].url,
+                targets,
+                60,
+                false,
+                Some(30),
+                5,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!((rows[0].tag_name.as_str(), count_received), ("winner", 1));
+        for (index, fixture) in fixtures.iter().enumerate() {
+            let requests = fixture.requests();
+            assert_eq!(
+                requests.len(),
+                usize::from(index < 5),
+                "route {index} / {count}"
+            );
+            if let Some(first) = requests.first() {
+                assert!(first.starts_with("GET /releases?per_page=30&page=1 "));
+            }
+        }
     }
 }
 
 #[tokio::test]
-async fn gitcode_web_consumes_every_advertised_page_without_v5() {
-    let web = ApiTestServer::new(vec![
-        ("200 OK", WEB_FIRST_OF_TWO),
-        ("200 OK", WEB_SECOND_OF_TWO),
+async fn invalid_fast_response_admits_the_sixth_route_and_later_page_starts_after_winner() {
+    let first = ApiTestServer::with_body_delay(
+        vec![("200 OK", r#"{"error":"not a list"}"#)],
+        Duration::from_millis(90),
+    );
+    let slow: Vec<_> = (0..4)
+        .map(|_| ApiTestServer::with_body_delay(vec![("200 OK", "[]")], Duration::from_secs(1)))
+        .collect();
+    let reserve = ApiTestServer::new(vec![(
+        "200 OK",
+        r#"[{"tag_name":"new"},{"tag_name":"old"}]"#,
+    )]);
+    let second = ApiTestServer::new(vec![
+        ("200 OK", r#"[{"tag_name":"old"},{"tag_name":"older"}]"#),
+        ("200 OK", "[]"),
     ]);
-    let v5 = ApiTestServer::new(vec![]);
-    let releases = read_fixture(&web, &v5, None).await;
+    let client = api_test_client();
+    let repo = api_test_repository();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let publish = |releases: &[ReleaseInfo]| seen.lock().unwrap().push(releases.len());
+    let (rows, _) = tokio::time::timeout(
+        Duration::from_millis(800),
+        super::super::pagination::collect_release_window(
+            2,
+            None,
+            |page, size| {
+                let fixtures: Vec<_> = if page == 1 {
+                    std::iter::once(&first)
+                        .chain(&slow)
+                        .chain(std::iter::once(&reserve))
+                        .collect()
+                } else {
+                    assert_eq!(seen.lock().unwrap().len(), page as usize - 1);
+                    vec![&second]
+                };
+                let targets = fixtures
+                    .iter()
+                    .map(|srv| (page_url(&srv.url, page, size), None, None))
+                    .collect();
+                fetch_releases_from_targets_with_expiry(
+                    &client,
+                    &repo,
+                    &first.url,
+                    targets,
+                    60,
+                    false,
+                    Some(size),
+                    5,
+                )
+            },
+            Some(&publish),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.tag_name.as_str()).collect::<Vec<_>>(),
+        ["new", "old", "older"]
+    );
+    assert_eq!(*seen.lock().unwrap(), [2, 3]);
+    assert_eq!(first.requests().len(), 1);
+    assert_eq!(reserve.requests().len(), 1);
+    assert!(slow.iter().all(|server| server.requests().len() == 1));
+    assert!(second.requests()[1].contains("per_page=2&page=3 "));
+}
+
+async fn gitcode_listing(
+    v5: &ApiTestServer,
+    web: &ApiTestServer,
+    size: u32,
+) -> Result<Vec<ReleaseInfo>, ReleaseError> {
+    let api = GitcodeWebApi::for_test(&web.url, api_test_client());
+    let client = api_test_client();
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Gitcode;
+    collect_listing(&repo, 60, size, None, None, Some(&api), |page, size| {
+        fetch_releases_from_targets_with_expiry(
+            &client,
+            &repo,
+            &v5.url,
+            vec![(page_url(&v5.url, page, size), Some("fixture-token"), None)],
+            60,
+            false,
+            Some(size),
+            5,
+        )
+    })
+    .await
+    .map(|(releases, _)| releases)
+}
+
+#[tokio::test]
+async fn gitcode_later_v5_failure_cannot_mix_pages_or_use_web_fallback() {
+    let v5 = ApiTestServer::new(vec![
+        ("200 OK", r#"[{"tag_name":"new"},{"tag_name":"old"}]"#),
+        ("429 Too Many Requests", "retry later"),
+    ]);
+    let web = ApiTestServer::new(vec![("200 OK", web_page(1, 2, 1, &["different"]))]);
+    assert!(gitcode_listing(&v5, &web, 2).await.is_err());
+    assert!(v5.requests()[1].contains("per_page=2&page=2 "));
+    assert!(web.requests().is_empty());
+}
+
+#[tokio::test]
+async fn gitcode_web_restarts_from_page_one_only_if_no_v5_page_is_accepted() {
+    let v5 = ApiTestServer::new(vec![("403 Forbidden", "denied")]);
+    let web = ApiTestServer::new(vec![
+        ("200 OK", web_page(1, 2, 3, &["new", "old"])),
+        ("200 OK", web_page(2, 2, 3, &["older"])),
+    ]);
+    let releases = gitcode_listing(&v5, &web, 2).await.unwrap();
     assert_eq!(
         releases
             .iter()
             .map(|r| r.tag_name.as_str())
             .collect::<Vec<_>>(),
-        ["v1.0.0", "v2.0.0"]
+        ["new", "old", "older"]
     );
-    assert_eq!(web.requests().len(), 2);
-    assert!(web.requests()[1].contains("?page=2&per_page=100 "));
-    assert!(v5.requests().is_empty());
-}
-
-#[tokio::test]
-async fn gitcode_web_second_page_errors_restart_at_v5_page_one() {
-    for (status, body) in [
-        ("403 Forbidden", "Permission denied"),
-        ("429 Too Many Requests", "Retry later"),
-        ("503 Service Unavailable", ""),
-        ("200 OK", "<html>verify</html>"),
-        (
-            "200 OK",
-            r#"{"page_num":0,"page_size":0,"page_count":0,"total":0,"content":[]}"#,
-        ),
-        ("200 OK", WEB_FIRST_OF_TWO),
-    ] {
-        let web = ApiTestServer::new(vec![("200 OK", WEB_FIRST_OF_TWO), (status, body)]);
-        let v5 = ApiTestServer::new(vec![(
-            "200 OK",
-            r#"[{"tag_name":"v3.0.0","prerelease":true}]"#,
-        )]);
-        let releases = read_fixture(&web, &v5, None).await;
-        assert_eq!(
-            releases.len(),
-            1,
-            "no partial web page can survive fallback"
+    assert_eq!(v5.requests().len(), 1);
+    let requests = web.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("GET /releases/owner%2Frepo/releases?page=1&per_page=2 "));
+    assert!(requests[1].contains("page=2&per_page=2 "));
+    for request in requests {
+        let request = request.to_ascii_lowercase();
+        assert!(
+            !request.contains("fixture-token")
+                && !request.contains("authorization:")
+                && !request.contains("cookie:")
         );
-        assert_eq!(releases[0].tag_name, "v3.0.0");
-        assert!(releases[0].prerelease);
-        let web_requests = web.requests();
-        assert_eq!(web_requests.len(), 2, "no retry on a failed web page");
-        assert!(web_requests[1].contains("?page=2&per_page=100 "));
-        let v5_requests = v5.requests();
-        assert_eq!(v5_requests.len(), 1);
-        assert!(v5_requests[0].starts_with("GET /releases?page=1 "));
     }
 }
 
 #[tokio::test]
-async fn failed_progressive_route_clears_preview_and_only_caches_completed_fallback() {
-    let mut first: Value = serde_json::from_str(WEB_FIRST_OF_TWO).unwrap();
-    first["page_size"] = 10.into();
-    first["total"] = 11.into();
-    let item = first["content"][0].clone();
-    first["content"] = Value::Array(
-        (0..10)
-            .map(|index| {
-                let mut release = item.clone();
-                release["tag_name"] = format!("web-{index}").into();
-                release
-            })
-            .collect(),
+async fn gitcode_empty_web_fallback_is_not_a_complete_listing() {
+    let v5 = ApiTestServer::new(vec![("403 Forbidden", "denied")]);
+    let web = ApiTestServer::new(vec![("200 OK", web_page(1, 2, 0, &[]))]);
+    assert!(
+        matches!(gitcode_listing(&v5, &web, 2).await, Err(ReleaseError::Status(status)) if status.as_u16() == 403)
     );
-    let first: &'static str = first.to_string().leak();
-    for fail in [true, false] {
-        let web = ApiTestServer::new(vec![("200 OK", first), ("429 Too Many Requests", "")]);
-        let v5 = ApiTestServer::new(if fail {
-            vec![("403 Forbidden", "")]
-        } else {
-            vec![("200 OK", r#"[{"tag_name":"fallback"}]"#)]
-        });
-        let repo = gitcode_repository();
-        let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
-        let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
-        let client = api_test_client();
-        let cache = RepoReleaseCache::default();
-        let snapshots = std::sync::Mutex::new(Vec::new());
-        let publish = |releases: &[ReleaseInfo]| snapshots.lock().unwrap().push(releases.len());
-        let result = cache
-            .list_with_expiry("fixture".into(), None, false, || async {
-                fetch_release_snapshot(
-                    &client,
-                    &repo,
-                    &route,
-                    (v5.url.clone(), vec![(v5.url.clone(), None, None)]),
-                    None,
-                    Some(&web_api),
-                    Some(&publish),
-                )
-                .await
-                .map_err(|error| error.to_string())
-            })
-            .await;
-        let hit = cache
+    assert_eq!(web.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn capped_mod_window_requests_three_without_overfetch_and_does_not_seed_map_cache() {
+    let server = ApiTestServer::new(vec![(
+        "200 OK",
+        r#"[{"tag_name":"a"},{"tag_name":"b"},{"tag_name":"c"}]"#,
+    )]);
+    let client = api_test_client();
+    let repo = api_test_repository();
+    let (rows, _) = super::super::pagination::collect_release_window(
+        30,
+        Some(3),
+        |page, size| {
+            fetch_releases_from_targets_with_expiry(
+                &client,
+                &repo,
+                &server.url,
+                vec![(page_url(&server.url, page, size), None, None)],
+                60,
+                false,
+                Some(size),
+                5,
+            )
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 3);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("per_page=3&page=1 "));
+    let route = resolve_release_route(&repo, "global", None, 3).unwrap();
+    assert_ne!(
+        route.key,
+        resolve_release_route(&repo, "global", None, 30)
+            .unwrap()
+            .key
+    );
+}
+
+#[tokio::test]
+async fn last_page_failure_does_not_publish_success_or_fill_cache() {
+    let server = ApiTestServer::new(vec![
+        ("200 OK", r#"[{"tag_name":"one"}]"#),
+        ("403 Forbidden", "denied"),
+    ]);
+    let client = api_test_client();
+    let repo = api_test_repository();
+    let cache = RepoReleaseCache::default();
+    let result = cache
+        .list_with_expiry("fixture".into(), None, false, || async {
+            super::super::pagination::collect_release_window(
+                1,
+                None,
+                |page, size| {
+                    fetch_releases_from_targets_with_expiry(
+                        &client,
+                        &repo,
+                        &server.url,
+                        vec![(page_url(&server.url, page, size), None, None)],
+                        60,
+                        false,
+                        Some(size),
+                        5,
+                    )
+                },
+                None,
+            )
+            .await
+            .map_err(|error| error.to_string())
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(
+        cache
             .list_with_expiry("fixture".into(), None, false, || async {
                 Err("miss".into())
             })
-            .await;
-        if fail {
-            assert!(result.is_err());
-            assert_eq!(hit.unwrap_err(), "miss");
-            assert_eq!(*snapshots.lock().unwrap(), [10, 0]);
-        } else {
-            assert!(Arc::ptr_eq(&result.unwrap().0, &hit.unwrap().0));
-            assert_eq!(*snapshots.lock().unwrap(), [10, 0, 1]);
-        }
-        assert_eq!(v5.requests().len(), 1);
-    }
-}
-
-#[tokio::test]
-async fn gitcode_switches_from_web_to_v5_to_proxy_without_waiting_for_error_bodies() {
-    use std::time::Duration;
-
-    let body_delay = Duration::from_secs(5);
-    let web = ApiTestServer::with_body_delay(vec![("429 Too Many Requests", "later")], body_delay);
-    let official = ApiTestServer::with_body_delay(vec![("403 Forbidden", "denied")], body_delay);
-    let proxy = ApiTestServer::new(vec![("200 OK", r#"[{"tag_name":"v3.0.0"}]"#)]);
-    let repo = gitcode_repository();
-    let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
-    let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
-    let client = api_test_client();
-    let (releases, _) = tokio::time::timeout(
-        Duration::from_secs(4),
-        fetch_release_snapshot(
-            &client,
-            &repo,
-            &route,
-            (
-                official.url.clone(),
-                vec![
-                    (official.url.clone(), None, None),
-                    (proxy.url.clone(), None, Some("fixture-proxy".into())),
-                ],
-            ),
-            None,
-            Some(&web_api),
-            None,
-        ),
-    )
-    .await
-    .expect("GitCode 403/429 must fall back before error bodies arrive")
-    .unwrap();
-    assert_eq!(releases[0].tag_name, "v3.0.0");
-    assert_eq!(web.requests().len(), 1);
-    assert_eq!(official.requests().len(), 1);
-    assert_eq!(proxy.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn gitcode_reports_the_last_http_status_when_all_paths_fail() {
-    let web = ApiTestServer::new(vec![("429 Too Many Requests", "")]);
-    let v5 = ApiTestServer::new(vec![("403 Forbidden", "")]);
-    let repo = gitcode_repository();
-    let route = RepositoryApiRoute::resolve(&repo, "global").unwrap();
-    let web_api = GitcodeWebApi::for_test(&web.url, api_test_client());
-    let result = fetch_release_snapshot(
-        &api_test_client(),
-        &repo,
-        &route,
-        (v5.url.clone(), vec![(v5.url.clone(), None, None)]),
-        None,
-        Some(&web_api),
-        None,
-    )
-    .await;
-    assert!(matches!(
-        result,
-        Err(ReleaseError::Status(reqwest::StatusCode::FORBIDDEN))
-    ));
-    assert_eq!(web.requests().len(), 1);
-    assert_eq!(v5.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn gitcode_default_public_listing_prefers_anonymous_web_even_with_a_token() {
-    let web = ApiTestServer::new(vec![("200 OK", WEB_ONE)]);
-    let v5 = ApiTestServer::new(vec![]);
-    let releases = read_fixture(&web, &v5, Some("dummy-token-not-a-secret")).await;
-    assert_eq!(releases[0].tag_name, "v1.0.0");
-    let requests = web.requests();
-    assert_eq!(requests.len(), 1);
-    let request = requests[0].to_ascii_lowercase();
-    assert!(!request.contains("dummy-token-not-a-secret"));
-    assert!(!request.contains("access_token="));
-    assert!(!request.contains("authorization:"));
-    assert!(v5.requests().is_empty());
+            .await
+            .unwrap_err(),
+        "miss"
+    );
 }
 
 #[test]
 fn gitcode_default_branch_and_integrity_only_requests_stay_with_v5() {
-    let repo = gitcode_repository();
+    let mut repo = api_test_repository();
+    repo.provider = Provider::Gitcode;
     let route = resolve_release_route(&repo, "global", None, RELEASE_PAGE_SIZE).unwrap();
-    assert!(route.route.prefers_web(true));
-    assert!(!route.route.prefers_web(false));
+    assert!(route.route.allows_web_fallback(true));
+    assert!(!route.route.allows_web_fallback(false));
     let mut explicit_v5 = repo.clone();
     explicit_v5.network_plan =
         toml::from_str("international = { api = { route = [{ kind = 'official' }] } }").unwrap();
@@ -287,20 +310,16 @@ fn gitcode_default_branch_and_integrity_only_requests_stay_with_v5() {
         !resolve_release_route(&explicit_v5, "global", None, RELEASE_PAGE_SIZE)
             .unwrap()
             .route
-            .prefers_web(true)
+            .allows_web_fallback(true)
     );
-    assert_ne!(route.key, release_cache_key_for_test(&repo, "global", None));
     let v5 = "https://api.atomgit.com/api/v5/repos/owner/repo";
-    let targets = route
-        .route
-        .targets(v5, Some("dummy-token-not-a-secret"))
-        .unwrap();
+    let targets = route.route.targets(v5, Some("fixture-token")).unwrap();
+    assert!(targets.iter().any(|(url, _, _)| url != v5));
+    assert!(targets.contains(&(v5.into(), Some("fixture-token"), None)));
     assert!(
-        targets.iter().any(|(url, _, _)| url != v5),
-        "v5 proxy fallback must remain available"
+        targets
+            .iter()
+            .all(|(url, token, _)| !url.contains("web-api.gitcode.com")
+                && (url == v5 || token.is_none()))
     );
-    assert!(targets.contains(&(v5.into(), Some("dummy-token-not-a-secret"), None)));
-    assert!(targets.iter().all(|(url, token, _)| {
-        !url.contains("web-api.gitcode.com") && (url == v5 || token.is_none())
-    }));
 }

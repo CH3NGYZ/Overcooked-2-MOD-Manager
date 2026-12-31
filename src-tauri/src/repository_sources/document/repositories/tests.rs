@@ -15,6 +15,7 @@ enabled = true
 channel = "stable"
 version_regex = "^1"
 asset_rules = [{ type = "glob", value = "*.zip" }]
+max_release = 3
 network_plan.mainland.release.race = false
 network_plan.mainland.release.max_parallelism = 1
 [[mods.relations.default.rules]]
@@ -70,6 +71,7 @@ fn explicit_group_inherits_shared_metadata_and_scopes_overrides() {
     assert_eq!(two.region.as_deref(), Some("cn"));
     assert_eq!(one.channel, Channel::Stable);
     assert_eq!(two.channel, Channel::Beta);
+    assert_eq!(one.max_release_count, 3);
     assert_eq!(two.max_release_count, 42);
     assert_eq!(two.platform.as_deref(), Some("windows"));
     assert_eq!(one.version_regex, "^1");

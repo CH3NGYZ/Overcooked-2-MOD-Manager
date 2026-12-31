@@ -166,17 +166,26 @@ pub(super) fn plan(snapshot: &NetworkPolicy, plan: &RequestPlan) -> Result<(), S
         } else if route.url_template.is_some() {
             return Err("proxy.validationFailed".into());
         }
-        let parallelism_limit = if intent == Intent::Avatar { 5 } else { 3 };
+        let parallelism_limit = if matches!(intent, Intent::Api | Intent::Avatar) {
+            5
+        } else {
+            3
+        };
         if route.route.is_empty()
             || route.route.len() > MAX_ROUTE_STEPS
             || !(1..=crate::archive::MAX_SEGMENTS).contains(&threads)
             || !(1..=parallelism_limit).contains(&route.max_parallelism)
             || (route.race && threads * route.max_parallelism > crate::archive::MAX_SEGMENTS)
             || (intent == Intent::Api && threads != 1)
-            || (intent != Intent::Avatar && !route.race && route.max_parallelism != 1)
-            || (intent == Intent::Api && (route.race || route.max_parallelism != 1))
+            || (!matches!(intent, Intent::Api | Intent::Avatar)
+                && !route.race
+                && route.max_parallelism != 1)
+            || (intent == Intent::Api && route.race)
             || (intent != Intent::Api && route.cache_seconds.is_some())
             || route.cache_seconds.is_some_and(|seconds| seconds > 86_400)
+            || route
+                .release_perpage
+                .is_some_and(|size| intent != Intent::Api || !(1..=100).contains(&size))
         {
             return Err("proxy.validationFailed".into());
         }

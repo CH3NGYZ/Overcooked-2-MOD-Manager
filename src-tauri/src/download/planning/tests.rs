@@ -349,11 +349,11 @@ fn private_repository_plan_uses_both_qingyu_edgeone_asset_routes_in_order() {
         [
             (
                 DownloadRoute::Proxy,
-                "https://ghapi.ch3ng.top/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976",
+                "https://ghapi.5882778.xyz/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976",
             ),
             (
                 DownloadRoute::Proxy,
-                "https://ghapi.5882778.xyz/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976",
+                "https://ghapi.ch3ng.top/repos/QingyuQingxue/OC2-Map-Bundle/releases/assets/727576976",
             ),
         ]
     );
@@ -362,8 +362,8 @@ fn private_repository_plan_uses_both_qingyu_edgeone_asset_routes_in_order() {
         .resolve(&Provider::Github, RepositoryKind::Map, "cn", &selection)
         .unwrap();
     assert_eq!(plan.download_threads, configured.release.download_threads());
-    assert!(!plan.execution.race);
-    assert_eq!(plan.execution.max_parallelism, 1);
+    assert!(plan.execution.race);
+    assert_eq!(plan.execution.max_parallelism, 2);
     let direct = plan_repository_download(
         &Provider::Github,
         RepositoryKind::Map,
@@ -433,11 +433,11 @@ fn private_map_source_documents_use_configured_release_and_direct_raw_routes() {
                 vec![
                     (
                         DownloadRoute::Proxy,
-                        format!("https://ghapi.ch3ng.top/{suffix}"),
+                        format!("https://ghapi.5882778.xyz/{suffix}"),
                     ),
                     (
                         DownloadRoute::Proxy,
-                        format!("https://ghapi.5882778.xyz/{suffix}"),
+                        format!("https://ghapi.ch3ng.top/{suffix}"),
                     ),
                 ]
             };
@@ -446,10 +446,11 @@ fn private_map_source_documents_use_configured_release_and_direct_raw_routes() {
                     .into_iter()
                     .map(|candidate| (candidate.route, candidate.url))
                     .collect::<Vec<_>>(),
-                expected
+                expected,
+                "{region}, raw={is_raw}"
             );
-            assert!(!plan.execution.race);
-            assert_eq!(plan.execution.max_parallelism, 1);
+            assert_eq!(plan.execution.race, !is_raw);
+            assert_eq!(plan.execution.max_parallelism, if is_raw { 1 } else { 2 });
         }
     }
 }

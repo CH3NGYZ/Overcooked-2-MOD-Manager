@@ -22,7 +22,8 @@ pub(crate) use client::{
     api_client_builder, build_client, build_download_client, download_client_builder,
 };
 pub(crate) use fetch::{
-    cached_releases_with_expiry, cached_releases_with_pages, fetch_repository_default_branch,
+    cached_releases_with_expiry, cached_releases_with_pages, cached_releases_with_pages_limit,
+    fetch_repository_default_branch,
 };
 #[cfg(test)]
 pub(crate) use fetch::{fetch_releases, release_cache_key_for_test};

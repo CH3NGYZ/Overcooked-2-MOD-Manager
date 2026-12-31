@@ -95,6 +95,8 @@ pub(crate) struct Route {
     download_threads: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_perpage: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +259,9 @@ impl Route {
             if let Some(value) = patch.cache_seconds {
                 self.cache_seconds = Some(value);
             }
+            if let Some(value) = patch.release_perpage {
+                self.release_perpage = Some(value);
+            }
         }
     }
 }
@@ -304,14 +309,40 @@ fn proxy_paths(index: &ProxyIndex) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// Optional policy for the legacy wire format, in the same resource archive.
+/// Keeping it out of network-plans.toml lets older clients read the package.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseApiDocument {
+    api: ReleaseApiDefaults,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseApiDefaults {
+    release_perpage: u32,
+    max_parallelism: u32,
+}
+
 impl NetworkPolicy {
     /// Both local embedding and remote refresh use this same closure parser.
     /// The caller must fetch all declared documents before invoking it.
+    #[cfg(test)]
     pub(crate) fn parse(
         index: &str,
         documents: &BTreeMap<String, String>,
         plans: &str,
     ) -> Result<Self, String> {
+        Self::parse_with_release_api(index, documents, plans, None)
+    }
+
+    fn parse_with_release_api(
+        index: &str,
+        documents: &BTreeMap<String, String>,
+        plans: &str,
+        release_api: Option<&str>,
+    ) -> Result<Self, String> {
+        let release_api = release_api.map(parse::<ReleaseApiDocument>).transpose()?;
         let index: ProxyIndex = parse(index)?;
         let paths = proxy_paths(&index)?;
         if paths.len() != documents.len() {
@@ -352,7 +383,15 @@ impl NetworkPolicy {
         if plans.schema_version != 1 || plans.request_plans.len() > 128 {
             return Err("proxy.validationFailed".into());
         }
-        for plan in plans.request_plans {
+        for mut plan in plans.request_plans {
+            if let Some(defaults) = &release_api
+                && plan.api.release_perpage.is_none()
+            {
+                plan.api.release_perpage = Some(defaults.api.release_perpage);
+                if plan.api.max_parallelism == 1 {
+                    plan.api.max_parallelism = defaults.api.max_parallelism;
+                }
+            }
             validation::plan(&snapshot, &plan)?;
             if snapshot.plans.insert(plan.id.clone(), plan).is_some() {
                 return Err("proxy.validationFailed".into());
@@ -513,10 +552,12 @@ impl NetworkPolicy {
         }
         let plans = crate::repository_sources::SourceLocation::parse("network-plans.toml")
             .map_err(|_| "proxy.validationFailed")?;
-        Self::parse(
+        let package = crate::repository_sources::SourcePackage::bundled();
+        Self::parse_with_release_api(
             text,
             &documents,
             plans.bundled_text().map_err(|_| "proxy.validationFailed")?,
+            package.release_api_config(),
         )
     }
 

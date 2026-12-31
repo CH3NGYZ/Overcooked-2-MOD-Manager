@@ -77,6 +77,25 @@ pub(crate) fn open(
             migration_available: false,
         });
     };
+    if target::is_game_managed_version(target.version.as_deref()) {
+        // A high-version transition invalidates every editor session and its
+        // dedicated watcher before any DIYChef read or path registration.
+        state.diychef_watch.stop();
+        state
+            .diychef_sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .values
+            .clear();
+        before_read(None);
+        return Ok(ChefEditorOpen {
+            status: "version_blocked".into(),
+            candidates,
+            snapshot: None,
+            legacy_targets: vec![],
+            migration_available: false,
+        });
+    }
     let migration_available =
         (!legacy_targets.is_empty() || !recovered.is_empty()) && super::migration::modern(&target);
     let mod_root = target::mod_root(&root, &target)?;
@@ -138,11 +157,26 @@ pub(crate) fn get(state: &AppState, id: &str) -> Result<Session, String> {
         .cloned()
         .ok_or("diychef.sessionExpired")?;
     let root = game_root(state)?;
-    state
+    let snapshot = state
         .local_mod_snapshot
         .lock()
         .map_err(|e| e.to_string())?
         .get(s.target.generation, &root)?;
+    let current_target = target::candidates(&snapshot.mods, s.target.generation)
+        .into_iter()
+        .find(|candidate| candidate.id == s.target.id && candidate.enabled == s.target.enabled);
+    if current_target
+        .is_some_and(|candidate| target::is_game_managed_version(candidate.version.as_deref()))
+    {
+        state.diychef_watch.stop();
+        state
+            .diychef_sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .values
+            .clear();
+        return Err("diychef.versionBlocked".into());
+    }
     if root != s.game_root {
         return Err("diychef.targetChanged".into());
     }

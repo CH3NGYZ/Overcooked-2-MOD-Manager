@@ -185,6 +185,16 @@ pub(crate) fn migrate(state: &AppState, generation: u64, target_id: &str) -> Res
         mods::scan_mods_with_manifests(&root, &config, Some(&state.config.manifests_dir()));
     let selected = target::select(&target::candidates(&installed, generation), Some(target_id))?
         .ok_or("diychef.targetChanged")?;
+    if target::is_game_managed_version(selected.version.as_deref()) {
+        state.diychef_watch.stop();
+        state
+            .diychef_sessions
+            .lock()
+            .map_err(|_| "lock.poisoned")?
+            .values
+            .clear();
+        return Err("diychef.versionBlocked".into());
+    }
     let previous = target::select(
         &target::candidates(&snapshot.mods, generation),
         Some(target_id),

@@ -71,6 +71,9 @@ export function useDiyChefEditor(options: EditorOptions) {
   let validationTimer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
   let unlistenFiles: (() => void) | null = null
+  let filesListening: Promise<void> | null = null
+  let filesListenerEpoch = 0
+  let filesListeningEnabled = true
   let deferredMissingInitialization = false
   const pendingDiskOperations = new Set<symbol>()
   let suspended: ReturnType<typeof captureEditor> | null = null
@@ -79,8 +82,34 @@ export function useDiyChefEditor(options: EditorOptions) {
     return !!current && changed.target_id === current.target.id && changed.generation === current.target.generation
   }
 
-  function filesChanged(changed: ChefFilesChanged) {
+  function stopFilesListening() {
+    filesListeningEnabled = false
+    filesListenerEpoch += 1
+    unlistenFiles?.()
+    unlistenFiles = null
+  }
+
+  async function ensureFilesListening() {
     if (disposed) return
+    filesListeningEnabled = true
+    if (unlistenFiles || filesListening) {
+      await filesListening
+      return
+    }
+    const epoch = ++filesListenerEpoch
+    const listening = watchDiyChefFiles(changed => {
+      if (filesListeningEnabled && filesListenerEpoch === epoch) filesChanged(changed)
+    }).then(stop => {
+      if (disposed || !filesListeningEnabled || filesListenerEpoch !== epoch) stop()
+      else unlistenFiles = stop
+    }).catch(() => { /* Watching is optional; explicit reload remains available. */ })
+    filesListening = listening
+    await listening
+    if (filesListening === listening) filesListening = null
+  }
+
+  function filesChanged(changed: ChefFilesChanged) {
+    if (disposed || !filesListeningEnabled) return
     // During an explicit open, the new backend watch may fire before the new
     // snapshot arrives. Keep its notification until that read finishes.
     const current = demonstrating.value ? suspended?.snapshot ?? null : snapshot.value
@@ -220,7 +249,7 @@ export function useDiyChefEditor(options: EditorOptions) {
     operationError.value = ''
     validationError.value = ''
     try {
-      await filesListening
+      await ensureFilesListening()
       if (disposed || ticket !== generation) return
       await dashboard.ensureLoaded()
       if (disposed || ticket !== generation) return
@@ -232,6 +261,14 @@ export function useDiyChefEditor(options: EditorOptions) {
         () => !disposed && ticket === generation && !demonstrating.value)
       if (!result || disposed || ticket !== generation) return
       opened.value = result
+      if (result.status === 'version_blocked') {
+        stopFilesListening()
+        snapshot.value = null
+        state.value = null
+        undoState.value = null
+        pendingFiles.value = null
+        return
+      }
       if (result.snapshot) acceptSnapshot(result.snapshot)
       else { snapshot.value = null; state.value = null; undoState.value = null }
     } catch (reason) {
@@ -401,12 +438,6 @@ export function useDiyChefEditor(options: EditorOptions) {
     }
   }
 
-  // Complete the event handshake before the first disk read, closing the gap
-  // between backend watch registration and frontend subscription.
-  const filesListening = watchDiyChefFiles(filesChanged).then(stop => {
-    if (disposed) stop()
-    else unlistenFiles = stop
-  }).catch(() => { /* Watching is optional; explicit reload remains available. */ })
   watch(() => options.demoSnapshot?.() ?? null, (demo) => {
     if (disposed) return
     if (demo) {
@@ -443,8 +474,7 @@ export function useDiyChefEditor(options: EditorOptions) {
     generation += 1
     validationGeneration += 1
     if (validationTimer) clearTimeout(validationTimer)
-    unlistenFiles?.()
-    unlistenFiles = null
+    stopFilesListening()
     options.cancelChanges()
   })
   return {

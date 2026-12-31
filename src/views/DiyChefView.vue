@@ -251,10 +251,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', saveShortcut))
 </script>
 
 <template>
-  <Teleport to="#page-header-title-extra" defer>
+  <Teleport v-if="opened?.status !== 'version_blocked'" to="#page-header-title-extra" defer>
     <ChefFilters v-if="projection" v-model:sources="sources" v-model:statuses="statuses" :counts="projection.filterCounts" />
   </Teleport>
-  <Teleport to="#page-header-actions" defer>
+  <Teleport v-if="opened?.status !== 'version_blocked'" to="#page-header-actions" defer>
     <HeaderSearch v-model:value="query" />
     <HeaderIconAction :label="t('diychef.bulkChangeHat')" :disabled="!editable || !projection?.defaultId" data-tutorial="diychef-bulk-hat"
       @click="projection?.defaultId && openHat(projection.defaultId, 'all')"><ShirtOutline /></HeaderIconAction>
@@ -268,11 +268,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', saveShortcut))
     </n-button>
   </Teleport>
   <div ref="root" class="diychef-page" data-chef-motion="idle" data-tutorial="diychef-page" @pointerdown.capture="selection.start">
-    <LegacyMigrationNotice v-if="editor.migrationVisible.value" :targets="editor.legacyTargets.value" :busy="busy" :importing="editor.migrating.value" :can-import="editor.canMigrate.value" :target-available="opened?.migration_available === true" @import="editor.migrate" @ignore="editor.ignoreMigration" />
-    <EditorNotice :snapshot="snapshot" :error="error" :save-blocked-by-game="saveBlockedByGame" :read-only="readOnly" :stale="stale" :busy="busy" :diagnostics="diagnostics" :identity-conflicts="identityConflicts" @reload="reload" />
-    <ContentState v-if="loading && !snapshot" loading :description="t('diychef.loading')" />
-    <TargetPicker v-else-if="opened?.status === 'select_target'" :candidates="opened.candidates" :busy="busy" @select="editor.open" />
-    <ModNotInstalled v-else-if="opened?.status === 'not_installed'" guid="dev.gua.overcooked.diychef" name="DIYChef" />
+    <n-alert v-if="opened?.status === 'version_blocked'" type="info" class="chef-version-blocked">
+      {{ t('diychef.versionBlocked') }}
+    </n-alert>
+    <template v-if="opened?.status !== 'version_blocked'">
+      <LegacyMigrationNotice v-if="editor.migrationVisible.value" :targets="editor.legacyTargets.value" :busy="busy" :importing="editor.migrating.value" :can-import="editor.canMigrate.value" :target-available="opened?.migration_available === true" @import="editor.migrate" @ignore="editor.ignoreMigration" />
+      <EditorNotice :snapshot="snapshot" :error="error" :save-blocked-by-game="saveBlockedByGame" :read-only="readOnly" :stale="stale" :busy="busy" :diagnostics="diagnostics" :identity-conflicts="identityConflicts" @reload="reload" />
+      <ContentState v-if="loading && !snapshot" loading :description="t('diychef.loading')" />
+      <TargetPicker v-else-if="opened?.status === 'select_target'" :candidates="opened.candidates" :busy="busy" @select="editor.open" />
+      <ModNotInstalled v-else-if="opened?.status === 'not_installed'" guid="dev.gua.overcooked.diychef" name="DIYChef" />
     <template v-if="snapshot && state && projection">
       <ConfigProblems :problems="problems" :frozen="!editable" @remove="editor.removeProblem" @hat="openHat" />
       <p v-if="!demonstrating" class="chef-privacy-note">{{ t(snapshot.target.supports_privacy === true ? 'diychef.hatPrivacyShared' : 'diychef.privacyUnsupportedVersion') }}</p>
@@ -293,7 +297,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', saveShortcut))
     <n-dropdown v-model:show="contextMenuOpen" trigger="manual" placement="bottom-start" :x="contextMenuX" :y="contextMenuY" :options="contextOptions" @clickoutside="closeChefContextMenu" @select="chefContextAction" />
     <SaveChangesDialog :show="changesOpen" :changes="changes" @resolve="confirmation.resolveChanges" />
     <LeaveDialog :show="leaveOpen" :can-save="canSave" @stay="confirmation.cancelLeave" @discard="confirmation.resolveLeave(true)" @save="confirmation.saveAndLeave" />
-    <span class="chef-live" aria-live="polite" aria-atomic="true">{{ announcement }}</span>
+      <span class="chef-live" aria-live="polite" aria-atomic="true">{{ announcement }}</span>
+    </template>
   </div>
 </template>
 
@@ -301,6 +306,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', saveShortcut))
 .diychef-page { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .chef-more-trigger { display: inline-flex; }
 .chef-privacy-note { margin: 0 0 8px; color: var(--oc2-text-3); font-size: 12px; }
+.chef-version-blocked { margin: 24px auto; max-width: 720px; }
 .chef-live { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .chef-selection-rect { position: fixed; z-index: 25; pointer-events: none; border: 1px solid var(--oc2-accent); background: color-mix(in srgb, var(--oc2-accent) 12%, transparent); }
 :global(.chef-context-danger) { color: var(--oc2-danger, #e5484d); }

@@ -217,6 +217,16 @@ fn recheck_target(state: &AppState, s: &Session) -> Result<(), String> {
     let candidates = target::candidates(&current, s.target.generation);
     let selected =
         target::select(&candidates, Some(&s.target.id))?.ok_or("diychef.targetChanged")?;
+    if target::is_game_managed_version(selected.version.as_deref()) {
+        state.diychef_watch.stop();
+        state
+            .diychef_sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .values
+            .remove(&s.id);
+        return Err("diychef.versionBlocked".into());
+    }
     if selected.compatibility != s.target.compatibility
         || selected.version != s.target.version
         || selected.enabled != s.target.enabled

@@ -5,6 +5,16 @@ use crate::{
 };
 use std::path::{Path, PathBuf};
 pub(crate) const GUID: &str = mods::plugin_target::DIYCHEF_GUID;
+
+/// DIYChef 3.0.1+ has its own in-game MOD management entry point. The
+/// comparison deliberately uses the same local DLL-version parser as target
+/// selection; missing or unparsable versions remain on the existing path.
+pub(crate) fn is_game_managed_version(version: Option<&str>) -> bool {
+    version
+        .and_then(|value| mods::compare_mod_versions(value, "3.0.0"))
+        .is_some_and(|order| order == std::cmp::Ordering::Greater)
+}
+
 fn supports_custom_default(version: Option<&str>) -> bool {
     // This is a DLL version, so use the same numeric ordering as target selection.
     version
@@ -127,6 +137,19 @@ mod tests {
             uses_model_hash_identity: uses_model_hash_identity(v),
         }
     }
+    #[test]
+    fn game_managed_gate_is_strictly_above_3_0_0_and_preserves_unknown_versions() {
+        for version in ["3.0.1", "3.1.0", "v4.0.0", "4.0.0-beta.1"] {
+            assert!(is_game_managed_version(Some(version)), "{version}");
+        }
+        for version in ["3.0.0", "3.0", "2.9.9", "3.0.0-beta.1"] {
+            assert!(!is_game_managed_version(Some(version)), "{version}");
+        }
+        for version in [None, Some(""), Some("unknown"), Some("public-ip-test")] {
+            assert!(!is_game_managed_version(version), "{version:?}");
+        }
+    }
+
     #[test]
     fn custom_defaults_require_at_least_diychef_2_2() {
         for version in [

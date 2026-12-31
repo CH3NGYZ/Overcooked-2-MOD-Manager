@@ -244,7 +244,18 @@ impl Search<'_, '_> {
                         missing_history |= !node.candidates_complete;
                     }
                 }
-                target_unknown |= !found && self.catalog_unknown;
+                let history = self
+                    .trusted
+                    .filter(|_| self.policy == super::DependencyPolicy::MapInstall)
+                    .map(|trusted| {
+                        super::super::map_payload::release_refresh::applicable(
+                            trusted,
+                            &member.relation,
+                        )
+                    })
+                    .unwrap_or_default();
+                missing_history |= history.iter().any(|(_, node)| !node.candidates_complete);
+                target_unknown |= !found && history.is_empty() && self.catalog_unknown;
             }
             let metadata_unknown = state.inventory.nodes[*owner]
                 .current

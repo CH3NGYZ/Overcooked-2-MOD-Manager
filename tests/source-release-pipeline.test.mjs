@@ -11,6 +11,49 @@ const deferred = () => {
 }
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 
+test('installation joins an active refresh and promotes only the required queued repo', async () => {
+  const state = createRefreshState(1), first = deferred(), required = deferred(), unrelated = deferred()
+  const calls = []
+  const items = ['first', 'unrelated', 'required'].map(id => ({ id }))
+  const spec = {
+    fetch: ({ id }) => { calls.push(id); return { first, required, unrelated }[id].promise },
+    errorText: (_, reason) => reason.message,
+  }
+  const batch = runReleaseBatch({ state, items, trigger: 'partial', ...spec })
+  await tick()
+  const joined = refreshReleaseItem(state, items[0], spec, { priority: true })
+  const promoted = refreshReleaseItem(state, items[2], spec, { priority: true })
+  first.resolve([])
+  try {
+    await tick()
+    assert.deepEqual(calls, ['first', 'required'])
+    assert.equal(await joined, null)
+    required.resolve([])
+    assert.equal(await promoted, null, 'installation does not wait for unrelated Release')
+  } finally {
+    required.resolve([])
+    unrelated.resolve([])
+    await batch
+  }
+  assert.deepEqual(calls, ['first', 'required', 'unrelated'])
+})
+
+test('installation joins the failure of the same in-flight repo instead of reporting success', async () => {
+  const state = createRefreshState(1), gate = deferred(), item = { id: 'required' }
+  let count = 0
+  const spec = {
+    fetch: async () => { count++; await gate.promise; throw Error('release failed') },
+    errorText: (_, reason) => reason.message,
+  }
+  const batch = runReleaseBatch({ state, items: [item], trigger: 'partial', ...spec })
+  await tick()
+  const joined = refreshReleaseItem(state, item, spec, { priority: true })
+  gate.resolve()
+  assert.equal(await joined, 'release failed')
+  assert.equal((await batch).refreshed, 1)
+  assert.equal(count, 1)
+})
+
 test('keyed batches share platform limits, deduplicate and return errors in input order', async () => {
   const state = createRefreshState(4), gate = deferred()
   const calls = [], active = {}, peak = {}

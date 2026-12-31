@@ -90,7 +90,7 @@ test('Release domains keep credential isolation, shared fetch and distinct versi
   assert.match(projection, /release\.version\.as_deref\(\)\.and_then\(SegmentVersion::parse\)/)
   assert.match(read('version.rs'), /Some\(SegmentVersion::parse\(remote\)\?\.cmp\(&SegmentVersion::parse\(local\)\?\)\)/)
   assert.match(read('../mods/status.rs'), /crate::releases::compare_release_versions\(&release\.tag_name, local\)/)
-  assert.match(read('../map_sources/releases.rs'), /crate::releases::cached_releases_with_expiry\(/)
+  assert.match(read('../map_sources/releases.rs'), /crate::releases::cached_releases_with_pages\(/)
   assert.match(read('../map_sources/release_tags.rs'), /crate::releases::cached_releases_with_pages\(/)
   assert.match(read('../mods/repository_releases.rs'), /releases::cached_releases_with_pages_limit\(/)
   assert.match(read('../repository_readme.rs'), /releases::fetch_repository_default_branch\(/)
@@ -151,7 +151,8 @@ test('MOD and map download commands consume cached versions without Release API 
   for (const file of ['../mod_preview/commands.rs', '../mods/install.rs', '../direct_mod.rs']) {
     assert.doesNotMatch(read(file), /fetch_releases|cached_releases\(|fetch_map_release_data|refresh_(?:map|repository)_releases/)
   }
-  assert.match(read('../commands/maps.rs'), /fetch_map_release_data\(/)
-  assert.match(read('../mods/repository_releases.rs'), /releases::cached_releases_with_expiry\(/)
+  assert.match(read('../commands/maps.rs'), /fetch_map_release_pages\(/)
+  assert.match(read('../commands/maps.rs'), /on_update: tauri::ipc::Channel<MapInfo>/)
+  assert.match(read('../mods/repository_releases.rs'), /releases::cached_releases_with_pages_limit\(/)
   assert.match(read('../commands/map_install.rs'), /select_map_stage_asset\(map, release, asset_name\.as_deref\(\)\)/)
 })

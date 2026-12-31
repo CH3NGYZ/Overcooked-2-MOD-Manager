@@ -25,11 +25,14 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
 
   const map = computed(() => mapList().find((entry) => entry.id === activeMapId()) ?? null)
   const releases = computed<ReleaseInfo[]>(() => map.value?.cached_releases ?? [])
-  const latestTag = computed(() => releases.value[0]?.tag_name ?? null)
-  const release = computed<ReleaseInfo | null>(() => {
-    const selected = selectedTag.value
-    return releases.value.find((entry) => entry.tag_name === selected) ?? releases.value[0] ?? null
+  const latestTag = computed(() => releases.value[0]?.tag_name ?? map.value?.latest_tag ?? null)
+  const version = computed({
+    get: () => selectedTag.value ?? latestTag.value,
+    set: (tag: string | null) => { selectedTag.value = tag },
   })
+  const release = computed<ReleaseInfo | null>(() =>
+    releases.value.find(entry => entry.tag_name === version.value) ?? null,
+  )
   const deferAssessment = computed(() => !!map.value && (map.value.pending_catalog_commit || !options.isInstalled(map.value)))
   useEvaluationSubject(() => {
     const tag = release.value?.tag_name
@@ -74,16 +77,12 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
   )
   const name = computed(() => (map.value ? options.mapName(map.value) : ''))
   const primaryAction = computed<'install' | 'refresh'>(() =>
-    releases.value.length ? 'install' : 'refresh',
+    version.value && !map.value?.last_error ? 'install' : 'refresh',
   )
 
+  watch(activeMapId, () => { selectedTag.value = null })
   watch(
-    [activeMapId, latestTag],
-    () => { selectedTag.value = latestTag.value },
-    { immediate: true },
-  )
-  watch(
-    [() => map.value?.id, () => release.value?.tag_name],
+    [activeMapId, version],
     () => { selectedAssetName.value = null },
   )
 
@@ -94,7 +93,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     detailDependencies: dependencies,
     detailAssets: assets,
     detailAsset: asset,
-    detailSelectedTag: selectedTag,
+    detailSelectedTag: version,
     detailSelectedAsset: selectedAssetName,
     detailReleaseTag: releaseTag,
     detailPrerelease: prerelease,

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync, readdirSync } from 'node:fs'
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const pages = ['ModsOnlineView.vue', 'ModsLocalView.vue', 'MapsOnlineView.vue', 'LevelsView.vue']
-const header = source => source.slice(source.indexOf('<Teleport to="#page-header-actions"'), source.indexOf('</Teleport>', source.indexOf('<Teleport to="#page-header-actions"')))
+const header = source => source.match(/<Teleport\b[^>]*\bto="#page-header-actions"[^>]*>[\s\S]*?<\/Teleport>/)?.[0] ?? ''
 
 test('四页只在页头操作区接入图标按钮，原动作与提示名称保留', () => {
   const expected = [

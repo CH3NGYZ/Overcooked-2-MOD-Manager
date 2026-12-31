@@ -120,15 +120,22 @@ export interface ReleaseBatchOptions<T extends ReleaseItem, R = ReleaseInfo[]> e
  * 刷一个条目：点亮「刷新中」→ 请求 → 写回 → 关标志。
  *
  * 标志一定要在 `finally` 里关：请求抛错时留在「刷新中」会让按钮永远转下去。
- * 已经在刷的直接返回 `null`（当作成功但不重复发请求）——
- * 两个页面同时点同一个仓库时，第二下不该产生第二个请求。
+ * 普通重复点击不请求；安装需要真实结果，因此加入已在途任务或提升排队优先级。
  */
 export async function refreshReleaseItem<T extends ReleaseItem, R = ReleaseInfo[]>(
   state: RefreshState,
   item: T,
   spec: ReleaseFetchSpec<T, R>,
+  options?: { priority?: boolean; key?: string; signal?: AbortSignal },
 ): Promise<string | null> {
-  if (state.schedulingPaused.value || !item.id || state.refreshing.value[item.id]) return null
+  return state.refreshItem(item.id, () => fetchReleaseItem(state, item, spec), options)
+}
+
+async function fetchReleaseItem<T extends ReleaseItem, R>(
+  state: RefreshState,
+  item: T,
+  spec: ReleaseFetchSpec<T, R>,
+): Promise<string | null> {
   const ticket = state.generation.value
   state.setItemFlag(item.id, true)
   try {
@@ -154,7 +161,7 @@ export async function refreshReleaseItem<T extends ReleaseItem, R = ReleaseInfo[
     spec.fail?.(item, message)
     return message
   } finally {
-    state.setItemFlag(item.id, false)
+    if (ticket === state.generation.value) state.setItemFlag(item.id, false)
   }
 }
 
@@ -182,7 +189,7 @@ export function prioritizeByIds<T extends ReleaseItem>(
 /**
  * 刷一批条目：已安装优先 → 去重 → 4 并发 → 逐条落地 → 聚合并写结果。
  *
- * 每个条目走的就是 `refreshReleaseItem` —— 与用户单独点某一条的刷新是
+ * 每个条目走的就是 `fetchReleaseItem` —— 与用户单独点某一条的刷新是
  * 同一份逻辑，批次**不**参与单条结果的落地，只负责排队与最后的统计。
  * 去重、跳过正在刷的、并发上限、结果统计全部由状态机负责；
  * 这里只把「域的顺序偏好」和「一个条目怎么刷」交进去。
@@ -195,7 +202,7 @@ export function runReleaseBatch<T extends ReleaseItem, R = ReleaseInfo[]>(
     items,
     idOf: (item) => item.id,
     concurrencyKey: options.concurrencyKey,
-    worker: (item) => refreshReleaseItem(options.state, item, options),
+    worker: (item) => fetchReleaseItem(options.state, item, options),
     trigger: options.trigger,
     finalize: options.finalize,
     countUpdated: options.countUpdated,

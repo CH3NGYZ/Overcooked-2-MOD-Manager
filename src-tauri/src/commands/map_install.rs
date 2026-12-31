@@ -6,13 +6,12 @@ use crate::level_sets::staging::cache_file_to_discard;
 use crate::level_sets::staging::download_map_release;
 use crate::level_sets::staging::validate_map_release_sets;
 use crate::level_sets::staging::zip_level_sets;
+use crate::map_sources::progress::MapReleaseClaim;
 use crate::mod_changes::{
     downloaded_source::{DownloadInspection, Source},
     transaction::Fingerprint,
 };
-use crate::models::{
-    AppConfig, LevelSetImportResult, MapInstallOrigin, MapRepositoryConfig, StagedMapSource,
-};
+use crate::models::{AppConfig, LevelSetImportResult, MapInstallOrigin, StagedMapSource};
 use crate::releases;
 use std::fs;
 use std::path::PathBuf;
@@ -94,7 +93,7 @@ async fn inspect_staged_zip(
     config: AppConfig,
     path: PathBuf,
     downloaded_file_name: Option<String>,
-    release: Option<(MapRepositoryConfig, String)>,
+    release: Option<MapReleaseClaim>,
     stage: uuid::Uuid,
 ) -> Result<StagedMapSource, String> {
     let downloaded = downloaded_file_name.is_some();
@@ -122,16 +121,33 @@ async fn inspect_staged_zip(
             &parse_path,
             downloaded_file_name.as_deref(),
         )?;
-        let origin = if let Some((map, tag)) = release {
-            let primary = validate_map_release_sets(&sets, &map)?;
+        let origin = if let Some(claim) = &release {
+            let map = &claim.map;
+            let tag = &claim.release.tag_name;
+            let primary = validate_map_release_sets(&sets, map)?;
+            if let Some(expected) = map
+                .asset_versions
+                .iter()
+                .find(|entry| entry.mapset_version == *tag)
+                .map(|entry| entry.info_version.trim())
+                .filter(|expected| !expected.is_empty())
+                && expected != primary.version.trim()
+                && releases::compare_release_versions(expected, &primary.version)
+                    != Some(std::cmp::Ordering::Equal)
+            {
+                return Err(crate::locale_tag::with_params(
+                    "levelSet.zipMismatch",
+                    &[("expected", expected), ("actual", &primary.version)],
+                ));
+            }
             Some(MapInstallOrigin {
-                release_published_at: crate::map_sources::independent_published_at(&map, &tag),
-                repository_id: Some(map.id),
-                mapid: map.mapid,
+                release_published_at: crate::map_sources::independent_published_at(map, tag),
+                repository_id: Some(map.id.clone()),
+                mapid: map.mapid.clone(),
                 level_set_name: primary.name.clone(),
                 level_set_name_zh: primary.name_zh.clone().unwrap_or_default(),
                 author: primary.author.clone(),
-                mapset_version: tag,
+                mapset_version: tag.clone(),
             })
         } else {
             None
@@ -140,7 +156,7 @@ async fn inspect_staged_zip(
             if Fingerprint::capture(&parse_path)? != fingerprint {
                 return Err("modChanges.payloadChanged".into());
             }
-            downloaded_sources.record_inspection(
+            downloaded_sources.record_with_map_release(
                 stage,
                 &parse_path,
                 fingerprint,
@@ -149,6 +165,7 @@ async fn inspect_staged_zip(
                     file_name,
                     maps: Some(inspected),
                 },
+                release,
             )?;
         }
         Ok::<_, String>((sets, origin))
@@ -260,18 +277,25 @@ pub async fn stage_map_release(
         redact_text(&format!("{asset_name:?}")),
     );
     let selection = state.config.data_selection();
-    // Look up the in-flight map first. If its observer already finished, the
-    // following config read can use the committed catalog instead.
-    let from_preview = catalog_preview.unwrap_or(false);
-    let (preview_map, saved) = from_preview
+    let snapshot = state.config.load().map_err(|error| error.to_string())?;
+    let preview = catalog_preview
+        .unwrap_or(false)
         .then(|| {
             state
                 .map_source_registry
-                .catalog_download(selection, &map_id)
+                .installation_preview(selection, &snapshot.region, &map_id)
+                .filter(|(map, _)| {
+                    releases::select_cached_release(&map.cached_releases, tag.as_deref(), None)
+                        .is_some_and(|release| {
+                            !release.draft
+                                && crate::map_sources::progress::has_install_relations(
+                                    map,
+                                    &release.tag_name,
+                                )
+                        })
+                })
         })
-        .flatten()
-        .unzip();
-    let snapshot = state.config.load().map_err(|error| error.to_string())?;
+        .flatten();
     let policy = snapshot
         .network_policy
         .clone()
@@ -282,15 +306,13 @@ pub async fn stage_map_release(
         archive::start_download();
         // Keep region, credentials and network policy from the same entry snapshot.
         let config = snapshot;
-        let map = preview_map
-            .as_ref()
-            .or_else(|| crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id))
-            .filter(|map| {
-                !from_preview
-                    || (map.release_derived
-                        && crate::map_sources::map_is_available(map, &config.region))
-            })
-            .ok_or("mapSource.mapMissing")?;
+        let map = match &preview {
+            Some((map, _)) if crate::map_sources::map_is_available(map, &config.region) => map,
+            Some(_) => return Err("source.repositoryUnavailableInRegion".into()),
+            None => crate::level_sets::map_repository_by_id(&config.map_repositories, &map_id)
+                .filter(|map| crate::map_sources::alternatives::map_is_selectable(&config, map))
+                .ok_or("mapSource.mapMissing")?,
+        };
         /*
          * 暂存不写游戏目录，不检查运行状态。整链准备与提交会按实际文件判断
          * 是否涉及 MOD；若涉及，才要求退出游戏。
@@ -315,6 +337,20 @@ pub async fn stage_map_release(
             redact_text(&format!("{:?}", asset.name)),
         );
 
+        let claim = MapReleaseClaim {
+            selection,
+            region: config.region.clone(),
+            map: map.clone(),
+            release: release.clone(),
+            asset: asset.clone(),
+            preview: preview.as_ref().map(|(_, ticket)| ticket.clone()),
+            anchor: if crate::map_sources::map_is_available(map, &config.region) {
+                None
+            } else {
+                Some(crate::map_sources::alternatives::discovery_anchor(&config, &map_id)?.clone())
+            },
+        };
+        claim.verify(state.inner())?;
         let temp = archive::channel_download_progress(
             true,
             on_update,
@@ -328,49 +364,19 @@ pub async fn stage_map_release(
             ),
         )
         .await?;
-        // Transfer can overlap catalog refresh. Do not hand the ZIP to the
-        // installation planner until the same map and assets are committed.
-        let used_preview = saved.is_some();
-        if let Some(mut saved) = saved {
-            state
-                .config
-                .in_data_selection(selection, async {
-                    if !*saved.borrow() {
-                        saved
-                            .changed()
-                            .await
-                            .map_err(|_| "source.repositoryConfigChanged")?;
-                    }
-                    if archive::is_download_cancelled() {
-                        return Err("download.cancelled".into());
-                    }
-                    Ok(())
-                })
-                .await?;
+        if archive::is_download_cancelled() {
+            return Err("download.cancelled".into());
         }
-        // Leave the download temporary until the selection is revalidated so
-        // an obsolete request drops its file instead of staging stale data.
-        if selection != state.config.data_selection() {
-            return Err("source.addressMismatch".into());
-        }
-        let latest = state.config.load().map_err(|error| error.to_string())?;
-        let map = if used_preview {
-            crate::map_sources::progress::check_catalog_download(&latest, map, release, asset)?
-        } else {
-            crate::map_sources::alternatives::check_selection(&config, &latest, &map_id)?;
-            map
-        };
-        let temp = temp.into_path();
-
+        claim.verify(state.inner())?;
         let file_name = asset.name.clone();
-        let source = Some((map.clone(), release.tag_name.clone()));
+        let temp = temp.into_path();
         inspect_staged_zip(
             &app,
             state.inner(),
             config,
             temp,
             Some(file_name),
-            source,
+            Some(claim),
             stage,
         )
         .await

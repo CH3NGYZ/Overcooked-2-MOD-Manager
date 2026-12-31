@@ -984,6 +984,29 @@ fn resolve_inner(
             .extend(copies.iter().cloned());
     }
     session.plan.provider_choices = provider_choices;
+    if let Some(claim) = session
+        .map_payload
+        .as_ref()
+        .and_then(|maps| maps.release_claim())
+    {
+        session.plan.replan_scope = Some(super::freshness::without_selected_map(
+            state,
+            &session.trusted.game_root,
+            &session.trusted.config,
+            &claim.map.id,
+        )?);
+    }
+    if let Some(staged) = session
+        .map_payload
+        .as_ref()
+        .and_then(|maps| maps.explicit.as_ref())
+    {
+        session.plan.dependency_refresh = super::map_payload::release_refresh::repositories(
+            &session.trusted,
+            &staged.node_ids,
+            &session.plan.result,
+        );
+    }
     if let Some(inventory) = &solved {
         session.plan.install_notes = super::install_notes::for_plan(
             &session.trusted.config,

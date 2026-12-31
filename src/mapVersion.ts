@@ -67,6 +67,10 @@ function mapHasDownloadableRelease(map: MapInfo, tag?: string | null): boolean {
     : matchedReleaseAssets(release, map.asset_rules ?? []).length > 0
 }
 
+export function mapCatalogSelectionReady(map: MapInfo, tag: string): boolean {
+  return !map.pending_catalog_commit || !!map.preview_installable_tags?.includes(tag)
+}
+
 export function mapSourceCanDownload(map: MapInfo, tag = map.latest_tag): boolean {
   return (!map.pending_catalog_commit || mapHasCompleteVersionEvidence(map, tag)) && mapHasDownloadableRelease(map, tag)
 }

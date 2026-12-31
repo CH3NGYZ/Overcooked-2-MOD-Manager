@@ -21,6 +21,7 @@ use std::{
 mod dependency;
 mod output;
 mod projection;
+pub(super) mod release_refresh;
 mod resources;
 pub(super) use dependency::prepare;
 pub(super) use output::{mutations, verify_external_counterparts};
@@ -37,6 +38,17 @@ pub(crate) struct MapPayload {
 }
 
 impl MapPayload {
+    pub(super) fn release_claim(&self) -> Option<&crate::map_sources::progress::MapReleaseClaim> {
+        self.explicit.as_ref()?.release_claim.as_ref()
+    }
+
+    pub(super) fn verify_release(&self, state: &AppState) -> Result<(), String> {
+        if let Some(claim) = self.release_claim() {
+            claim.verify(state)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn batches(&self) -> impl Iterator<Item = &MapBatch> {
         self.explicit.iter().chain(&self.dependencies)
     }
@@ -65,6 +77,7 @@ pub(crate) struct MapBatch {
     pub manifests_root: PathBuf,
     pub source_path: PathBuf,
     pub source_fingerprint: Fingerprint,
+    release_claim: Option<crate::map_sources::progress::MapReleaseClaim>,
     recycle_relative: String,
     downloaded: bool,
     pub node_ids: BTreeSet<String>,
@@ -245,22 +258,24 @@ fn stage(
         crate::http_diagnostics::redact_text(&format!("{:?}", request.origin)),
     );
     let source_fingerprint = Fingerprint::capture(&source)?;
-    let (dependency, inspection) = if let Some((id, candidate, inspected)) = dependency {
-        (Some((id, candidate)), Some(inspected))
-    } else if let Some(id) = request.download_id {
-        (
-            None,
-            state.downloaded_sources.verify_inspection(
-                id,
-                &source,
-                &source_fingerprint,
-                &super::downloaded_source::Source::Map(request.origin.clone()),
-                true,
-            )?,
-        )
-    } else {
-        (None, None)
-    };
+    let (dependency, inspection, release_claim) =
+        if let Some((id, candidate, inspected)) = dependency {
+            (Some((id, candidate)), Some(inspected), None)
+        } else if let Some(id) = request.download_id {
+            let (inspection, claim) = state
+                .downloaded_sources
+                .verify_with_map_release(
+                    id,
+                    &source,
+                    &source_fingerprint,
+                    &super::downloaded_source::Source::Map(request.origin.clone()),
+                    true,
+                )?
+                .ok_or("modChanges.targetChanged")?;
+            (None, Some(inspection), claim)
+        } else {
+            (None, None, None)
+        };
     let downloaded = inspection.is_some();
     match &source_fingerprint {
         Fingerprint::Missing => return Err("mods.fileMissing".into()),
@@ -270,7 +285,16 @@ fn stage(
             session.operation_id()
         ),
     }
-    let config = &session.trusted.config;
+    let mut map_config = None;
+    if let Some(claim) = &release_claim {
+        claim.verify(state)?;
+        // Only sandbox resolution sees the selected declaration; it is not a catalog update.
+        let mut config = session.trusted.config.clone();
+        config.map_repositories.retain(|map| map.id != claim.map.id);
+        config.map_repositories.push(claim.map.clone());
+        map_config = Some(config);
+    }
+    let config = map_config.as_ref().unwrap_or(&session.trusted.config);
     let sets = match inspection {
         Some(super::downloaded_source::DownloadInspection {
             maps: Some(sets), ..
@@ -389,6 +413,7 @@ fn stage(
         manifests_root,
         source_path: source,
         source_fingerprint,
+        release_claim,
         recycle_relative: relative(
             &transaction_roots.data_root,
             &state.config.mod_recycle_bin_dir(),

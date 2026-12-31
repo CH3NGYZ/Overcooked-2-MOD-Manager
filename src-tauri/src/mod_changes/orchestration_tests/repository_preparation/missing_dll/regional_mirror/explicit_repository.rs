@@ -129,10 +129,10 @@ async fn explicit_repository_refresh_reads_only_the_requested_cache_without_rebi
     }
     state.config.save(&config).unwrap();
     let before = test.fingerprints();
-    let snapshot = refresh(state, CN_ID.into(), false).await.unwrap();
+    let snapshot = refresh(state, CN_ID.into(), false, None).await.unwrap();
     assert_eq!(snapshot.cached_releases[0].tag_name, TAG);
     assert!(
-        refresh(state, GLOBAL_ID.into(), false)
+        refresh(state, GLOBAL_ID.into(), false, None)
             .await
             .unwrap()
             .cached_releases
@@ -143,7 +143,7 @@ async fn explicit_repository_refresh_reads_only_the_requested_cache_without_rebi
     }
     state.config.save(&config).unwrap();
     assert!(
-        matches!(refresh(state, CN_ID.into(), false).await, Err(error) if error == "source.repositoryUnavailableInRegion")
+        matches!(refresh(state, CN_ID.into(), false, None).await, Err(error) if error == "source.repositoryUnavailableInRegion")
     );
     assert_eq!(test.server.request_count(), 0);
     assert_eq!(test.fingerprints(), before);

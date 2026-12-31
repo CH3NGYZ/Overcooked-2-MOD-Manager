@@ -62,7 +62,7 @@ test('both online pages use the shared release panel through their domain adapte
 
   assert.match(mapReleaseDetail, /mapDependencyRows\(/)
   assert.match(mapReleaseDetail, /matchedReleaseAssets\(/)
-  assert.match(mapReleaseDetail, /watch\(\s*\[activeMapId, latestTag\]/s)
+  assert.match(mapReleaseDetail, /get: \(\) => selectedTag\.value \?\? latestTag\.value/)
   assert.match(mapReleaseDetail, /selectedAssetName\.value = null/)
   assert.doesNotMatch(mapsOnline, /mapDependencyRows\(|matchedReleaseAssets\(|isPrereleaseVersion\(/)
 })
@@ -71,7 +71,9 @@ test('both drawers keep refresh-retry activity separate from the selected entryâ
   assert.match(modsOnline, /:refreshing="isRefreshing\(detailRepo\)"\s+:release-refreshing="isReleaseRefreshing\(detailRepo\)"/)
   assert.match(repositoryDetail, /:installing="installing"/)
   assert.match(repositoryDetail, /:refreshing="refreshing" :release-refreshing="releaseRefreshing"/)
-  assert.match(mapsOnline, /:refreshing="isRefreshing\(detailMap\)"\s+:release-refreshing="isReleaseRefreshing\(detailMap\)"/)
+  assert.match(mapsOnline, /:refreshing="isRefreshing\(detailMap\)"/)
+  assert.match(mapsOnline, /:primary-action="detailPrimaryAction" allow-install-without-assets/)
+  assert.doesNotMatch(mapsOnline, /:action-disabled="[^"]*mapCatalogSelectionReady/)
 })
 
 test('shared release panel has one header and puts dependencies between version selection and notes', () => {
@@ -96,7 +98,7 @@ test('map card actions open details before installation and still refresh when n
   assert.match(runAction, /=== 'refresh'\) \{\s*void refresh\(map\)\s*return\s*\}\s*openDetail\(map\.id, 'install'\)/)
   assert.doesNotMatch(runAction, /\binstall\(|\binstallRelease\(/)
   assert.match(mapsOnline, /@install="installFromDetail" @refresh="refreshDetail" @close="closeDetail"/)
-  assert.match(mapsOnline, /if \(map\) void install\(map, tag, asset\)/)
+  assert.match(mapsOnline, /if \(map\) void install\(map, tag, detailSelectedAsset.value \?\? asset\)/)
 })
 
 test('release panel pure geometry remains the single owner of height and scroll rules', () => {

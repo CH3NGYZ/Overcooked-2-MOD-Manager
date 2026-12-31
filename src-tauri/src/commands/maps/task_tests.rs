@@ -477,6 +477,103 @@ async fn ordinary_inflight_and_queued_requests_use_committed_persistent_entries(
     );
 }
 
+#[tokio::test]
+async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_asset() {
+    use crate::map_sources::progress::MapReleaseClaim;
+    use std::sync::Mutex;
+    use std::task::Poll;
+    use tokio::sync::oneshot;
+
+    for changed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let state =
+            AppState::with_config(crate::config::ConfigService::for_test(root.path().into()));
+        let mut config = state.config.load().unwrap();
+        config.region = "global".into();
+        let mut map = ordinary_map("progressive-map");
+        map.relations_declared = true;
+        config.map_repositories = vec![map.clone()];
+        state.config.save(&config).unwrap();
+        let selection = state.config.data_selection();
+        let key = crate::releases::release_cache_key_for_test(
+            &crate::releases::RepositoryRequest::from(&map),
+            &config.region,
+            None,
+        );
+        let pass = crate::release_cache::map_action_pass("progressive");
+        let (finish, continuation) = oneshot::channel();
+        let mut transport = Box::pin(state.release_cache.list_with_pages(
+            key,
+            Some(&pass),
+            true,
+            None,
+            |pages| async move {
+                pages.publish(&ordinary_releases("v2"));
+                continuation.await.unwrap();
+                let mut full = ordinary_releases("v2");
+                if changed {
+                    full[0].assets[0].size += 1;
+                }
+                full.extend(ordinary_releases("v1"));
+                Ok((full, crate::release_cache::freshness::now_millis() + 60_000))
+            },
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(transport.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let delivered = Mutex::new(Vec::new());
+        let observe = |page| delivered.lock().unwrap().push(page);
+        let mut command = Box::pin(super::refresh_map_releases_progress(
+            &state,
+            map.id.clone(),
+            Some(true),
+            Some("progressive".into()),
+            Some(&observe),
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(command.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        {
+            let pages = delivered.lock().unwrap();
+            assert_eq!(pages.len(), 1);
+            assert!(pages[0].pending_catalog_commit);
+            assert_eq!(pages[0].preview_installable_tags, ["v2"]);
+            assert_eq!(pages[0].cached_release_count, 1);
+        }
+        assert!(
+            state.config.load().unwrap().map_repositories[0]
+                .cached_releases
+                .is_empty()
+        );
+        let claim = {
+            let (map, ticket) = state
+                .map_source_registry
+                .installation_preview(selection, &config.region, &map.id)
+                .unwrap();
+            MapReleaseClaim {
+                selection,
+                region: config.region.clone(),
+                release: map.cached_releases[0].clone(),
+                asset: map.cached_releases[0].assets[0].clone(),
+                map,
+                preview: Some(ticket),
+                anchor: None,
+            }
+        };
+        assert!(claim.verify(&state).is_ok());
+        finish.send(()).unwrap();
+        transport.await.unwrap();
+        let final_result = command.await.unwrap();
+        assert!(!final_result.pending_catalog_commit);
+        assert_eq!(final_result.cached_release_count, 2);
+        assert_eq!(claim.verify(&state).is_ok(), !changed);
+    }
+}
+
 #[test]
 fn only_explicit_cross_region_candidates_are_marked_on_the_wire() {
     let mut config = crate::config::default_config();

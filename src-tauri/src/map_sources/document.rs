@@ -154,7 +154,12 @@ fn normalize_map_relation_tables(document: &mut toml::Table) -> Result<(), Strin
         let toml::Value::Table(entry) = value else {
             return Err("maps / map_sources 必须是表数组".into());
         };
+        let declared = entry
+            .get("relations")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|policy| policy.contains_key("default"));
         relation_tables::unpack(entry, relation_tables::MAP)?;
+        entry.insert("relations_declared".into(), toml::Value::Boolean(declared));
         Ok(())
     }
     if let Some(maps) = document.get_mut("maps") {

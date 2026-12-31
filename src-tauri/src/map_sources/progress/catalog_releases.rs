@@ -70,6 +70,15 @@ impl Drop for SourceObserver {
 }
 
 impl SourceRegistry {
+    pub(crate) fn active_catalog_releases(
+        &self,
+        selection: (DataProvider, u64),
+        region: &str,
+    ) -> Option<Arc<CatalogReleases>> {
+        let catalog = self.releases.lock().ok()?.upgrade()?;
+        (catalog.selection == selection && catalog.region == region).then_some(catalog)
+    }
+
     pub(crate) fn catalog_releases(
         &self,
         selection: (DataProvider, u64),

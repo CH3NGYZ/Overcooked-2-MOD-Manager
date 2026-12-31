@@ -44,7 +44,8 @@ test('map loading shares transport and cache while retaining tag assets and runt
   assert.match(transport, /plan_source_document\(\s*&provider,\s*RepositoryKind::Map,\s*inherited,/)
   assert.doesNotMatch(transport, /plan_remote_download_candidates|legacy_entry/)
   for (const file of ['transport.rs', 'releases.rs']) {
-    assert.match(read(file), /crate::releases::cached_releases_with_expiry\([\s\S]*?ctx\.pass_id,/)
+    const method = file === 'transport.rs' ? 'cached_releases_with_expiry' : 'cached_releases_with_pages'
+    assert.match(read(file), new RegExp(String.raw`crate::releases::${method}\([\s\S]*?ctx\.pass_id,`))
     assert.doesNotMatch(read(file), /\.cache\s*\.list\(/)
   }
   assert.match(read('release_tags.rs'), /crate::releases::cached_releases_with_pages\([\s\S]*?ctx\.pass_id,/)

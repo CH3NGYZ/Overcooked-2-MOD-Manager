@@ -196,6 +196,9 @@ pub struct MapRepositoryConfig {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub relations: Vec<RepositoryRelation>,
+    /// An explicit default (possibly empty), independent of per-version overrides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) relations_declared: bool,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -324,6 +327,9 @@ pub struct MapInfo {
     /// Present on Channel cards whose declaration has not been committed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_catalog_commit: bool,
+    /// Scoped versions that have both an installable asset and declared relations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_installable_tags: Vec<String>,
     /// True only for an explicitly selectable mirror outside the current region.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub region_alternative: bool,

@@ -544,6 +544,9 @@ fn verify_preparation_freshness(
     let recovered = guard::ensure_plannable(state)?;
     recovery_scope::check_plan_revisions(state, session, None)?;
     let (root, config) = freshness::current_target(state)?;
+    if let Some(maps) = &session.map_payload {
+        maps.verify_release(state)?;
+    }
     let scope = freshness::check_scope(state, session, &root, &config)?;
     if crate::level_sets::recompress::has_pending_recovery(&root) {
         return Err("levelSet.recoveryRequired".into());

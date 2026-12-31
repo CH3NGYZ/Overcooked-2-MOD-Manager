@@ -2,7 +2,7 @@ use crate::app_state::AppState;
 use crate::map_sources::alternatives::{
     check_selection, discovery_anchor, map_is_selectable, preserve_other_region,
 };
-use crate::map_sources::progress::MapTreeProgress;
+use crate::map_sources::progress::{MapTreeProgress, mark_install_preview};
 use crate::map_sources::view::map_to_info;
 use crate::models::{AppConfig, MapInfo, MapRepositoryConfig, Provider};
 use crate::release_cache::freshness::RELEASE_CACHE_TTL_MS;
@@ -272,28 +272,50 @@ pub async fn refresh_map_releases(
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
+    on_update: tauri::ipc::Channel<MapInfo>,
 ) -> Result<MapInfo, String> {
-    refresh_map_releases_inner(&state, map_id, force, pass_id).await
+    let send = |page| {
+        let _ = on_update.send(page);
+    };
+    refresh_map_releases_progress(&state, map_id, force, pass_id, Some(&send)).await
 }
 
+#[cfg(test)]
 async fn refresh_map_releases_inner(
     state: &AppState,
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
 ) -> Result<MapInfo, String> {
+    refresh_map_releases_progress(state, map_id, force, pass_id, None).await
+}
+
+async fn refresh_map_releases_progress(
+    state: &AppState,
+    map_id: String,
+    force: Option<bool>,
+    pass_id: Option<String>,
+    on_page: Option<&(dyn Fn(MapInfo) + Sync)>,
+) -> Result<MapInfo, String> {
     let (selection, mut config, pending) = {
         // Read persisted entries and catalog commit status under the same lock as the save.
         let _guard = state.operation.lock().map_err(|_| "lock.poisoned")?;
         let selection = state.config.data_selection();
         let config = state.config.load().map_err(|error| error.to_string())?;
-        let pending = state
-            .map_source_registry
-            .catalog_releases(selection, &config.region, pass_id.as_deref())
-            .and_then(|catalog| match catalog.map(&map_id) {
-                Some((map, false)) => Some((catalog, map)),
-                _ => None,
-            });
+        let catalog = match pass_id.as_deref() {
+            Some(pass) => {
+                state
+                    .map_source_registry
+                    .catalog_releases(selection, &config.region, Some(pass))
+            }
+            None => state
+                .map_source_registry
+                .active_catalog_releases(selection, &config.region),
+        };
+        let pending = catalog.and_then(|catalog| match catalog.map(&map_id) {
+            Some((map, false)) => Some((catalog, map)),
+            _ => None,
+        });
         (selection, config, pending)
     };
     let policy = config
@@ -347,7 +369,9 @@ async fn refresh_map_releases_inner(
                         map.cached_releases.len()
                     );
                     let mut info = regional_info(map, &config.region);
-                    info.pending_catalog_commit = pending.is_some();
+                    if pending.is_some() {
+                        mark_install_preview(&mut info, map);
+                    }
                     return Ok(info);
                 }
 
@@ -359,6 +383,26 @@ async fn refresh_map_releases_inner(
                 let cache_pass = pass_id
                     .as_deref()
                     .map(crate::release_cache::map_action_pass);
+                let preview = on_page.map(|_| {
+                    state
+                        .map_source_registry
+                        .begin_map_pages(selection, &config.region, &map_id)
+                });
+                let publish = |page: MapRepositoryConfig| {
+                    if state.config.data_selection() != selection {
+                        return;
+                    }
+                    let mut info = regional_info(&page, &config.region);
+                    mark_install_preview(&mut info, &page);
+                    if !info.preview_installable_tags.is_empty()
+                        && let Some(preview) = &preview
+                    {
+                        preview.publish(page);
+                    }
+                    if let Some(send) = on_page {
+                        send(info);
+                    }
+                };
                 let fetched = {
                     let ctx = crate::map_sources::MapSourceContext {
                         observer: None,
@@ -373,7 +417,12 @@ async fn refresh_map_releases_inner(
                         // 保留未刷分支，并给 Release 派生源提供已安装优先级。
                         previous: &config.map_repositories,
                     };
-                    crate::map_sources::fetch_map_release_data(&ctx, map).await
+                    crate::map_sources::fetch_map_release_pages(
+                        &ctx,
+                        map,
+                        on_page.map(|_| &publish as &(dyn Fn(MapRepositoryConfig) + Sync)),
+                    )
+                    .await
                 };
 
                 let _guard = state
@@ -411,8 +460,11 @@ async fn refresh_map_releases_inner(
                         };
                         catalog.store(map, refreshed.clone())?;
                         return fetched.map(|_| {
+                            if let Some(preview) = &preview {
+                                preview.commit();
+                            }
                             let mut info = regional_info(&refreshed, &config.region);
-                            info.pending_catalog_commit = true;
+                            mark_install_preview(&mut info, &refreshed);
                             info
                         });
                     }
@@ -464,6 +516,9 @@ async fn refresh_map_releases_inner(
                             .config
                             .save(&latest)
                             .map_err(|error| error.to_string())?;
+                        if let Some(preview) = &preview {
+                            preview.commit();
+                        }
                         Ok(info)
                     }
                     Err(error) => {

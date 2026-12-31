@@ -45,7 +45,7 @@ test('刷新状态机只有一处实现，两个域都用它', () => {
   for (const symbol of ['refreshing', 'queued', 'refreshingSources', 'refreshingAll', 'entryStateUnavailable', 'checkingBound', 'outcome']) {
     assert.match(refreshState, new RegExp(`\\b${symbol}\\b`), `状态机缺 ${symbol}`)
   }
-  assert.match(refreshState, /mapWithConcurrency\(/, '并发上限必须走共享限并发工具')
+  assert.match(refreshState, /pool\.active < concurrency/, '单项与批次共享同一并发池')
   for (const [name, source] of [
     ['useModRepositoryRefresh', repositoryEngine],
     ['useMapSources', mapEngine],
@@ -89,9 +89,7 @@ test('单条结果当场落地：排队标记在轮到时清掉，不等整批�
    * 显示「刷新中」，直到最后一个请求回来才一起变成结论：用户看到的是
    * 「结果一批一起回来」，而不是刷一个回来一个。
    */
-  const runBatch = refreshState.slice(refreshState.indexOf('const runBatch'))
-  assert.match(runBatch, /writeFlag\(queued, id, false\)[\s\S]*?return await batch\.worker\(item\)/)
-  assert.doesNotMatch(runBatch, /if \(refreshing\.value\[batch\.idOf\(item\)\]\)/)
+  assert.match(refreshState, /start: async \(\) => \{[\s\S]*?writeFlag\(queued, id, false\)[\s\S]*?settle\(await worker\(\)\)/)
   // 写回必须早于关标志，否则会先闪一帧「不在刷新中、结论还是旧的」
   const itemBody = releaseRefresh.slice(
     releaseRefresh.indexOf('export async function refreshReleaseItem'),
@@ -217,7 +215,7 @@ test('刷新结果有统一结构，两个域都能回传摘要', () => {
 
 test('同一动作共享 pass，只有浮动整批按钮 force', () => {
   assert.match(mapEngine, /function newPassId\(\)/)
-  assert.match(mapEngine, /api\.refreshMapReleases\(item\.id, force, passId\)/)
+  assert.match(mapEngine, /api\.refreshMapReleases\(item\.id, force, passId, \(map\) =>/)
   assert.match(mapEngine, /api\.refreshMapSources\(passId, force, progress =>/)
   assert.match(mapEngine, /const releaseOptions = \{[^\n]*\bpassId\b/)
   assert.match(mapEngine, /prepareMapSources\(passId, \{[\s\S]*?preserveIds: started,[\s\S]*?onOrdinaryMaps:/)
@@ -228,5 +226,5 @@ test('同一动作共享 pass，只有浮动整批按钮 force', () => {
   assert.doesNotMatch(modsOnline + modsLocal, /refreshOne\(repo, true\)/)
   const service = read('src/services/tauri.ts')
   assert.match(service, /invoke<MapTreeProgress>\('refresh_map_sources', \{ passId, force, onUpdate, sourceId \}\)/)
-  assert.match(service, /invoke<MapInfo>\('refresh_map_releases', \{ mapId, force, passId \}\)/)
+  assert.match(service, /invoke<MapInfo>\('refresh_map_releases', \{ mapId, force, passId, onUpdate \}\)/)
 })

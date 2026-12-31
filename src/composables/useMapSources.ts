@@ -15,13 +15,13 @@
  * MOD 使用 Dashboard 的可信配置及引擎在线展示投影；地图列表与进度快照独立
  * 存放在这里。两域共用刷新状态机、源树状态与局部替换规则。
  */
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { api } from '../services/tauri'
 import { useDashboard } from './useDashboardStore'
 import { developerBusy, developerMaps, developerNodes, refreshDeveloperMap, refreshDeveloperMaps } from './developerMaps'
 import { createSourceTreeState, replaceScopedItems, sourceActivity, sourceDescendantIds } from '../sourceTreeState'
 import { createRefreshState, type RefreshOutcome, type RefreshTrigger } from '../refreshState'
-import { prioritizeByIds, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
+import { prioritizeByIds, refreshReleaseItem, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { useNotify, type Notify } from '../useNotify'
 import { useLevelSetScan } from './useLevelSetScan'
@@ -221,7 +221,12 @@ async function syncDependencySnapshots() {
  * 和「写回哪个对象」，其余（标志、写回时机、并发、结果收集）都在
  * `releaseRefresh` / `refreshState` 里。
  */
-function mapReleaseSpec(passId: string, force = false, catalogIsCurrent?: () => boolean): ReleaseFetchSpec<MapInfo, MapInfo> {
+function sameMapRefreshTarget(a: MapInfo, b: MapInfo) {
+  return a.id === b.id && a.source_id === b.source_id && a.map_identity === b.map_identity
+    && a.provider === b.provider && a.username === b.username && a.repository === b.repository
+}
+
+function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurrent?: () => boolean): ReleaseFetchSpec<MapInfo, MapInfo> {
   const isCurrent = catalogIsCurrent ?? (() => true)
   const skipped = new Set<string>()
   return {
@@ -232,25 +237,34 @@ function mapReleaseSpec(passId: string, force = false, catalogIsCurrent?: () => 
         skipped.add(item.id)
         return Promise.resolve(item)
       }
-      return api.refreshMapReleases(item.id, force, passId)
+      const generation = state.generation.value
+      let pending = true
+      return api.refreshMapReleases(item.id, force, passId, (map) => {
+        const previous = maps.value.find(entry => entry.id === item.id)
+        if (!pending || generation !== state.generation.value || !isCurrent()
+          || !previous || !sameMapRefreshTarget(previous, item) || !sameMapRefreshTarget(previous, map)) return
+        patchMap(item.id, { ...map, preview_installable_tags: map.preview_installable_tags, catalog_release_ready: false })
+      }).finally(() => { pending = false })
     },
     /*
      * 成功写回只替换这一张图，不等整批结束重载列表：`latest_tag` 取自缓存的
      * 第一条，与后端 `map_to_info` 完全同一条规则（所以不必在前端另立判定）。
      */
     apply: (item, snapshot) => {
-      if (!isCurrent() || skipped.has(item.id)) return
+      if (!isCurrent() || skipped.has(item.id)
+        || !maps.value.some(map => sameMapRefreshTarget(map, item))) return
       // The declaration, relationships and releases belong to one API snapshot.
       replaceMap(item.id, snapshot)
     },
     /* 与后端 Err 分支同一规则：清缓存 + 置错，卡片当场显示「刷新失败」 */
-    fail: (item, message) => isCurrent() && patchMap(item.id, {
+    fail: (item, message) => isCurrent() && maps.value.some(map => sameMapRefreshTarget(map, item)) && patchMap(item.id, {
       cached_releases: [],
       latest_release: null,
       latest_tag: null,
       latest_package_uploaded_at: null,
       cached_release_count: 0,
       cached_at: null,
+      preview_installable_tags: undefined,
       catalog_release_ready: false,
       last_error: message,
     }),
@@ -265,6 +279,42 @@ function mapReleaseSpec(passId: string, force = false, catalogIsCurrent?: () => 
  * `maps` 是页面共同使用的列表，每张 Release 返回后立即写回。批次结束仅同步
  * 依赖快照，避免整表回读覆盖无关分组或刚完成的条目。
  */
+/** Wait only until this exact map has usable evidence, not for its whole list. */
+async function waitForInstallRelease(
+  item: MapInfo, ready: (map: MapInfo) => boolean, signal: AbortSignal,
+): Promise<MapInfo> {
+  const generation = state.generation.value
+  const current = () => maps.value.find(map => sameMapRefreshTarget(map, item))
+  const available = () => !signal.aborted && !state.schedulingPaused.value && state.generation.value === generation
+  const initial = current()
+  if (initial && available() && ready(initial)) return initial
+  let stop: (() => void) | undefined
+  let cancel: (() => void) | undefined
+  try {
+    return await Promise.race([
+      new Promise<MapInfo>((resolve, reject) => {
+        cancel = () => reject(new Error('download.cancelled'))
+        signal.addEventListener('abort', cancel, { once: true })
+        stop = watch(() => [available(), current()] as const, ([valid, latest]) => {
+          if (!valid || !latest) reject(new Error('source.repositoryConfigChanged'))
+          else if (ready(latest)) resolve(latest)
+        }, { immediate: true, flush: 'sync' })
+      }),
+      refreshReleaseItem(state, item, { ...mapReleaseSpec(undefined), waitForPreparation: false },
+        { key: item.provider, priority: true, signal }).then(error => {
+        if (error) throw new Error(error)
+        const latest = current()
+        if (!available() || !latest) throw new Error('source.repositoryConfigChanged')
+        if (!ready(latest)) throw new Error('mapSource.releaseMissing')
+        return latest
+      }),
+    ])
+  } finally {
+    stop?.()
+    if (cancel) signal.removeEventListener('abort', cancel)
+  }
+}
+
 function replaceMap(mapId: string, snapshot: MapInfo) {
   const index = maps.value.findIndex(map => map.id === mapId)
   if (index < 0) return
@@ -628,6 +678,7 @@ export function useMapSources() {
     whenIdle: state.whenIdle,
     refreshSource,
     refreshReleases,
+    waitForInstallRelease,
     refreshBoundMaps,
     setFlag,
     syncDependencySnapshots,

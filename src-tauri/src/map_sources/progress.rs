@@ -11,7 +11,10 @@ use catalog_releases::CatalogReleases;
 pub(crate) use catalog_releases::same_declaration;
 mod catalog_downloads;
 use catalog_downloads::CatalogDownloads;
-pub(crate) use catalog_downloads::check_catalog_download;
+pub(crate) use catalog_downloads::MapReleaseClaim;
+pub(crate) use catalog_downloads::{check_catalog_download, has_install_relations};
+mod release_pages;
+pub(crate) use release_pages::mark_install_preview;
 
 #[derive(Clone)]
 pub(super) struct SourceTarget {
@@ -29,6 +32,7 @@ pub(crate) struct SourceRegistry {
     entries: Mutex<BTreeMap<String, BTreeMap<String, SourceTarget>>>,
     downloads: Mutex<std::sync::Weak<CatalogDownloads>>,
     releases: Mutex<std::sync::Weak<CatalogReleases>>,
+    pages: Mutex<BTreeMap<String, std::sync::Weak<release_pages::MapReleasePages>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,11 +343,14 @@ impl SourceObserver {
                 .into_iter()
                 .map(|map| {
                     let mut info = super::view::map_to_info(map);
-                    info.pending_catalog_commit = map.release_derived
+                    if map.release_derived
                         || self
                             .releases
                             .as_ref()
-                            .is_some_and(|catalog| catalog.map(&map.id).is_some());
+                            .is_some_and(|catalog| catalog.map(&map.id).is_some())
+                    {
+                        mark_install_preview(&mut info, map);
+                    }
                     info
                 })
                 .collect(),

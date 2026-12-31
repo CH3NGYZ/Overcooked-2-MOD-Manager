@@ -21,20 +21,21 @@ import { api, watchLevelSetZipProgress } from '../services/tauri'
 import { useNotify } from '../useNotify'
 import { useModChanges } from '../modChanges/store'
 import { backendMessageOf } from '../locale/backend'
-import { cachedInstallRelease } from '../repositoryAssets'
+import { cachedInstallRelease, matchedReleaseAssets } from '../repositoryAssets'
 import { mapReleaseNotesReview } from '../packageReleaseNotes'
-import { exactMapSourceMatches, isMapSourceSwitch } from '../mapVersion'
+import { exactMapSourceMatches, isMapSourceSwitch, mapCatalogSelectionReady } from '../mapVersion'
 import { beginDownloadTask, endDownloadTask, failDownloadTask, updateDownloadProgress } from '../downloadTask'
 import { useMapSources } from './useMapSources'
 import { useLevelSetScan } from './useLevelSetScan'
 import { useDropRouting, type InstallSourceEntry } from './useDropRouting'
-import type { InstallSource, LevelSetInfo, LevelSetZipProgress, StagedMapSource } from '../types'
+import type { InstallSource, LevelSetInfo, LevelSetZipProgress, MapInfo, StagedMapSource } from '../types'
 
 export function useLevelSetImport() {
   const message = useNotify()
   const changes = useModChanges()
   // Explicit installs can select a test source even though automatic updates cannot.
-  const { onlineMaps: maps } = useMapSources()
+  const { onlineMaps: maps, waitForInstallRelease } = useMapSources()
+  let pendingInstall: AbortController | undefined
   const { levelSets, hasCurrentResult } = useLevelSetScan()
   const { acceptDrop } = useDropRouting()
   const sourceOpen = ref(false)
@@ -75,6 +76,7 @@ export function useLevelSetImport() {
     })
   })
   onUnmounted(() => {
+    pendingInstall?.abort()
     unlistenZip?.()
     unlistenZip = null
   })
@@ -98,7 +100,11 @@ export function useLevelSetImport() {
     const result = await changes.run({ roots: [], map_import: {
       zip_path: staged.path, selected: sets.map(set => set.dir_name), origin: staged.origin,
       ...(staged.download_id ? { download_id: staged.download_id } : {}),
-    }, ...(replacementPath ? { map_replacement_path: replacementPath } : {}) })
+    }, ...(replacementPath ? { map_replacement_path: replacementPath } : {}) }, [], false,
+    staged.origin && staged.download_id ? async (id, signal) => {
+      const { useModRepositoryRefresh } = await import('./useModRepositoryRefresh')
+      return useModRepositoryRefresh().refreshInstallDependency(id, signal)
+    } : undefined)
     zipProgress.value = null
     if (!result) return false
     message.success(successText?.() ?? t('levelSet.imported', { count: sets.length }))
@@ -178,25 +184,49 @@ export function useLevelSetImport() {
     installed?: LevelSetInfo,
   ): Promise<boolean> {
     if (importing.value) return false
-    const map = maps.value.find((entry) => entry.id === mapId)
-    if (map?.pending_catalog_commit && !map.release_derived) return false
-    const release = map && cachedInstallRelease(map.cached_releases, tag ?? map.latest_tag ?? undefined)
-    if (!map || !release) {
+    let map = maps.value.find((entry) => entry.id === mapId)
+    if (!map) {
       message.error(t('mapSource.releaseMissing'))
       return false
     }
-    const replacement = installed && isMapSourceSwitch(installed, map) ? installed : undefined
-    if (replacement && (!replacement.path || map.enabled === false || map.last_error || release.draft
-      || !exactMapSourceMatches(replacement, map) || !hasCurrentResult.value
-      || !levelSets.value.some(set => !set.error && set.path === replacement.path && exactMapSourceMatches(set, map)))) {
-      message.error(t('modChanges.targetChanged'))
-      return false
+    // Capture the user's choice before a refresh can reorder the list.
+    const chosenTag = tag ?? map.latest_tag ?? undefined
+    const selectedRelease = (snapshot: MapInfo) => {
+      const release = cachedInstallRelease(snapshot.cached_releases, chosenTag)
+      if (!release || !mapCatalogSelectionReady(snapshot, release.tag_name) || snapshot.enabled === false || snapshot.last_error || release.draft) return undefined
+      const candidates = assetName || snapshot.shared_release_notes ? release.assets : matchedReleaseAssets(release, snapshot.asset_rules ?? [])
+      return candidates.some(asset => asset.download_url.trim() && (!assetName || assetName === asset.name)) ? release : undefined
     }
-    const targetTag = release.tag_name
     importing.value = true
     let stagedFile: string | null = null
     let token: number | null = null
     try {
+      let release = selectedRelease(map)
+      if (!release) {
+        const waiting = pendingInstall = new AbortController()
+        const notice = message.loading(t('levelSet.waitingReleaseRefresh'), {
+          closable: true, onClose: () => waiting.abort(),
+        })
+        try {
+          map = await waitForInstallRelease(map, row => !!selectedRelease(row), waiting.signal)
+          if (waiting.signal.aborted) return false
+        } catch (error) {
+          if (waiting.signal.aborted) return false
+          throw error
+        } finally {
+          notice.destroy()
+          pendingInstall = undefined
+        }
+        release = selectedRelease(map)
+        if (!release) throw new Error('mapSource.releaseMissing')
+      }
+      const targetTag = release.tag_name
+      const chosenMap = map
+      const replacement = installed && isMapSourceSwitch(installed, chosenMap) ? installed : undefined
+      if (replacement && (!replacement.path || !exactMapSourceMatches(replacement, chosenMap) || !hasCurrentResult.value
+        || !levelSets.value.some(set => !set.error && set.path === replacement.path && exactMapSourceMatches(set, chosenMap)))) {
+        throw new Error('modChanges.targetChanged')
+      }
       const label = releaseLabel(mapId)
       const history = mapReleaseNotesReview(map, release, hasCurrentResult.value ? levelSets.value : [])
       if (await changes.reviewPackage({ name: label, ...history }) === null) return false

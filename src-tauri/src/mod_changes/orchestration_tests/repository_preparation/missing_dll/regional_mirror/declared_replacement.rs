@@ -22,6 +22,7 @@ fn removed_gitee_fixture() -> RegionalFixture {
             race: Some(false),
             download_threads: Some(1),
             cache_seconds: None,
+            release_perpage: None,
         }),
         ..Default::default()
     }));

@@ -36,10 +36,44 @@ pub(super) fn check_scope(
         return Err(TARGET_CHANGED.into());
     }
     let scope = inventory::replan_scope(state, root, config)?;
-    if session.trusted.replan_scope.as_deref() != Some(scope.as_str()) {
-        return Err(TARGET_CHANGED.into());
+    if session.trusted.replan_scope.as_deref() == Some(scope.as_str()) {
+        return Ok(scope);
     }
-    Ok(scope)
+    if let Some(claim) = session
+        .map_payload
+        .as_ref()
+        .and_then(|maps| maps.release_claim())
+    {
+        // The selected map can move from a live single-map snapshot into config.
+        // All other settings still use the ordinary scope guard.
+        claim.verify(state)?;
+        let current_scope = without_selected_map(state, root, config, &claim.map.id)?;
+        crate::map_sources::progress::check_catalog_download(
+            config,
+            &claim.map,
+            &claim.release,
+            &claim.asset,
+        )?;
+        if session.plan.replan_scope.as_deref() == Some(current_scope.as_str()) {
+            return session
+                .trusted
+                .replan_scope
+                .clone()
+                .ok_or_else(|| TARGET_CHANGED.into());
+        }
+    }
+    Err(TARGET_CHANGED.into())
+}
+
+pub(super) fn without_selected_map(
+    state: &AppState,
+    root: &Path,
+    config: &AppConfig,
+    map_id: &str,
+) -> Result<String, String> {
+    let mut config = config.clone();
+    config.map_repositories.retain(|map| map.id != map_id);
+    inventory::replan_scope(state, root, &config)
 }
 
 pub(super) fn check_revision(

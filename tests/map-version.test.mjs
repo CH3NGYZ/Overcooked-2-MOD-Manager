@@ -304,7 +304,7 @@ test('page actions consume captured mapId/tag and all-source highlights retain l
   const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   const view = read('src/views/LevelsView.vue'), engine = read('src/composables/useMapSources.ts')
   assert.match(view, /maps\.value\.find\(map => map\.id === action\.mapId\)/)
-  assert.match(view, /cachedInstallRelease\(map\.cached_releases, action\.tag\)/)
+  assert.match(view, /const targetTag = action\.tag/)
   assert.match(view, /installRelease\(map\.id, targetTag/)
   assert.match(view, /candidates\.some\(candidate => candidate\.mapId === requested\)/)
   assert.match(engine, /sourceOrder: sourceNodes\.value\.map\(node => node\.id\)/)

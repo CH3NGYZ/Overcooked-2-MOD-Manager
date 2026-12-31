@@ -74,14 +74,20 @@ pub fn parse_release_note(body: &str) -> Result<Option<NoteBlock>, String> {
     let legacy_relations = super::legacy::check_tables(syntax.as_table())?;
     let mut table: toml::Table =
         toml_edit::de::from_document(syntax).map_err(|error| error_message(error.to_string()))?;
+    let declares_default = table
+        .get("relations")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|policy| policy.contains_key("default"));
     if legacy_relations {
         super::legacy::unpack(&mut table)?;
     } else {
         crate::relation_tables::unpack(&mut table, crate::relation_tables::MAP)?;
     }
-    let metadata: MapNoteMetadata = toml::Value::Table(table)
+    let mut metadata: MapNoteMetadata = toml::Value::Table(table)
         .try_into()
         .map_err(|error| error_message(error.to_string()))?;
+    metadata.relations_declared =
+        declares_default || !metadata.relations.is_empty() || !metadata.file_conflicts.is_empty();
     if metadata.level_set_name.trim().is_empty() {
         return Err("oc2-map 块缺少 level_set_name".to_string());
     }

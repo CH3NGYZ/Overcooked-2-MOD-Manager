@@ -42,7 +42,10 @@ registerHooks({
       }})`)
     if (url.endsWith('/src/useNotify.ts')) return fixture(`
       export const useNotify = () => ({error: text => globalThis.__cachedDownload.errors.push(text),
-        warning: () => {}, success: () => {}})`)
+        warning: () => {}, success: () => {}, loading: (text, options) => {
+          globalThis.__cachedDownload.waitNotices.push([text, options])
+          return { destroy: () => {} }
+        }})`)
     if (url.endsWith('/src/i18n.ts')) return fixture(`
       export const t = key => key
       export const pickI18n = (messages, fallback) => messages?.['zh-CN'] || fallback`)
@@ -55,6 +58,7 @@ registerHooks({
       export const useMapSources = () => ({
         maps: { get value(){ return globalThis.__cachedDownload.maps.filter(m => !m.source_id?.startsWith('dev-')) } },
         onlineMaps: { get value(){ return globalThis.__cachedDownload.maps } },
+        waitForInstallRelease: (...args) => globalThis.__cachedDownload.wait(...args),
       })`)
     if (url.endsWith('/src/composables/useLevelSetScan.ts')) return fixture(`
       export const useLevelSetScan = () => ({hasCurrentResult:{value:true},levelSets:{get value(){return globalThis.__cachedDownload.sets}}})`)
@@ -75,11 +79,14 @@ const repo = (overrides = {}) => ({
   id: 'mod', name: 'MOD', download_mode: 'release', cached_releases: [release('v2.0')], ...overrides,
 })
 const map = (overrides = {}) => ({
-  id: 'map', name: 'Map', latest_tag: 'v2.0', cached_releases: [release('v2.0')], ...overrides,
+  id: 'map', name: 'Map', latest_tag: 'v2.0', asset_rules: [{ type: 'glob', value: '*.zip' }],
+  cached_releases: [release('v2.0')], ...overrides,
 })
 function reset() {
   globalThis.__cachedDownload = {
     calls: [], plans: [], errors: [], dialogs: [], maps: [], mods: [], sets: [], reviews: [], acknowledged: [], note: null,
+    waitNotices: [],
+    wait: async () => { throw 'mapSource.releaseMissing' },
     async review(release, loadNote) { this.reviews.push(release); await loadNote?.(); return [] },
     stage: async () => ({ staged: false, path: 'fixture.zip', sets: [] }),
   }
@@ -148,16 +155,23 @@ test('map empty/missing selected snapshots stop before starting a download or ca
   }
 })
 
-test('a release-tags preview stages its selected version before the catalog finishes', async () => {
+test('an ordinary ready map stages its exact selection and enters the plan without waiting for catalog save', async () => {
   const state = reset()
   state.maps = [map({ pending_catalog_commit: true })]
   const flow = useLevelSetImport()
-  assert.equal(await flow.installRelease('map', 'v2.0', 'chosen.zip'), false)
+  assert.equal(await flow.installRelease('map', 'v2.0', 'package.zip'), false)
   assert.deepEqual(state.calls, [])
-  state.maps[0].release_derived = true
-  await flow.installRelease('map', 'v2.0', 'chosen.zip')
-  assert.deepEqual(state.calls[0].slice(0, 4), ['stageMapRelease', 'map', 'v2.0', 'chosen.zip'])
+  assert.equal(state.waitNotices[0][0], 'levelSet.waitingReleaseRefresh')
+  state.errors.length = 0
+  state.maps[0].preview_installable_tags = ['v2.0']
+  state.wait = () => assert.fail('an exact ready asset must not refresh')
+  const origin = { repository_id: 'map', mapset_version: 'v2.0' }
+  state.stage = async () => ({ staged: true, path: 'fixture.zip', sets: [{ dir_name: 'Map' }], download_id: 'receipt', origin })
+  assert.equal(await flow.installRelease('map', 'v2.0', 'package.zip'), true)
+  assert.deepEqual(state.calls[0].slice(0, 4), ['stageMapRelease', 'map', 'v2.0', 'package.zip'])
   assert.equal(state.calls[0][5], true)
+  assert.deepEqual(state.plans, [{ roots: [], map_import: { zip_path: 'fixture.zip', selected: ['Map'], origin, download_id: 'receipt' } }])
+  assert.deepEqual(state.calls.at(-1), ['discardMapSource', 'fixture.zip'])
   assert.deepEqual(state.errors, [])
 })
 
@@ -172,7 +186,7 @@ test('explicit developer map install can stage a release absent from the automat
 
 test('map explicit versions and assets are forwarded directly from the cached snapshot', async () => {
   const state = reset()
-  state.maps = [map({ cached_releases: [release('v2.0'), release('v1.0')] })]
+  state.maps = [map({ cached_releases: [release('v2.0'), release('v1.0', { assets: [asset('chosen.zip')] })] })]
   await useLevelSetImport().installRelease('map', 'v1.0', 'chosen.zip')
   const [[command, mapId, tag, assetName, onProgress]] = state.calls
   assert.equal(state.calls.length, 1)
@@ -208,6 +222,47 @@ test('map missing explicit version never downloads the cached latest version ins
   assert.equal(await useLevelSetImport().installRelease('map', 'missing', 'chosen.zip'), false)
   assert.deepEqual(state.calls, [])
   assert.deepEqual(state.errors, ['mapSource.releaseMissing'])
+})
+
+test('map installation resumes once for the exact requested asset, not for an unrelated page', async () => {
+  const state = reset()
+  const original = map({ pending_catalog_commit: true, latest_tag: 'v1.0', cached_releases: [] })
+  state.maps = [original]
+  let ready, releaseWait
+  state.wait = (target, check) => {
+    assert.equal(target, original)
+    ready = check
+    return new Promise(resolve => { releaseWait = resolve })
+  }
+  const flow = useLevelSetImport()
+  const result = flow.installRelease('map', 'v1.0', 'chosen.zip')
+  assert.equal(flow.importing.value, true)
+  assert.equal(state.waitNotices.length, 1)
+  assert.equal(ready(map({ preview_installable_tags: ['v3.0'], cached_releases: [release('v3.0')] })), false)
+  assert.equal(ready(map({ preview_installable_tags: ['v1.0'], cached_releases: [release('v1.0')] })), false)
+  assert.deepEqual(state.calls, [])
+  const exact = map({ pending_catalog_commit: true, latest_tag: 'v3.0', preview_installable_tags: ['v1.0'],
+    cached_releases: [release('v3.0'), release('v1.0', { assets: [asset('chosen.zip')] })] })
+  assert.equal(ready(exact), true)
+  releaseWait(exact)
+  await result
+  assert.deepEqual(state.calls.map(row => row.slice(0, 4)), [['stageMapRelease', 'map', 'v1.0', 'chosen.zip']])
+  assert.equal(flow.importing.value, false)
+})
+
+test('closing the map wait notice cancels installation without staging anything', async () => {
+  const state = reset()
+  state.maps = [map({ cached_releases: [] })]
+  state.wait = (_map, _ready, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject('download.cancelled'), { once: true })
+  })
+  const flow = useLevelSetImport()
+  const result = flow.installRelease('map', 'v2.0', 'package.zip')
+  state.waitNotices[0][1].onClose()
+  assert.equal(await result, false)
+  assert.deepEqual(state.errors, [])
+  assert.deepEqual(state.calls, [])
+  assert.equal(flow.importing.value, false)
 })
 
 test('map retry keeps its version when the cached latest changes, and refuses a removed version', async () => {
@@ -277,7 +332,7 @@ test('cancelling either online review produces no download task, staging or plan
   state.maps = [map()]
   await useModRepositoryPreview().previewModRepository(repo())
   const maps = useLevelSetImport()
-  assert.equal(await maps.installRelease('map', 'v2.0', 'chosen.zip'), false)
+  assert.equal(await maps.installRelease('map', 'v2.0', 'package.zip'), false)
   assert.equal(maps.importing.value, false)
   assert.equal(reviewed, 2)
   assert.equal(downloadTaskState.running, null)
@@ -286,14 +341,15 @@ test('cancelling either online review produces no download task, staging or plan
   assert.deepEqual(state.plans, [])
 })
 
-test('both map pages reject missing cached versions before staging their exact selected tag', () => {
+test('both map pages pass the exact target to the shared wait-and-install flow', () => {
   for (const name of ['MapsOnlineView','LevelsView']) {
     const source=readFileSync(new URL(`../src/views/${name}.vue`,import.meta.url),'utf8')
     const start=source.indexOf(name==='MapsOnlineView'?'async function install(':'async function runCardAction(')
     const body=source.slice(start,source.indexOf('\n}',start))
-    assert.ok(body.indexOf('cachedInstallRelease(')>=0)
-    assert.ok(body.indexOf("message.error(t('mapSource.releaseMissing'))")<body.indexOf('installRelease('))
-    assert.ok(body.indexOf('const targetTag = release.tag_name')<body.indexOf('installRelease('))
+    assert.doesNotMatch(body, /cachedInstallRelease|mapSource\.releaseMissing/)
+    assert.match(body, /const targetTag = (?:tag \?\? map\.latest_tag \?\? undefined|action\.tag)/)
+    assert.match(body, /installRelease\(map\.id, targetTag,/)
+
   }
 })
 

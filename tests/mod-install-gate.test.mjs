@@ -128,7 +128,8 @@ for(const kind of ['local','url'])test(`running game allows ${kind} maps to reac
 for(const [tag,asset] of [[undefined,undefined],['v1.0','chosen.zip']])test(`running game allows the online map ${tag?'selected asset':'card default'}`,async t=>{
   const targetTag=tag??'v2.0'
   const origin={map_id:'online',tag:targetTag}
-  const f=fixture({running:true,maps:[{id:'online',name:'Map A',latest_tag:'v2.0',cached_releases:[{tag_name:'v2.0'},{tag_name:'v1.0'}]}],
+  const zip = name => ({name, download_url: 'https://example.com/' + name})
+  const f=fixture({running:true,maps:[{id:'online',name:'Map A',latest_tag:'v2.0',asset_rules:[{type:'glob',value:'*.zip'}],cached_releases:[{tag_name:'v2.0',assets:[zip('default.zip')]},{tag_name:'v1.0',assets:[zip('chosen.zip')]}]}],
     staged:{path:'cache-map.zip',staged:true,sets:[mapItem],origin,download_id:'release-download'}})
   const scope=effectScope();const flow=scope.run(()=>useLevelSetImport());t.after(()=>scope.stop())
   assert.equal(await flow.installRelease('online',tag,asset),true)

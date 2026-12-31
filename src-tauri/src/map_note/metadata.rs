@@ -48,6 +48,8 @@ pub struct MapNoteMetadata {
     pub release_relations: Vec<NoteReleaseRelations>,
     #[serde(default, deserialize_with = "deserialize_relation_rows")]
     pub relations: Vec<crate::models::RepositoryRelation>,
+    #[serde(skip)]
+    pub(crate) relations_declared: bool,
     #[serde(default)]
     pub file_conflicts: Vec<crate::models::MapFileConflict>,
 }

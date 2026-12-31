@@ -88,6 +88,7 @@ const error = computed(() => {
 const failureEvidence = computed(() => changeErrorEvidence(state.value?.phase === 'failed' ? state.value.error : undefined))
 const nextStep = computed(() => providerEvidenceAdvice(failureEvidence.value.providers))
 const phase = computed(() => {
+  if (state.value?.waitingRelease) return t('levelSet.waitingReleaseRefresh')
   if (state.value?.phase === 'preparing' && preparation.value) return t(`modChanges.preparation.${preparation.value.stage}`)
   if (plan.value && plan.value.status !== 'ready') return t('modChanges.phase.failed')
   if (completedPreparation.value) return t('modChanges.preparation.ready')

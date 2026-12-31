@@ -103,6 +103,7 @@ fn fixture() -> Fixture {
             file_conflict_removals: Vec::new(),
             file_changes: Vec::new(),
             provider_choices: Vec::new(),
+            dependency_refresh: Vec::new(),
             recovery_conflicts: Vec::new(),
             recovery_approval: None,
             install_notes: vec![],

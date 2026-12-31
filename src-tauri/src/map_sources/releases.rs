@@ -13,10 +13,26 @@ pub(crate) async fn fetch_map_release_data(
     ctx: &MapSourceContext<'_>,
     map: &MapRepositoryConfig,
 ) -> Result<MapRepositoryConfig, String> {
+    fetch_map_release_pages(ctx, map, None).await
+}
+
+pub(crate) async fn fetch_map_release_pages(
+    ctx: &MapSourceContext<'_>,
+    map: &MapRepositoryConfig,
+    observer: Option<&(dyn Fn(MapRepositoryConfig) + Sync)>,
+) -> Result<MapRepositoryConfig, String> {
     let probe = crate::releases::RepositoryRequest::from(map);
     let previous_tag_times =
         crate::releases::tag_times_from_releases(&map.cached_releases, map_tag(map));
-    let (releases, expires_at) = crate::releases::cached_releases_with_expiry(
+    let publish = |releases: &[ReleaseInfo]| {
+        if let Some(observer) = observer
+            && let Ok(preview) = project_map_snapshot(map, releases, None)
+            && !preview.cached_releases.is_empty()
+        {
+            observer(preview);
+        }
+    };
+    let (releases, expires_at) = crate::releases::cached_releases_with_pages(
         ctx.cache,
         ctx.client,
         &probe,
@@ -25,8 +41,17 @@ pub(crate) async fn fetch_map_release_data(
         ctx.pass_id,
         ctx.force,
         Some(&previous_tag_times),
+        observer.map(|_| &publish as &crate::release_cache::ReleasePageReader<'_>),
     )
     .await?;
+    project_map_snapshot(map, &releases, Some(expires_at))
+}
+
+fn project_map_snapshot(
+    map: &MapRepositoryConfig,
+    releases: &[ReleaseInfo],
+    expires_at: Option<i64>,
+) -> Result<MapRepositoryConfig, String> {
     if map.release_derived {
         let declaration = serde_json::from_value(serde_json::json!({
             "id": map.source_id.as_deref().unwrap_or_default(),
@@ -53,7 +78,7 @@ pub(crate) async fn fetch_map_release_data(
             .iter()
             .find(|release| Some(release.tag_name.trim()) == map_tag(map))
             .ok_or_else(|| "mapSource.mapMissing".to_string())?;
-        let refreshed = super::release_tags::project_release_tag_maps(
+        let refreshed = super::release_tags::project_maps(
             &declaration,
             &label,
             map.builtin,
@@ -70,7 +95,12 @@ pub(crate) async fn fetch_map_release_data(
         }
         return Ok(refreshed);
     }
-    project_static_map_snapshot(map, &releases, expires_at)
+    let mut result = project_static_map_snapshot(map, releases, expires_at.unwrap_or_default())?;
+    if expires_at.is_none() {
+        result.releases_cached_at = None;
+        result.releases_cache_expires_at = None;
+    }
+    Ok(result)
 }
 
 pub(super) fn project_static_map_snapshot(

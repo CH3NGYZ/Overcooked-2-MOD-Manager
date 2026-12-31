@@ -104,6 +104,9 @@ pub(crate) struct ChangePlan {
     pub file_changes: Vec<super::file_changes::PlannedFileChange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provider_choices: Vec<super::evidence::ProviderEvidence>,
+    /// Exact Release repositories whose missing histories prevent solving this map install.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependency_refresh: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recovery_conflicts: Vec<super::recovery_scope::Conflict>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -538,6 +541,7 @@ pub(crate) fn presentation(
         file_conflict_removals: Vec::new(),
         file_changes: Vec::new(),
         provider_choices: Vec::new(),
+        dependency_refresh: Vec::new(),
         recovery_conflicts: Vec::new(),
         recovery_approval: None,
         install_notes: Vec::new(),

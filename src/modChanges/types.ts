@@ -173,6 +173,7 @@ export interface ChangePlan {
   recovery_conflicts?: ChangeRecoveryConflict[]
   recovery_approval?: string
   provider_choices?: ProviderEvidence[]
+  dependency_refresh?: string[]
   install_notes: ChangeInstallNote[]
   prepared: boolean
 }

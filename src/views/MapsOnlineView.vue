@@ -60,7 +60,6 @@ import { useLevelSetScan } from '../composables/useLevelSetScan'
 import type { MapInfo, ModRepository } from '../types'
 import { demoActive, withDemoConfig, withDemoGame, withDemoLevelSets, withDemoMaps, withDemoMapSourceNodes, withDemoMods } from '../tutorial/demo'
 import { useMapReleaseDetail } from '../composables/useMapReleaseDetail'
-import { cachedInstallRelease } from '../repositoryAssets'
 import { sortMapTreeEntries } from '../mapSorting'
 import { useOnlineSortMode } from '../composables/useOnlineSortMode'
 import { compareMapVersionTimes, recentAccentMix } from '../onlineReleaseTime'
@@ -478,7 +477,7 @@ function actionOf(map: MapInfo): CardAction {
     kind,
     label: t(mapCardActionLabel(map, sets.value, maps.value)),
     loading: isInstalling(map),
-    disabled: isInstalling(map) || (kind === 'refresh' ? isRefreshing(map) : isReleaseRefreshing(map)),
+    disabled: isInstalling(map) || (kind === 'refresh' && isRefreshing(map)),
   }
 }
 
@@ -501,13 +500,8 @@ async function refresh(map: MapInfo) {
  * 落盘后卡片从共享快照得到最新安装状态。
  */
 async function install(map: MapInfo, tag?: string, asset?: string) {
-  if (isInstalling(map) || isReleaseRefreshing(map)) return
-  const release = cachedInstallRelease(map.cached_releases, tag ?? map.latest_tag ?? undefined)
-  if (!release) {
-    message.error(t('mapSource.releaseMissing'))
-    return
-  }
-  const targetTag = release.tag_name
+  if (isInstalling(map)) return
+  const targetTag = tag ?? map.latest_tag ?? undefined
   setFlag(installing, map.id, true)
   try {
     await installRelease(map.id, targetTag, asset, () => t('levelSet.installDone', { name: mapName(map) }),
@@ -534,7 +528,7 @@ const { dragActive } = useFileDrop({
 /** 详情抽屉里的安装：把当前选中的 tag 与资产一起传下去。 */
 function installFromDetail(tag?: string, asset?: string) {
   const map = detailMap.value
-  if (map) void install(map, tag, asset)
+  if (map) void install(map, tag, detailSelectedAsset.value ?? asset)
 }
 
 function refreshDetail() {
@@ -699,10 +693,9 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
         :release-tag="detailReleaseTag"
         :prerelease="detailPrerelease" :release-notes="detailRelease?.body ?? ''"
         :assets="detailAssets" :asset-value="detailAsset?.name ?? null"
-        :primary-action="detailPrimaryAction"
+        :primary-action="detailPrimaryAction" allow-install-without-assets
         :install-label="mapCardSwitchTarget(detailMap, sets) ? t('mapVersion.switchSource') : undefined"
         :installing="isInstalling(detailMap)" :refreshing="isRefreshing(detailMap)"
-        :release-refreshing="isReleaseRefreshing(detailMap)"
         @update:version="(value: string) => { detailSelectedTag = value }"
         @update:asset="(value: string) => { detailSelectedAsset = value }"
         @dependency-jump="openDependencyJump"

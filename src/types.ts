@@ -881,8 +881,10 @@ export interface LevelName {
  * 不是 `plugin_guid`。共用的是卡片外观与下载流水线。
  */
 export interface MapInfo {
-  /** Declaration is awaiting catalog commit. Only eligible Release-derived assets can download early. */
+  /** This snapshot is still owned by an active source or individual refresh. */
   pending_catalog_commit?: boolean
+  /** Exact tags with trusted assets and known relationships before catalog commit. */
+  preview_installable_tags?: string[]
   /** The Release for this ordinary declaration completed during the current catalog refresh. */
   catalog_release_ready?: boolean
   /** Explicitly discovered mirror outside the active region; never auto-refresh. */

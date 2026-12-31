@@ -1,6 +1,6 @@
 use super::transaction::Fingerprint;
 use crate::level_sets::ImportedLevelSet;
-use crate::models::MapInstallOrigin;
+use crate::{map_sources::progress::MapReleaseClaim, models::MapInstallOrigin};
 use std::{
     collections::HashMap,
     fs,
@@ -21,6 +21,7 @@ struct Receipt {
     fingerprint: Fingerprint,
     source: Source,
     inspection: DownloadInspection,
+    map_release: Option<MapReleaseClaim>,
     issued: Instant,
 }
 
@@ -62,6 +63,18 @@ impl Downloads {
         source: Source,
         inspection: DownloadInspection,
     ) -> Result<(), String> {
+        self.record_with_map_release(id, path, fingerprint, source, inspection, None)
+    }
+
+    pub(crate) fn record_with_map_release(
+        &self,
+        id: Uuid,
+        path: &Path,
+        fingerprint: Fingerprint,
+        source: Source,
+        inspection: DownloadInspection,
+        map_release: Option<MapReleaseClaim>,
+    ) -> Result<(), String> {
         if !matches!(fingerprint, Fingerprint::File { .. }) {
             return Err("modChanges.payloadChanged".into());
         }
@@ -75,6 +88,7 @@ impl Downloads {
                 fingerprint,
                 source,
                 inspection,
+                map_release,
                 issued: Instant::now(),
             },
         );
@@ -102,6 +116,19 @@ impl Downloads {
         source: &Source,
         required: bool,
     ) -> Result<Option<DownloadInspection>, String> {
+        Ok(self
+            .verify_with_map_release(id, path, fingerprint, source, required)?
+            .map(|(inspection, _)| inspection))
+    }
+
+    pub(crate) fn verify_with_map_release(
+        &self,
+        id: Uuid,
+        path: &Path,
+        fingerprint: &Fingerprint,
+        source: &Source,
+        required: bool,
+    ) -> Result<Option<(DownloadInspection, Option<MapReleaseClaim>)>, String> {
         let receipts = self.0.lock().map_err(|_| "lock.poisoned")?;
         let Some(receipt) = receipts.get(&id) else {
             return if required {
@@ -117,7 +144,10 @@ impl Downloads {
         {
             return Err("modChanges.payloadChanged".into());
         }
-        Ok(Some(receipt.inspection.clone()))
+        Ok(Some((
+            receipt.inspection.clone(),
+            receipt.map_release.clone(),
+        )))
     }
 
     pub(crate) fn forget_path(&self, path: &Path) {

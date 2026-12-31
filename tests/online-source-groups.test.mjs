@@ -11,6 +11,7 @@ import { markdownSummary } from '../src/markdown.ts'
 import { packageReleaseBody } from '../src/packageReleaseNotes.ts'
 import { mapCardAction, mapCardActionLabel, mapCardStatus, mapCardSwitchTarget } from '../src/mapCardStatus.ts'
 import { cachedInstallRelease } from '../src/repositoryAssets.ts'
+import { mapCatalogSelectionReady } from '../src/mapVersion.ts'
 import { createRefreshState } from '../src/refreshState.ts'
 import { useListVisibility } from '../src/composables/useListVisibility.ts'
 import { onlineModRelease, sortOnlineModsByTime } from '../src/onlineReleaseTime.ts'
@@ -347,8 +348,8 @@ for (const domain of ['Mods', 'Maps']) {
       install = () => actions.installFromDetail('v2.0', 'chosen.zip')
     } else {
       const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'isInstalling', 'actionOf', 'install', 'installFromDetail'], {
-        ...env, sets: ref([]), maps: ref([item]), detailMap: ref(item), mapCardAction, mapCardActionLabel, mapCardSwitchTarget,
-        cachedInstallRelease, mapName: map => map.name, setFlag: (flags, id, value) => { flags.value[id] = value },
+        ...env, sets: ref([]), maps: ref([item]), detailMap: ref(item), detailSelectedAsset: ref(null), mapCardAction, mapCardActionLabel, mapCardSwitchTarget,
+        cachedInstallRelease, mapCatalogSelectionReady, mapName: map => map.name, setFlag: (flags, id, value) => { flags.value[id] = value },
         installRelease: (...args) => installs.push(args.slice(0, 3)),
       })
       card = actions.actionOf
@@ -367,28 +368,29 @@ for (const domain of ['Mods', 'Maps']) {
 
     state.setQueuedFlag(item.id, false)
     state.setItemFlag(item.id, true)
-    assert.equal(ready(), false, 'the selected entry is fetching its own Release')
+    assert.equal(ready(), domain === 'Maps', 'a ready map uses the selected cached Release even while refreshing it')
     await install()
-    assert.equal(installs.length, 1)
+    assert.equal(installs.length, domain === 'Maps' ? 2 : 1)
 
     state.setItemFlag(item.id, false)
     assert.equal(ready(), true, 'completed entry is available while the batch is still busy')
     await install()
-    assert.deepEqual(installs, [expected, expected])
+    assert.deepEqual(installs, Array(domain === 'Maps' ? 3 : 2).fill(expected))
 
     state.preparingSources.value = true
     state.setSourceFlag(item.source_id, true)
     assert.equal(ready(), true, 'source refresh alone does not block an available install')
     if (domain === 'Maps') {
       item.pending_catalog_commit = true
-      assert.equal(ready(), false, 'an ordinary card still respects its own pending state')
+      assert.equal(ready(), true, 'an ordinary pending card delegates installation readiness to the shared flow')
+      assert.equal(mapCatalogSelectionReady(item, 'v2.0'), false)
       await install()
-      assert.equal(installs.length, 2)
+      assert.deepEqual(installs[3], expected)
+      item.preview_installable_tags = ['v2.0']
       item.release_derived = true
-      assert.equal(ready(), true, 'a release-tags card can download as soon as it appears')
+      assert.equal(mapCatalogSelectionReady(item, 'v2.0'), true)
+      assert.equal(mapCatalogSelectionReady(item, 'v1.0'), false, 'a different version cannot borrow readiness')
       assert.equal(card({ ...item, last_error: 'offline' }).disabled, true, 'same source cannot be refreshed again yet')
-      await install()
-      assert.equal(installs.length, 3)
     }
     const count = installs.length
     installing.value[item.id] = true

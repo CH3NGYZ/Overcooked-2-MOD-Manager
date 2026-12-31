@@ -19,7 +19,6 @@ import { useLevelSetScan } from '../composables/useLevelSetScan'
 import { localMapFocusId, useFocusHighlight, useMapLink, useModRepositoryLink } from '../crossLink'
 import { useListVisibility } from '../composables/useListVisibility'
 import { bulkSwitchValue as bulkSwitchValueOf } from '../listVisibility'
-import { cachedInstallRelease } from '../repositoryAssets'
 import { dependencyRowFromStatus, dependencyTagTitle, levelSetDependencyRows } from '../dependencyRows'
 import { dependencyRepairStatus, type RelationStatus } from '../modRelations'
 import { useDependencyNavigation } from '../composables/useDependencyNavigation'
@@ -460,12 +459,7 @@ async function runCardAction(set: LevelSetInfo) {
 
   const map = maps.value.find(map => map.id === action.mapId)
   if (!map || !action.tag) return
-  const release = cachedInstallRelease(map.cached_releases, action.tag)
-  if (!release) {
-    message.error(t('mapSource.releaseMissing'))
-    return
-  }
-  const targetTag = release.tag_name
+  const targetTag = action.tag
   actionInFlight.value = set.dir_name
   try {
     await installRelease(map.id, targetTag, undefined,

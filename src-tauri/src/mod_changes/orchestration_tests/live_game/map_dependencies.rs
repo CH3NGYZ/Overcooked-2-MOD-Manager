@@ -89,6 +89,181 @@ fn asset(server: &Server, index: usize, name: &str, bytes: &[u8]) -> ReleaseAsse
     served(server, index, name, bytes)
 }
 
+#[tokio::test]
+async fn ordinary_map_receipt_plans_before_catalog_save_and_rejects_changed_asset_on_apply() {
+    use crate::map_sources::progress::{MapReleaseClaim, SourceObserver};
+    use crate::mod_changes::downloaded_source::{DownloadInspection, Source};
+    let f = setup(vec![], vec![]);
+    let config = f.state.config.load().unwrap();
+    let selection = f.state.config.data_selection();
+    let registry = &f.state.map_source_registry;
+    let observer =
+        SourceObserver::with_registry(|_| {}, registry.clone(), "fixture".into(), &config.region)
+            .with_catalog_releases(selection, Some("fixture"), None);
+    let archive_bytes = archive(PARENT, PARENT, CN_NAME, VERSION, &[]);
+    let zip = f.game.parent().unwrap().join("map.zip");
+    write(&zip, &archive_bytes);
+    let mut map = map_release(
+        "fixture-map",
+        PARENT,
+        &config.region,
+        VERSION,
+        VERSION,
+        ReleaseAsset {
+            name: "map.zip".into(),
+            created_at: None,
+            size: archive_bytes.len() as u64,
+            download_count: None,
+            download_url: "https://example.invalid/map.zip".into(),
+            digest: None,
+        },
+        vec![],
+    );
+    let make_claim = |map: &MapRepositoryConfig| {
+        observer.publish("fixture", "ready", None, std::slice::from_ref(map));
+        let (map, ticket) = registry
+            .installation_preview(selection, &config.region, &map.id)
+            .unwrap();
+        MapReleaseClaim {
+            selection,
+            region: config.region.clone(),
+            release: map.cached_releases[0].clone(),
+            asset: map.cached_releases[0].assets[0].clone(),
+            map,
+            preview: Some(ticket),
+            anchor: None,
+        }
+    };
+    assert_eq!(
+        make_claim(&map).verify(&f.state).unwrap_err(),
+        "modChanges.missingMetadata"
+    );
+    map.relations_declared = true;
+    let claim = make_claim(&map);
+    claim.verify(&f.state).unwrap();
+    let origin = MapInstallOrigin {
+        repository_id: Some(map.id.clone()),
+        mapid: map.mapid.clone(),
+        level_set_name: PARENT.into(),
+        level_set_name_zh: CN_NAME.into(),
+        author: AUTHOR.into(),
+        mapset_version: VERSION.into(),
+        release_published_at: None,
+    };
+    let sets = crate::level_sets::inspect_zip(&zip).unwrap();
+    let selected = sets.iter().map(|set| set.dir_name.clone()).collect();
+    let download_id = uuid::Uuid::new_v4();
+    f.state
+        .downloaded_sources
+        .record_with_map_release(
+            download_id,
+            &zip,
+            Fingerprint::capture(&zip).unwrap(),
+            Source::Map(Some(origin.clone())),
+            DownloadInspection {
+                file_name: "map.zip".into(),
+                maps: Some(sets),
+            },
+            Some(claim),
+        )
+        .unwrap();
+    assert!(config.map_repositories.is_empty());
+    let request = PlanRequest {
+        map_import: Some(MapImport {
+            zip_path: zip.to_string_lossy().into_owned(),
+            download_id: Some(download_id),
+            selected,
+            origin: Some(origin),
+        }),
+        ..Default::default()
+    };
+    let before = snapshot(&f);
+    let plan = planning::create(&f.state, request.clone()).unwrap();
+    assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+    assert!(plan.dependency_refresh.is_empty());
+    let mut current = config.clone();
+    current.map_repositories.push(map.clone());
+    f.state.config.save(&current).unwrap();
+    observer.finish(vec![]);
+    let after_save = planning::create(&f.state, request.clone()).unwrap();
+    assert_eq!(plan.replan_scope, after_save.replan_scope);
+    let prepared = ready(prepare(&f, &plan).await);
+    let alternate = ready(prepare(&f, &after_save).await);
+    assert_eq!(
+        snapshot(&f),
+        before,
+        "no live write or journal before confirmation"
+    );
+    current.map_repositories[0].cached_releases[0].assets[0]
+        .download_url
+        .push_str(".changed");
+    f.state.config.save(&current).unwrap();
+    let mut session = take(&f, &alternate);
+    assert_eq!(
+        execution::commit(&f.state, &mut session, |_| {}).unwrap_err(),
+        "source.repositoryConfigChanged"
+    );
+    assert_eq!(snapshot(&f), before, "stale approval cannot write");
+    assert!(planning::create(&f.state, request).is_err());
+    current.map_repositories[0] = map;
+    f.state.config.save(&current).unwrap();
+    execution::commit(&f.state, &mut take(&f, &prepared), |_| {}).unwrap();
+    assert_ne!(snapshot(&f), before, "valid approval can write after save");
+}
+
+#[test]
+fn map_solver_refreshes_only_the_unresolved_transitive_release() {
+    let direct = repository(
+        "direct",
+        "com.example.fixture.direct",
+        &["1.0.0"],
+        vec![requires("com.example.fixture.transitive", ">=2")],
+    );
+    let mut transitive = repository("transitive", "com.example.fixture.transitive", &[], vec![]);
+    let transitive_id = "eeeeeeee-0000-4000-8000-000000000002";
+    transitive.id = transitive_id.into();
+    transitive.releases_cached_at = None;
+    transitive.cached_releases_complete = false;
+    let mut unrelated = repository("unrelated", "fixture.unrelated", &[], vec![]);
+    unrelated.cached_releases_complete = false;
+    let f = setup(
+        vec![direct, transitive, unrelated],
+        vec![requires("com.example.fixture.direct", ">=1")],
+    );
+    let request = import(&f, &[]);
+    let first = planning::create(&f.state, request.clone()).unwrap();
+    assert_eq!(
+        first.result.status,
+        SolveStatus::Incomplete,
+        "{:?}",
+        first.result
+    );
+    assert_eq!(
+        first.dependency_refresh,
+        [transitive_id],
+        "{:?}",
+        first.result.blockers
+    );
+    execution::cancel(&f.state, &first.plan_id).unwrap();
+    let mut config = f.state.config.load().unwrap();
+    let transitive = config
+        .repositories
+        .iter_mut()
+        .find(|repo| repo.id == transitive_id)
+        .unwrap();
+    transitive.releases_cached_at = Some(1);
+    transitive.cached_releases_complete = true;
+    f.state.config.save(&config).unwrap();
+    let second = planning::create(&f.state, request).unwrap();
+    assert_eq!(
+        second.result.status,
+        SolveStatus::Unsatisfiable,
+        "{:?}",
+        second.result
+    );
+    assert!(second.dependency_refresh.is_empty());
+}
+
 #[test]
 fn enabled_developer_source_with_mapid_can_provide_required_map_candidate() {
     let owner = repository(MOD, MOD_GUID, &["1.0.0"], vec![map_requires(PARENT, ">=1")]);

@@ -38,6 +38,71 @@ test('one confirmation still applies a plan whose actions need no package', asyn
   assert.equal(f.state, null)
 })
 
+const mapRequest = { roots: [], map_import: { zip_path: 'cache/map.zip', download_id: 'receipt', selected: ['Map'],
+  origin: { repository_id: 'source', mapset_version: 'v2' } } }
+
+test('map waits for the requested direct and transitive Release, then prepares once and still requires confirmation', async () => {
+  const gates = { direct: deferred(), transitive: deferred() }, refreshes = [], calls = []
+  let plans = 0
+  const f = fixture({ prepare: async id => { calls.push(['prepare', id]); return plan(id, { prepared: true, replan_scope: 'same' }) }, plan: async request => {
+    assert.deepEqual(request, mapRequest)
+    calls.push(['plan', ++plans])
+    const next = { 1: 'direct', 2: 'transitive' }[plans]
+    return plan(`map-${plans}`, { replan_scope: 'same', ...(next ? { status: 'incomplete', dependency_refresh: [next] } : {}) })
+  } })
+  const pending = f.run(mapRequest, false, id => { refreshes.push(id); return gates[id].promise })
+  await tick()
+  assert.deepEqual(refreshes, ['direct'])
+  assert.equal(f.state.waitingRelease, true)
+  assert.deepEqual(f.calls, [['cancel', 'map-1']])
+  gates.direct.resolve(null)
+  await tick()
+  assert.deepEqual(refreshes, ['direct', 'transitive'])
+  assert.equal(f.state.waitingRelease, true)
+  await f.confirm()
+  gates.transitive.resolve(null)
+  await tick()
+  assert.deepEqual(calls, [['plan', 1], ['plan', 2], ['plan', 3], ['prepare', 'map-3']])
+  assert.deepEqual(f.calls, [['cancel', 'map-1'], ['cancel', 'map-2']])
+  assert.equal(f.state.phase, 'reconfirming')
+  await Promise.all([f.confirm(), f.confirm()])
+  assert.equal((await pending).ok, true)
+  assert.deepEqual(f.calls.filter(([operation]) => operation === 'execute'), [['execute', 'map-3']])
+})
+
+for (const [label, refreshError, terminal] of [
+  ['failed refresh', 'Release request failed', 'failed'],
+  ['no compatible Release', null, 'confirming'],
+]) {
+  test(`map distinguishes ${label} without repeating the refresh`, async () => {
+    let count = 0, plans = 0
+    const f = fixture({ plan: async () => plan(`map-${++plans}`, { status: 'incomplete', dependency_refresh: ['dep'] }) })
+    const pending = f.run(mapRequest, false, async () => { count++; return refreshError })
+    await tick()
+    assert.equal(plans, 2)
+    assert.equal(count, 1)
+    assert.equal(f.state.phase, terminal)
+    assert.equal(f.state.error, refreshError)
+    assert.ok(!f.calls.some(([operation]) => operation === 'prepare'))
+    await f.cancel()
+    assert.equal(await pending, null)
+  })
+}
+
+test('cancelled map refresh cannot replan or prepare after the exact requested repo finishes', async () => {
+  const gate = deferred()
+  let plans = 0, signal
+  const f = fixture({ plan: async () => plan(`map-${++plans}`, { status: 'incomplete', dependency_refresh: ['dep'] }) })
+  const pending = f.run(mapRequest, false, (_, abortSignal) => { signal = abortSignal; return gate.promise })
+  await tick()
+  await f.cancel()
+  assert.equal(signal.aborted, true)
+  gate.resolve(null)
+  assert.equal(await pending, null)
+  assert.equal(plans, 1)
+  assert.deepEqual(f.calls, [['cancel', 'map-1']])
+})
+
 const recoveryConflict = [{ transaction_id: 'old-transaction', paths: ['BepInEx/plugins/Owner.dll'] }]
 
 test('a prepared package with a recovery conflict never executes automatically or through ordinary confirm', async () => {

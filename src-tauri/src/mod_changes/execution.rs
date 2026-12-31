@@ -182,6 +182,10 @@ fn commit_inner(
     if crate::level_sets::recompress::has_pending_recovery(&root) {
         return Err("levelSet.recoveryRequired".into());
     }
+    *step = "verify_map_release";
+    if let Some(maps) = &session.map_payload {
+        maps.verify_release(state)?;
+    }
     *step = "verify_game_root";
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
     let scope = freshness::check_scope(state, session, &root, &config)?;
@@ -343,6 +347,9 @@ fn commit_inner(
             let claims_started = Instant::now();
             let _phase = time_phase(op, "chain_verify_live_claims");
             verify_recovery(session, &changes, Some(&transaction_id))?;
+            if let Some(maps) = &session.map_payload {
+                maps.verify_release(state)?;
+            }
             super::map_file_conflicts::verify_current(&roots, session)?;
             if (session
                 .selected_map_batches(solved)

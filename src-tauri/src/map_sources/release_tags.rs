@@ -137,7 +137,7 @@ pub(super) fn project_release_tag_maps(
     )
 }
 
-fn project_maps(
+pub(super) fn project_maps(
     declaration: &MapSourceDeclaration,
     label: &SourceLabel,
     builtin: bool,
@@ -361,6 +361,7 @@ pub(super) fn note_block_map(
         "asset_versions": metadata.asset_versions,
         "mapid": metadata.mapid,
         "relations": metadata.relations(),
+        "relations_declared": metadata.relations_declared,
         "file_conflicts": metadata.file_conflicts(),
         "release_relations": metadata.release_relation_overrides(),
         "enabled": true,
@@ -410,7 +411,9 @@ mod tests {
         let observer = SourceObserver::with_registry(
             move |progress| {
                 for map in &progress.maps {
-                    let (download, saved) = lookup.catalog_download(selection, &map.id).unwrap();
+                    let (download, saved) = lookup
+                        .catalog_download(selection, "global", &map.id)
+                        .unwrap();
                     assert!(
                         !*saved.borrow(),
                         "the snapshot is usable before catalog save"
@@ -419,7 +422,11 @@ mod tests {
                         download.cached_releases[0].assets[0].name,
                         map.latest_release.as_ref().unwrap().assets[0].name
                     );
-                    assert!(lookup.catalog_download((selection.0, 4), &map.id).is_none());
+                    assert!(
+                        lookup
+                            .catalog_download((selection.0, 4), "global", &map.id)
+                            .is_none()
+                    );
                 }
                 capture.lock().unwrap().push(progress)
             },
@@ -445,7 +452,7 @@ mod tests {
             );
             observer.publish(&label.id, "loading", None, &maps);
             if count == 1 {
-                first_download = registry.catalog_download(selection, &maps[0].id);
+                first_download = registry.catalog_download(selection, "global", &maps[0].id);
             }
         }
         let (first, mut saved) = first_download.unwrap();
@@ -472,7 +479,11 @@ mod tests {
         drop(observer);
         saved.changed().await.unwrap();
         assert!(*saved.borrow());
-        assert!(registry.catalog_download(selection, &first.id).is_none());
+        assert!(
+            registry
+                .catalog_download(selection, "global", &first.id)
+                .is_none()
+        );
 
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2);

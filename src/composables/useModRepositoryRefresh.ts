@@ -226,6 +226,15 @@ async function refreshOne(repo: ModRepository, force = false): Promise<string | 
   return refreshReleaseItem(state, repo, repositoryReleaseSpec({ force }))
 }
 
+/** The install solver identifies the exact eligible repository. Do not start a source pass. */
+async function refreshInstallDependency(repositoryId: string, signal: AbortSignal): Promise<string | null> {
+  const repo = store().repositories.value.find(entry => entry.id === repositoryId)
+  if (!repo || demoActive.value || isDemoId(repo.id) || repo.download_mode !== 'release') {
+    throw new Error('source.repositoryConfigChanged')
+  }
+  return refreshReleaseItem(state, repo, { ...repositoryReleaseSpec(), waitForPreparation: false }, { priority: true, signal })
+}
+
 /**
  * 只替换 Dashboard 快照里的**一个仓库**，其余仓库、MOD 列表和游戏状态沿用原对象。
  *
@@ -604,7 +613,7 @@ export function useModRepositoryRefresh() {
     anyRefreshing: computed(() => !demoActive.value && anyRefreshing.value),
     repositoriesLoading: computed(() => !demoActive.value && repositoriesLoading.value),
     outcome: computed(() => demoActive.value ? null : outcome.value), lastErrors, startupRefreshPending,
-    refreshOne, refreshMany, refreshBoundRepositories,
+    refreshOne, refreshInstallDependency, refreshMany, refreshBoundRepositories,
     refreshSource, refreshSourceChain, refreshSourceDocuments, refreshEverything,
     invalidateRefresh: state.invalidate, whenIdle: state.whenIdle,
     requestStartupRefresh, deferStartupRefresh, releaseStartupRefresh,

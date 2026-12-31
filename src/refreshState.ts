@@ -1,5 +1,4 @@
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
-import { mapWithConcurrency } from './concurrency.ts'
 
 // A source-package replacement pauses both refresh domains through this one gate.
 const schedulingPaused = ref(false)
@@ -155,6 +154,7 @@ export interface RefreshState {
    * 最后一段。单条结果会被忽略（同 `runBatch` 的规则）。
    */
   publishOutcome: (value: RefreshOutcome) => void
+  refreshItem: (id: string, worker: () => Promise<string | null>, options?: { priority?: boolean; key?: string; signal?: AbortSignal }) => Promise<string | null>
 }
 
 /** 批次级标志：只有这两种批次会占全局标志。 */
@@ -238,21 +238,100 @@ export function createRefreshState(concurrency: number): RefreshState {
     outcome.value = value
   }
 
-  const workerPools = new Map<string | undefined, { active: number; waiting: (() => void)[] }>()
-  const acquireWorker = async (key: string | undefined) => {
-    let pool = workerPools.get(key)
-    if (!pool) {
-      pool = { active: 0, waiting: [] }
-      workerPools.set(key, pool)
-    }
-    if (pool.active < concurrency) pool.active += 1
-    else await new Promise<void>(resolve => pool.waiting.push(resolve))
+  type Job = {
+    ticket: number
+    promise: Promise<string | null>
+    start: () => Promise<void>
+    cancel: () => void
+    promote: () => void
   }
-  const releaseWorker = (key: string | undefined) => {
-    const pool = workerPools.get(key)!
-    const next = pool.waiting.shift()
-    if (next) next()
-    else if (--pool.active === 0) workerPools.delete(key)
+  const jobs = new Map<string, Job>()
+  const workerPools = new Map<string | undefined, { active: number; waiting: Job[] }>()
+  const enqueue = (id: string, key: string | undefined, worker: () => Promise<string | null>, priority = false) => {
+    const pool = workerPools.get(key) ?? { active: 0, waiting: [] }
+    workerPools.set(key, pool)
+    const ticket = generation.value
+    let settle!: (value: string | null) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<string | null>((resolve, fail) => { settle = resolve; reject = fail })
+    const dequeue = () => {
+      const index = pool.waiting.indexOf(job)
+      if (index < 0) return false
+      pool.waiting.splice(index, 1)
+      return true
+    }
+    const job: Job = {
+      ticket,
+      promise,
+      promote: () => { if (dequeue()) pool.waiting.unshift(job) },
+      cancel: () => {
+        if (!dequeue()) return
+        jobs.delete(id)
+        writeFlag(queued, id, false)
+        settle(null)
+      },
+      start: async () => {
+        pool.active += 1
+        try {
+          writeFlag(queued, id, false)
+          if (ticket !== generation.value || schedulingPaused.value) return settle(null)
+          settle(await worker())
+        } catch (reason) {
+          reject(reason)
+        } finally {
+          jobs.delete(id)
+          pool.active -= 1
+          dispatch()
+        }
+      },
+    }
+    const dispatch = () => {
+      while (pool.active < concurrency && pool.waiting.length) void pool.waiting.shift()!.start()
+      if (!pool.active && !pool.waiting.length) workerPools.delete(key)
+    }
+    jobs.set(id, job)
+    writeFlag(queued, id, true)
+    if (priority) pool.waiting.unshift(job)
+    else pool.waiting.push(job)
+    dispatch()
+    return job
+  }
+
+  const refreshItem: RefreshState['refreshItem'] = async (id, worker, options) => {
+    const priority = !!options?.priority
+    const signal = options?.signal
+    const cancelled = () => new Error('download.cancelled')
+    if (signal?.aborted) throw cancelled()
+    const ticket = generation.value
+    const changed = () => ticket !== generation.value || schedulingPaused.value
+    if (!id || changed()) {
+      if (priority) throw new Error('source.repositoryConfigChanged')
+      return null
+    }
+    let job = jobs.get(id)
+    if (!priority && (job || refreshing.value[id] || queued.value[id])) return null
+    if (job && job.ticket !== ticket) throw new Error('source.repositoryConfigChanged')
+    if (!job) job = enqueue(id, options?.key, worker, priority)
+    if (!priority) return job.promise
+    job.promote()
+    let stop: (() => void) | undefined
+    let abort: (() => void) | undefined
+    try {
+      const result = await Promise.race([job.promise, new Promise<never>((_, reject) => {
+        stop = watch(changed, stale => {
+          if (stale) reject(new Error('source.repositoryConfigChanged'))
+        }, { flush: 'sync' })
+        abort = () => reject(cancelled())
+        signal?.addEventListener('abort', abort, { once: true })
+        if (signal?.aborted) abort()
+      })])
+      if (signal?.aborted) throw cancelled()
+      if (changed()) throw new Error('source.repositoryConfigChanged')
+      return result
+    } finally {
+      stop?.()
+      if (abort) signal?.removeEventListener('abort', abort)
+    }
   }
 
   const runBatch = async <T>(batch: RefreshBatch<T>): Promise<RefreshOutcome> => {
@@ -270,54 +349,14 @@ export function createRefreshState(concurrency: number): RefreshState {
       const id = batch.idOf(item)
       if (!id || seen.has(id)) return false
       seen.add(id)
-      return !refreshing.value[id] && !queued.value[id]
+      return !jobs.has(id) && !refreshing.value[id] && !queued.value[id]
     })
 
-    /*
-     * 整批先入队：界面上「排队中」与「正在刷」都显示「刷新中」。
-     * 20 个仓库只有 4 个能在飞，其余如果还挂着旧结论，用户会以为
-     * 「只有这四个在查」—— 这也是管理页那群卡片要订阅队列的原因。
-     */
-    const queueIds = new Set(queue.map((item) => batch.idOf(item)))
-    const queues = new Map<string | undefined, { item: T; index: number }[]>()
-    queue.forEach((item, index) => {
-      const key = batch.concurrencyKey?.(item)
-      const entries = queues.get(key)
-      if (entries) entries.push({ item, index })
-      else queues.set(key, [{ item, index }])
-    })
-    for (const id of queueIds) writeFlag(queued, id, true)
+    const submitted: Job[] = []
     beginBatch(batch.trigger)
     try {
-      const results = new Array<string | null>(queue.length)
-      const runItem = async (item: T, key: string | undefined) => {
-        /*
-         * 轮到它了：立刻退出「排队中」。
-         *
-         * worker 进来第一件事就是同步置 `refreshing[id]`，两次写落在同一个
-         * 同步段里，界面上不会闪出「既不在飞也不排队」的中间态。
-         *
-         * 这里以前写成 `if (refreshing.value[id])` —— 那一刻它**必然还没**
-         * 在飞，条件永远不成立，于是排队标记要等整批 `finally` 才清。后果是
-         * 每个目标都一直显示「刷新中」，直到最后一个请求回来才一起变成结论：
-         * 用户看到的就是「结果一批一起回来」，而不是刷一个回来一个。
-         */
-        await acquireWorker(key)
-        try {
-          const id = batch.idOf(item)
-          if (!queueIds.delete(id)) return null
-          writeFlag(queued, id, false)
-          if (ticket !== generation.value) return null
-          return await batch.worker(item)
-        } finally {
-          releaseWorker(key)
-        }
-      }
-      await Promise.all([...queues].map(([key, entries]) =>
-        mapWithConcurrency(entries, concurrency, async ({ item, index }) => {
-          results[index] = await runItem(item, key)
-        }),
-      ))
+      for (const item of queue) submitted.push(enqueue(batch.idOf(item), batch.concurrencyKey?.(item), () => batch.worker(item)))
+      const results = await Promise.all(submitted.map(job => job.promise))
       if (ticket !== generation.value) return { trigger: batch.trigger, refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
       const errors = results.filter((error): error is string => !!error)
       await batch.finalize?.()
@@ -341,8 +380,7 @@ export function createRefreshState(concurrency: number): RefreshState {
        * 永远停在「刷新中」，`anyRefreshing` 也会一直为真、所有刷新按钮变灰。
        * 只清自己这批的 id —— 另一个批次可能正排在后面。
        */
-      for (const id of queueIds) writeFlag(queued, id, false)
-      queueIds.clear()
+      for (const job of submitted) job.cancel()
       endBatch(batch.trigger)
     }
   }
@@ -376,6 +414,7 @@ export function createRefreshState(concurrency: number): RefreshState {
     endBatch,
     runSource,
     runBatch,
+    refreshItem,
     publishOutcome,
   }
 }

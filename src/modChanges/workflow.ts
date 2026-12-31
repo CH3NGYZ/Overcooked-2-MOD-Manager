@@ -7,6 +7,7 @@ export interface ChangeWorkflowState {
   plan: ChangePlan | null
   error: unknown
   silent?: boolean
+  waitingRelease?: boolean
   applyReview?: 'prepared' | 'changed'
   noteOnlyReview?: boolean
   manifestOverwrite?: ManifestOverwriteOffer
@@ -125,6 +126,8 @@ function isReplayablePreparation(error: unknown, request: ChangeRequest) {
     || !request.map_import && /^modChanges\.targetChanged(?:$|[?:：])/.test(message)
 }
 
+export type RefreshMapDependency = (repositoryId: string, signal: AbortSignal) => Promise<string | null>
+
 export function createChangeWorkflow(backend: ChangeBackend, publish: (state: ChangeWorkflowState | null) => void,
   hasUnreadNotes = (plan: ChangePlan) => plan.install_notes.length > 0) {
   let generation = 0
@@ -134,6 +137,8 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
   let historicalOverwrite: ManifestOverwriteOffer | undefined
   let targetScope: ChangePlan['replan_scope']
   let automaticReplanUsed = false
+  let refreshMapDependency: RefreshMapDependency | undefined
+  let waitingRefresh: AbortController | undefined
 
   function update(state: ChangeWorkflowState | null) { current = state; publish(state) }
   function finish(value: ChangeExecutionResult | null) {
@@ -142,16 +147,20 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
     originalRequest = undefined
     historicalOverwrite = undefined
     targetScope = undefined
+    refreshMapDependency = undefined
+    waitingRefresh?.abort()
+    waitingRefresh = undefined
     update(null)
     resolve?.(value)
   }
 
-  async function run(request: ChangeRequest, requireReview = false): Promise<ChangeExecutionResult | null> {
+  async function run(request: ChangeRequest, requireReview = false, refreshDependency?: RefreshMapDependency): Promise<ChangeExecutionResult | null> {
     if (current) throw new Error('modChanges.busy')
     ensureOperationsAllowed()
     // IPC input is JSON data and may contain Vue proxies; detach it before retry.
     const submitted = JSON.parse(JSON.stringify(request)) as ChangeRequest
     originalRequest = submitted
+    refreshMapDependency = request.map_import ? refreshDependency : undefined
     automaticReplanUsed = false
     const mine = ++generation
     const result = new Promise<ChangeExecutionResult | null>((resolve) => { settle = resolve })
@@ -170,13 +179,39 @@ export function createChangeWorkflow(backend: ChangeBackend, publish: (state: Ch
       if (previous) await backend.cancel(previous.plan_id).catch(() => undefined)
       if (mine !== generation) return
       ensureOperationsAllowed()
-      const plan = await backend.plan(request)
-      if (mine !== generation || (targetScope && plan.replan_scope !== targetScope)) {
-        await backend.cancel(plan.plan_id).catch(() => undefined)
-        if (mine === generation) update({ phase: 'failed', plan: null, error: 'modChanges.targetChanged' })
+      let plan: ChangePlan
+      const attempted = new Set<string>()
+      let refreshError: string | null = null
+      for (;;) {
+        plan = await backend.plan(request)
+        if (mine !== generation || (targetScope && plan.replan_scope !== targetScope)) {
+          await backend.cancel(plan.plan_id).catch(() => undefined)
+          if (mine === generation) update({ phase: 'failed', plan: null, error: 'modChanges.targetChanged' })
+          return
+        }
+        targetScope ??= plan.replan_scope
+        const next = plan.status === 'incomplete' && plan.dependency_refresh?.find(id => !attempted.has(id))
+        const refresh = refreshMapDependency
+        if (!next || !refresh) break
+        attempted.add(next)
+        await backend.cancel(plan.plan_id)
+        if (mine !== generation) return
+        ensureOperationsAllowed()
+        update({ phase: 'planning', plan: null, error: null, waitingRelease: true })
+        const waiting = waitingRefresh = new AbortController()
+        try {
+          const error = await refresh(next, waiting.signal)
+          refreshError ??= error
+        } finally {
+          if (waitingRefresh === waiting) waitingRefresh = undefined
+        }
+        if (mine !== generation) return
+        ensureOperationsAllowed()
+      }
+      if (refreshError && plan.status !== 'ready') {
+        update({ phase: 'failed', plan, error: refreshError })
         return
       }
-      targetScope ??= plan.replan_scope
       if (plan.status === 'ready' && (isPackageRequest(request) || manifestOverwrite)) {
         await apply(plan, 'package', undefined, requireReview, previous, manifestOverwrite)
       } else if (!requireReview && request.toggle_scope && canApplyToggle(request, plan)) await apply(plan, 'toggle')

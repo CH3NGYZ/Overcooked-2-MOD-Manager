@@ -6,7 +6,7 @@ import { createChangeWorkflow } from './workflow'
 import { setEvaluationSnapshotReader } from './evaluationProjection'
 import { installNoteKey, localizedInstallNotes, type InstallNote } from './planNotes'
 import { changeStatusKey } from './presentation'
-import type { ChangeWorkflowState } from './workflow'
+import type { ChangeWorkflowState, RefreshMapDependency } from './workflow'
 import type { PackageReleaseNote } from '../packageReleaseNotes'
 import type { ChangeExecutionStage, ChangeInstallNote, ChangePlan, ChangePreparationProgress, ChangeRequest, EvaluationSnapshot, EvaluationSubject } from './types'
 
@@ -170,11 +170,12 @@ function finishPackageReview() {
   settle(appUpdateBlocksOperations() ? null : notes)
 }
 
-async function run(request: ChangeRequest, reviewed: readonly InstallNote[] = [], requireReview = false) {
+async function run(request: ChangeRequest, reviewed: readonly InstallNote[] = [], requireReview = false,
+  refreshDependency?: RefreshMapDependency) {
   if (reviewingPackage || state.value) throw new Error('modChanges.busy')
   if (appUpdateBlocksOperations()) throw new Error('update.inProgress')
   readNotes.value = new Set(reviewed.map(installNoteKey))
-  return workflow.run(request, requireReview)
+  return workflow.run(request, requireReview, refreshDependency)
 }
 
 function acceptInstallNotes(notes: readonly InstallNote[], planId: string, applyOnRead: boolean) {

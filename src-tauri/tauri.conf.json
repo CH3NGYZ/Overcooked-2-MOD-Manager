@@ -50,6 +50,8 @@
       "nsis": {
         "installMode": "currentUser",
         "template": "nsis/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
         "languages": [
           "English",
           "German",

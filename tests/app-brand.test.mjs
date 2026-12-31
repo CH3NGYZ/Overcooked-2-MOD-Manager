@@ -5,7 +5,8 @@ import { APP_DISPLAY_NAME } from '../src/appBrand.ts'
 import { tutorialChrome } from '../src/locale/tutorialChrome.ts'
 import { LOCALE_CODES } from '../src/locale/types.ts'
 
-const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+const bytes = path => readFileSync(new URL(`../${path}`, import.meta.url))
+const source = path => bytes(path).toString('utf8')
 
 test('the desktop title and all tutorial locales show the same untranslated brand', () => {
   assert.equal(APP_DISPLAY_NAME, 'OC2ModHub')
@@ -36,4 +37,28 @@ test('installer display branding does not replace the upgrade and Store identiti
     assert.match(plist, new RegExp(`<key>${key}</key>\\s*<string>${APP_DISPLAY_NAME}</string>`))
   }
   assert.doesNotMatch(plist, /CFBundleIdentifier|CFBundleExecutable/)
+})
+
+test('the app, NSIS and Store packagers have the desktop icon assets they consume', () => {
+  const { bundle } = JSON.parse(source('src-tauri/tauri.conf.json'))
+  const ico = bundle.icon.find(path => path.endsWith('.ico'))
+  assert.equal(bundle.windows.nsis.installerIcon, ico)
+  assert.equal(bundle.windows.nsis.uninstallerIcon, ico)
+  assert.deepEqual(bytes('src/assets/app-icon.png'), bytes('src-tauri/icons/128x128.png'))
+  const icon = bytes(`src-tauri/${ico}`)
+  assert.equal(icon.readUInt16LE(2), 1, 'Windows icon type')
+  const sizes = new Set()
+  for (let offset = 6; offset < 6 + 16 * icon.readUInt16LE(4); offset += 16) {
+    assert.equal(icon[offset], icon[offset + 1], 'square ICO frame')
+    sizes.add(icon[offset] || 256)
+  }
+  for (const size of [16, 32, 48, 256]) assert.ok(sizes.has(size), `ICO ${size}px frame`)
+
+  const manifest = source('packaging/msix/AppxManifest.xml')
+  for (const [file, size] of [['StoreLogo.png', 50], ...[44, 71, 150].map(size => [`Square${size}x${size}Logo.png`, size])]) {
+    assert.ok(manifest.includes(`Assets\\${file}`), file)
+    const png = bytes(`src-tauri/icons/${file}`)
+    assert.equal(png.subarray(12, 16).toString(), 'IHDR', file)
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [size, size], file)
+  }
 })

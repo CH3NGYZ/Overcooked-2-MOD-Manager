@@ -161,7 +161,8 @@ async function fetchReleaseItem<T extends ReleaseItem, R>(
     spec.fail?.(item, message)
     return message
   } finally {
-    if (ticket === state.generation.value) state.setItemFlag(item.id, false)
+    // The queue still owns this ID until this worker returns, even after invalidation.
+    state.setItemFlag(item.id, false)
   }
 }
 

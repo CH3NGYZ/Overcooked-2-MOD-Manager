@@ -224,7 +224,7 @@ fn map_solver_refreshes_only_the_unresolved_transitive_release() {
     transitive.id = transitive_id.into();
     transitive.releases_cached_at = None;
     transitive.cached_releases_complete = false;
-    let mut unrelated = repository("unrelated", "fixture.unrelated", &[], vec![]);
+    let mut unrelated = repository("unrelated", "com.example.fixture.unrelated", &[], vec![]);
     unrelated.cached_releases_complete = false;
     let f = setup(
         vec![direct, transitive, unrelated],

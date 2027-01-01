@@ -41,8 +41,9 @@ pub(crate) use map_snapshots::{read_map_relation_snapshots, write_map_relation_s
 pub(crate) use paths::{clear_readonly, prune_empty_parent_dirs, validate_asset_file_name};
 pub(crate) use progress::{
     DownloadPhase, DownloadProgress, DownloadRaceProgress, DownloadReporter, DownloadRoute,
-    DownloadSourcePhase, DownloadSourceProgress, channel_download_progress, emit_progress,
-    interactive_download_progress, observe_download_progress, publish_download_progress,
+    DownloadSegmentProgress, DownloadSourcePhase, DownloadSourceProgress,
+    channel_download_progress, emit_progress, interactive_download_progress,
+    observe_download_progress, publish_download_progress,
 };
 #[cfg(test)]
 pub(crate) use transfer::download_to_temp_with_threads_and_first_byte_timeout;

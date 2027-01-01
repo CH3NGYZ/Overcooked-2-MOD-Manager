@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 mod progress;
+mod range_tail;
 mod requeue;
 
 struct SetOnDrop<'a>(&'a Cell<bool>);

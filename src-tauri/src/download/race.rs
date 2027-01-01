@@ -192,6 +192,9 @@ impl RaceState {
             source
                 .speed
                 .sample(now, source.reporter.transferred(), window);
+            source
+                .speed
+                .sample_segments(now, &source.reporter.snapshot().segments, window);
         }
         if self.locked.is_some() {
             return;
@@ -215,7 +218,7 @@ impl RaceState {
                 log::info!(
                     "下载线路明显落后，尝试备用线路：候选序号={}，速度={}B/s，最快={}B/s，换线参考速度={}B/s",
                     id + 1,
-                    self.sources[&id].speed.bytes_per_second,
+                    self.sources[&id].speed.display_speed().unwrap_or_default(),
                     fastest,
                     policy.reference_speed
                 );
@@ -250,14 +253,11 @@ impl RaceState {
                         .identity
                         .as_ref()
                         .and_then(|route| session.verified_speed(route));
-                    let slow = primary
-                        .speed
-                        .comparable_speed()
-                        .zip(verified_speed)
-                        .is_some_and(|(recent, recorded)| {
-                            recent > 0 && recent.saturating_mul(2) < recorded
-                        });
-                    (false, primary.speed.stalled(now, first_byte) || slow)
+                    (
+                        false,
+                        primary.speed.stalled(now, first_byte)
+                            || primary.speed.slowed(verified_speed),
+                    )
                 }
             };
             if slow_first_byte || slow_body {

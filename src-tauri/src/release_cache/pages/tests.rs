@@ -3,6 +3,7 @@ use crate::models::Provider;
 use crate::release_cache::RepoReleaseCache;
 use crate::releases::parse_release_json;
 use serde_json::json;
+use tauri::ipc::InvokeError;
 use tokio::sync::oneshot;
 
 fn releases(tags: &[&str]) -> Vec<ReleaseInfo> {
@@ -118,6 +119,32 @@ fn changing_api_does_not_append_its_predecessors_tail() {
 }
 
 #[tokio::test]
+async fn only_live_page_acceptance_prevents_first_page_failover() {
+    let cache = RepoReleaseCache::default();
+    for number in [0, 1] {
+        let key = format!("repo-{number}");
+        let error = cache
+            .list_with_pages(key, None, true, Some("source"), None, |pages| async move {
+                pages.send(ReleasePageUpdate {
+                    number,
+                    size: 100,
+                    releases: Arc::default(),
+                    history: Arc::new(releases(&["old"])),
+                });
+                Err("listing offline".into())
+            })
+            .await
+            .unwrap_err();
+        let expected = if number == 0 {
+            json!({"message": "listing offline", "release_source_failed": true})
+        } else {
+            json!("listing offline")
+        };
+        assert_eq!(InvokeError::from(error).0, expected);
+    }
+}
+
+#[tokio::test]
 async fn every_page_reaches_observers_and_late_reader_never_inherits_failed_evidence() {
     let cache = RepoReleaseCache::default();
     let pass = crate::release_cache::map_action_pass("page fixture");
@@ -158,7 +185,10 @@ async fn every_page_reaches_observers_and_late_reader_never_inherits_failed_evid
             },
         )
         .await;
-    assert_eq!(result.unwrap_err(), "third page failed");
+    assert_eq!(
+        InvokeError::from(result.unwrap_err()).0,
+        json!("third page failed")
+    );
     assert_eq!(*values.lock().unwrap(), [1, 2]);
     let replay = Mutex::new(Vec::new());
     let late = |page: &ReleasePageUpdate| {
@@ -180,7 +210,7 @@ async fn every_page_reaches_observers_and_late_reader_never_inherits_failed_evid
         )
         .await
         .unwrap_err();
-    assert_eq!(err, "third page failed");
+    assert_eq!(InvokeError::from(err).0, json!("third page failed"));
     assert_eq!(*replay.lock().unwrap(), ["new", "older"]);
     let retry = cache
         .list_with_expiry("repo".into(), None, false, || async {

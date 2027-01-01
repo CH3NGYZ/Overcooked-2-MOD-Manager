@@ -1,5 +1,5 @@
-import { watch } from 'vue'
-import type { RefreshOutcome, RefreshState, RefreshTrigger } from './refreshState'
+import { computed, shallowRef, watch } from 'vue'
+import { refreshFailureMessage, type RefreshFailure, type RefreshOutcome, type RefreshState, type RefreshTrigger } from './refreshState.ts'
 import type { ReleaseInfo } from './types'
 
 /**
@@ -77,7 +77,10 @@ export async function runSourceReleaseRefresh(options: {
  */
 export interface ReleaseFetchSpec<T extends ReleaseItem, R = ReleaseInfo[]> {
   /** 请求这一条的最新 Release；抛错即按失败处理（两个 IPC 命令本身就是抛错的）。 */
-  fetch: (item: T) => Promise<R>
+  fetch: (item: T, onPage?: () => void, fallbackFrom?: T) => Promise<R>
+  /** In the map catalog, only same-pass backend evidence authorizes peers. */
+  fallbackCandidates?: (first: T) => readonly T[] | Promise<readonly T[]>
+  fallbackApply?: (item: T, releases: R, first: T) => boolean
   /**
    * 成功写回：把结果落到这个条目自己的缓存上。
    *
@@ -128,14 +131,19 @@ export async function refreshReleaseItem<T extends ReleaseItem, R = ReleaseInfo[
   spec: ReleaseFetchSpec<T, R>,
   options?: { priority?: boolean; key?: string; signal?: AbortSignal },
 ): Promise<string | null> {
-  return state.refreshItem(item.id, () => fetchReleaseItem(state, item, spec), options)
+  return refreshFailureMessage(await state.refreshItem(item.id, () => fetchReleaseItem(state, item, spec), options))
+}
+
+/** The backend sets this only after the selected repository's API routes fail. */
+export function isReleaseSourceFailure(reason: unknown): reason is { message: string; release_source_failed: true } {
+  return typeof reason === 'object' && reason !== null && 'release_source_failed' in reason && reason.release_source_failed === true
 }
 
 async function fetchReleaseItem<T extends ReleaseItem, R>(
   state: RefreshState,
   item: T,
   spec: ReleaseFetchSpec<T, R>,
-): Promise<string | null> {
+): Promise<RefreshFailure | null> {
   const ticket = state.generation.value
   state.setItemFlag(item.id, true)
   try {
@@ -159,7 +167,7 @@ async function fetchReleaseItem<T extends ReleaseItem, R>(
     if (ticket !== state.generation.value) return null
     const message = spec.errorText(item, reason)
     spec.fail?.(item, message)
-    return message
+    return isReleaseSourceFailure(reason) ? { message, releaseSourceFailed: true } : message
   } finally {
     // The queue still owns this ID until this worker returns, even after invalidation.
     state.setItemFlag(item.id, false)
@@ -208,4 +216,165 @@ export function runReleaseBatch<T extends ReleaseItem, R = ReleaseInfo[]>(
     finalize: options.finalize,
     countUpdated: options.countUpdated,
   })
+}
+
+type ReleaseSourceGroup<T> = { key: string; refreshOrder: readonly T[] }
+export type ReleaseSourceSelection = { id: string; failedIds: readonly string[]; attempt: number }
+type SourceChain<T> = {
+  key: string
+  attempt: number
+  scope: string
+  first: T
+  candidates: readonly T[]
+  dynamic: boolean
+  stamp: string
+}
+
+/** Resolve configured alternatives only after the first source exhausts its API routes. */
+export function createReleaseSourceFallback<T extends ReleaseItem>(state: RefreshState, options: {
+  groups: () => readonly ReleaseSourceGroup<T>[]
+  scope: () => string
+  binding: (item: T) => string
+  concurrencyKey?: (item: T) => string
+}) {
+  let attempt = 0
+  const running = shallowRef(new Map<string, SourceChain<T>>())
+  const selected = shallowRef(new Map<string, { chain: SourceChain<T>; binding: string; value: ReleaseSourceSelection }>())
+  const scope = () => `${state.generation.value}:${options.scope()}`
+  const groups = computed(() => {
+    const byId = new Map<string, ReleaseSourceGroup<T>>()
+    for (const group of options.groups()) for (const item of group.refreshOrder) byId.set(item.id, group)
+    return byId
+  })
+  const stamp = (group?: ReleaseSourceGroup<T>) => group ? JSON.stringify(group.refreshOrder.map(options.binding)) : ''
+  const chainFor = (item: T, dynamic: boolean): SourceChain<T> => {
+    const group = groups.value.get(item.id)
+    return { key: group?.key ?? `single:${item.id}`, attempt: ++attempt, scope: scope(), first: item, dynamic,
+      candidates: dynamic ? [] : group?.refreshOrder.filter(peer => peer.id !== item.id) ?? [], stamp: stamp(group) }
+  }
+  const sameScope = (chain: SourceChain<T>) => chain.scope === scope() && !state.schedulingPaused.value
+  const current = (chain: SourceChain<T>) => {
+    const group = groups.value.get(chain.first.id)
+    const item = group?.refreshOrder.find(item => item.id === chain.first.id)
+    // Catalog waves can add peers; the map command revalidates their exact binding.
+    return sameScope(chain) && group?.key === chain.key && (chain.dynamic || stamp(group) === chain.stamp)
+      && item && options.binding(item) === options.binding(chain.first)
+  }
+  const start = (chain: SourceChain<T>) => {
+    if (chain.dynamic || chain.candidates.length) running.value = new Map(running.value).set(chain.key, chain)
+  }
+  const stop = (chain: SourceChain<T>) => {
+    if (running.value.get(chain.key) !== chain) return
+    const next = new Map(running.value)
+    next.delete(chain.key)
+    running.value = next
+  }
+  const pendingAttempt = ({ key }: Pick<ReleaseSourceGroup<T>, 'key'>) => {
+    const chain = running.value.get(key)
+    return chain && current(chain) ? chain.attempt : undefined
+  }
+  const active = (item: T) => {
+    const group = groups.value.get(item.id)
+    return !!group && !!pendingAttempt(group)
+  }
+  const fetchForChain = <R>(item: T, spec: ReleaseFetchSpec<T, R>) => state.refreshItem(item.id,
+    () => fetchReleaseItem(state, item, spec), { key: options.concurrencyKey?.(item) })
+  watch(scope, () => { selected.value = new Map() })
+
+  async function recover<R>(chain: SourceChain<T>, failure: RefreshFailure, spec: ReleaseFetchSpec<T, R>) {
+    if (typeof failure === 'string' || !sameScope(chain)) return failure
+    const candidates = spec.fallbackCandidates ? await spec.fallbackCandidates(chain.first) : chain.candidates
+    const failedIds = [chain.first.id]
+    for (const item of candidates) {
+      if (typeof failure === 'string' || !current(chain)) break
+      if (failedIds.includes(item.id)) continue
+      let displayed = false
+      const publish = () => {
+        if (displayed || !current(chain)) return
+        displayed = true
+        selected.value = new Map(selected.value).set(chain.key, {
+          chain, binding: options.binding(item), value: { id: item.id, failedIds: [...failedIds], attempt: chain.attempt },
+        })
+      }
+      let applied = false
+      const result = await fetchForChain(item, { ...spec,
+        fetch: item => current(chain) ? spec.fetch(item, publish, chain.first) : Promise.reject('source.repositoryConfigChanged'),
+        apply: (item, releases) => {
+          if (!current(chain)) return
+          if (spec.fallbackApply) applied = spec.fallbackApply(item, releases, chain.first)
+          else { spec.apply?.(item, releases); applied = true }
+        },
+        fail: (item, reason) => { if (!spec.fallbackApply && current(chain)) spec.fail?.(item, reason) },
+      })
+      if (!current(chain)) return result
+      if (!result) {
+        // A skipped refresh or a successful empty listing is not a winning source.
+        if (!applied) break
+        publish()
+        return null
+      }
+      if (displayed) return result // Preserve live history when a later page fails.
+      failure = result
+      failedIds.push(item.id)
+    }
+    return failure
+  }
+
+  const onPrimarySuccess = <R>(chain: SourceChain<T>, spec: ReleaseFetchSpec<T, R>): ReleaseFetchSpec<T, R> => ({
+    ...spec,
+    apply: (item, releases) => {
+      spec.apply?.(item, releases)
+      const result = selected.value.get(chain.key)
+      if (!result?.value.failedIds.includes(item.id) || !current(chain)) return
+      const next = new Map(selected.value)
+      next.delete(chain.key)
+      selected.value = next
+    },
+  })
+
+  async function refreshOne<R>(item: T, spec: ReleaseFetchSpec<T, R>): Promise<string | null> {
+    if (active(item) || state.refreshing.value[item.id] || state.queued.value[item.id]) return null
+    if (state.schedulingPaused.value) return null
+    const chain = chainFor(item, !!spec.fallbackCandidates)
+    start(chain)
+    state.beginBatch('single')
+    try {
+      const failure = await fetchForChain(item, onPrimarySuccess(chain, spec))
+      return failure && (chain.dynamic || chain.candidates.length)
+        ? refreshFailureMessage(await recover(chain, failure, spec)) : refreshFailureMessage(failure)
+    } finally {
+      stop(chain)
+      state.endBatch('single')
+    }
+  }
+
+  async function runBatch<R>(batch: Omit<ReleaseBatchOptions<T, R>, 'state' | 'concurrencyKey'>) {
+    const chainById = new Map<string, SourceChain<T>>()
+    const seen = new Set<string>()
+    const requested = new Map(batch.items.map(item => [item.id, item]))
+    const items: T[] = []
+    for (const item of batch.prioritize ? batch.prioritize(batch.items) : batch.items) {
+      const group = groups.value.get(item.id)
+      const first = group?.refreshOrder.map(peer => requested.get(peer.id)).find(Boolean) ?? item
+      const chain = chainFor(first, !!batch.fallbackCandidates)
+      if (seen.has(chain.key) || active(first) || state.refreshing.value[first.id] || state.queued.value[first.id]) continue
+      seen.add(chain.key)
+      chainById.set(first.id, chain)
+      items.push(first)
+      start(chain)
+    }
+    try {
+      return await state.runBatch({ items, idOf: item => item.id, concurrencyKey: options.concurrencyKey,
+        worker: item => fetchReleaseItem(state, item, onPrimarySuccess(chainById.get(item.id)!, batch)),
+        recover: (item, failure) => recover(chainById.get(item.id)!, failure, batch),
+        trigger: batch.trigger, finalize: batch.finalize, countUpdated: batch.countUpdated })
+    } finally { for (const chain of chainById.values()) stop(chain) }
+  }
+
+  return { active, pendingAttempt, refreshOne, runBatch, selection: (group: ReleaseSourceGroup<T>): ReleaseSourceSelection | undefined => {
+    const result = selected.value.get(group.key)
+    if (!result || !current(result.chain)) return
+    const item = group.refreshOrder.find(item => item.id === result.value.id)
+    return item && options.binding(item) === result.binding ? result.value : undefined
+  } }
 }

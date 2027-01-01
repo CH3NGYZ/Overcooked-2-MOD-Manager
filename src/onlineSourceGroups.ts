@@ -10,6 +10,8 @@ export interface OnlineGroup<T> {
   anchor: T
   preferred: T
   members: T[]
+  /** Current-region candidates first, then configured alternatives; not the display ranking. */
+  refreshOrder: T[]
   installed: T[]
   time: OnlineVersionTime | null
 }
@@ -52,7 +54,8 @@ function groupsFor<T extends OnlineSource>(items: readonly T[], keyOf: (item: T)
         || Number(communitySources.has(left.member.source_id ?? '')) - Number(communitySources.has(right.member.source_id ?? ''))
     })
     groups.push({ key, anchor, preferred: ranked[0]?.version ? ranked[0].member : anchor,
-      members: ranked.map(({ member }) => member), installed: members.filter(installed), time })
+      members: ranked.map(({ member }) => member), refreshOrder: [...members.filter(current), ...members.filter(member => !current(member))],
+      installed: members.filter(installed), time })
   }
   return groups
 }

@@ -1,7 +1,9 @@
 use crate::app_state::AppState;
 use crate::map_sources::progress::MapTreeProgress;
 use std::future::Future;
-use tauri::State;
+use tauri::{State, ipc::InvokeError};
+
+mod fallbacks;
 
 async fn scoped_map_cache(
     cache: &crate::release_cache::RepoReleaseCache,
@@ -18,6 +20,7 @@ async fn scoped_map_cache(
             ))
         })
         .await
+        .map_err(crate::models::ReleaseRefreshError::into_message)
 }
 
 #[tokio::test]
@@ -95,7 +98,10 @@ asset_rules = [{{ type = 'exact', value = 'map.zip' }}]
         Some("ordinary-pass".into()),
     )
     .await;
-    assert_eq!(failure.err().as_deref(), Some("fixture offline"));
+    assert_eq!(
+        InvokeError::from(failure.unwrap_err()).0,
+        serde_json::json!({"message": "fixture offline", "release_source_failed": true})
+    );
     let mut failed_maps = fresh.clone();
     observer.merge_catalog_releases(&mut failed_maps);
     assert_eq!(
@@ -194,17 +200,17 @@ asset_rules = [{{ type = 'exact', value = 'map.zip' }}]
         "save/command failure revokes held snapshots"
     );
     assert!(active.store(&fresh[0], merged[0].clone()).is_err());
+    let missing = super::refresh_map_releases_inner(
+        &state,
+        "new".into(),
+        Some(false),
+        Some("ordinary-pass".into()),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
-        super::refresh_map_releases_inner(
-            &state,
-            "new".into(),
-            Some(false),
-            Some("ordinary-pass".into())
-        )
-        .await
-        .err()
-        .as_deref(),
-        Some("mapSource.mapMissing")
+        InvokeError::from(missing).0,
+        serde_json::json!("mapSource.mapMissing")
     );
 }
 
@@ -227,6 +233,44 @@ fn ordinary_releases(tag: &str) -> Vec<crate::models::ReleaseInfo> {
         &crate::models::Provider::Github,
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn empty_release_listing_is_not_a_map_source_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::with_config(crate::config::ConfigService::for_test(root.path().into()));
+    let mut config = state.config.load().unwrap();
+    let ordinary = ordinary_map("empty-ordinary");
+    let mut derived = ordinary_map("empty-derived");
+    derived.release_derived = true;
+    derived.tag = Some("v1".into());
+    config.map_repositories = vec![ordinary.clone(), derived.clone()];
+    state.config.save(&config).unwrap();
+
+    let request = crate::releases::RepositoryRequest::from(&ordinary);
+    scoped_map_cache(
+        &state.release_cache,
+        &crate::release_cache::release_display_scope(config.data_provider, &config.region),
+        crate::releases::release_cache_key_for_test(&request, &config.region, None),
+        &crate::release_cache::map_action_pass("empty"),
+        async { Ok(Vec::new()) },
+    )
+    .await
+    .unwrap();
+    let info =
+        super::refresh_map_releases_inner(&state, ordinary.id, Some(true), Some("empty".into()))
+            .await
+            .unwrap();
+    assert_eq!(info.cached_release_count, 0);
+
+    let error =
+        super::refresh_map_releases_inner(&state, derived.id, Some(true), Some("empty".into()))
+            .await
+            .unwrap_err();
+    assert_eq!(
+        InvokeError::from(error).0,
+        serde_json::json!("mapSource.mapMissing")
+    );
 }
 
 #[tokio::test]
@@ -360,8 +404,8 @@ async fn ordinary_pending_cache_respects_binding_scope_and_revocation() {
         )
         .await;
         assert_eq!(
-            result.err().as_deref(),
-            Some("unexpected fetch"),
+            result.unwrap_err().to_string(),
+            "unexpected fetch",
             "{variant} must not reuse the old TTL"
         );
     }
@@ -587,6 +631,7 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
             map.id.clone(),
             Some(true),
             Some("progressive".into()),
+            None,
             Some(&observe),
         ));
         std::future::poll_fn(|cx| {
@@ -637,9 +682,13 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
         let transport = transport.await;
         let result = command.await;
         if failed {
-            assert_eq!(transport.unwrap_err(), "page two offline");
-            assert_eq!(result.unwrap_err(), "page two offline");
+            assert_eq!(transport.unwrap_err().into_message(), "page two offline");
+            assert_eq!(
+                InvokeError::from(result.unwrap_err()).0,
+                serde_json::json!("page two offline")
+            );
             let stored = state.config.load().unwrap().map_repositories.remove(0);
+            assert_eq!(stored.last_error.as_deref(), Some("page two offline"));
             assert_eq!(stored.releases_cached_at, Some(123));
             assert_eq!(stored.releases_cache_expires_at, Some(456));
             assert!(stored.cached_releases.is_empty());

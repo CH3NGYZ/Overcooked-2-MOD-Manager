@@ -17,7 +17,7 @@ pub(crate) use pages::{
     AcceptedPage, HistoryRefresh, ReleaseApi, ReleasePageReader, ReleasePageUpdate,
 };
 
-use crate::models::ReleaseInfo;
+use crate::models::{ReleaseInfo, ReleaseRefreshError};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -54,7 +54,8 @@ pub struct RepoReleaseCache {
     tag_inflight: Mutex<HashMap<(String, Option<String>), TagInflight>>,
 }
 
-type FetchResult = Result<(Arc<Vec<ReleaseInfo>>, i64), String>;
+type Listing = (Arc<Vec<ReleaseInfo>>, i64);
+type FetchResult = Result<Listing, ReleaseRefreshError>;
 pub(crate) type TagTimes = BTreeMap<String, Option<String>>;
 pub(crate) type CachedTagTimes = (Option<Arc<TagTimes>>, i64);
 type TagFetchResult = CachedTagTimes;
@@ -345,6 +346,7 @@ impl RepoReleaseCache {
     {
         self.list_with_pages(key, pass_id, force, None, None, |_| fetch())
             .await
+            .map_err(ReleaseRefreshError::into_message)
     }
 
     pub(crate) async fn list_with_pages<F, Fut>(
@@ -409,8 +411,15 @@ impl RepoReleaseCache {
                     let result = self
                         .fetch_and_store(&key, || fetch(pages.clone()), previous)
                         .await;
-                    pages.finish(result.is_err());
-                    result
+                    let accepted_live_page = pages.finish(result.is_err());
+                    // Share the failure classification, not live preview evidence, with late readers.
+                    result.map_err(|error| {
+                        if accepted_live_page {
+                            error.into()
+                        } else {
+                            ReleaseRefreshError::first_page(error)
+                        }
+                    })
                 })
                 .await
                 .clone()
@@ -427,7 +436,7 @@ impl RepoReleaseCache {
         key: &str,
         fetch: F,
         previous: Option<Arc<Vec<ReleaseInfo>>>,
-    ) -> FetchResult
+    ) -> Result<Listing, String>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(Vec<ReleaseInfo>, i64), String>>,

@@ -136,7 +136,7 @@ test('map engine honors cache on cards/checks, forces only full refresh, and upd
   slow.resolve(mapSnapshot(slowMap))
   await refresh
   requests.length = 0
-  await engine.refreshReleases([singleMap], { trigger: 'single' })
+  await engine.refreshReleases([engine.displayMaps.value.find(map => map.id === singleMap.id)], { trigger: 'single' })
   assert.deepEqual(requests.map(r => r.slice(0, 2)), [['fast', false]])
   requests.length = 0
   await engine.refreshBoundMaps()

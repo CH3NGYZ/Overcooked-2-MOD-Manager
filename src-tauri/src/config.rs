@@ -26,10 +26,12 @@ pub(crate) use storage::existing_config_path;
 
 pub use availability::REGION_CHINESE_MAINLAND;
 pub use availability::REGION_INTERNATIONAL;
+pub(crate) use availability::current_platform;
 pub(crate) use availability::mod_repository_is_available;
 pub(crate) use availability::normalize_repository_platform;
 pub(crate) use availability::normalize_repository_region;
 pub(crate) use availability::normalize_repository_region_for_storage;
+pub(crate) use availability::platform_matches;
 pub(crate) use availability::region_matches;
 #[cfg(test)]
 pub(crate) use availability::repository_matches_channel;

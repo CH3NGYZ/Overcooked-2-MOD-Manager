@@ -76,6 +76,38 @@ fn usable(map: &Map) -> bool {
     })
 }
 
+fn refresh_declaration(map: &Map) -> bool {
+    fn known_region(region: &str) -> bool {
+        region.trim().is_empty()
+            || !crate::config::normalize_repository_region(Some(region)).is_empty()
+    }
+    map.source_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+        && map
+            .source_regions
+            .as_ref()
+            .is_some_and(|regions| regions.iter().all(|region| known_region(region)))
+        && map.region.as_deref().is_none_or(known_region)
+        && crate::config::validate_repository_platform(map.platform.as_deref(), &map.id).is_ok()
+        && crate::config::platform_matches(
+            map.platform.as_deref(),
+            crate::config::current_platform(),
+        )
+        && map.kind == crate::models::RepositoryKind::Map
+        && crate::providers::repository_coordinates(&map.username, &map.repository).is_ok()
+        && !map.asset_rules.is_empty()
+        && (!map.release_derived || super::identity::map_tag(map).is_some())
+}
+
+pub(crate) fn same_refresh_identity(before: &Map, refreshed: &Map) -> bool {
+    same_mapid(before.mapid.as_deref(), refreshed.mapid.as_deref())
+        && identity(before) == identity(refreshed)
+        && before.platform == refreshed.platform
+        && before.region == refreshed.region
+        && before.source_regions == refreshed.source_regions
+}
+
 #[derive(PartialEq, Eq, Hash)]
 enum Group {
     Id(String),
@@ -91,23 +123,37 @@ pub(super) struct Catalog<'a> {
     ids: HashMap<Identity, HashSet<String>>,
     anchors: HashMap<Group, &'a Map>,
     region: &'a str,
+    refresh_only: bool,
 }
 
 impl<'a> Catalog<'a> {
     pub(super) fn new(maps: &'a [Map], region: &'a str) -> Self {
+        Self::build(maps.iter(), region, false)
+    }
+
+    pub(super) fn for_refresh(maps: &'a [Map], region: &'a str, absent: Option<&'a Map>) -> Self {
+        Self::build(maps.iter().chain(absent), region, true)
+    }
+
+    fn build(
+        maps: impl Iterator<Item = &'a Map> + Clone,
+        region: &'a str,
+        refresh_only: bool,
+    ) -> Self {
         let mut seen = HashSet::new();
         let mut catalog = Self {
             region,
+            refresh_only,
             ..Self::default()
         };
         // Duplicate repository IDs are not addressable even if one owner is disabled.
-        for map in maps {
+        for map in maps.clone() {
             if !seen.insert(map.id.as_str()) {
                 catalog.duplicates.insert(&map.id);
             }
         }
         let mut identities = HashMap::<String, Identity>::new();
-        for map in maps {
+        for map in maps.clone() {
             let Some(id) = id_key(map.mapid.as_deref()) else {
                 continue;
             };
@@ -128,11 +174,13 @@ impl<'a> Catalog<'a> {
                 catalog.ids.entry(parts).or_default().insert(id);
             }
         }
-        for map in maps {
-            if map_is_available(map, region)
-                && let Some(key) = catalog.key(map)
-            {
-                catalog.anchors.entry(key).or_insert(map);
+        if !refresh_only {
+            for map in maps {
+                if map_is_available(map, region)
+                    && let Some(key) = catalog.key(map)
+                {
+                    catalog.anchors.entry(key).or_insert(map);
+                }
             }
         }
         catalog
@@ -145,7 +193,20 @@ impl<'a> Catalog<'a> {
             && !map.level_set_name.trim().is_empty()
             && (map_is_available(map, self.region)
                 || map_is_available(map, other_region(self.region)))
-            && usable(map)
+            && if self.refresh_only {
+                refresh_declaration(map)
+            } else {
+                usable(map)
+            }
+    }
+
+    pub(super) fn refresh_equivalent(&self, anchor: &Map, candidate: &Map) -> bool {
+        debug_assert!(self.refresh_only);
+        anchor.id != candidate.id
+            && map_is_available(anchor, self.region)
+            && self
+                .key(anchor)
+                .is_some_and(|key| self.key(candidate) == Some(key))
     }
 
     fn key(&self, map: &Map) -> Option<Group> {

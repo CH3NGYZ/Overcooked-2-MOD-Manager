@@ -147,17 +147,21 @@ test('late real summary/scan/map results cannot replace tutorial projections or 
 test('a queued real Release batch stops issuing IPC after tutorial starts', async () => {
   const dashboard = useDashboard(), repositories = useModRepositoryRefresh(), maps = useMapSources()
   const first = deferred(), second = deferred()
-  const repoList = Array.from({ length: 6 }, (_, index) => ({ id: `real-repo-${index}`, name: 'real', cached_releases: [], last_error: 'original-error' }))
+  const repoList = Array.from({ length: 6 }, (_, index) => ({ id: `real-repo-${index}`, name: 'real', enabled: true,
+    provider: 'github', username: 'owner', repository: `real-repo-${index}`, download_mode: 'release',
+    cached_releases: [], last_error: 'original-error' }))
   const mapList = Array.from({ length: 6 }, (_, index) => ({ id: `real-map-${index}`, level_set_name: `Real ${index}`, author: 'Real author', cached_releases: [], last_error: 'original-error' }))
+  const config = { ...realConfig(), repositories: repoList }
   globalThis.__tutorialApi = {
+    dashboard: async () => ({ config, game: { path: config.game.path } }),
     refreshModRepository: () => first.promise,
     refreshMapReleases: id => second.promise.then(() => ({ ...mapList.find(map => map.id === id), last_error: null })),
-    config: async () => realConfig(),
+    config: async () => config,
     rebindLocalMods: async mods => mods,
     syncDependencySnapshots: async () => {},
     maps: async () => mapList,
   }
-  dashboard.applyConfigSnapshot({ ...realConfig(), repositories: repoList })
+  await dashboard.loadBase()
   await maps.loadMaps({ force: true })
   await tick()
   const beforeRepos = dashboard.config.value.repositories.slice(), beforeMaps = maps.maps.value.slice()

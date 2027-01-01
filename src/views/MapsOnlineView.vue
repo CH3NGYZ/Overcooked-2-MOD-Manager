@@ -138,7 +138,7 @@ const { linkToModRepository } = useModRepositoryLink()
 const {
   displayMaps: realMaps, onlineMaps: trustedMaps, onlineSourceNodes: realSourceNodes,
   loading, refreshing, queued, preparingSources, refreshingSources, installing, refreshingAll, anyRefreshing,
-  loadMaps, discoverSources, refreshAll, refreshSource, refreshReleases, setFlag,
+  loadMaps, discoverSources, refreshAll, refreshSource, refreshReleases, retryAnchor, setFlag, fallbackActive, fallbackSelection, fallbackAttempt,
 } = useMapSources()
 /**
  * 教程期间地图列表整体换成内置示例数据（与 MOD 安装页同一套 `withDemo*`，
@@ -172,11 +172,23 @@ const {
 const showZipOverlay = computed(
   () => importing.value && !!zipProgress.value && !installSourceOpen.value,
 )
-const detailRequest = shallowRef<{ id: string; tab: 'info' | 'install' }>()
+const detailRequest = shallowRef<{ id: string; tab: 'info' | 'install'; trusted?: boolean }>()
 const detailId = computed(() => detailRequest.value?.id ?? null)
 
 function openDetail(id: string, tab: 'info' | 'install' = 'info') {
-  detailRequest.value = { id, tab }
+  detailRequest.value = { id, tab, trusted: tab === 'install' }
+}
+
+function pinDetailSource(tab: 'info' | 'install') {
+  const request = detailRequest.value
+  if (tab === 'install' && request?.tab === 'info') {
+    detailRequest.value = { ...request, tab, trusted: !maps.value.find(map => map.id === request.id)?.release_history_only }
+  }
+}
+
+function showFallbackDetail(id: string) {
+  const request = detailRequest.value
+  if (request?.tab === 'info' && !installing.value[request.id]) openDetail(id)
 }
 
 function closeDetail() {
@@ -223,12 +235,13 @@ const mapSortOptions = computed(() => [
   { label: t('levelSet.sortByTime'), value: 'time' },
 ])
 const sourceGroups = computed(() => onlineMapGroups(maps.value, sets.value))
-const { selected, visible: searchedMaps, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
+const { selected, visible: searchedMaps, groupOf, selectSource, sourceChoice, followFocus, selectedFallback, followFallback } = useOnlineSourceCards(
   sourceGroups,
   map => !query.value || matchesOnlineMap(map, query.value, mapName(map))
     || mapSourceName(map).toLowerCase().includes(query.value.toLowerCase()),
-  mapSourceName, map => map.latest_tag,
+  mapSourceName, map => map.latest_tag, fallbackSelection, fallbackAttempt,
 )
+followFallback(detailId, showFallbackDetail)
 function mapSourceName(map: MapInfo) {
   return pickI18n(map.source_name_i18n, map.source_name ?? '') || mapName(map)
 }
@@ -336,9 +349,9 @@ function mapName(map: MapInfo): string {
   return pickI18n(map.name_i18n, map.name) || `${map.username}/${map.repository}`
 }
 
-/** Release 派生卡片优先显示当前版本说明；地图简介仍可在详情里看。 */
+/** Release 派生卡片和已确认的备用来源优先显示当前版本说明。 */
 function mapNote(map: MapInfo): string {
-  const body = map.release_derived && map.latest_release?.body
+  const body = (map.release_derived || selectedFallback(map.id)?.id === map.id) && map.latest_release?.body
   return (body ? markdownSummary(packageReleaseBody(body, locale.value)) : '')
     || markdownSummary(pickI18n(map.note_i18n, map.note ?? ''))
     || t('levelSet.mapNoNote')
@@ -348,8 +361,12 @@ function isReleaseRefreshing(map: MapInfo): boolean {
   return !!refreshing.value[map.id] || (!!map.pending_catalog_commit && !map.release_derived)
 }
 
+function isCardRefreshing(map: MapInfo): boolean {
+  return isReleaseRefreshing(map) || fallbackActive(map)
+}
+
 function isRefreshing(map: MapInfo): boolean {
-  return preparingSources.value || !!map.pending_catalog_commit || isReleaseRefreshing(map) || !!queued.value[map.id]
+  return preparingSources.value || !!map.pending_catalog_commit || isCardRefreshing(map) || !!queued.value[map.id]
     || !!map.source_id && !!refreshingSources.value[map.source_id]
 }
 
@@ -406,7 +423,7 @@ const {
   detailName,
   detailPrimaryAction,
 } = useMapReleaseDetail({
-  maps,
+  maps: () => detailRequest.value?.trusted ? withDemoMaps(trustedMaps.value) : maps.value,
   detailId,
   mods,
   repositories,
@@ -487,8 +504,9 @@ function actionOf(map: MapInfo): CardAction {
 /** 单图由用户明确触发，沿用引擎缓存；仅全量刷新强制重拉。 */
 async function refresh(map: MapInfo) {
   if (isRefreshing(map) || isInstalling(map)) return
-  if (map.release_history_only && map.release_derived && map.source_id) {
-    await refreshSource({ id: map.source_id })
+  const anchor = retryAnchor(map)
+  if (anchor.release_history_only && anchor.release_derived && anchor.source_id) {
+    await refreshSource({ id: anchor.source_id }, new Set([anchor.id]))
     return
   }
   const result = await refreshReleases([map], { trigger: 'single' })
@@ -570,7 +588,7 @@ function sourceRefreshing(node: SourceGroupSource<MapInfo>): boolean {
  */
 async function refreshGroup(group: SourceGroupLeaf<MapInfo>) {
   if (refreshingAll.value || groupRefreshing(group)) return
-  const targets = itemsForRefresh(group).filter(map => !map.region_alternative)
+  const targets = itemsForRefresh(group)
   if (!targets.length) return
   const result = await refreshReleases(targets)
   if (result.errors.length) message.error(result.errors[0])
@@ -625,7 +643,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
           :status-text="t(statusOf(map).text)" :status-tone="statusOf(map).tone"
           :status-clickable="hasLocalMap(map)" :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
           :dependency="dependencyOf(map)" :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')"
-          :refreshing="isReleaseRefreshing(map)" :refresh-disabled="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
+          :refreshing="isCardRefreshing(map)" :refresh-disabled="isRefreshing(map)" :downloads="downloadCount(map)" :action="actionOf(map)"
           :error="map.last_error" :active="detailId === map.id" :focus-flash="highlightId === map.id"
           :recent-highlight="recentAccentMix(time, onlineTime)"
           @open="openDetail(map.id)" @status-click="openInLevelSets(map)"
@@ -645,7 +663,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     <n-tag size="tiny" :bordered="false">{{ group.items.length }}</n-tag>
                     <!-- 分类刷新：只刷新本分类内的地图，不影响其它分类 -->
                     <n-button size="tiny" quaternary class="group-refresh"
-                      :disabled="anyRefreshing || groupRefreshing(group) || itemsForRefresh(group).every(map => map.region_alternative)"
+                      :disabled="anyRefreshing || groupRefreshing(group)"
                       :title="t('common.action.refresh')" @click.stop="refreshGroup(group)">
                       <template #icon><RefreshOutline width="12" height="12" /></template>
                     </n-button>
@@ -665,7 +683,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
                     :status-clickable="hasLocalMap(map)"
                     :status-title="t('mapVersion.sourceLatest', { version: map.latest_tag || '—' })"
                     :dependency="dependencyOf(map)"
-                    :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')" :refreshing="isReleaseRefreshing(map)" :refresh-disabled="isRefreshing(map)"
+                    :version="versionOf(map)" :version-label="t('mapVersion.sourceLatestLabel')" :refreshing="isCardRefreshing(map)" :refresh-disabled="isRefreshing(map)"
                     :downloads="downloadCount(map)"
                     :action="actionOf(map)"
                     :error="map.last_error"
@@ -690,6 +708,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     @update:show="(value: boolean) => { if (!value) closeDetail() }">
     <n-drawer-content v-if="detailMap" :native-scrollbar="false" body-content-class="drawer-detail-body">
       <ReleaseDetailPanel :key="detailMap.id" :title="detailName" :initial-tab="detailRequest?.tab"
+        @update:tab="pinDetailSource"
         :note="detailNote"
         :note-empty-text="t('levelSet.mapNoNote')"
         :dependencies="detailDependencies"
@@ -751,7 +770,7 @@ const pageLoading = computed(() => loading.value && tree.value.length === 0)
     - 禁用看共享的 `anyRefreshing`（不再只看 `refreshingAll`）：地图管理页正在
       「检查更新」时同一批图也在刷，这时候再点整源刷新会并发两批请求、列表以
       后完成的那批为准 —— 用户看到的是「刷新完又变回去」。
-    - 动态反馈只显示在 Release 请求实际在途的卡片上。
+    - 动态反馈只显示在正在读取 Release 或尝试备用来源的卡片上。
   -->
   <n-float-button position="fixed" bottom="28" right="32" :disabled="anyRefreshing"
     :tooltip="t('levelSet.refreshAllHint')" @click="refreshAll({ force: true })">

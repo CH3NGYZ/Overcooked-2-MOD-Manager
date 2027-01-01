@@ -226,5 +226,6 @@ test('同一动作共享 pass，只有浮动整批按钮 force', () => {
   assert.doesNotMatch(modsOnline + modsLocal, /refreshOne\(repo, true\)/)
   const service = read('src/services/tauri.ts')
   assert.match(service, /invoke<MapTreeProgress>\('refresh_map_sources', \{ passId, force, onUpdate, sourceId \}\)/)
-  assert.match(service, /invoke<MapInfo>\('refresh_map_releases', \{ mapId, force, passId, onUpdate \}\)/)
+  assert.match(service, /invoke<MapInfo>\('refresh_map_releases', \{ mapId, force, passId, \.\.\.\(fallbackFrom \? \{ fallbackFrom \} : \{\}\), onUpdate \}\)/)
+  assert.match(mapEngine, /api\.refreshMapReleases\(item\.id, force, passId, \(\{ map \}\) => \{[\s\S]*?\}, fallbackFrom\.id\)/)
 })

@@ -1,9 +1,13 @@
 //! Refresh and persist the Release snapshot of one explicitly named MOD repository.
 use crate::app_state::AppState;
 use crate::config::{explicit_repository::selectable, unique_mod_repository_by_id};
-use crate::models::{ModDownloadMode, ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot};
+use crate::models::{
+    ModDownloadMode, ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot,
+    ReleaseRefreshError,
+};
 use crate::release_cache::freshness::{RELEASE_CACHE_TTL_MS, cache_is_fresh_until, now_millis};
 use crate::releases;
+use futures_util::FutureExt;
 use tauri::ipc::Channel;
 
 pub(crate) async fn refresh(
@@ -11,7 +15,7 @@ pub(crate) async fn refresh(
     repository_id: String,
     force: bool,
     on_update: Option<Channel<ModRepositoryReleaseProgress>>,
-) -> Result<ModRepositoryReleaseSnapshot, String> {
+) -> Result<ModRepositoryReleaseSnapshot, ReleaseRefreshError> {
     let selection = state.config.data_selection();
     let snapshot = state.config.load_or_default();
     let policy = snapshot
@@ -39,7 +43,8 @@ pub(crate) async fn refresh(
             return Err(crate::locale_tag::with_params(
                 "source.fileModeNoVersion",
                 &[("repo", &repo.name.to_string())],
-            ));
+            )
+            .into());
         }
 
         // Failures keep the previous snapshot but make the next read retry the API.
@@ -195,7 +200,8 @@ pub(crate) async fn refresh(
             }
             Err(error) => {
                 log::error!("仓库 Release 刷新失败：仓库={}，原因={}", repo.name, error);
-                latest_repo.last_error = Some(error.clone());
+                let message = error.to_string();
+                latest_repo.last_error = Some(message.clone());
                 state
                     .config
                     .save(&latest_config)
@@ -208,12 +214,68 @@ pub(crate) async fn refresh(
                         history: None,
                         releases: Vec::new(),
                         complete: true,
-                        error: Some(error.clone()),
+                        error: Some(message),
                     });
                 }
                 Err(error)
             }
         }
     });
-    state.config.in_data_selection(selection, work).await
+    state
+        .config
+        .in_data_selection(selection, work.map(Ok))
+        .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use tauri::ipc::InvokeError;
+
+    #[tokio::test]
+    async fn mod_refresh_marks_only_the_rejection_for_an_unavailable_listing_route() {
+        let root = tempfile::tempdir().unwrap();
+        let state =
+            AppState::with_config(crate::config::ConfigService::for_test(root.path().into()));
+        let mut config = state.config.load().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let repo = serde_json::from_value(json!({
+            "id": id, "name": "Fixture", "provider": "gitee",
+            "username": "fixture", "repository": "mod", "install_target": "BepInEx/plugins",
+            "enabled": true, "builtin": false, "releases_cached_at": 123,
+            "network_plan": {
+                "mainland": "missing-fixture-plan", "international": "missing-fixture-plan"
+            }
+        }))
+        .unwrap();
+        config.repositories = vec![repo];
+        state.config.save(&config).unwrap();
+
+        let pages = Arc::new(Mutex::new(Vec::new()));
+        let received = pages.clone();
+        let on_update = Channel::new(move |body| {
+            received
+                .lock()
+                .unwrap()
+                .push(body.deserialize::<ModRepositoryReleaseProgress>().unwrap());
+            Ok(())
+        });
+        let error = refresh(&state, id, true, Some(on_update))
+            .await
+            .unwrap_err();
+        let message = "Release operation failed: proxy.validationFailed";
+        assert_eq!(
+            InvokeError::from(error).0,
+            json!({"message": message, "release_source_failed": true})
+        );
+        let stored = state.config.load().unwrap().repositories.remove(0);
+        assert_eq!(stored.last_error.as_deref(), Some(message));
+        assert_eq!(stored.releases_cached_at, Some(123));
+        let pages = pages.lock().unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].complete);
+        assert_eq!(pages[0].error.as_deref(), Some(message));
+    }
 }

@@ -1,5 +1,7 @@
 use crate::app_state::AppState;
-use crate::models::{ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot, ReleaseInfo};
+use crate::models::{
+    ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot, ReleaseInfo, ReleaseRefreshError,
+};
 use crate::mods::repository_releases;
 use tauri::State;
 
@@ -10,7 +12,7 @@ pub async fn refresh_mod_repository(
     repository_id: String,
     force: Option<bool>,
     on_update: tauri::ipc::Channel<ModRepositoryReleaseProgress>,
-) -> Result<ModRepositoryReleaseSnapshot, String> {
+) -> Result<ModRepositoryReleaseSnapshot, ReleaseRefreshError> {
     repository_releases::refresh(
         state.inner(),
         repository_id,

@@ -15,13 +15,13 @@
  * MOD 使用 Dashboard 的可信配置及引擎在线展示投影；地图列表与进度快照独立
  * 存放在这里。两域共用刷新状态机、源树状态与局部替换规则。
  */
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch, type ShallowRef } from 'vue'
 import { api } from '../services/tauri'
 import { useDashboard } from './useDashboardStore'
 import { developerBusy, developerMaps, developerNodes, refreshDeveloperMap, refreshDeveloperMaps } from './developerMaps'
 import { createSourceTreeState, replaceScopedItems, sourceActivity, sourceDescendantIds } from '../sourceTreeState'
 import { createRefreshState, type RefreshOutcome, type RefreshTrigger } from '../refreshState'
-import { prioritizeByIds, refreshReleaseItem, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
+import { createReleaseSourceFallback, isReleaseSourceFailure, prioritizeByIds, refreshReleaseItem, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { useNotify, type Notify } from '../useNotify'
 import { useLevelSetScan } from './useLevelSetScan'
@@ -29,8 +29,9 @@ import type { LevelSetRefreshingHint } from '../levelSetStatus'
 import { mapSourcesForInstalledMap } from '../mapVersion'
 import { mapCatalogCount } from '../mapCatalogCount'
 import { onlineMapReleaseHistory, releaseDisplayScope, sameMapRefreshTarget } from '../onlineReleaseHistory'
+import { onlineMapGroups } from '../onlineSourceGroups'
 import { demoActive, isDemoId } from '../tutorial/demo'
-import type { MapCatalogIdentity, MapInfo, MapTreeProgress, PublicConfig, SourceNode } from '../types'
+import type { MapCatalogIdentity, MapInfo, MapReleaseFallback, MapTreeProgress, PublicConfig, SourceNode } from '../types'
 
 /** 普通地图 Release 每个平台最多同时刷新 4 条。 */
 const REFRESH_CONCURRENCY = 4
@@ -83,6 +84,75 @@ function acceptedDisplayScope() {
   // The generation in both scopes prevents reuse after a manual switch.
   return history?.fromScope === scope ? history.scope : scope
 }
+type CatalogFallbackScope = {
+  ids: ShallowRef<ReadonlySet<string>>
+  isCurrent: () => boolean
+  committed: Promise<void>
+  proofs: Map<string, MapReleaseFallback>
+}
+const catalogFallbackScope = shallowRef<CatalogFallbackScope>()
+const fallbackBrowse = shallowRef<{ scope: string; anchors: Map<string, MapInfo>; pages: Map<string, { anchor: MapInfo; page: MapInfo }> }>()
+const browseState = computed(() => fallbackBrowse.value?.scope === acceptedDisplayScope() ? fallbackBrowse.value : undefined)
+function retryAnchor(map: MapInfo) {
+  const page = browseState.value?.pages.get(map.id)
+  return page && map.release_history_only && sameMapRefreshTarget(page.page, map) ? page.anchor : map
+}
+const knownMaps = computed(() => {
+  const byId = new Map<string, MapInfo>()
+  if (demoActive.value || state.schedulingPaused.value) return byId
+  const catalog = catalogFallbackScope.value
+  const current = mapsGeneration.value === state.generation.value
+  const scoped = catalog?.isCurrent() ? catalog.ids.value : undefined
+  const seen = new Set<string>()
+  for (const map of maps.value) {
+    if (seen.has(map.id)) byId.delete(map.id)
+    else if ((current || scoped?.has(map.id)) && map.enabled !== false && !map.release_history_only
+      && !isDemoId(map.id) && !map.source_id?.startsWith('dev-')) byId.set(map.id, map)
+    seen.add(map.id)
+  }
+  return byId
+})
+const mapGroups = computed(() => onlineMapGroups([
+  ...knownMaps.value.values(),
+  ...[...browseState.value?.anchors.values() ?? []].filter(map => !maps.value.some(current => current.id === map.id)),
+], useLevelSetScan().levelSets.value))
+function isEligibleMapTarget(map: MapInfo, catalog?: CatalogFallbackScope) {
+  if (installing.value[map.id]) return false
+  if (catalog) return catalog.isCurrent() && catalog.ids.value.has(map.id) && !map.release_derived
+  return !map.pending_catalog_commit || !!state.refreshing.value[map.id]
+}
+function onlineMapTarget(item: MapInfo, catalog?: CatalogFallbackScope) {
+  const map = knownMaps.value.get(item.id)
+  return map && sameMapRefreshTarget(map, item) && isEligibleMapTarget(map, catalog) ? map : undefined
+}
+const fallback = createReleaseSourceFallback<MapInfo>(state, {
+  groups: () => mapGroups.value,
+  scope: acceptedDisplayScope,
+  binding: map => JSON.stringify([map.id, map.source_id, map.map_identity, map.provider, map.username,
+    map.repository, map.release_history_binding, !!map.region_alternative, !!map.release_derived]),
+  concurrencyKey: map => map.provider,
+})
+
+function updateFallbackBrowse(
+  update: (anchors: Map<string, MapInfo>, pages: Map<string, { anchor: MapInfo; page: MapInfo }>) => void,
+) {
+  const anchors = new Map(browseState.value?.anchors)
+  const pages = new Map(browseState.value?.pages)
+  update(anchors, pages)
+  fallbackBrowse.value = { scope: acceptedDisplayScope(), anchors, pages }
+}
+
+function browseOnlyMap(map: MapInfo): MapInfo {
+  return { ...map, release_history_only: true, pending_catalog_commit: false, cached_at: null,
+    catalog_release_ready: false, preview_installable_tags: undefined }
+}
+
+function saveFallbackPage(item: MapInfo, snapshot: MapInfo, anchor: MapInfo) {
+  if (!sameMapRefreshTarget(item, snapshot) || !snapshot.latest_tag || !snapshot.cached_releases.length) return false
+  updateFallbackBrowse((_anchors, pages) => pages.set(item.id, { anchor, page: browseOnlyMap(snapshot) }))
+  return true
+}
+
 function saveCardHistory(id: string, history?: MapInfo | null) {
   const scope = acceptedDisplayScope()
   const next = new Map(cardHistory.value?.scope === scope ? cardHistory.value.maps : [])
@@ -240,19 +310,57 @@ async function syncDependencySnapshots() {
  * 和「写回哪个对象」，其余（标志、写回时机、并发、结果收集）都在
  * `releaseRefresh` / `refreshState` 里。
  */
-function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurrent?: () => boolean): ReleaseFetchSpec<MapInfo, MapInfo> {
+function mapReleaseSpec(
+  passId: string | undefined, force = false, catalogIsCurrent?: () => boolean,
+  eligible?: (item: MapInfo) => boolean, catalog?: CatalogFallbackScope,
+): ReleaseFetchSpec<MapInfo, MapInfo> {
   const scope = displayScope()
   // Catalog tasks already follow the accepted backend selection. A fallback may
   // update the frontend's provider while these per-card commands are in flight.
   const isCurrent = catalogIsCurrent ?? (() => scope === displayScope())
   const skipped = new Set<string>()
+  const direct = new Map<string, MapInfo[]>()
+  const detached = (item: MapInfo) => catalog?.proofs.has(item.id) && item.release_history_only
+    && !maps.value.some(map => map.id === item.id)
+  const canBrowse = (item: MapInfo, anchor: MapInfo) => {
+    const current = knownMaps.value.get(anchor.id) ?? browseState.value?.anchors.get(anchor.id)
+    if (!isCurrent() || demoActive.value || installing.value[item.id] || installing.value[anchor.id]
+      || !current || !sameMapRefreshTarget(current, anchor)) return false
+    const peers = maps.value.filter(map => map.id === item.id)
+    // The proof can name a peer absent from the online catalog. A loaded row must agree with it.
+    return !peers.length || (peers.length === 1 && peers[0].enabled !== false && sameMapRefreshTarget(peers[0], item))
+  }
   return {
+    fallbackCandidates: eligible && (async anchor => {
+      // A provisional ordinary worker may fail before the catalog commits its peers.
+      await catalog?.committed
+      const proof = catalog?.proofs.get(anchor.id)
+      if (proof && !sameMapRefreshTarget(proof.anchor, anchor)) return []
+      const candidates = direct.get(anchor.id)
+      // An ordinary worker can fail before the server can attach candidates to its error.
+      return (candidates?.length ? candidates : proof?.candidates.filter(map => proof.candidate_ids.includes(map.id)) ?? [])
+        .filter(map => canBrowse(map, anchor))
+    }),
+    fallbackApply: (item, snapshot, anchor) => !!canBrowse(item, anchor) && saveFallbackPage(item, snapshot, anchor),
     // Only the floating full-refresh button bypasses TTL; same-pass reads still coalesce.
     // Queued real jobs may reach the worker after the tutorial has started.
-    fetch: (item) => {
-      if (!isCurrent() || demoActive.value || isDemoId(item.id)) {
+    fetch: (item, onPage, fallbackFrom) => {
+      if (fallbackFrom) {
+        if (!canBrowse(item, fallbackFrom)) return Promise.reject('source.repositoryConfigChanged')
+        let pending = true
+        return api.refreshMapReleases(item.id, force, passId, ({ map }) => {
+          // Only this channel's live projection counts. Replayed history cannot win.
+          if (pending && map && canBrowse(item, fallbackFrom) && saveFallbackPage(item, map, fallbackFrom)) onPage?.()
+        }, fallbackFrom.id).finally(() => { pending = false })
+      }
+      if (!isCurrent() || demoActive.value || isDemoId(item.id) || (eligible && !eligible(item) && !detached(item))) {
         skipped.add(item.id)
-        return Promise.resolve(item)
+        // A cancelled peer must not be recorded as a successful fallback.
+        return eligible ? Promise.reject(new Error('source.repositoryConfigChanged')) : Promise.resolve(item)
+      }
+      if (detached(item)) {
+        // The source command already tried this release-tags declaration in this pass.
+        return Promise.reject({ message: item.last_error ?? 'mapSource.releaseMissing', release_source_failed: true })
       }
       let pending = true
       return api.refreshMapReleases(item.id, force, passId, ({ map, history }) => {
@@ -261,7 +369,15 @@ function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurr
           || (map && !sameMapRefreshTarget(previous, map))
           || (history && !sameMapRefreshTarget(previous, history))) return
         saveCardHistory(item.id, history)
-        if (map) patchMap(item.id, { ...map, catalog_release_ready: false })
+        if (map) {
+          patchMap(item.id, { ...map, catalog_release_ready: false })
+          if (!map.release_history_only && (map.cached_releases.length || map.latest_release)) onPage?.()
+        }
+      }).catch(reason => {
+        if (eligible && isReleaseSourceFailure(reason) && 'map_candidates' in reason && Array.isArray(reason.map_candidates)) {
+          direct.set(item.id, reason.map_candidates)
+        }
+        throw reason
       }).finally(() => { pending = false })
     },
     /*
@@ -273,21 +389,32 @@ function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurr
         || !maps.value.some(map => sameMapRefreshTarget(map, item))) return
       // The declaration, relationships and releases belong to one API snapshot.
       saveCardHistory(item.id)
+      if (browseState.value?.pages.size) updateFallbackBrowse((_anchors, pages) => {
+        for (const [id, { anchor }] of pages) if (anchor.id === item.id || id === item.id) pages.delete(id)
+      })
       replaceMap(item.id, snapshot)
     },
-    /* 撤掉活页证据；另存的浏览历史保留，失败不更新时间。 */
-    fail: (item, message) => isCurrent() && maps.value.some(map => sameMapRefreshTarget(map, item)) && patchMap(item.id, {
-      cached_releases: [],
-      pending_catalog_commit: false,
-      latest_release: null,
-      latest_tag: null,
-      latest_package_uploaded_at: null,
-      cached_release_count: 0,
-      cached_at: null,
-      preview_installable_tags: undefined,
-      catalog_release_ready: false,
-      last_error: message,
-    }),
+    fail: (item, message) => {
+      const previous = maps.value.find(map => map.id === item.id)
+      if (!isCurrent() || skipped.has(item.id) || !previous || !sameMapRefreshTarget(previous, item)) return
+      // Keep accepted page history ahead of the saved snapshot, but neither can authorize installation.
+      const history = cardHistory.value?.scope === acceptedDisplayScope() ? cardHistory.value.maps.get(item.id) : undefined
+      if (previous.cached_at != null && previous.cached_releases.length && (!history || !sameMapRefreshTarget(previous, history))) {
+        saveCardHistory(item.id, browseOnlyMap(previous))
+      }
+      patchMap(item.id, {
+        cached_releases: [],
+        pending_catalog_commit: false,
+        latest_release: null,
+        latest_tag: null,
+        latest_package_uploaded_at: null,
+        cached_release_count: 0,
+        cached_at: null,
+        preview_installable_tags: undefined,
+        catalog_release_ready: false,
+        last_error: message,
+      })
+    },
     errorText: (_item, reason) => backendMessageOf(reason),
     waitForPreparation: !catalogIsCurrent,
   }
@@ -376,39 +503,62 @@ async function refreshReleases(
     /** This action already expanded release-tags from its repository snapshot. */
     sourcePrepared?: boolean
     boundIds?: ReadonlySet<string>
+    catalog?: CatalogFallbackScope
     isCurrent?: () => boolean
     deferFinalize?: boolean
   } = {},
 ): Promise<RefreshOutcome> {
-  if (demoActive.value) return { trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
+  const ticket = state.generation.value
+  const unavailable = () => demoActive.value || state.schedulingPaused.value || ticket !== state.generation.value
+  const skipped = (): RefreshOutcome => ({ trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() })
+  if (unavailable()) return skipped()
   const developerIds = new Set(list.flatMap(map => map.source_id?.startsWith('dev-') ? [map.source_id] : []))
   if (developerIds.size) {
     const jobs = await Promise.allSettled([...developerIds].map(refreshDeveloperMap))
     return { trigger: options.trigger ?? 'partial', refreshed: jobs.filter(r => r.status === 'fulfilled').length,
       updated: 0, errors: jobs.flatMap(r => r.status === 'rejected' ? [backendMessageOf(r.reason)] : []), finishedAt: Date.now() }
   }
+  if (options.passId === undefined && list.length && mapsGeneration.value !== ticket) {
+    // A failed selection keeps the old cards visible. Recheck their exact declarations on retry.
+    await loadMaps()
+    if (unavailable() || mapsGeneration.value !== ticket) return skipped()
+  }
   const priorityIds = options.priorityIds ?? new Set(
     useLevelSetScan().levelSets.value.flatMap(set => mapSourcesForInstalledMap(set, maps.value).map(map => map.id)),
   )
   const passId = options.passId ?? newPassId()
-  const explicit = options.trigger === 'single' && options.passId === undefined && list.length === 1
-  const available = list.filter((map) => !isDemoId(map.id) && !installing.value[map.id]
-    && (!map.region_alternative || explicit || options.boundIds?.has(map.id)))
+  const exact = options.trigger === 'bound' || options.boundIds !== undefined
+  const detached = (item: MapInfo) => item.release_history_only && options.catalog?.proofs.has(item.id)
+    && !maps.value.some(map => map.id === item.id)
+  const available = list.flatMap(requested => {
+    const item = exact ? requested : retryAnchor(requested)
+    if (isDemoId(item.id) || installing.value[item.id]) return []
+    if (exact) return !item.region_alternative || options.boundIds?.has(item.id) ? [item] : []
+    if (detached(item)) return [item]
+    const map = knownMaps.value.get(item.id)
+    if (!map || !sameMapRefreshTarget(map, item)) return []
+    if (map.region_alternative && (options.catalog || (options.trigger !== 'single'
+      && !mapGroups.value.some(group => group.refreshOrder.includes(map))))) return []
+    if (options.sourcePrepared && map.release_derived && !map.region_alternative) return [map]
+    return isEligibleMapTarget(map, options.catalog) ? [map] : []
+  })
   // The normal source pass has not refreshed the other region's release-tags tree.
-  const prepared = options.sourcePrepared ? available.filter(map => map.release_derived && !map.region_alternative) : []
-  const result = await runReleaseBatch<MapInfo, MapInfo>({
-    state,
-    concurrencyKey: map => map.provider,
-    // 正在安装的不能同时刷：安装要替换目录，刷新会读它的元数据
-    items: available.filter(map => !options.sourcePrepared || !map.release_derived || map.region_alternative),
-    ...mapReleaseSpec(passId, options.force, options.isCurrent),
+  const wasPrepared = (map: MapInfo) => options.sourcePrepared && map.release_derived && !map.region_alternative && !detached(map)
+  const prepared = available.filter(wasPrepared)
+  const batch = {
+    items: available.filter(map => !wasPrepared(map)),
+    ...mapReleaseSpec(passId, options.force, options.isCurrent,
+      exact ? undefined : item => !!onlineMapTarget(item, options.catalog), options.catalog),
     trigger: options.trigger ?? 'partial',
     prioritize: priorityIds && priorityIds.size
-      ? (items) => prioritizeByIds(items, priorityIds)
+      ? (items: readonly MapInfo[]) => prioritizeByIds(items, priorityIds)
       : undefined,
     finalize: options.deferFinalize ? undefined : syncDependencySnapshots,
     countUpdated: options.countUpdated,
-  })
+  }
+  const result = await (exact
+    ? runReleaseBatch<MapInfo, MapInfo>({ state, concurrencyKey: map => map.provider, ...batch })
+    : fallback.runBatch(batch))
   return {
     ...result,
     refreshed: result.refreshed + prepared.length,
@@ -430,8 +580,9 @@ export interface MapBoundRefreshSummary {
  * the shared repository snapshot; ordinary single-map sources use the same API
  * refresh queue. Failed nodes stay empty and never roll successful siblings back. */
 async function prepareMapSources(passId: string, options: {
-  force?: boolean; sourceId?: string; preparedIds?: Set<string>
+  force?: boolean; sourceId?: string; preparedIds?: ShallowRef<ReadonlySet<string>>
   onOrdinaryMaps?: (maps: MapInfo[]) => void; preserveIds?: ReadonlySet<string>; onFailure?: () => void
+  onCommitted?: (proofs: readonly MapReleaseFallback[], includes: (map: MapInfo) => boolean) => void
 } = {}): Promise<string[]> {
   if (demoActive.value) return []
   const { force = false, sourceId, preparedIds } = options
@@ -443,6 +594,9 @@ async function prepareMapSources(passId: string, options: {
   const previousNodes = sourceTree.nodes.value
   const previousNodesById = new Map(previousNodes.map(node => [node.id, node]))
   const previousGeneration = mapsGeneration.value
+  const savedOrdinary = new Map(previousGeneration === ticket ? previous
+    .filter(map => !map.release_derived && map.cached_at != null && map.cached_releases.length)
+    .map(map => [map.id, map]) : [])
   let rootReady = !!branch
   let acceptProgress = true
   let catalogCommitted = false
@@ -465,9 +619,23 @@ async function prepareMapSources(passId: string, options: {
       sourceTree.replace(replaceScopedItems(sourceTree.nodes.value, nodes, node => scope.has(node.id)))
     } else sourceTree.replace(nodes)
   }
-  const applyHistory = ({ history_maps: incoming = [], history_source_ids, nodes, data_provider }: MapTreeProgress, settled = false) => {
+  const applyHistory = ({ maps: declared, history_maps: incoming = [], history_source_ids, nodes, data_provider }: MapTreeProgress, settled = false) => {
     // The accepted source tree may have fallen back before reloadConfig learns its provider.
     const receivedScope = displayScope(data_provider)
+    if (receivedScope === historyScope && savedOrdinary.size) {
+      // A provisional declaration can otherwise lose its saved version before its Release request starts.
+      const histories = cardHistory.value?.scope === receivedScope ? cardHistory.value.maps : undefined
+      let retained: Map<string, MapInfo> | undefined
+      for (const map of declared) {
+        const saved = savedOrdinary.get(map.id)
+        const history = histories?.get(map.id)
+        if (!saved || map.enabled === false || map.release_derived || (!map.pending_catalog_commit && !map.last_error)
+          || map.cached_releases.length || (scope && (!map.source_id || !scope.has(map.source_id)))
+          || !sameMapRefreshTarget(saved, map) || (history && sameMapRefreshTarget(history, map))) continue
+        ;(retained ??= new Map(histories)).set(map.id, browseOnlyMap(saved))
+      }
+      if (retained) cardHistory.value = { scope: receivedScope, maps: retained }
+    }
     const known = sourceHistory.value?.scope === receivedScope ? sourceHistory.value.maps : []
     const statuses = new Map(nodes.map(node => [node.id, node]))
     const next: MapInfo[] = incoming.map(map => ({ ...map, last_error: statuses.get(map.source_id ?? '')?.error ?? map.last_error }))
@@ -519,10 +687,8 @@ async function prepareMapSources(passId: string, options: {
       maps.value = keepFresh(incoming)
       mapsGeneration.value = ticket
     }
-    if (preparedIds) {
-      preparedIds.clear()
-      for (const map of incoming) if (!scope || !!map.source_id && scope.has(map.source_id)) preparedIds.add(map.id)
-    }
+    if (preparedIds) preparedIds.value = new Set(incoming
+      .filter(map => !scope || !!map.source_id && scope.has(map.source_id)).map(map => map.id))
   }
   const discard = () => {
     acceptProgress = false
@@ -566,6 +732,7 @@ async function prepareMapSources(passId: string, options: {
     apply(result.maps)
     applyHistory(result, true)
     commitCatalog(result.excluded_map_identities)
+    options.onCommitted?.(result.release_fallbacks ?? [], map => !scope || !!map.source_id && scope.has(map.source_id))
     return sourceTree.nodes.value.flatMap(node => node.error && (!scope || scope.has(node.id)) ? [backendMessageOf(node.error)] : [])
   } catch (reason) {
     acceptProgress = false
@@ -573,7 +740,7 @@ async function prepareMapSources(passId: string, options: {
     // An IPC/save failure cannot leave the last uncommitted Channel cards actionable.
     options.onFailure?.()
     discard()
-    preparedIds?.clear()
+    if (preparedIds) preparedIds.value = new Set()
     return [backendMessageOf(reason)]
   } finally {
     acceptProgress = false
@@ -602,7 +769,7 @@ async function refreshBoundMaps(options: { countUpdated?: () => number } = {}): 
 /** Explicit lookup only. A provider change or a more recent catalog write wins. */
 async function discoverSources(map: MapInfo) {
   if (demoActive.value || isDemoId(map.id) || !map.source_id || map.source_id.startsWith('dev-')
-    || !map.enabled || anyRefreshing.value || installing.value[map.id]) return
+    || map.release_history_only || !map.enabled || anyRefreshing.value || installing.value[map.id]) return
   const ticket = state.generation.value
   const revision = ++mapsRevision
   const current = () => ticket === state.generation.value && revision === mapsRevision && !demoActive.value
@@ -624,13 +791,14 @@ async function discoverSources(map: MapInfo) {
   })
 }
 
-async function refreshSource(node: { id: string }) {
+async function refreshSource(node: { id: string }, onlyIds?: ReadonlySet<string>) {
   if (demoActive.value || isDemoId(node.id) || anyRefreshing.value) return
   if (node.id.startsWith('dev-')) {
     await refreshDeveloperMap(node.id).catch(reason => message?.error(backendMessageOf(reason)))
     return
   }
-  const result = await refreshMapCatalog({ trigger: 'partial', sourceId: node.id })
+  const result = await refreshMapCatalog({ trigger: 'partial', sourceId: node.id,
+    selects: onlyIds ? map => onlyIds.has(map.id) : undefined })
   if (result.errors.length) message?.error(result.errors[0])
 }
 
@@ -645,13 +813,17 @@ function refreshMapCatalog(options: {
 }): Promise<RefreshOutcome> {
   const { sourceId, selects = () => true, force, priorityIds, boundIds, trigger } = options
   const passId = newPassId()
-  const preparedIds = new Set<string>()
+  const preparedIds = shallowRef<ReadonlySet<string>>(new Set())
   const started = new Set<string>()
   const jobs: Promise<RefreshOutcome>[] = []
   const ticket = state.generation.value
   let sourceFailed = false
-  const isCurrent = () => !sourceFailed && ticket === state.generation.value
-  const releaseOptions = { force, priorityIds, boundIds, trigger: 'single' as const, passId, deferFinalize: true, isCurrent }
+  const isCurrent = () => !sourceFailed && ticket === state.generation.value && !state.schedulingPaused.value && !demoActive.value
+  let finishCommit = () => {}
+  const catalog: CatalogFallbackScope | undefined = trigger === 'bound' ? undefined : {
+    ids: preparedIds, isCurrent, proofs: new Map(), committed: new Promise(resolve => { finishCommit = resolve }),
+  }
+  const releaseOptions = { force, priorityIds, boundIds, trigger: 'single' as const, passId, deferFinalize: true, isCurrent, catalog }
   const prepare = () => prepareMapSources(passId, {
     sourceId, force, preparedIds, preserveIds: started,
     onOrdinaryMaps: incoming => {
@@ -660,13 +832,34 @@ function refreshMapCatalog(options: {
       if (fresh.length) jobs.push(refreshReleases(fresh, releaseOptions))
     },
     onFailure: () => { sourceFailed = true },
+    onCommitted: (proofs, includes) => {
+      if (!catalog) return
+      for (const proof of proofs) {
+        if (includes(proof.anchor) && selects(proof.anchor) && proof.anchor.id === proof.map_id
+          && proof.anchor.source_id === proof.source_id) catalog.proofs.set(proof.map_id, proof)
+      }
+      const present = new Set(maps.value.map(map => map.id))
+      updateFallbackBrowse((anchors, pages) => {
+        for (const [id, map] of anchors) if (includes(map)) anchors.delete(id)
+        for (const [id, { anchor }] of pages) {
+          if (includes(anchor) && !started.has(anchor.id) && !catalog.proofs.has(anchor.id)) pages.delete(id)
+        }
+        for (const proof of catalog.proofs.values()) if (!present.has(proof.map_id)) anchors.set(proof.map_id, proof.anchor)
+      })
+      finishCommit()
+    },
   })
+  if (catalog) catalogFallbackScope.value = catalog
   return runSourceReleaseRefresh({
     state,
     trigger,
-    prepare: () => sourceId ? state.runSource(sourceId, prepare) : prepare(),
+    prepare: () => (sourceId ? state.runSource(sourceId, prepare) : prepare()).finally(finishCommit),
     refresh: async () => {
-      const remainder = maps.value.filter(map => preparedIds.has(map.id) && !started.has(map.id) && selects(map))
+      const remainder = maps.value.filter(map => preparedIds.value.has(map.id) && !started.has(map.id) && selects(map))
+      for (const id of catalog?.proofs.keys() ?? []) {
+        const anchor = browseState.value?.anchors.get(id)
+        if (anchor && !started.has(id)) remainder.push(anchor)
+      }
       if (remainder.length) jobs.push(refreshReleases(remainder, { ...releaseOptions, sourcePrepared: true }))
       const outcomes = await Promise.all(jobs)
       if (isCurrent()) await syncDependencySnapshots()
@@ -678,6 +871,8 @@ function refreshMapCatalog(options: {
         finishedAt: Date.now(),
       }
     },
+  }).finally(() => {
+    if (catalogFallbackScope.value === catalog) catalogFallbackScope.value = undefined
   })
 }
 
@@ -695,8 +890,19 @@ async function refreshAll(
 const onlineMaps = computed(() => [...maps.value, ...developerMaps.value])
 const displayMaps = computed(() => {
   const scope = acceptedDisplayScope()
-  return onlineMapReleaseHistory(onlineMaps.value, sourceHistory.value?.scope === scope ? sourceHistory.value.maps : [],
+  const display = onlineMapReleaseHistory(onlineMaps.value, sourceHistory.value?.scope === scope ? sourceHistory.value.maps : [],
     cardHistory.value?.scope === scope ? cardHistory.value.maps : new Map())
+  const browse = browseState.value
+  if (!browse) return display
+  const byId = new Map(display.map(map => [map.id, map]))
+  for (const [id, map] of browse.anchors) if (!byId.has(id)) byId.set(id, map)
+  for (const [id, { anchor, page }] of browse.pages) {
+    const currentAnchor = byId.get(anchor.id)
+    const currentPeer = byId.get(id)
+    if (currentAnchor && sameMapRefreshTarget(currentAnchor, anchor)
+      && (!currentPeer || sameMapRefreshTarget(currentPeer, page))) byId.set(id, page)
+  }
+  return [...byId.values()]
 })
 const onlineSourceNodes = computed(() => [...sourceNodes.value, ...developerNodes.value])
 
@@ -728,9 +934,13 @@ export function useMapSources() {
       discardMapPreview?.()
       sourceHistory.value = undefined
       cardHistory.value = undefined
+      fallbackBrowse.value = undefined
     },
     whenIdle: state.whenIdle,
     refreshSource,
+    retryAnchor,
+    fallbackActive: (map: MapInfo) => fallback.active(retryAnchor(map)),
+    fallbackSelection: fallback.selection, fallbackAttempt: fallback.pendingAttempt,
     refreshReleases,
     waitForInstallRelease,
     refreshBoundMaps,

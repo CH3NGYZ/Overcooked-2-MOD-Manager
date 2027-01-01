@@ -5,6 +5,7 @@ use crate::map_level_names::LevelName;
 use crate::models::MapRepositoryConfig;
 use crate::models::ReleaseAsset;
 use crate::models::ReleaseInfo;
+use crate::models::ReleaseRefreshError;
 
 /// 刷新一个地图仓库的 Release 列表（tag 模式下返回合成的版本列表）。
 ///
@@ -13,7 +14,9 @@ pub(crate) async fn fetch_map_release_data(
     ctx: &MapSourceContext<'_>,
     map: &MapRepositoryConfig,
 ) -> Result<MapRepositoryConfig, String> {
-    fetch_map_release_pages(ctx, map, None).await
+    fetch_map_release_pages(ctx, map, None)
+        .await
+        .map_err(ReleaseRefreshError::into_message)
 }
 
 pub(crate) type MapReleasePageObserver<'a> =
@@ -23,7 +26,7 @@ pub(crate) async fn fetch_map_release_pages(
     ctx: &MapSourceContext<'_>,
     map: &MapRepositoryConfig,
     observer: Option<&MapReleasePageObserver<'_>>,
-) -> Result<MapRepositoryConfig, String> {
+) -> Result<MapRepositoryConfig, ReleaseRefreshError> {
     let probe = crate::releases::RepositoryRequest::from(map);
     let previous_tag_times =
         crate::releases::tag_times_from_releases(&map.cached_releases, map_tag(map));
@@ -50,7 +53,7 @@ pub(crate) async fn fetch_map_release_pages(
         observer.map(|_| &publish as &crate::release_cache::ReleasePageReader<'_>),
     )
     .await?;
-    project_map_snapshot(map, &releases, Some(expires_at))
+    project_map_snapshot(map, &releases, Some(expires_at)).map_err(ReleaseRefreshError::from)
 }
 
 fn project_map_snapshot(

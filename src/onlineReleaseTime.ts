@@ -51,7 +51,7 @@ export function mapVersionTime(map: Pick<MapInfo, 'latest_package_uploaded_at' |
     return { timestamp: uploadedAt, source: 'asset-uploaded', highlight: true }
   }
 
-  const release = map.latest_release ?? map.cached_releases.find(entry => entry.tag_name === map.latest_tag)
+  const release = map.latest_release ?? map.cached_releases?.find(entry => entry.tag_name === map.latest_tag)
   const tagTime = parseTimestamp(release?.tag_created_at)
   if (tagTime === null) return null
   const shared = !!release?.shared_release_tag

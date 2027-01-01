@@ -4,7 +4,7 @@ import { createSourceTreeState, replaceScopedItems, sourceActivity, sourceDescen
 import type { RuntimeRefreshState } from '../modRuntimeStatus'
 import { modUpdateAvailable } from '../statusTags'
 import { createRefreshState, type RefreshOutcome, type RefreshTrigger } from '../refreshState'
-import { refreshReleaseItem, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
+import { createReleaseSourceFallback, refreshReleaseItem, runReleaseBatch, runSourceReleaseRefresh, type ReleaseFetchSpec } from '../releaseRefresh'
 import { pickI18n } from '../i18n'
 import { backendMessageOf, translateBackendMessage } from '../locale/backend'
 import { useDashboard } from './useDashboardStore'
@@ -16,6 +16,7 @@ import {
 } from '../repositoryAvailability'
 import type { ModRepository, ModRepositoryReleaseSnapshot, PublicConfig, ReleaseInfo, RepositorySource } from '../types'
 import { modReleaseBinding, releaseDisplayScope } from '../onlineReleaseHistory'
+import { onlineModGroups } from '../onlineSourceGroups'
 
 /**
  * 仓库刷新引擎（模块级单例）。
@@ -140,6 +141,27 @@ const visibleRepositories = computed(() => (dashboardStore.config.value?.reposit
     const history = historyFor(repo)
     return history ? { ...repo, cached_releases: history.releases, cached_releases_complete: false, release_history_only: true } : repo
   }))
+const onlineConfig = computed(() => {
+  const config = dashboardStore.config.value
+  if (!config || demoActive.value) return null
+  return { ...config, repositories: visibleRepositories.value.filter(repo => !isDemoId(repo.id)), repository_sources: visibleSources.value }
+})
+const onlineGroups = computed(() => {
+  const config = onlineConfig.value
+  if (!config) return []
+  const current = config.repositories.filter(repo => modRepositoryIsAvailable(repo, config.repository_sources, config.region, config.platform))
+  return onlineModGroups(current, config, dashboardStore.mods.value)
+})
+const onlineBinding = (repo: ModRepository) => JSON.stringify([modReleaseBinding(repo), repositoryGroupKey(repo), repo.cross_region_for])
+const onlineBindings = computed(() => new Map(onlineGroups.value.flatMap(group =>
+  group.refreshOrder.map(repo => [repo.id, onlineBinding(repo)] as const))))
+const isOnlineTarget = (repo: ModRepository) => onlineBindings.value.get(repo.id) === onlineBinding(repo)
+const fallback = createReleaseSourceFallback<ModRepository>(state, {
+  groups: () => onlineGroups.value,
+  scope: displayScope,
+  binding: onlineBinding,
+})
+
 watch([anyRefreshing, dashboardStore.modsStatus, dashboardStore.mods, dashboardStore.config],
   ([busy, status]) => {
     dashboardStore.invalidateModUpdates()
@@ -181,8 +203,8 @@ function store() {
  * Release 结果逐条写回，版本判定直接使用本地扫描快照，不重扫 DLL。
  * 只有右下角整批刷新显式传 force；其它入口复用五分钟缓存。
  */
-function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchSpec<ModRepository, ModRepositoryReleaseSnapshot> {
-  const force = options.force ?? false
+function repositoryReleaseSpec(options: { force?: boolean; online?: boolean } = {}): ReleaseFetchSpec<ModRepository, ModRepositoryReleaseSnapshot> {
+  const { force = false, online = false } = options
   const skipped = new Set<string>()
   const scope = displayScope()
   const currentRepository = (item: ModRepository) => {
@@ -191,7 +213,11 @@ function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchS
     return dashboardStore.config.value?.repositories.find(repo => repo.id === item.id && modReleaseBinding(repo) === binding)
   }
   return {
-    fetch: (item) => {
+    fetch: (item, onPage?: () => void) => {
+      if (online && (demoActive.value || !currentRepository(item) || !isOnlineTarget(item))) {
+        skipped.add(item.id)
+        return Promise.reject(new Error('source.repositoryConfigChanged'))
+      }
       if (demoActive.value || isDemoId(item.id)) {
         skipped.add(item.id)
         return Promise.resolve({ cached_releases: item.cached_releases ?? [], cached_releases_complete: item.cached_releases_complete === true,
@@ -203,6 +229,7 @@ function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchS
         const next = new Map(modHistory.value)
         next.set(item.id, { scope, binding: modReleaseBinding(item), releases: page.history ?? page.releases })
         modHistory.value = next
+        if (page.page > 0 && page.releases.length) onPage?.()
       }).finally(() => { pending = false })
     },
     apply: (item, snapshot) => {
@@ -216,17 +243,20 @@ function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchS
     },
     // The page history stays online; failure never replaces the trusted list.
     fail: (item, message) => {
-      if (currentRepository(item)) patchRepository(item.id, { last_error: message })
+      if (!skipped.has(item.id) && currentRepository(item)) patchRepository(item.id, { last_error: message })
     },
     // 原因来自后端，可能是 tag —— 拼进展示串之前必须翻译
     errorText: (item, reason) => `${item.name}: ${backendMessageOf(reason)}`,
   }
 }
 
-/** 单仓刷新（「刷一个回来一个」的最小单位）。 */
-async function refreshOne(repo: ModRepository, force = false): Promise<string | null> {
+/** The local card shares this entry point; only an online action may select a peer. */
+async function refreshOne(repo: ModRepository, force = false, { online = false } = {}): Promise<string | null> {
   if (demoActive.value || isDemoId(repo.id)) return null
-  return refreshReleaseItem(state, repo, repositoryReleaseSpec({ force }))
+  const spec = repositoryReleaseSpec({ force, online })
+  if (!online) return refreshReleaseItem(state, repo, spec)
+  if (repo.download_mode !== 'release' || !isOnlineTarget(repo)) return null
+  return fallback.refreshOne(repo, spec)
 }
 
 /** The install solver identifies the exact eligible repository. Do not start a source pass. */
@@ -274,7 +304,7 @@ function patchRepository(repositoryId: string, patch: Partial<ModRepository>) {
  */
 async function runRepositoryBatch(
   repos: ModRepository[],
-  options: { force?: boolean; trigger?: RefreshTrigger } = {},
+  options: { force?: boolean; trigger?: RefreshTrigger; exact?: boolean } = {},
 ): Promise<RefreshOutcome> {
   if (demoActive.value) return { trigger: options.trigger ?? 'partial', refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
   const { mods } = store()
@@ -282,16 +312,17 @@ async function runRepositoryBatch(
    * 仓库文件（RAW）模式没有 Release 可刷，直接跳过，不当成失败上报。
    * 已安装优先让用户自己装的仓库先出结论。
    */
-  const refreshable = repos.filter((repo) => !isDemoId(repo.id) && repo.download_mode !== 'repository_file')
-  return runReleaseBatch<ModRepository, ModRepositoryReleaseSnapshot>({
-    state,
+  const refreshable = repos.filter(repo => !isDemoId(repo.id) && repo.download_mode !== 'repository_file'
+    && (options.exact || isOnlineTarget(repo)))
+  const batch = {
     items: refreshable,
-    ...repositoryReleaseSpec({ force: options.force }),
+    ...repositoryReleaseSpec({ force: options.force, online: !options.exact }),
     trigger: options.trigger ?? 'partial',
-    prioritize: (items) => prioritizeInstalledModRepositories([...items], mods.value),
+    prioritize: (items: readonly ModRepository[]) => prioritizeInstalledModRepositories([...items], mods.value),
     // Summarize the same local snapshot and Release results; no second API pass.
     countUpdated: () => store().mods.value.filter((mod) => modUpdateAvailable(mod, store().repositories.value)).length,
-  })
+  }
+  return options.exact ? runReleaseBatch<ModRepository, ModRepositoryReleaseSnapshot>({ state, ...batch }) : fallback.runBatch(batch)
 }
 
 /**
@@ -344,7 +375,7 @@ async function refreshBoundRepositories(): Promise<BoundRefreshSummary> {
         }
         targets.set(repo.id, repo)
       }
-      return runRepositoryBatch([...targets.values()], { trigger: 'single' })
+      return runRepositoryBatch([...targets.values()], { trigger: 'single', exact: true })
     },
   })
   return { refreshed: result.refreshed, updated: result.updated, targets: targets.size, errors: result.errors }
@@ -609,6 +640,7 @@ export function useModRepositoryRefresh() {
     sourceNodes: sourceTree.nodes,
     visibleRepositories,
     visibleSources,
+    onlineConfig,
     preparingSources: computed(() => !demoActive.value && state.preparingAllSources.value),
     refreshing, queued, sourceRefreshing,
     refreshingAll: computed(() => !demoActive.value && refreshingAll.value), entryStateUnavailable, runtimeState,
@@ -616,6 +648,7 @@ export function useModRepositoryRefresh() {
     anyRefreshing: computed(() => !demoActive.value && anyRefreshing.value),
     repositoriesLoading: computed(() => !demoActive.value && repositoriesLoading.value),
     outcome: computed(() => demoActive.value ? null : outcome.value), lastErrors, startupRefreshPending,
+    fallbackActive: fallback.active, fallbackSelection: fallback.selection, fallbackAttempt: fallback.pendingAttempt,
     refreshOne, refreshInstallDependency, refreshMany, refreshBoundRepositories,
     refreshSource, refreshSourceChain, refreshSourceDocuments, refreshEverything,
     invalidateRefresh: () => { state.invalidate(); modHistory.value = new Map() }, whenIdle: state.whenIdle,

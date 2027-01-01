@@ -84,6 +84,7 @@ async fn release_integrity(
         None,
     )
     .await
+    .map_err(crate::models::ReleaseRefreshError::into_message)
     {
         Ok(releases) => releases,
         Err(error) => {

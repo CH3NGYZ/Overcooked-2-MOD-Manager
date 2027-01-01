@@ -11,7 +11,7 @@ use super::transport::api_target_kind;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
 use super::transport::{fetch_api_with_retries, fetch_release_api_with_retries};
 use crate::models::Provider;
-use crate::models::ReleaseInfo;
+use crate::models::{ReleaseInfo, ReleaseRefreshError};
 #[cfg(test)]
 use crate::network_policy::NetworkPolicy;
 use crate::providers::repository_file_url;
@@ -48,6 +48,7 @@ pub(crate) async fn cached_releases_with_expiry(
         None,
     )
     .await
+    .map_err(ReleaseRefreshError::into_message)
 }
 
 pub(crate) async fn cached_releases_with_pages(
@@ -61,7 +62,7 @@ pub(crate) async fn cached_releases_with_pages(
     previous_tag_times: Option<&crate::release_cache::TagTimes>,
     display_scope: crate::models::DataProvider,
     observer: PageObserver<'_>,
-) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
+) -> Result<(Arc<Vec<ReleaseInfo>>, i64), ReleaseRefreshError> {
     cached_releases_with_pages_limit(
         cache,
         client,
@@ -90,14 +91,15 @@ pub(crate) async fn cached_releases_with_pages_limit(
     max_release: Option<u32>,
     display_scope: Option<crate::models::DataProvider>,
     observer: PageObserver<'_>,
-) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
+) -> Result<(Arc<Vec<ReleaseInfo>>, i64), ReleaseRefreshError> {
     let initial = resolve_release_route(repo, region, token, RELEASE_PAGE_SIZE)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ReleaseRefreshError::first_page(error.to_string()))?;
     let page_size = max_release
         .filter(|limit| *limit < initial.route.release_perpage)
         .unwrap_or(initial.route.release_perpage);
     let ResolvedReleaseRoute { route, first, key } =
-        resolve_release_route(repo, region, token, page_size).map_err(|error| error.to_string())?;
+        resolve_release_route(repo, region, token, page_size)
+            .map_err(|error| ReleaseRefreshError::first_page(error.to_string()))?;
     // Catalogue readers pass tag history; document integrity probes stay v5-only.
     let allow_web_fallback = route.allows_web_fallback(previous_tag_times.is_some());
     let mut key = web_api_cache_key(key, allow_web_fallback);

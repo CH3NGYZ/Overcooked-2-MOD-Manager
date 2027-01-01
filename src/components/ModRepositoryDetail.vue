@@ -54,7 +54,7 @@ const props = withDefaults(defineProps<{
   repositories: () => [],
 })
 /** install 携带选中的 tag 与资产（未选则用最新 / 按资产规则自动选）。 */
-const emit = defineEmits<{ close: []; install: [tag?: string, asset?: string]; refresh: []; back: [] }>()
+const emit = defineEmits<{ close: []; install: [tag?: string, asset?: string]; refresh: []; back: []; 'update:tab': [value: 'info' | 'install'] }>()
 
 /** 依赖表里的跳转：与卡片上的「缺依赖」标签同一个入口（安装页 + `focus` 高亮）。 */
 const { linkToModRepository } = useModRepositoryLink()
@@ -212,6 +212,7 @@ const selectedReleaseIsPrerelease = computed(() => {
     :install-label="switchingSource ? t('mapVersion.switchSource') : undefined"
     :install-guide="guided ? installGuide : undefined" :guide-ready="guideReady" :action-disabled="exactTagMissing"
     :action-hint="exactTagMissing ? t(guided ? 'tools.dependencyTargetUnavailable' : 'modsOnline.requestedReleaseUnavailable') : ''"
+    @update:tab="emit('update:tab', $event)"
     @update:version="selectVersion"
     @update:asset="(value: string) => (selectedAssetName = value)"
     @dependency-jump="openDependencyJump"

@@ -64,6 +64,12 @@ export interface RefreshOutcome {
   finishedAt: number
 }
 
+/** Keep a listing failure distinct from stale configuration or a failed save. */
+export type RefreshFailure = string | { message: string; releaseSourceFailed: true }
+export function refreshFailureMessage(failure: RefreshFailure | null): string | null {
+  return typeof failure === 'string' ? failure : failure?.message ?? null
+}
+
 export interface RefreshBatch<T> {
   items: readonly T[]
   /** 条目主键：用于去重、跳过正在刷的、以及结果里的 `refreshed` 计数。 */
@@ -76,7 +82,9 @@ export interface RefreshBatch<T> {
    * **条目自己的刷新标志由 worker 负责**（`setItemFlag`）：有的 worker 还要
    * 同时点亮别的状态（例如地图安装中），统一在这里代管反而会把那些语义吞掉。
    */
-  worker: (item: T) => Promise<string | null>
+  worker: (item: T) => Promise<RefreshFailure | null>
+  /** Runs after releasing the first source's slot; a next source gets its own slot. */
+  recover?: (item: T, failure: RefreshFailure) => Promise<RefreshFailure | null>
   trigger: RefreshTrigger
   /** 批次收尾（例如同步依赖快照），完成后才算结果。 */
   finalize?: () => Promise<void>
@@ -154,7 +162,8 @@ export interface RefreshState {
    * 最后一段。单条结果会被忽略（同 `runBatch` 的规则）。
    */
   publishOutcome: (value: RefreshOutcome) => void
-  refreshItem: (id: string, worker: () => Promise<string | null>, options?: { priority?: boolean; key?: string; signal?: AbortSignal }) => Promise<string | null>
+  refreshItem: (id: string, worker: () => Promise<RefreshFailure | null>,
+    options?: { priority?: boolean; key?: string; signal?: AbortSignal }) => Promise<RefreshFailure | null>
 }
 
 /** 批次级标志：只有这两种批次会占全局标志。 */
@@ -240,20 +249,20 @@ export function createRefreshState(concurrency: number): RefreshState {
 
   type Job = {
     ticket: number
-    promise: Promise<string | null>
+    promise: Promise<RefreshFailure | null>
     start: () => Promise<void>
     cancel: () => void
     promote: () => void
   }
   const jobs = new Map<string, Job>()
   const workerPools = new Map<string | undefined, { active: number; waiting: Job[] }>()
-  const enqueue = (id: string, key: string | undefined, worker: () => Promise<string | null>, priority = false) => {
+  const enqueue = (id: string, key: string | undefined, worker: () => Promise<RefreshFailure | null>, priority = false) => {
     const pool = workerPools.get(key) ?? { active: 0, waiting: [] }
     workerPools.set(key, pool)
     const ticket = generation.value
-    let settle!: (value: string | null) => void
+    let settle!: (value: RefreshFailure | null) => void
     let reject!: (reason: unknown) => void
-    const promise = new Promise<string | null>((resolve, fail) => { settle = resolve; reject = fail })
+    const promise = new Promise<RefreshFailure | null>((resolve, fail) => { settle = resolve; reject = fail })
     const dequeue = () => {
       const index = pool.waiting.indexOf(job)
       if (index < 0) return false
@@ -355,10 +364,14 @@ export function createRefreshState(concurrency: number): RefreshState {
     const submitted: Job[] = []
     beginBatch(batch.trigger)
     try {
-      for (const item of queue) submitted.push(enqueue(batch.idOf(item), batch.concurrencyKey?.(item), () => batch.worker(item)))
-      const results = await Promise.all(submitted.map(job => job.promise))
+      const results = await Promise.all(queue.map(item => {
+        const job = enqueue(batch.idOf(item), batch.concurrencyKey?.(item), () => batch.worker(item))
+        submitted.push(job)
+        return job.promise.then(failure => failure && ticket === generation.value && batch.recover
+          ? batch.recover(item, failure) : failure)
+      }))
       if (ticket !== generation.value) return { trigger: batch.trigger, refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
-      const errors = results.filter((error): error is string => !!error)
+      const errors = results.map(refreshFailureMessage).filter((error): error is string => !!error)
       await batch.finalize?.()
       if (ticket !== generation.value) return { trigger: batch.trigger, refreshed: 0, updated: 0, errors: [], finishedAt: Date.now() }
       const next: RefreshOutcome = {

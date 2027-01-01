@@ -202,9 +202,10 @@ test('a provider switch downloads one package before both real source engines re
   assert.equal(useDataProviderSwitch().switching.value, false)
 })
 
-test('switch waits for a busy old MOD request, skips its remaining queue, rejects its stale write, then refreshes both domains', async () => {
+test('switch waits for a busy old MOD request, skips its remaining queue, rejects its stale write, then refreshes both domains', async t => {
   const f = setup(), dashboard = useDashboard(), maps = useMapSources(), mods = useModRepositoryRefresh()
-  f.config = { ...f.config, repository_sources: [source('root'), source('child', 'root')], repositories: [repository('shared-id')] }
+  const repositories = [repository('shared-id'), ...Array.from({ length: 9 }, (_, i) => repository(`old-${i}`))]
+  f.config = { ...f.config, repository_sources: [source('root'), source('child', 'root')], repositories }
   await dashboard.loadBase()
   const old = deferred(), calls = []
   f.api.refreshModRepository = async (id, force) => {
@@ -212,10 +213,17 @@ test('switch waits for a busy old MOD request, skips its remaining queue, reject
     if (id === 'shared-id' || id.startsWith('old-')) { await old.promise; return { cached_releases: [{ tag_name: 'obsolete' }] } }
     return { cached_releases: [{ tag_name: 'new' }] }
   }
-  const oldBatch = mods.refreshMany([repository('shared-id'), ...Array.from({length: 9}, (_, i) => repository(`old-${i}`))])
+  const oldBatch = mods.refreshMany(repositories)
+  let pending
+  t.after(async () => {
+    old.resolve()
+    f.packageReady.resolve()
+    await oldBatch
+    await pending
+  })
   await tick()
   assert.equal(calls.length, 4)
-  const pending = useDataProviderSwitch().switchSelection({ data_provider: 'builtin' })
+  pending = useDataProviderSwitch().switchSelection({ data_provider: 'builtin' })
   await tick()
   assert.equal(f.calls.some(([kind]) => kind === 'toml'), false, 'new tree waits for the old batch to finish')
   old.resolve(); await oldBatch
@@ -300,6 +308,23 @@ test('package failure leaves both trusted source displays intact and never start
   assert.ok(f.calls.some(([kind, id]) => kind === 'mod-release' && id === 'after-failure'))
   assert.ok(f.calls.some(([kind]) => kind === 'map-release'))
   assert.equal(useDataProviderSwitch().switching.value, false)
+})
+
+test('retry after a failed provider package checks the current map declaration even when its ID is reused', async () => {
+  const f = setup(), dashboard = useDashboard(), maps = useMapSources()
+  await dashboard.loadBase(); await maps.loadMaps()
+  const original = maps.maps.value[0]
+  f.api.refreshNetworkConfig = async () => { throw Error('invalid package') }
+  assert.equal((await useDataProviderSwitch().switchSelection({ data_provider: 'gitee' })).ready, false)
+  assert.equal(maps.maps.value[0], original)
+
+  const replacement = { ...original, release_history_binding: 'different-pinned-tag' }
+  f.api.maps = async () => [replacement]
+  await maps.refreshReleases([original], { trigger: 'single' })
+  assert.deepEqual(maps.maps.value, [replacement])
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'map-release'), [])
+  await maps.refreshReleases([replacement], { trigger: 'single' })
+  assert.deepEqual(f.calls.filter(([kind]) => kind === 'map-release'), [['map-release', replacement.id, false]])
 })
 
 test('source switching rejects new single, group and full refresh work during package preparation and old-task drain', async () => {

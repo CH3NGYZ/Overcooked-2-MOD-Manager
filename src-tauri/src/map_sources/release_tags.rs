@@ -7,7 +7,7 @@ use super::progress::SourceObserver;
 use super::state::SourceLabel;
 use crate::config::ConfigError;
 use crate::models::MapRepositoryConfig;
-use crate::models::Provider;
+use crate::models::{Provider, ReleaseRefreshError};
 use crate::repository_sources::SourceLocation;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
@@ -39,7 +39,9 @@ pub(super) async fn load_release_tag_maps(
     origin: &SourceLocation,
     ctx: &MapSourceContext<'_>,
 ) -> Result<Vec<MapRepositoryConfig>, String> {
-    load_release_tag_maps_with_preview(declaration, label, builtin, origin, ctx, None).await
+    load_release_tag_maps_with_preview(declaration, label, builtin, origin, ctx, None)
+        .await
+        .map_err(ReleaseRefreshError::into_message)
 }
 
 pub(super) type ReleaseTagPreview<'a> =
@@ -52,7 +54,7 @@ pub(super) async fn load_release_tag_maps_with_preview(
     origin: &SourceLocation,
     ctx: &MapSourceContext<'_>,
     preview: Option<&ReleaseTagPreview<'_>>,
-) -> Result<Vec<MapRepositoryConfig>, String> {
+) -> Result<Vec<MapRepositoryConfig>, ReleaseRefreshError> {
     let probe = declaration_request(declaration);
     let mut previous_tag_times = BTreeMap::new();
     for previous in ctx.previous.iter().filter(|map| {

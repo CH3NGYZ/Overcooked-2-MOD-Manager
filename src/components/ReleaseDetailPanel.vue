@@ -128,6 +128,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** 关闭面板（头部右上角的关闭按钮）。 */
   close: []
+  'update:tab': [value: 'info' | 'install']
   /** 版本下拉变化。 */
   'update:version': [value: string]
   /** 资产下拉变化。 */
@@ -142,6 +143,7 @@ const emit = defineEmits<{
 
 /** 说明 / 下载安装；切换由面板自己持有，调用方换条目时用 `:key` 重置。 */
 const activeTab = ref<'info' | 'install'>(props.initialTab)
+watch(activeTab, tab => emit('update:tab', tab), { flush: 'sync' })
 function tabButtonProps(tab: typeof activeTab.value): HTMLAttributes {
   return {
     role: 'button', tabindex: 0, 'aria-pressed': activeTab.value === tab,

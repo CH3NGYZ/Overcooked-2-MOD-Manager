@@ -1,13 +1,20 @@
 use crate::app_state::AppState;
 use crate::map_sources::alternatives::{
     check_selection, discovery_anchor, map_is_selectable, preserve_other_region,
+    same_refresh_identity,
 };
-use crate::map_sources::progress::{MapTreeProgress, mark_install_preview};
+use crate::map_sources::progress::{
+    MapTreeProgress, first_page_failed, mark_install_preview, same_declaration,
+};
 use crate::map_sources::view::{map_history_to_info, map_to_info};
-use crate::models::{AppConfig, MapInfo, MapReleaseProgress, MapRepositoryConfig, Provider};
+use crate::models::{
+    AppConfig, MapInfo, MapReleaseProgress, MapRepositoryConfig, Provider, ReleaseRefreshError,
+};
 use crate::release_cache::freshness::RELEASE_CACHE_TTL_MS;
 use crate::release_cache::freshness::now_millis;
 use crate::releases;
+use futures_util::FutureExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::State;
 
 #[cfg(test)]
@@ -31,6 +38,12 @@ pub fn get_maps(state: State<'_, AppState>) -> Result<Vec<MapInfo>, String> {
 
 fn regional_info(map: &MapRepositoryConfig, region: &str) -> MapInfo {
     let mut info = map_to_info(map);
+    info.region_alternative = !crate::map_sources::map_is_available(map, region);
+    info
+}
+
+fn regional_history_info(map: &MapRepositoryConfig, region: &str) -> MapInfo {
+    let mut info = map_history_to_info(map);
     info.region_alternative = !crate::map_sources::map_is_available(map, region);
     info
 }
@@ -158,20 +171,21 @@ pub async fn refresh_map_sources(
                 let github_token = state.config.api_token(&config, &Provider::Github);
                 let gitee_token = state.config.api_token(&config, &Provider::Gitee);
                 let gitcode_token = state.config.api_token(&config, &Provider::Gitcode);
-                let observer = crate::map_sources::progress::SourceObserver::with_registry(
-                    move |progress| {
-                        let _ = on_update.send(progress);
-                    },
-                    state.map_source_registry.clone(),
-                    format!("{region}/{provider:?}"),
-                    &region,
-                )
-                .with_catalog_downloads(selection)
-                .with_catalog_releases(
-                    selection,
-                    pass_id.as_deref(),
-                    source_id.as_deref(),
-                );
+                let observer = {
+                    // A new catalog cannot revoke a fallback between its final check and save.
+                    let _guard = state.operation.lock().map_err(|_| "lock.poisoned")?;
+                    crate::map_sources::progress::SourceObserver::with_registry(
+                        move |progress| {
+                            let _ = on_update.send(progress);
+                        },
+                        state.map_source_registry.clone(),
+                        format!("{region}/{provider:?}"),
+                        &region,
+                    )
+                    .with_catalog_downloads(selection)
+                    .with_catalog_releases(selection, pass_id.as_deref(), source_id.as_deref())
+                    .with_release_fallbacks(selection, pass_id.as_deref())
+                };
                 let cache_pass = pass_id
                     .as_deref()
                     .map(crate::release_cache::map_action_pass);
@@ -259,7 +273,10 @@ pub async fn refresh_map_sources(
                     config.map_repositories.len(),
                     changed
                 );
-                Ok(observer.finish(catalog_info(config)))
+                let release_fallbacks = observer.commit_release_fallbacks(&config);
+                let mut progress = observer.finish(catalog_info(config));
+                progress.release_fallbacks = release_fallbacks;
+                Ok(progress)
             }),
         )
         .await
@@ -272,12 +289,13 @@ pub async fn refresh_map_releases(
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
+    fallback_from: Option<String>,
     on_update: tauri::ipc::Channel<MapReleaseProgress>,
-) -> Result<MapInfo, String> {
+) -> Result<MapInfo, ReleaseRefreshError> {
     let send = |page| {
         let _ = on_update.send(page);
     };
-    refresh_map_releases_progress(&state, map_id, force, pass_id, Some(&send)).await
+    refresh_map_releases_progress(&state, map_id, force, pass_id, fallback_from, Some(&send)).await
 }
 
 #[cfg(test)]
@@ -286,8 +304,8 @@ async fn refresh_map_releases_inner(
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
-) -> Result<MapInfo, String> {
-    refresh_map_releases_progress(state, map_id, force, pass_id, None).await
+) -> Result<MapInfo, ReleaseRefreshError> {
+    refresh_map_releases_progress(state, map_id, force, pass_id, None, None).await
 }
 
 async fn refresh_map_releases_progress(
@@ -295,9 +313,17 @@ async fn refresh_map_releases_progress(
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
+    fallback_from: Option<String>,
     on_page: Option<&(dyn Fn(MapReleaseProgress) + Sync)>,
-) -> Result<MapInfo, String> {
-    let (selection, mut config, pending) = {
+) -> Result<MapInfo, ReleaseRefreshError> {
+    let snapshot_info = |config: &AppConfig, map: &MapRepositoryConfig| {
+        if fallback_from.is_some() && !map_is_selectable(config, map) {
+            regional_history_info(map, &config.region)
+        } else {
+            regional_info(map, &config.region)
+        }
+    };
+    let (selection, mut config, pending, fallback_scope) = {
         // Read persisted entries and catalog commit status under the same lock as the save.
         let _guard = state.operation.lock().map_err(|_| "lock.poisoned")?;
         let selection = state.config.data_selection();
@@ -312,11 +338,20 @@ async fn refresh_map_releases_progress(
                 .map_source_registry
                 .active_catalog_releases(selection, &config.region),
         };
-        let pending = catalog.and_then(|catalog| match catalog.map(&map_id) {
-            Some((map, false)) => Some((catalog, map)),
-            _ => None,
-        });
-        (selection, config, pending)
+        let pending = catalog
+            .filter(|_| fallback_from.is_none())
+            .and_then(|catalog| match catalog.map(&map_id) {
+                Some((map, false)) => Some((catalog, map)),
+                _ => None,
+            });
+        let fallback_scope = state.map_source_registry.release_fallbacks(
+            selection,
+            &config.region,
+            pass_id.as_deref(),
+            false,
+            fallback_from.is_none(),
+        );
+        (selection, config, pending, fallback_scope)
     };
     let policy = config
         .network_policy
@@ -347,7 +382,37 @@ async fn refresh_map_releases_progress(
                 if crate::models::is_developer_source(map.source_id.as_deref()) {
                     return Err("source.repositoryConfigChanged".into());
                 }
-                if !map_is_selectable(&config, map) {
+                let current_fallback_scope = || {
+                    fallback_scope
+                        .as_ref()
+                        .filter(|scope| state.map_source_registry.current_release_fallbacks(scope))
+                };
+                let check_fallback = |latest: &AppConfig,
+                                      anchor: &str|
+                 -> Result<(), ReleaseRefreshError> {
+                    if state.config.data_selection() != selection
+                        || latest.region != config.region
+                        || latest.data_provider != config.data_provider
+                    {
+                        return Err("source.addressMismatch".into());
+                    }
+                    let scope = current_fallback_scope().ok_or("source.repositoryConfigChanged")?;
+                    let current =
+                        crate::level_sets::map_repository_by_id(&latest.map_repositories, &map_id)
+                            .ok_or("source.repositoryConfigChanged")?;
+                    scope.check(latest, anchor, current)?;
+                    if !same_declaration(map, current)
+                        || map.releases_cached_at != current.releases_cached_at
+                        || map.releases_cache_expires_at != current.releases_cache_expires_at
+                        || map.last_error != current.last_error
+                    {
+                        return Err("source.repositoryConfigChanged".into());
+                    }
+                    Ok(())
+                };
+                if let Some(anchor) = fallback_from.as_deref() {
+                    check_fallback(&config, anchor)?;
+                } else if !map_is_selectable(&config, map) {
                     return Err("source.repositoryUnavailableInRegion".into());
                 }
 
@@ -368,7 +433,7 @@ async fn refresh_map_releases_progress(
                         map.name,
                         map.cached_releases.len()
                     );
-                    let mut info = regional_info(map, &config.region);
+                    let mut info = snapshot_info(&config, map);
                     if pending.is_some() {
                         mark_install_preview(&mut info, map);
                     }
@@ -383,14 +448,40 @@ async fn refresh_map_releases_progress(
                 let cache_pass = pass_id
                     .as_deref()
                     .map(crate::release_cache::map_action_pass);
-                let preview = on_page.map(|_| {
+                let preview = on_page.filter(|_| fallback_from.is_none()).map(|_| {
                     state
                         .map_source_registry
                         .begin_map_pages(selection, &config.region, &map_id)
                 });
+                let fallback_page_sent = AtomicBool::new(false);
                 let publish = |live: Option<MapRepositoryConfig>,
                                history: Option<MapRepositoryConfig>| {
                     if state.config.data_selection() != selection {
+                        return;
+                    }
+                    if let Some(anchor) = fallback_from.as_deref() {
+                        // Replay history is never a winning page, and fallback pages never stage.
+                        if let (Some(send), Some(page)) = (on_page, live.as_ref())
+                            && !fallback_page_sent.load(Ordering::Relaxed)
+                            && page.enabled
+                            && same_refresh_identity(map, page)
+                            && page.cached_releases.iter().any(|release| {
+                                !release.draft
+                                    && crate::map_sources::select_map_stage_asset(
+                                        page, release, None,
+                                    )
+                                    .is_some_and(|asset| !asset.download_url.trim().is_empty())
+                            })
+                            && let Ok(_guard) = state.operation.lock()
+                            && let Ok(latest) = state.config.load()
+                            && check_fallback(&latest, anchor).is_ok()
+                            && !fallback_page_sent.swap(true, Ordering::Relaxed)
+                        {
+                            send(MapReleaseProgress {
+                                map: Some(regional_history_info(page, &latest.region)),
+                                history: None,
+                            });
+                        }
                         return;
                     }
                     let map = live.as_ref().map(|page| {
@@ -405,12 +496,9 @@ async fn refresh_map_releases_progress(
                         }));
                     }
                     if let Some(send) = on_page {
-                        let history = history.as_ref().map(|page| {
-                            let mut info = map_history_to_info(page);
-                            info.region_alternative =
-                                !crate::map_sources::map_is_available(page, &config.region);
-                            info
-                        });
+                        let history = history
+                            .as_ref()
+                            .map(|page| regional_history_info(page, &config.region));
                         send(MapReleaseProgress { map, history });
                     }
                 };
@@ -454,7 +542,7 @@ async fn refresh_map_releases_progress(
                     let Some((current, now_committed)) = catalog.map(&map_id) else {
                         return Err("source.repositoryConfigChanged".into());
                     };
-                    if !crate::map_sources::progress::same_declaration(map, &current) {
+                    if !same_declaration(map, &current) {
                         return Err("source.repositoryConfigChanged".into());
                     }
                     if !now_committed {
@@ -464,11 +552,16 @@ async fn refresh_map_releases_progress(
                                 let mut failed = map.clone();
                                 failed.cached_releases.clear();
                                 failed.cached_level_names.clear();
-                                failed.last_error = Some(error.clone());
+                                failed.last_error = Some(error.to_string());
                                 failed
                             }
                         };
                         catalog.store(map, refreshed.clone())?;
+                        if fetched.as_ref().err().is_some_and(first_page_failed)
+                            && let Some(scope) = current_fallback_scope()
+                        {
+                            scope.remember_pending(&refreshed);
+                        }
                         return fetched.map(|_| {
                             if let Some(preview) = &preview {
                                 preview.commit();
@@ -483,35 +576,44 @@ async fn refresh_map_releases_progress(
                         .iter()
                         .find(|entry| entry.id == map_id)
                         .ok_or("mapSource.mapMissing")?;
-                    if !crate::map_sources::progress::same_declaration(map, target) {
+                    if !same_declaration(map, target) {
                         return Err("source.repositoryConfigChanged".into());
                     }
                     config.map_repositories.retain(|entry| entry.id != map_id);
                     config.map_repositories.push(target.clone());
                 }
-                check_selection(&config, &latest, &map_id)?;
-                let Some(target) = latest
+                if let Some(anchor) = fallback_from.as_deref() {
+                    check_fallback(&latest, anchor)?;
+                } else {
+                    check_selection(&config, &latest, &map_id)?;
+                }
+                let Some(target_index) = latest
                     .map_repositories
-                    .iter_mut()
-                    .find(|entry| entry.id == map_id)
+                    .iter()
+                    .position(|entry| entry.id == map_id)
                 else {
                     return Err("mapSource.mapMissing".into());
                 };
+                let target = &mut latest.map_repositories[target_index];
                 match fetched {
                     Ok(refreshed) => {
                         if !crate::map_sources::alternatives::same_mapid(
                             refreshed.mapid.as_deref(),
                             target.mapid.as_deref(),
                         ) || !refreshed.enabled
+                            || (fallback_from.is_some()
+                                && !same_refresh_identity(target, &refreshed))
                         {
                             return Err("source.repositoryConfigChanged".into());
                         }
                         // release-tags declarations (version table, dependencies, labels)
                         // belong to the same API snapshot as the asset projection.
-                        crate::level_sets::preserve_installed_publications(
-                            &state.config.manifests_dir(),
-                            std::slice::from_ref(target),
-                        )?;
+                        if fallback_from.is_none() {
+                            crate::level_sets::preserve_installed_publications(
+                                &state.config.manifests_dir(),
+                                std::slice::from_ref(target),
+                            )?;
+                        }
                         if target.release_derived {
                             *target = refreshed;
                         } else {
@@ -521,7 +623,7 @@ async fn refresh_map_releases_progress(
                             target.releases_cache_expires_at = refreshed.releases_cache_expires_at;
                             target.last_error = refreshed.last_error;
                         }
-                        let info = regional_info(target, &latest.region);
+                        let info = snapshot_info(&latest, &latest.map_repositories[target_index]);
                         state
                             .config
                             .save(&latest)
@@ -531,19 +633,37 @@ async fn refresh_map_releases_progress(
                         }
                         Ok(info)
                     }
-                    Err(error) => {
-                        log::error!("地图 Release 刷新失败：地图={}，原因={}", map.name, error);
+                    Err(mut error) => {
+                        let message = error.to_string();
+                        log::error!("地图 Release 刷新失败：地图={}，原因={}", map.name, message);
                         target.cached_releases.clear();
                         target.cached_level_names.clear();
-                        target.last_error = Some(error.clone());
+                        target.last_error = Some(message);
                         state
                             .config
                             .save(&latest)
                             .map_err(|save| save.to_string())?;
+                        if fallback_from.is_none()
+                            && let ReleaseRefreshError::Listing {
+                                release_source_failed: true,
+                                map_candidates,
+                                ..
+                            } = &mut error
+                            && let Some(scope) = current_fallback_scope()
+                        {
+                            // A pending request that outlived the catalog uses its saved peers.
+                            let before = if pending.is_some() { &latest } else { &config };
+                            *map_candidates = scope.remember_card(
+                                before,
+                                &latest,
+                                &latest.map_repositories[target_index],
+                            );
+                        }
                         Err(error)
                     }
                 }
-            }),
+            })
+            .map(Ok),
         )
-        .await
+        .await?
 }

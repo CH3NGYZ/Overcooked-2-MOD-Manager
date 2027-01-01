@@ -401,10 +401,10 @@ export const api = {
    * 仓库的多个版本各要一次资产列表，后端按它把同批请求合并成一次。
    */
   refreshMapReleases: (mapId: string, force = false, passId?: string,
-    onProgress?: (page: MapReleaseProgress) => void) => {
+    onProgress?: (page: MapReleaseProgress) => void, fallbackFrom?: string) => {
     const onUpdate = new Channel<MapReleaseProgress>()
     onUpdate.onmessage = page => onProgress?.(page)
-    return invoke<MapInfo>('refresh_map_releases', { mapId, force, passId, onUpdate })
+    return invoke<MapInfo>('refresh_map_releases', { mapId, force, passId, ...(fallbackFrom ? { fallbackFrom } : {}), onUpdate })
   },
   /**
    * 暂存一次地图 Release 安装（下载资产并识别其中的关卡集）。

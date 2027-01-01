@@ -743,7 +743,14 @@ async fn load_release_lane(
         .await;
         let (loaded, status, error) = match result {
             Ok(loaded) => (Some(loaded), "ready", None),
-            Err(error) => (None, "error", Some(error)),
+            Err(error) => {
+                if super::progress::first_page_failed(&error)
+                    && let Some(observer) = ctx.observer
+                {
+                    observer.remember_failed_bundle(&target, ctx.config);
+                }
+                (None, "error", Some(error.into_message()))
+            }
         };
         let settle = |snapshot: &mut TreeSnapshot| {
             if let Some(loaded) = loaded {

@@ -1215,8 +1215,17 @@ export interface MapReleaseProgress {
   map?: MapInfo | null
   history?: MapInfo | null
 }
+export interface MapReleaseFallback {
+  source_id: string
+  map_id: string
+  candidate_ids: string[]
+  anchor: MapInfo
+  candidates: MapInfo[]
+}
 export interface MapTreeProgress {
   data_provider?: PublicConfig['data_provider']
+  /** Same-pass refresh permission, returned only after the catalog commit. */
+  release_fallbacks?: MapReleaseFallback[]
   nodes: SourceNode[]
   maps: MapInfo[]
   /** Whole-tree display history; never part of the committed catalog. */

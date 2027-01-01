@@ -15,7 +15,8 @@ import { useFocusHighlight, useLocalModLink } from '../crossLink'
 import { dependencyTagFor, relationStatusesForSubject, type RelationStatus } from '../modRelations'
 import { dependencyRowFromStatus, dependencyTagTitle, type DependencyRow } from '../dependencyRows'
 import { useDependencyNavigation } from '../composables/useDependencyNavigation'
-import { pickI18n, t } from '../i18n'
+import { locale, pickI18n, t } from '../i18n'
+import { packageReleaseBody } from '../packageReleaseNotes'
 import { tagColorFor } from '../theme'
 import { sourceMatchesRegion } from '../repositorySources'
 import { modRepositoryIsAvailable } from '../repositoryAvailability'
@@ -174,6 +175,16 @@ function openDetail(id: string, tab: 'info' | 'install' = 'info', tag?: string) 
   detailRequest.value = { id, tab, tag }
 }
 
+function pinDetailSource(tab: 'info' | 'install') {
+  const request = detailRequest.value
+  if (tab === 'install' && request?.tab === 'info') detailRequest.value = { ...request, tab }
+}
+
+function showFallbackDetail(id: string) {
+  const request = detailRequest.value
+  if (request?.tab === 'info' && !installing.value[request.id]) openDetail(id)
+}
+
 function runCardAction(repo: ModRepository) {
   if (installActionOf(repo) === 'refresh') {
     void refreshModRepository(repo)
@@ -195,11 +206,11 @@ function cardAction(repo: ModRepository): CardAction {
   }
 }
 
-/** 单仓刷新：与批量刷新共用引擎，只更新这一条仓库的缓存。 */
+/** 单仓刷新从当前展示的精确来源开始；只由引擎处理可用的备用来源。 */
 async function refreshModRepository(repo: ModRepository) {
   // 单条刷新复用未到期缓存；只有整批刷新会强制重读。
   if (isRefreshing(repo) || installing.value[repo.id] || repo.download_mode === 'repository_file') return
-  const error = await engine.refreshOne(repo)
+  const error = await engine.refreshOne(repo, false, { online: true })
   if (error) message.error(error)
 }
 
@@ -242,7 +253,7 @@ const repositories = computed<ModRepository[]>(() =>
   ),
 )
 const sourceGroups = computed(() => onlineModGroups(repositories.value.filter(repo => !isDuplicateOfOfficial(repo)),
-  demoActive.value ? undefined : config.value, mods.value))
+  engine.onlineConfig.value, mods.value))
 const candidates = computed(() => sourceGroups.value.flatMap(group => group.members))
 const detailRepo = computed(() => candidates.value.find(repo => repo.id === detailId.value) ?? null)
 
@@ -281,12 +292,11 @@ function repoName(repo: ModRepository) {
 function repoGroup(repo: ModRepository) {
   return pickI18n(repo.group_i18n, repo.group || '') || t('dialogs.ungrouped')
 }
-/**
- * 卡片简介：note_i18n 取当前语言，用统一的 Markdown 渲染取纯文本摘要
- * （卡片是摘要，完整 Markdown 在详情抽屉里渲染）。
- */
+/** 已确认的备用来源展示该版本的日志摘要；常规浏览保留简介。 */
 function repoNote(repo: ModRepository) {
-  return markdownSummary(pickI18n(repo.note_i18n, repo.note || ''))
+  const body = selectedFallback(repo.id)?.id === repo.id && onlineModRelease(repo)?.body
+  return (body ? markdownSummary(packageReleaseBody(body, locale.value)) : '')
+    || markdownSummary(pickI18n(repo.note_i18n, repo.note || ''))
 }
 
 /* ===== 关系提示（依赖 / 冲突） ===== */
@@ -346,9 +356,10 @@ function matches(repo: ModRepository) {
   return haystack.includes(query.value)
 }
 
-const { selected, visible: searchedRepos, groupOf, selectSource, sourceChoice, followFocus } = useOnlineSourceCards(
-  sourceGroups, matches, repoName, repo => onlineModRelease(repo)?.tag_name,
+const { selected, visible: searchedRepos, groupOf, selectSource, sourceChoice, followFocus, selectedFallback, followFallback } = useOnlineSourceCards(
+  sourceGroups, matches, repoName, repo => onlineModRelease(repo)?.tag_name, engine.fallbackSelection, engine.fallbackAttempt,
 )
+followFallback(detailId, showFallbackDetail)
 const statusByRepo = computed(() => new Map(selected.value.map(repo => [repo.id, repoStatus(repo)])))
 const visibility = useListVisibility(query, {
   noData: () => t('tools.noMatchingRepositories'),
@@ -533,10 +544,8 @@ async function refreshAll() {
  * 源文档（分组 / 仓库列表的来源）不在这里动，避免只点一个分组就把整棵源树清空重载。
  */
 async function refreshGroup(group: SourceGroupLeaf<ModRepository>) {
-  // 跳过组内不可用的仓库；状态筛选不会缩小刷新范围。
-  const errors = await engine.refreshMany(itemsForRefresh(group).filter(
-    (repo) => modRepositoryIsAvailable(repo, config.value?.repository_sources, currentRegion.value, config.value?.platform),
-  ))
+  if (groupRefreshing(group)) return
+  const errors = await engine.refreshMany(itemsForRefresh(group))
   errors.forEach((error) => message.error(error))
 }
 
@@ -549,8 +558,12 @@ function isReleaseRefreshing(repo: ModRepository): boolean {
   return !!refreshing.value[repo.id]
 }
 
+function isCardRefreshing(repo: ModRepository): boolean {
+  return isReleaseRefreshing(repo) || engine.fallbackActive(repo)
+}
+
 function isRefreshing(repo: ModRepository): boolean {
-  return preparingSources.value || isReleaseRefreshing(repo) || !!queued.value[repo.id]
+  return preparingSources.value || isCardRefreshing(repo) || !!queued.value[repo.id]
     || !!repo.source_id && !!sourceRefreshing.value[repo.source_id]
 }
 
@@ -607,7 +620,7 @@ defineExpose({ refreshAll, visibleCount })
             :note="repoNote(repo) || repo.repository" :status-text="t(statusOf(repo).text)"
             :status-tone="statusOf(repo).tone" :status-clickable="hasLocalInstall(repo)"
             :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
-            :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isReleaseRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
+            :dependency="cardDependency(repo)" :version="versionParts(repo)" :refreshing="isCardRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
             :downloads="downloadCount(repo)" :action="cardAction(repo)" :error="repo.last_error"
             :active="detailId === repo.id" :focus-flash="highlightId === repo.id"
             :recent-highlight="recentAccentMix(time, onlineTime)"
@@ -646,7 +659,7 @@ defineExpose({ refreshAll, visibleCount })
                       :status-clickable="hasLocalInstall(repo)"
                       :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
                       :dependency="cardDependency(repo)"
-                      :version="versionParts(repo)" :refreshing="isReleaseRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
+                      :version="versionParts(repo)" :refreshing="isCardRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
                       :downloads="downloadCount(repo)"
                       :action="cardAction(repo)"
                       :error="repo.last_error" :active="detailId === repo.id"
@@ -695,7 +708,7 @@ defineExpose({ refreshAll, visibleCount })
                   :status-clickable="hasLocalInstall(repo)"
                   :status-title="hasLocalInstall(repo) ? t('modsOnline.viewInModManager') : undefined"
                   :dependency="cardDependency(repo)"
-                  :version="versionParts(repo)" :refreshing="isReleaseRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
+                  :version="versionParts(repo)" :refreshing="isCardRefreshing(repo)" :refresh-disabled="isRefreshing(repo)"
                   :downloads="downloadCount(repo)"
                   :action="cardAction(repo)"
                   :error="repo.last_error" :active="detailId === repo.id"
@@ -717,7 +730,7 @@ defineExpose({ refreshAll, visibleCount })
   <!--
     整源刷新入口。
     - 禁用看 `anyRefreshing`：源文档阶段也算忙，防止重复点。
-    - 动态反馈只显示在 Release 请求实际在途的卡片上。
+    - 动态反馈只显示在正在读取 Release 或尝试备用来源的卡片上。
   -->
   <n-float-button position="fixed" bottom="28" right="32" :disabled="anyRefreshing"
     :tooltip="t('tools.reloadSourceDocumentsThenRefreshRepositoriesInParallel')" @click="refreshAll">
@@ -736,9 +749,10 @@ defineExpose({ refreshAll, visibleCount })
     @after-enter="detailReady = true" @after-leave="detailReady = false"
     @update:show="(value: boolean) => { if (!value) closeDetail() }">
     <n-drawer-content v-if="detailRepo" :native-scrollbar="false" body-content-class="drawer-detail-body">
-      <ModRepositoryDetail :repo="detailRepo" :installing="!!installing[detailRepo.id]" :game-blocked="false"
+      <ModRepositoryDetail :key="detailRepo.id" :repo="detailRepo" :installing="!!installing[detailRepo.id]" :game-blocked="false"
         :mods="mods" :repositories="repositories" :install-guide="installGuide" :guide-ready="detailReady"
         :initial-tab="detailRequest?.tab" :initial-tag="detailRequest?.tag"
+        @update:tab="pinDetailSource"
         :switching-source="switchingSource(detailRepo)" :refreshing="isRefreshing(detailRepo)"
         :release-refreshing="isReleaseRefreshing(detailRepo)"
         :needs-releases="needsReleases(detailRepo)" @refresh="refreshModRepository(detailRepo)"

@@ -1,4 +1,49 @@
+use super::MapInfo;
 use serde::{Deserialize, Serialize};
+
+/// A card can try another configured source only if no live Release page was accepted.
+#[derive(Debug, Clone, Serialize, thiserror::Error)]
+#[serde(untagged)]
+pub enum ReleaseRefreshError {
+    #[error("{0}")]
+    Other(String),
+    #[error("{message}")]
+    Listing {
+        message: String,
+        release_source_failed: bool,
+        /// Same-pass map alternates for browsing, not installation evidence.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        map_candidates: Vec<MapInfo>,
+    },
+}
+
+impl ReleaseRefreshError {
+    pub(crate) fn first_page(message: String) -> Self {
+        Self::Listing {
+            message,
+            release_source_failed: true,
+            map_candidates: Vec::new(),
+        }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::Other(message) | Self::Listing { message, .. } => message,
+        }
+    }
+}
+
+impl From<String> for ReleaseRefreshError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for ReleaseRefreshError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_owned())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseInfo {

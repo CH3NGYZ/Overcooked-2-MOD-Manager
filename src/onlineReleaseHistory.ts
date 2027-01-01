@@ -27,7 +27,7 @@ export function onlineMapReleaseHistory(
   const present = new Set(authoritative.map(map => map.id))
   return [...authoritative.map(map => {
     const history = cardHistory.get(map.id)
-    if (!history || !sameMapRefreshTarget(map, history)
+    if (!history || map.enabled === false || !sameMapRefreshTarget(map, history)
       || (!map.pending_catalog_commit && !map.last_error && map.cached_at != null)) return map
     if (map.pending_catalog_commit && !map.last_error && map.cached_releases.length) {
       // Keep the latest and the exact installable tags from the active request.

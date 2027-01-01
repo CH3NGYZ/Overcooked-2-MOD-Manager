@@ -2,6 +2,7 @@ import { computed, shallowRef, watch, type Ref } from 'vue'
 import { t } from '../i18n'
 import { providerLabel } from '../providers'
 import { selectedSource, type OnlineGroup } from '../onlineSourceGroups'
+import type { ReleaseSourceSelection } from '../releaseRefresh'
 import type { Provider } from '../types'
 
 export interface OnlineSourceChoice {
@@ -13,21 +14,41 @@ export interface OnlineSourceChoice {
 export function useOnlineSourceCards<T extends { id: string; provider: Provider; username: string; repository: string }>(
   groups: Ref<OnlineGroup<T>[]>, matches: (item: T) => boolean,
   name: (item: T) => string, version: (item: T) => string | undefined | null,
+  fallbackSelection?: (group: OnlineGroup<T>) => ReleaseSourceSelection | undefined,
+  fallbackAttempt?: (group: OnlineGroup<T>) => number | undefined,
 ) {
-  const choices = shallowRef(new Map<string, string>())
+  const choices = shallowRef(new Map<string, { id: string; ignoredThrough: number }>())
   const byId = computed(() => {
     const index = new Map<string, OnlineGroup<T>>()
     for (const group of groups.value) for (const item of group.members) index.set(item.id, group)
     return index
   })
-  const selected = computed(() => groups.value.map(group => selectedSource(group, choices.value.get(group.key))))
+  function groupFallback(group: OnlineGroup<T>) {
+    const result = fallbackSelection?.(group)
+    const choice = choices.value.get(group.key)
+    if (!result || result.attempt <= (choice?.ignoredThrough ?? 0) || !group.members.some(member => member.id === result.id)) return
+    if (choice && choice.id !== result.id && !result.failedIds.includes(choice.id)
+      && group.members.some(member => member.id === choice.id)) return
+    return result
+  }
+  const selected = computed(() => groups.value.map(group =>
+    selectedSource(group, groupFallback(group)?.id ?? choices.value.get(group.key)?.id)))
   // Search still matches any member, but cards and status filters describe the selected source.
   const visible = computed(() => selected.value.filter(item => groupOf(item).members.some(matches)))
   function groupOf(item: T) { return byId.value.get(item.id)! }
+  function selectedFallback(id: string | null | undefined) {
+    const group = id ? byId.value.get(id) : undefined
+    return group && groupFallback(group)
+  }
   function selectSource(id: string) {
     const group = byId.value.get(id)
     if (!group) return
-    if (choices.value.get(group.key) !== id) choices.value = new Map(choices.value).set(group.key, id)
+    const previous = choices.value.get(group.key)
+    // A manual choice supersedes both the pending chain and any previous result.
+    const ignoredThrough = Math.max(fallbackAttempt?.(group) ?? 0, fallbackSelection?.(group)?.attempt ?? 0)
+    if (previous?.id !== id || previous.ignoredThrough !== ignoredThrough) {
+      choices.value = new Map(choices.value).set(group.key, { id, ignoredThrough })
+    }
     return group.members.find(item => item.id === id)
   }
   function sourceChoice(item: T): OnlineSourceChoice | undefined {
@@ -51,5 +72,13 @@ export function useOnlineSourceCards<T extends { id: string; provider: Provider;
       if (item) { consumed = id; reveal(item) }
     }, { immediate: true })
   }
-  return { selected, visible, groupOf, selectSource, sourceChoice, followFocus }
+  /** Follow only a new result for the failed source shown in the drawer. */
+  function followFallback(detailId: Ref<string | null | undefined>, reveal: (id: string) => void) {
+    watch(() => {
+      const id = detailId.value
+      const result = selectedFallback(id)
+      return id && result?.failedIds.includes(id) ? result : undefined
+    }, result => { if (result) reveal(result.id) })
+  }
+  return { selected, visible, groupOf, selectSource, sourceChoice, followFocus, selectedFallback, followFallback }
 }

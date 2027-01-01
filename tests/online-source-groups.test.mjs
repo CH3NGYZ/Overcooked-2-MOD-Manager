@@ -25,11 +25,15 @@ registerHooks({
     return next(specifier, context)
   },
   load(url, context, next) {
-    if (url.endsWith('/src/i18n.ts')) return { format: 'module', shortCircuit: true, source: 'export const t = key => key' }
+    if (url.endsWith('/src/i18n.ts')) return { format: 'module', shortCircuit: true,
+      source: 'export const t = key => key; export const pickI18n = (_values, fallback) => fallback' }
+    if (url.endsWith('/src/modChanges/useEvaluationSubject.ts')) return { format: 'module', shortCircuit: true,
+      source: 'export const useEvaluationSubject = () => {}' }
     return next(url, context)
   },
 })
 const { useOnlineSourceCards } = await import('../src/composables/useOnlineSourceCards.ts')
+const { useMapReleaseDetail } = await import('../src/composables/useMapReleaseDetail.ts')
 
 const release = (tag, date) => ({ tag_name: tag, version: tag, tag_created_at: date, assets: [] })
 const repo = (id, props = {}) => ({
@@ -270,19 +274,171 @@ test('online status uses one selected-source card, composes with member search a
   assert.deepEqual(tree.sourcesExpanded.value, [])
 })
 
+test('confirmed fallback selects a source without reordering, and manual choice acknowledges only that result', () => {
+  const primary = repo('cn', { provider: 'gitee', cached_releases: [release('v3.0', '2026-04-01')] })
+  const foreign = mirror(), unrelated = repo('other')
+  const catalog = shallowRef([primary, foreign, unrelated])
+  const groups = computed(() => modGroups(configFor(catalog.value), [{ repository_id: primary.id }]))
+  const resolution = shallowRef(), pendingAttempt = ref()
+  const cards = useOnlineSourceCards(groups, () => true, item => item.name, item => onlineModRelease(item)?.tag_name,
+    () => resolution.value, () => pendingAttempt.value)
+  const selected = () => cards.selected.value[0]
+  const order = ids(groups.value[0].members)
+  const result = { id: foreign.id, failedIds: [primary.id], attempt: 1 }
+
+  assert.equal(selected(), primary)
+  catalog.value = [{ ...primary, last_error: 'offline' }, foreign, unrelated]
+  assert.equal(selected().id, primary.id, 'an error alone does not select a fallback')
+  resolution.value = result
+  assert.equal(selected(), foreign, 'the confirmed route wins over normal cache ranking')
+  assert.deepEqual(cards.sourceChoice(foreign).options.map(option => option.value), order)
+  assert.equal(cards.groupOf(foreign).anchor.id, primary.id)
+  assert.deepEqual(ids(cards.groupOf(foreign).installed), [primary.id])
+
+  cards.selectSource(primary.id)
+  assert.equal(selected().id, primary.id)
+  resolution.value = { ...result, attempt: 2 }
+  assert.equal(selected(), foreign, 'a new chain may replace a failed manual route')
+  cards.selectSource(primary.id)
+  catalog.value = catalog.value.slice()
+  assert.equal(selected().id, primary.id, 're-selecting the same manual ID acknowledges the new result')
+
+  pendingAttempt.value = 3
+  cards.selectSource(primary.id)
+  resolution.value = { ...result, attempt: 3 }
+  pendingAttempt.value = undefined
+  assert.equal(selected().id, primary.id, 'a manual choice made during the request wins over its result')
+
+  cards.selectSource(unrelated.id)
+  resolution.value = { ...result, attempt: 4 }
+  assert.equal(selected(), unrelated, 'a manual route outside the failed chain is not overridden')
+  resolution.value = undefined
+  assert.equal(cards.selectedFallback(primary.id), undefined)
+  assert.equal(selected(), unrelated)
+})
+
+const viewSource = view => readFileSync(new URL(`../src/views/${view}OnlineView.vue`, import.meta.url), 'utf8')
+
 // Read production handlers rather than duplicating the switch/refresh decision in a fixture.
 function handlers(view, names, environment) {
-  const source = readFileSync(new URL(`../src/views/${view}OnlineView.vue`, import.meta.url), 'utf8')
-  const script = parse(source).descriptor.scriptSetup.content
+  const script = parse(viewSource(view)).descriptor.scriptSetup.content
   const ast = ts.createSourceFile('view.ts', script, ts.ScriptTarget.Latest, true)
-  const functions = names.map(name => ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name.text === name).getText(ast))
-  return new Function(...Object.keys(environment), `${stripTypeScriptTypes(functions.join('\n'))}\nreturn {${names.join(',')}}`)(...Object.values(environment))
+  const statements = names.map(name => ast.statements.find(node => ts.isFunctionDeclaration(node)
+    ? node.name?.text === name : ts.isVariableStatement(node) && node.declarationList.declarations.some(entry => entry.name.getText(ast) === name)).getText(ast))
+  return new Function(...Object.keys(environment), `${stripTypeScriptTypes(statements.join('\n'))}\nreturn {${names.join(',')}}`)(...Object.values(environment))
+}
+
+test('MOD cards and details use the cross-region winner’s live page without changing trusted history', () => {
+  const primary = repo('cn', { provider: 'gitee' })
+  const cached = mirror({ cached_releases_complete: true })
+  const snapshot = configFor([primary, cached])
+  const fresh = { ...release('v2.4.0', '2027-01-01'), body: 'Cleared the Arcade timer',
+    assets: [{ name: 'arcade.zip', download_url: 'https://example.invalid/arcade.zip' }] }
+  const projected = { ...cached, cached_releases: [fresh], cached_releases_complete: false, release_history_only: true }
+  const resolution = { id: cached.id, failedIds: [primary.id], attempt: 1 }
+  const { sourceGroups, detailRepo, repoNote } = handlers('Mods', ['sourceGroups', 'candidates', 'detailRepo', 'repoNote'], {
+    computed, onlineModGroups, config: shallowRef(snapshot), demoActive: ref(false), mods: ref([]),
+    engine: { onlineConfig: shallowRef({ ...snapshot, repositories: [primary, projected] }) },
+    repositories: shallowRef([primary]), isDuplicateOfOfficial: () => false, detailId: ref(cached.id),
+    selectedFallback: () => resolution, locale: ref('en'), markdownSummary, packageReleaseBody, onlineModRelease,
+    pickI18n: (_values, fallback) => fallback,
+  })
+  const card = selectedSource(sourceGroups.value[0], resolution.id)
+  assert.equal(onlineModRelease(card), fresh)
+  assert.equal(repoNote(card), fresh.body)
+  assert.equal(detailRepo.value, card)
+  assert.equal(card.release_history_only, true)
+  assert.equal(snapshot.repositories[1].cached_releases[0].tag_name, 'v1.0')
+  assert.equal(snapshot.repositories[1].cached_releases_complete, true)
+})
+
+for (const domain of ['Mods', 'Maps']) {
+  test(`${domain} browsing detail follows the confirmed source, not an exact or pending install request`, async t => {
+    const scope = effectScope()
+    t.after(() => scope.stop())
+    const snapshot = (tag, body, asset) => ({ ...release(tag, '2026-01-01'), body,
+      assets: [{ name: asset, download_url: `https://example.invalid/${asset}` }] })
+    const failedRelease = snapshot('v3.0', 'Old source log', 'old.zip')
+    const winnerRelease = snapshot('v1.0', 'Winner log', 'winner.zip')
+    const primary = domain === 'Mods' ? repo('cn', { provider: 'gitee', cached_releases: [failedRelease] })
+      : map('cn', { latest_tag: failedRelease.tag_name, latest_release: failedRelease, cached_releases: [failedRelease] })
+    const winner = domain === 'Mods' ? mirror({ cached_releases: [winnerRelease] })
+      : map('global', { provider: 'github', region_alternative: true, latest_tag: winnerRelease.tag_name,
+        latest_release: winnerRelease, cached_releases: [winnerRelease] })
+    const catalog = shallowRef([primary, winner])
+    const groups = computed(() => domain === 'Mods' ? modGroups(configFor(catalog.value)) : onlineMapGroups(catalog.value, []))
+    const resolution = shallowRef(), detailRequest = shallowRef(), installing = ref({})
+    const cards = useOnlineSourceCards(groups, () => true, item => item.name, item => item.latest_tag, () => resolution.value)
+    const noteName = domain === 'Mods' ? 'repoNote' : 'mapNote'
+    const actions = scope.run(() => handlers(domain, [noteName, 'detailId', 'openDetail', 'pinDetailSource', 'showFallbackDetail',
+      ...(domain === 'Mods' ? ['detailRepo'] : [])], {
+      detailRequest, installing, computed, maps: catalog, candidates: catalog, selectedFallback: cards.selectedFallback,
+      locale: ref('en'), markdownSummary, packageReleaseBody, onlineModRelease,
+      t: key => key, pickI18n: (_values, fallback) => fallback,
+    }))
+    assert.match(viewSource(domain), /followFallback\(detailId, showFallbackDetail\)/)
+    scope.run(() => cards.followFallback(actions.detailId, actions.showFallbackDetail))
+    const detail = domain === 'Maps' && scope.run(() => useMapReleaseDetail({ maps: catalog, detailId: actions.detailId,
+      mods: [], repositories: [], mapName: item => item.name, isInstalled: () => false }))
+    actions.openDetail(primary.id)
+    await nextTick()
+    if (detail) {
+      detail.detailSelectedTag.value = failedRelease.tag_name
+      detail.detailSelectedAsset.value = 'old.zip'
+    }
+    const result = { id: winner.id, failedIds: [primary.id], attempt: 1 }
+    resolution.value = result
+    await nextTick()
+    assert.equal(cards.visible.value[0], winner)
+    assert.equal(actions[noteName](cards.visible.value[0]), 'Winner log')
+    assert.equal(actions.detailId.value, winner.id)
+    if (detail) {
+      assert.equal(detail.detailMap.value, winner)
+      assert.equal(detail.detailRelease.value, winnerRelease)
+      assert.deepEqual(detail.detailAssets.value, winnerRelease.assets)
+      assert.equal(detail.detailSelectedAsset.value, null)
+    } else {
+      assert.equal(actions.detailRepo.value, winner)
+      assert.equal(onlineModRelease(actions.detailRepo.value), winnerRelease)
+    }
+
+    resolution.value = undefined
+    actions.openDetail(primary.id)
+    await nextTick()
+    if (detail) {
+      detail.detailSelectedTag.value = failedRelease.tag_name
+      detail.detailSelectedAsset.value = 'old.zip'
+    }
+    actions.pinDetailSource('install')
+    actions.pinDetailSource('info')
+    resolution.value = { ...result }
+    await nextTick()
+    assert.equal(actions.detailId.value, primary.id, 'switching tabs inside the drawer pins the install source')
+    if (detail) assert.equal(detail.detailSelectedAsset.value, 'old.zip')
+    assert.ok(viewSource(domain).includes('@update:tab="pinDetailSource"'))
+
+    for (const [tab, busy] of [['install', false], ['info', true]]) {
+      resolution.value = undefined
+      actions.openDetail(primary.id, tab, tab === 'install' ? failedRelease.tag_name : undefined)
+      installing.value = { [primary.id]: busy }
+      const request = detailRequest.value
+      await nextTick()
+      resolution.value = { ...result }
+      await nextTick()
+      assert.equal(cards.selected.value[0], winner)
+      assert.equal(detailRequest.value, request, 'fallback did not rewrite the install request')
+    }
+    installing.value = {}
+    await nextTick()
+    assert.equal(actions.detailId.value, primary.id, 'a result ignored during installation is not replayed afterward')
+  })
 }
 
 test('Release-derived cards show the current localized changelog and fall back to their description', () => {
   const locale = ref('en')
   const { mapNote } = handlers('Maps', ['mapNote'], {
-    locale, markdownSummary, packageReleaseBody, t: key => key, pickI18n: (_values, fallback) => fallback,
+    locale, markdownSummary, packageReleaseBody, selectedFallback: () => undefined,
+    t: key => key, pickI18n: (_values, fallback) => fallback,
   })
   const item = map('preview', { release_derived: true, pending_catalog_commit: true, note: 'Map description',
     latest_release: { body: '# English\nFixed **the timer**\n\n# Français\nMinuteur corrigé' } })
@@ -293,7 +449,7 @@ test('Release-derived cards show the current localized changelog and fall back t
   assert.equal(mapNote({ ...item, latest_release: { body: ' ' } }), 'Map description')
 })
 
-test('ordinary MOD refresh targets only the selected repository; switching bypasses the automatic replacement verdict, not confirmation', async () => {
+test('MOD refresh starts at the selected repository; switching bypasses the automatic replacement verdict, not confirmation', async () => {
   const cn = repo('cn'), foreign = mirror()
   const mods = { value: [{ repository_id: 'cn', replacement_repository_id: 'global', version: 'v9' }] }
   const [group] = modGroups(configFor([cn, foreign]), mods.value)
@@ -315,7 +471,8 @@ test('ordinary MOD refresh targets only the selected repository; switching bypas
   const uncached = { ...foreign, cached_releases: [] }
   assert.equal(actions.installLabel(uncached), 'common.action.refresh')
   actions.runCardAction(uncached)
-  assert.deepEqual(refreshes, [[uncached]])
+  await actions.refreshModRepository({ ...foreign, download_mode: 'repository_file' })
+  assert.deepEqual(refreshes, [[uncached, false, { online: true }]], 'Only online Release refresh enables source fallback')
 })
 
 for (const domain of ['Mods', 'Maps']) {
@@ -324,6 +481,8 @@ for (const domain of ['Mods', 'Maps']) {
       latest_tag: 'v2.0', cached_releases: [release('v2.0', '2026-01-01')],
     })
     const state = createRefreshState(1), installing = ref({}), installs = []
+    const tryingFallback = ref(false)
+    const fallbackActive = entry => tryingFallback.value && entry.id === item.id
     const { refreshing, queued, preparingSources, refreshingSources } = state
     state.beginBatch('full')
     t.after(() => {
@@ -336,23 +495,25 @@ for (const domain of ['Mods', 'Maps']) {
     })
     const env = { refreshing, queued, preparingSources, sourceRefreshing: refreshingSources, refreshingSources, installing,
       t: key => key, message: { error: text => assert.fail(text) } }
-    let card, install
+    let card, install, isCardRefreshing
     if (domain === 'Mods') {
-      const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'cardAction', 'installActionOf', 'installLabel',
+      const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'isCardRefreshing', 'cardAction', 'installActionOf', 'installLabel',
         'switchingSource', 'needsReleases', 'installFromDetail'], {
-        ...env, groupOf: () => ({ members: [item], installed: [] }), statusOf: entry => repositoryStatus(entry, []),
+        ...env, engine: { fallbackActive }, groupOf: () => ({ members: [item], installed: [] }), statusOf: entry => repositoryStatus(entry, []),
         repositoryInstallAction, INSTALL_LABELS: { install: 'install', refresh: 'refresh' },
         detailRepo: ref(item), closeDetail() {}, previewModRepository: (...args) => installs.push(args),
       })
       card = actions.cardAction
+      isCardRefreshing = actions.isCardRefreshing
       install = () => actions.installFromDetail('v2.0', 'chosen.zip')
     } else {
-      const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'isInstalling', 'actionOf', 'install', 'installFromDetail'], {
-        ...env, sets: ref([]), maps: ref([item]), detailMap: ref(item), detailSelectedAsset: ref(null), mapCardAction, mapCardActionLabel, mapCardSwitchTarget,
+      const actions = handlers(domain, ['isRefreshing', 'isReleaseRefreshing', 'isCardRefreshing', 'isInstalling', 'actionOf', 'install', 'installFromDetail'], {
+        ...env, fallbackActive, sets: ref([]), maps: ref([item]), detailMap: ref(item), detailSelectedAsset: ref(null), mapCardAction, mapCardActionLabel, mapCardSwitchTarget,
         cachedInstallRelease, mapCatalogSelectionReady, mapName: map => map.name, setFlag: (flags, id, value) => { flags.value[id] = value },
         installRelease: (...args) => installs.push(args.slice(0, 3)),
       })
       card = actions.actionOf
+      isCardRefreshing = actions.isCardRefreshing
       install = () => actions.installFromDetail('v2.0', 'chosen.zip')
     }
     const expected = domain === 'Mods' ? [item, 'v2.0', 'chosen.zip'] : [item.id, 'v2.0', 'chosen.zip']
@@ -392,6 +553,18 @@ for (const domain of ['Mods', 'Maps']) {
       assert.equal(mapCatalogSelectionReady(item, 'v1.0'), false, 'a different version cannot borrow readiness')
       assert.equal(card({ ...item, last_error: 'offline' }).disabled, true, 'same source cannot be refreshed again yet')
     }
+    state.preparingSources.value = false
+    state.setSourceFlag(item.source_id, false)
+    item.pending_catalog_commit = false
+    tryingFallback.value = true
+    assert.equal(isCardRefreshing(item), true, 'the card keeps spinning between exact requests')
+    assert.equal(card({ ...item, last_error: 'offline' }).disabled, true, 'fallback prevents duplicate refresh')
+    assert.equal(ready(), true, 'the chain alone does not disable exact install')
+    await install()
+    assert.deepEqual(installs.at(-1), expected)
+    tryingFallback.value = false
+    assert.equal(isCardRefreshing(item), false)
+
     const count = installs.length
     installing.value[item.id] = true
     assert.equal(ready(), false, 'an actual install still blocks duplicate actions')
@@ -400,7 +573,7 @@ for (const domain of ['Mods', 'Maps']) {
   })
 }
 
-test('Release refresh animates active cards, not grouped source headers or the batch button', () => {
+test('Release and fallback refresh animate active cards, not grouped source headers or the batch button', () => {
   const component = path => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
   const card = component('components/OnlineCard.vue')
   assert.match(card, /:loading="refreshing && !action.loading" :disabled="refreshDisabled \|\| refreshing \|\| action.loading"/)
@@ -410,7 +583,7 @@ test('Release refresh animates active cards, not grouped source headers or the b
     const cards = [...view.matchAll(/<OnlineCard\b([\s\S]*?)\/>/g)]
     assert.ok(cards.length)
     for (const [, template] of cards) {
-      assert.ok(template.includes(`:refreshing="isReleaseRefreshing(${item})" :refresh-disabled="isRefreshing(${item})"`))
+      assert.ok(template.includes(`:refreshing="isCardRefreshing(${item})" :refresh-disabled="isRefreshing(${item})"`))
     }
     assert.doesNotMatch(view, /:loading="groupRefreshing|online-refresh-spin/)
   }
@@ -440,16 +613,31 @@ test('both timeline title rows consolidate source progress and delegate retry to
   assert.doesNotMatch(feedback, /source-loading|<n-alert/)
 })
 
-test('map group refresh excludes cross-region choices but explicit single refresh takes exactly the selected item', async () => {
+test('both group refresh handlers pass selected cross-region choices to the engines for revalidation', async () => {
+  const current = repo('cn'), alternative = mirror()
   const here = map('here'), foreign = map('foreign', { region_alternative: true })
-  const calls = []
-  const actions = handlers('Maps', ['refresh', 'refreshGroup'], {
-    refreshingAll: { value: false }, groupRefreshing: () => false, isRefreshing: () => false, isInstalling: () => false,
-    itemsForRefresh: group => group.items,
-    refreshReleases: async (...args) => { calls.push(args); return { errors: [] } },
+  const modCalls = [], mapCalls = [], sourceCalls = []
+  const environment = { groupRefreshing: () => false, itemsForRefresh: group => group.items }
+  const mods = handlers('Mods', ['refreshGroup'], { ...environment,
+    engine: { refreshMany: async targets => { modCalls.push(targets); return [] } },
   })
-  await actions.refreshGroup({ items: [here, foreign] })
-  await actions.refreshGroup({ items: [foreign] })
-  await actions.refresh(foreign)
-  assert.deepEqual(calls, [[[here]], [[foreign], { trigger: 'single' }]])
+  const maps = handlers('Maps', ['refresh', 'refreshGroup'], { ...environment,
+    refreshingAll: { value: false }, isRefreshing: () => false, isInstalling: () => false,
+    retryAnchor: item => item.id === 'fallback-page' ? derived : item,
+    refreshSource: async (...args) => sourceCalls.push(args),
+    refreshReleases: async (...args) => { mapCalls.push(args); return { errors: [] } },
+  })
+  const derived = { ...here, release_history_only: true, release_derived: true }
+  await mods.refreshGroup({ items: [current, alternative] })
+  await mods.refreshGroup({ items: [alternative] })
+  assert.deepEqual(modCalls, [[current, alternative], [alternative]])
+  await maps.refreshGroup({ items: [here, foreign] })
+  await maps.refreshGroup({ items: [foreign] })
+  await maps.refresh(foreign)
+  await maps.refresh(derived)
+  await maps.refresh({ ...foreign, id: 'fallback-page', release_history_only: true })
+  assert.deepEqual(mapCalls, [[[here, foreign]], [[foreign]], [[foreign], { trigger: 'single' }]])
+  assert.deepEqual(sourceCalls, Array.from({ length: 2 }, () => [{ id: here.source_id }, new Set([here.id])]),
+    'both release-tags history and its fallback retry only the original card in its source document')
+  assert.equal(viewSource('Maps').includes('itemsForRefresh(group).every('), false)
 })

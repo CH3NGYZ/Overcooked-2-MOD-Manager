@@ -163,18 +163,19 @@ impl CatalogReleases {
 
 // Compare the complete declaration, including inherited routes and selection restrictions.
 pub(crate) fn same_declaration(left: &MapRepositoryConfig, right: &MapRepositoryConfig) -> bool {
-    fn declaration(map: &MapRepositoryConfig) -> serde_json::Value {
-        let mut value = serde_json::to_value(map).expect("map configuration serializes");
-        for field in [
-            "cached_releases",
-            "cached_level_names",
-            "releases_cached_at",
-            "releases_cache_expires_at",
-            "last_error",
-        ] {
-            value.as_object_mut().unwrap().remove(field);
-        }
-        value
-    }
     declaration(left) == declaration(right)
+}
+
+pub(super) fn declaration(map: &MapRepositoryConfig) -> serde_json::Value {
+    let mut value = serde_json::to_value(map).expect("map configuration serializes");
+    for field in [
+        "cached_releases",
+        "cached_level_names",
+        "releases_cached_at",
+        "releases_cache_expires_at",
+        "last_error",
+    ] {
+        value.as_object_mut().unwrap().remove(field);
+    }
+    value
 }

@@ -3,7 +3,7 @@ use super::{document::MapSourceDeclaration, state::SourceLabel};
 use crate::models::{DataProvider, MapInfo, MapRepositoryConfig};
 use crate::repository_sources::SourceLocation;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 mod catalog_releases;
@@ -13,6 +13,10 @@ mod catalog_downloads;
 use catalog_downloads::CatalogDownloads;
 pub(crate) use catalog_downloads::MapReleaseClaim;
 pub(crate) use catalog_downloads::{check_catalog_download, has_install_relations};
+mod fallbacks;
+pub use fallbacks::MapReleaseFallback;
+use fallbacks::ReleaseFallbacks;
+pub(crate) use fallbacks::first_page_failed;
 mod release_pages;
 pub(crate) use release_pages::mark_install_preview;
 
@@ -33,6 +37,7 @@ pub(crate) struct SourceRegistry {
     downloads: Mutex<std::sync::Weak<CatalogDownloads>>,
     releases: Mutex<std::sync::Weak<CatalogReleases>>,
     pages: Mutex<BTreeMap<String, std::sync::Weak<release_pages::MapReleasePages>>>,
+    fallbacks: Mutex<VecDeque<Arc<ReleaseFallbacks>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +63,9 @@ pub struct MapTreeProgress {
     /// Includes sources whose accepted page projected to zero maps.
     pub history_source_ids: Vec<String>,
     pub excluded_map_identities: Vec<ExcludedMapIdentity>,
+    /// Only a saved catalog reply can authorize refresh of a known alternate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub release_fallbacks: Vec<MapReleaseFallback>,
 }
 
 /// A declaration already read, but not in the available map list.
@@ -77,6 +85,7 @@ pub struct SourceObserver {
     registry: Arc<SourceRegistry>,
     downloads: Option<Arc<CatalogDownloads>>,
     releases: Option<Arc<CatalogReleases>>,
+    fallbacks: Option<Arc<ReleaseFallbacks>>,
     namespace: String,
     region: String,
     send: Box<dyn Fn(MapTreeProgress) + Send + Sync>,
@@ -92,6 +101,7 @@ impl SourceObserver {
             registry: Arc::default(),
             downloads: None,
             releases: None,
+            fallbacks: None,
             namespace: String::new(),
             region: region.into(),
             send: Box::new(send),
@@ -112,6 +122,7 @@ impl SourceObserver {
             registry,
             downloads: None,
             releases: None,
+            fallbacks: None,
             namespace,
             region: region.into(),
         }
@@ -280,6 +291,7 @@ impl SourceObserver {
             history_maps,
             history_source_ids,
             excluded_map_identities,
+            release_fallbacks: Vec::new(),
         }
     }
 
@@ -400,6 +412,7 @@ impl SourceObserver {
             history_maps,
             history_source_ids,
             excluded_map_identities: Vec::new(),
+            release_fallbacks: Vec::new(),
         });
     }
 }

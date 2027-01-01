@@ -36,6 +36,7 @@ pub(crate) struct ReleasePages(Arc<Mutex<Subscribers>>);
 #[derive(Default)]
 struct Subscribers {
     latest: Option<Arc<ReleasePageUpdate>>,
+    accepted_live_page: bool,
     readers: Vec<mpsc::UnboundedSender<Arc<ReleasePageUpdate>>>,
 }
 
@@ -46,17 +47,17 @@ impl ReleasePages {
         shared
             .readers
             .retain(|reader| reader.send(update.clone()).is_ok());
+        shared.accepted_live_page |= update.number > 0;
         shared.latest = Some(update);
     }
 
     pub(super) fn reset(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .latest = None;
+        let mut shared = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        shared.latest = None;
+        shared.accepted_live_page = false;
     }
 
-    pub(super) fn finish(&self, failed: bool) {
+    pub(super) fn finish(&self, failed: bool) -> bool {
         let mut shared = self.0.lock().unwrap_or_else(|error| error.into_inner());
         shared.latest = shared.latest.take().filter(|_| failed).map(|page| {
             // Same-pass readers can still show history after failure, but must
@@ -68,6 +69,7 @@ impl ReleasePages {
                 history: page.history.clone(),
             })
         });
+        shared.accepted_live_page
     }
 
     pub(super) async fn receive(

@@ -462,7 +462,10 @@ async fn failed_release_tags_keep_display_history_but_not_download_authority() {
             live.id.clone()
         };
         finish.send(()).unwrap();
-        assert_eq!(producer.await.unwrap_err(), "page two offline");
+        assert_eq!(
+            producer.await.unwrap_err().into_message(),
+            "page two offline"
+        );
         load.await;
         assert!(
             registry

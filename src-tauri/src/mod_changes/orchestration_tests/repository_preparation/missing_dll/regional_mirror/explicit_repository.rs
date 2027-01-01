@@ -142,8 +142,10 @@ async fn explicit_repository_refresh_reads_only_the_requested_cache_without_rebi
         repo.repository_group = None;
     }
     state.config.save(&config).unwrap();
-    assert!(
-        matches!(refresh(state, CN_ID.into(), false, None).await, Err(error) if error == "source.repositoryUnavailableInRegion")
+    let error = refresh(state, CN_ID.into(), false, None).await.unwrap_err();
+    assert_eq!(
+        tauri::ipc::InvokeError::from(error).0,
+        serde_json::json!("source.repositoryUnavailableInRegion")
     );
     assert_eq!(test.server.request_count(), 0);
     assert_eq!(test.fingerprints(), before);

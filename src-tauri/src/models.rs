@@ -73,7 +73,7 @@ pub use relations::{
 };
 pub use releases::{
     ModRepositoryReleaseProgress, ModRepositoryReleaseSnapshot, ReleaseAsset, ReleaseInfo,
-    UpdateStatus,
+    ReleaseRefreshError, UpdateStatus,
 };
 pub use repositories::{
     AssetRule, AssetRuleType, AvatarRequest, Channel, CommunityDiscovery, CommunityMapRepository,

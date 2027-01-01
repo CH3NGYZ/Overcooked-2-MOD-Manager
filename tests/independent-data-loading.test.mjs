@@ -275,8 +275,8 @@ test('overview and local maps have no combined online/local publication barrier;
 
 test('ordinary map releases start from source progress and late source pages cannot overwrite them', async () => {
   const engine = useMapSources()
-  const ordinary = { id: 'ordinary-progress', source_id: 'ordinary-source', level_set_name: 'Ordinary', author: 'A',
-    pending_catalog_commit: true, latest_tag: 'old' }
+  const ordinary = mapSnapshot({ id: 'ordinary-progress', source_id: 'ordinary-source', level_set_name: 'Ordinary', author: 'A',
+    release_history_binding: 'ordinary-source-binding', pending_catalog_commit: true }, 'old')
   const local = { name: 'Ordinary', author: 'A', version: '1.0', installed_repository_id: ordinary.id }
   const source = deferred()
   let publish

@@ -23,8 +23,8 @@ pub(crate) use context::MapSourceContext;
 pub(crate) use document::parse_document;
 pub(crate) use identity::{map_identity, map_tag};
 pub(crate) use releases::{
-    fetch_map_release_data, fetch_map_release_pages, independent_published_at,
-    select_map_stage_asset,
+    MapReleasePageObserver, fetch_map_release_data, fetch_map_release_pages,
+    independent_published_at, select_map_stage_asset,
 };
 pub(crate) use state::{
     available_maps, inherit_runtime_state, map_is_available, replace_maps_keeping_runtime_state,

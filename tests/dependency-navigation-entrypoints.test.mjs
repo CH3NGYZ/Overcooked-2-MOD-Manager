@@ -69,7 +69,7 @@ const createMod = handlers('../src/views/ModsLocalView.vue', [
   'linkToModRepository', 'isRelationCardKey', 't', 'pickI18n'])
 const createOnlineMap = handlers('../src/views/MapsOnlineView.vue', [
   'mapRelationTag', 'dependencyRow', 'dependencyOf', 'jumpToDependency', 'openDependencyJump',
-], ['maps', 'sets', 'mods', 'repositories', 'gameProbed', 'levelSetForMap', 'levelSetRelationStatuses',
+], ['maps', 'trustedMaps', 'withDemoMaps', 'sets', 'mods', 'repositories', 'gameProbed', 'levelSetForMap', 'levelSetRelationStatuses',
   'dependencyTagFor', 'dependencyTagTitle', 'dependencyRowFromStatus', 'useDependencyNavigation', 'linkToModRepository', 't', 'pickI18n'])
 const createOnlineMod = handlers('../src/views/ModsOnlineView.vue', [
   'switchingSource', 'localRepository', 'repoRelationTag', 'dependencyRow', 'cardDependency', 'jumpToRelationRepository', 'openDependencyJump',
@@ -126,7 +126,8 @@ function fixture(t, currentVersion = '4.0', targetVersion = 'v3.10.2', issueStat
     status: { get value() { return ownerRuntime() } }, repositoryId: { value: owner.repository_id },
     openDependencyJump: row => jumps.push([row.jump.id, row.jump.targetVersion]),
   }))
-  const onlineEnvironment = { ...environment, levelSetForMap, modsForRepository, relationStatusesForSubject, dependencyTagTitle,
+  const onlineEnvironment = { ...environment, trustedMaps: maps, withDemoMaps: rows => rows,
+    levelSetForMap, modsForRepository, relationStatusesForSubject, dependencyTagTitle,
     candidates: repositories, groupOf: item => onlineModGroups([...new Set([...repositories.value, item])], null, mods.value)
       .find(group => group.members.includes(item)),
     focusRepository: (...args) => jumps.push(args) }

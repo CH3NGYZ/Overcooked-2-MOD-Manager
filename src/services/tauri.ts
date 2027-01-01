@@ -58,6 +58,7 @@ import type {
   LevelSetCompressionProgress,
   LevelSetZipProgress,
   MapInfo,
+  MapReleaseProgress,
   MapTreeProgress,
   PublishAsset,
   PublishAuthPoll,
@@ -400,8 +401,8 @@ export const api = {
    * 仓库的多个版本各要一次资产列表，后端按它把同批请求合并成一次。
    */
   refreshMapReleases: (mapId: string, force = false, passId?: string,
-    onProgress?: (page: MapInfo) => void) => {
-    const onUpdate = new Channel<MapInfo>()
+    onProgress?: (page: MapReleaseProgress) => void) => {
+    const onUpdate = new Channel<MapReleaseProgress>()
     onUpdate.onmessage = page => onProgress?.(page)
     return invoke<MapInfo>('refresh_map_releases', { mapId, force, passId, onUpdate })
   },

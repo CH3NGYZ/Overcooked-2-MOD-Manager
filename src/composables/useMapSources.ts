@@ -28,8 +28,9 @@ import { useLevelSetScan } from './useLevelSetScan'
 import type { LevelSetRefreshingHint } from '../levelSetStatus'
 import { mapSourcesForInstalledMap } from '../mapVersion'
 import { mapCatalogCount } from '../mapCatalogCount'
+import { onlineMapReleaseHistory, releaseDisplayScope, sameMapRefreshTarget } from '../onlineReleaseHistory'
 import { demoActive, isDemoId } from '../tutorial/demo'
-import type { MapCatalogIdentity, MapInfo, SourceNode } from '../types'
+import type { MapCatalogIdentity, MapInfo, MapTreeProgress, PublicConfig, SourceNode } from '../types'
 
 /** 普通地图 Release 每个平台最多同时刷新 4 条。 */
 const REFRESH_CONCURRENCY = 4
@@ -71,6 +72,24 @@ const installing = ref<Record<string, boolean>>({})
  */
 const state = createRefreshState(REFRESH_CONCURRENCY)
 const sourceTree = createSourceTreeState()
+const displayScope = (provider?: PublicConfig['data_provider']) =>
+  releaseDisplayScope(state.generation.value, useDashboard().config.value, provider)
+const sourceHistory = shallowRef<{ scope: string; fromScope: string; maps: MapInfo[] }>()
+const cardHistory = shallowRef<{ scope: string; maps: Map<string, MapInfo> }>()
+function acceptedDisplayScope() {
+  const scope = displayScope()
+  const history = sourceHistory.value
+  // A current tree can select a backend fallback before the config reread.
+  // The generation in both scopes prevents reuse after a manual switch.
+  return history?.fromScope === scope ? history.scope : scope
+}
+function saveCardHistory(id: string, history?: MapInfo | null) {
+  const scope = acceptedDisplayScope()
+  const next = new Map(cardHistory.value?.scope === scope ? cardHistory.value.maps : [])
+  if (history) next.set(id, history)
+  else if (!next.delete(id)) return
+  cardHistory.value = { scope, maps: next }
+}
 const catalogEvidence = shallowRef<{
   generation: number
   excluded: readonly MapCatalogIdentity[]
@@ -221,13 +240,11 @@ async function syncDependencySnapshots() {
  * 和「写回哪个对象」，其余（标志、写回时机、并发、结果收集）都在
  * `releaseRefresh` / `refreshState` 里。
  */
-function sameMapRefreshTarget(a: MapInfo, b: MapInfo) {
-  return a.id === b.id && a.source_id === b.source_id && a.map_identity === b.map_identity
-    && a.provider === b.provider && a.username === b.username && a.repository === b.repository
-}
-
 function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurrent?: () => boolean): ReleaseFetchSpec<MapInfo, MapInfo> {
-  const isCurrent = catalogIsCurrent ?? (() => true)
+  const scope = displayScope()
+  // Catalog tasks already follow the accepted backend selection. A fallback may
+  // update the frontend's provider while these per-card commands are in flight.
+  const isCurrent = catalogIsCurrent ?? (() => scope === displayScope())
   const skipped = new Set<string>()
   return {
     // Only the floating full-refresh button bypasses TTL; same-pass reads still coalesce.
@@ -237,13 +254,14 @@ function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurr
         skipped.add(item.id)
         return Promise.resolve(item)
       }
-      const generation = state.generation.value
       let pending = true
-      return api.refreshMapReleases(item.id, force, passId, (map) => {
+      return api.refreshMapReleases(item.id, force, passId, ({ map, history }) => {
         const previous = maps.value.find(entry => entry.id === item.id)
-        if (!pending || generation !== state.generation.value || !isCurrent()
-          || !previous || !sameMapRefreshTarget(previous, item) || !sameMapRefreshTarget(previous, map)) return
-        patchMap(item.id, { ...map, preview_installable_tags: map.preview_installable_tags, catalog_release_ready: false })
+        if (!pending || !isCurrent() || !previous || !sameMapRefreshTarget(previous, item)
+          || (map && !sameMapRefreshTarget(previous, map))
+          || (history && !sameMapRefreshTarget(previous, history))) return
+        saveCardHistory(item.id, history)
+        if (map) patchMap(item.id, { ...map, catalog_release_ready: false })
       }).finally(() => { pending = false })
     },
     /*
@@ -254,11 +272,13 @@ function mapReleaseSpec(passId: string | undefined, force = false, catalogIsCurr
       if (!isCurrent() || skipped.has(item.id)
         || !maps.value.some(map => sameMapRefreshTarget(map, item))) return
       // The declaration, relationships and releases belong to one API snapshot.
+      saveCardHistory(item.id)
       replaceMap(item.id, snapshot)
     },
-    /* 与后端 Err 分支同一规则：清缓存 + 置错，卡片当场显示「刷新失败」 */
+    /* 撤掉活页证据；另存的浏览历史保留，失败不更新时间。 */
     fail: (item, message) => isCurrent() && maps.value.some(map => sameMapRefreshTarget(map, item)) && patchMap(item.id, {
       cached_releases: [],
+      pending_catalog_commit: false,
       latest_release: null,
       latest_tag: null,
       latest_package_uploaded_at: null,
@@ -416,10 +436,12 @@ async function prepareMapSources(passId: string, options: {
   if (demoActive.value) return []
   const { force = false, sourceId, preparedIds } = options
   const ticket = state.generation.value
+  const historyScope = displayScope()
   mapsRevision += 1
   const branch = sourceId && sourceId !== 'official-map-index' ? sourceId : undefined
   const previous = maps.value
   const previousNodes = sourceTree.nodes.value
+  const previousNodesById = new Map(previousNodes.map(node => [node.id, node]))
   const previousGeneration = mapsGeneration.value
   let rootReady = !!branch
   let acceptProgress = true
@@ -443,6 +465,31 @@ async function prepareMapSources(passId: string, options: {
       sourceTree.replace(replaceScopedItems(sourceTree.nodes.value, nodes, node => scope.has(node.id)))
     } else sourceTree.replace(nodes)
   }
+  const applyHistory = ({ history_maps: incoming = [], history_source_ids, nodes, data_provider }: MapTreeProgress, settled = false) => {
+    // The accepted source tree may have fallen back before reloadConfig learns its provider.
+    const receivedScope = displayScope(data_provider)
+    const known = sourceHistory.value?.scope === receivedScope ? sourceHistory.value.maps : []
+    const statuses = new Map(nodes.map(node => [node.id, node]))
+    const next: MapInfo[] = incoming.map(map => ({ ...map, last_error: statuses.get(map.source_id ?? '')?.error ?? map.last_error }))
+    if (!settled) {
+      const represented = new Set(history_source_ids ?? incoming.map(map => map.source_id))
+      const ids = new Set(next.map(map => map.id))
+      const old = previousGeneration === ticket && receivedScope === historyScope ? [...known, ...previous] : known
+      for (const map of old) {
+        const node = statuses.get(map.source_id ?? '')
+        const before = previousNodesById.get(map.source_id ?? '')
+        if (!map.release_derived || represented.has(map.source_id) || ids.has(map.id)
+          || (node?.status !== 'loading' && node?.status !== 'pending') || (before && before.url !== node.url)) continue
+        ids.add(map.id)
+        next.push({ ...map, release_history_only: true, preview_installable_tags: undefined, cached_at: null })
+      }
+    }
+    sourceHistory.value = {
+      scope: receivedScope,
+      fromScope: historyScope,
+      maps: scope ? replaceScopedItems(known, next, map => !!map.source_id && scope.has(map.source_id)) : next,
+    }
+  }
   const commitCatalog = (excluded: MapCatalogIdentity[]) => {
     if (!scope) {
       catalogEvidence.value = { generation: ticket, excluded, unverifiedBranches: new Set() }
@@ -463,10 +510,7 @@ async function prepareMapSources(passId: string, options: {
       const fresh = new Map(maps.value.filter(map => options.preserveIds!.has(map.id)).map(map => [map.id, map]))
       return items.map(map => {
         const current = fresh.get(map.id)
-        if (!current || current.source_id !== map.source_id
-          || (map.provider && current.provider !== map.provider)
-          || (map.username && current.username !== map.username)
-          || (map.repository && current.repository !== map.repository)) return map
+        if (!current || !sameMapRefreshTarget(current, map)) return map
         return catalogCommitted ? { ...current, pending_catalog_commit: false, catalog_release_ready: false } : current
       })
     }
@@ -509,6 +553,7 @@ async function prepareMapSources(passId: string, options: {
       }
       applyNodes(progress.nodes)
       apply(progress.maps)
+      applyHistory(progress)
       options.onOrdinaryMaps?.(progress.maps.filter(map => !map.release_derived
         && (!scope || !!map.source_id && scope.has(map.source_id))))
     }, sourceId)
@@ -519,6 +564,7 @@ async function prepareMapSources(passId: string, options: {
     applyNodes(result.nodes)
     catalogCommitted = true
     apply(result.maps)
+    applyHistory(result, true)
     commitCatalog(result.excluded_map_identities)
     return sourceTree.nodes.value.flatMap(node => node.error && (!scope || scope.has(node.id)) ? [backendMessageOf(node.error)] : [])
   } catch (reason) {
@@ -647,6 +693,11 @@ async function refreshAll(
 }
 
 const onlineMaps = computed(() => [...maps.value, ...developerMaps.value])
+const displayMaps = computed(() => {
+  const scope = acceptedDisplayScope()
+  return onlineMapReleaseHistory(onlineMaps.value, sourceHistory.value?.scope === scope ? sourceHistory.value.maps : [],
+    cardHistory.value?.scope === scope ? cardHistory.value.maps : new Map())
+})
 const onlineSourceNodes = computed(() => [...sourceNodes.value, ...developerNodes.value])
 
 export function useMapSources() {
@@ -654,6 +705,7 @@ export function useMapSources() {
   return {
     maps,
     onlineMaps,
+    displayMaps,
     onlineSourceNodes,
     catalogCount,
     loading: computed(() => !demoActive.value && loading.value),
@@ -674,6 +726,8 @@ export function useMapSources() {
     invalidateRefresh: () => {
       state.invalidate()
       discardMapPreview?.()
+      sourceHistory.value = undefined
+      cardHistory.value = undefined
     },
     whenIdle: state.whenIdle,
     refreshSource,

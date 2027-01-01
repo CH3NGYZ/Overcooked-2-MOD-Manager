@@ -44,6 +44,7 @@ const { levelSetCardTags } = await import('../src/levelSetStatus.ts')
 const { setRefreshSchedulingPaused } = await import('../src/refreshState.ts')
 const { createSourceTreeState } = await import('../src/sourceTreeState.ts')
 const { buildSourceGroupTree } = await import('../src/composables/useSourceGroupTree.ts')
+const { onlineMapReleaseHistory, sameMapRefreshTarget } = await import('../src/onlineReleaseHistory.ts')
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b }); return {promise,resolve,reject} }
 const node = (id, parent_id, status = 'pending', error = null) => ({id,parent_id,label:id,url:id+'.toml',status,error})
@@ -1125,4 +1126,143 @@ test('MOD refreshed declarations reach the displayed tree in TOML order across a
   assert.deepEqual(displayedOrder(), [f.ids.child, first.id], 'existing source order follows the next declaration')
   assert.equal(f.dashboard.config.value.repository_sources.find(source => source.id === f.ids.other), unrelated)
   assert.ok(f.dashboard.config.value.repository_sources.some(source => source.id === f.ids.leaf && source.parent_id === f.ids.child))
+})
+
+const historyRelease = tag_name => ({ tag_name, assets: [], body: `${tag_name} notes` })
+
+test('MOD page history survives a later failure without replacing the trusted snapshot', async () => {
+  const d = useDashboard(), engine = useModRepositoryRefresh()
+  engine.invalidateRefresh()
+  const repository = { ...repo('paged-mod'), cached_releases: [historyRelease('old-front'), historyRelease('old-tail')],
+    cached_releases_complete: true, release_prerelease_metadata: { 'old-front': true } }
+  let config = { region: 'global', data_provider: 'github', repository_sources: [], repositories: [repository] }
+  const gate = deferred(), started = deferred()
+  globalThis.__loadingApi = {
+    dashboard: async () => ({ config, game: {} }), config: async () => config,
+    localMods: async () => ({ generation: 0, mods: [] }), modUpdates: async () => [],
+    refreshModRepository: async (_id, _force, send) => { started.resolve(send); return gate.promise },
+  }
+  await d.load()
+  const current = () => d.config.value.repositories[0]
+  const displayed = () => engine.visibleRepositories.value[0]
+  const tags = row => row.cached_releases.map(release => release.tag_name)
+  const pending = engine.refreshOne(current())
+  const send = await started.promise
+  const first = historyRelease('new-front')
+  send({ repository_id: repository.id, page: 1, complete: false, releases: [first], history: [first, historyRelease('old-tail')] })
+  assert.deepEqual(tags(displayed()), ['new-front', 'old-tail'])
+  assert.deepEqual(tags(current()), ['old-front', 'old-tail'])
+  assert.equal(displayed().cached_releases_complete, false)
+  assert.equal(current().cached_releases_complete, true)
+  gate.reject(new Error('page two offline'))
+  assert.match(await pending, /page two offline/)
+  assert.deepEqual(tags(displayed()), ['new-front', 'old-tail'])
+  assert.equal(Boolean(displayed().release_history_only), true)
+  assert.deepEqual(current().release_prerelease_metadata, { 'old-front': true })
+
+  engine.invalidateRefresh()
+  config = { ...config, region: 'cn', data_provider: 'gitcode', repositories: [{ ...repository, repository: 'mirror' }] }
+  await d.reloadConfig()
+  send({ repository_id: repository.id, page: 2, complete: false, releases: [historyRelease('late')] })
+  assert.deepEqual(tags(displayed()), ['old-front', 'old-tail'])
+  assert.equal(Boolean(displayed().release_history_only), false)
+  globalThis.__loadingApi.refreshModRepository = async () => ({ cached_releases: [historyRelease('complete')],
+    cached_releases_complete: true, release_prerelease_metadata: {} })
+  assert.equal(await engine.refreshOne(current()), null)
+  assert.deepEqual(tags(displayed()), ['complete'])
+  assert.deepEqual(tags(current()), ['complete'])
+})
+
+test('map tree keeps accepted pages visible on failure and removes the old tail after a complete retry', async () => {
+  const d = useDashboard(), engine = useMapSources()
+  engine.invalidateRefresh()
+  const root = 'official-map-index', source = 'page-maps', sibling = 'sibling-maps'
+  const row = (id, sourceId, tag) => ({ ...repo(id, sourceId), release_derived: true, map_identity: id,
+    latest_tag: tag, cached_releases: [historyRelease(tag)], cached_release_count: 1 })
+  const live = { ...row('one', source, 'v2'), pending_catalog_commit: true, preview_installable_tags: ['v2'] }
+  const cached = map => ({ ...map, release_history_only: true, preview_installable_tags: [] })
+  const tail = cached(row('two', source, 'v1'))
+  const other = row('other', sibling, 'v3')
+  const gate = deferred(), started = deferred()
+  const config = { region: 'global', data_provider: 'github', repository_sources: [], repositories: [] }
+  globalThis.__loadingApi = {
+    dashboard: async () => ({ config, game: {} }), config: async () => config,
+    localMods: async () => ({ generation: 0, mods: [] }), modUpdates: async () => [],
+    maps: async () => [row('one', source, 'v1'), tail, other],
+    syncDependencySnapshots: async () => {},
+    refreshMapSources: async (_passId, _force, send) => { started.resolve(send); return gate.promise },
+  }
+  await d.load()
+  const nodes = status => [node(root, undefined, 'ready'), node(source, root, status), node(sibling, root, 'ready')]
+  await engine.loadMaps({ force: true })
+  const pending = engine.refreshAll({ force: true })
+  const send = await started.promise
+  send({ ...mapTree(nodes('loading'), [live, other]), history_maps: [cached(live), tail] })
+  assert.equal(engine.displayMaps.value.find(map => map.id === live.id).latest_tag, 'v2')
+  assert.deepEqual(engine.onlineMaps.value.find(map => map.id === live.id).preview_installable_tags, ['v2'])
+  assert.equal(engine.displayMaps.value.find(map => map.id === tail.id).release_history_only, true)
+  assert.equal(engine.onlineMaps.value.some(map => map.id === tail.id), false)
+  const failed = nodes('error'); failed[1].error = 'page two offline'
+  gate.resolve({ ...mapTree(failed, [other]), history_maps: [cached(live), tail] })
+  await pending
+  assert.deepEqual(engine.onlineMaps.value.map(map => map.id), ['other'])
+  const display = useMapSources().displayMaps.value
+  assert.deepEqual(display.find(map => map.id === live.id).preview_installable_tags, [])
+  assert.equal(display.find(map => map.id === live.id).last_error, 'page two offline')
+  assert.equal(display.find(map => map.id === tail.id).release_history_only, true)
+
+  const retryGate = deferred(), retryStarted = deferred()
+  globalThis.__loadingApi.refreshMapSources = async (_passId, _force, publish) => { retryStarted.resolve(publish); return retryGate.promise }
+  const retry = engine.refreshSource({ id: source })
+  const update = await retryStarted.promise
+  update({ ...mapTree(nodes('loading'), [other]), history_maps: [], history_source_ids: [source] })
+  assert.deepEqual(engine.displayMaps.value.map(map => map.id), ['other'], 'an accepted empty page removes old cards before the final response')
+  retryGate.resolve({ ...mapTree(nodes('ready'), [other]), history_maps: [], history_source_ids: [source] })
+  await retry
+  send({ ...mapTree(nodes('loading'), [live, other]), history_maps: [cached(live), tail] })
+  assert.deepEqual(engine.displayMaps.value.map(map => map.id), ['other'])
+})
+
+test('a changed static map release binding rejects old-tag history from the same repository', () => {
+  const row = { ...repo('map', 'source'), map_identity: 'unchanged', release_history_binding: 'old-tag' }
+  const history = { ...row, latest_tag: 'old', release_history_only: true, cached_releases: [historyRelease('old')] }
+  const byId = new Map([[row.id, history]])
+  assert.equal(onlineMapReleaseHistory([row], [], byId)[0].latest_tag, 'old')
+  const declaration = { ...row, release_history_binding: 'new-tag' }
+  assert.equal(sameMapRefreshTarget(declaration, history), false)
+  assert.equal(onlineMapReleaseHistory([declaration], [], byId)[0], declaration)
+})
+
+test('map history follows the accepted provider when the backend falls back in the same refresh', async () => {
+  const d = useDashboard(), engine = useMapSources()
+  engine.invalidateRefresh()
+  let config = { region: 'cn', data_provider: 'gitcode', repository_sources: [], repositories: [] }
+  const nodes = [node('official-map-index', undefined, 'ready'), node('cached', 'official-map-index', 'error', 'page two offline')]
+  const oldMap = { ...repo('wrong-provider-tail', 'cached'), release_derived: true, latest_tag: 'v1' }
+  const historyMap = { ...repo('fallback-page-map', 'cached'), release_derived: true, release_history_only: true,
+    latest_tag: 'v2', cached_releases: [historyRelease('v2')] }
+  const progressed = deferred(), finish = deferred()
+  const result = { ...mapTree(nodes), data_provider: 'gitee', history_maps: [historyMap] }
+  globalThis.__loadingApi = {
+    dashboard: async () => ({ config, game: {} }), config: async () => config,
+    localMods: async () => ({ generation: 0, mods: [] }), modUpdates: async () => [],
+    maps: async () => [oldMap], syncDependencySnapshots: async () => {},
+    refreshMapSources: async (_passId, _force, send) => {
+      config = { ...config, data_provider: 'gitee' }
+      send({ ...result, nodes: [nodes[0], node('cached', 'official-map-index', 'loading')] })
+      progressed.resolve()
+      return finish.promise
+    },
+  }
+  await d.load()
+  await engine.loadMaps({ force: true })
+  const refresh = engine.refreshAll()
+  await progressed.promise
+  assert.equal(d.config.value.data_provider, 'gitcode', 'the config reread has not happened')
+  assert.deepEqual(engine.displayMaps.value.map(row => row.id), [historyMap.id], 'only the accepted fallback page is shown immediately')
+  finish.resolve(result)
+  await refresh
+  assert.equal(d.config.value.data_provider, 'gitee')
+  assert.equal(engine.displayMaps.value.find(row => row.id === historyMap.id).latest_tag, 'v2')
+  assert.equal(engine.onlineMaps.value.some(row => row.id === historyMap.id), false)
 })

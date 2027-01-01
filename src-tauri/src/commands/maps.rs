@@ -3,8 +3,8 @@ use crate::map_sources::alternatives::{
     check_selection, discovery_anchor, map_is_selectable, preserve_other_region,
 };
 use crate::map_sources::progress::{MapTreeProgress, mark_install_preview};
-use crate::map_sources::view::map_to_info;
-use crate::models::{AppConfig, MapInfo, MapRepositoryConfig, Provider};
+use crate::map_sources::view::{map_history_to_info, map_to_info};
+use crate::models::{AppConfig, MapInfo, MapReleaseProgress, MapRepositoryConfig, Provider};
 use crate::release_cache::freshness::RELEASE_CACHE_TTL_MS;
 use crate::release_cache::freshness::now_millis;
 use crate::releases;
@@ -272,7 +272,7 @@ pub async fn refresh_map_releases(
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
-    on_update: tauri::ipc::Channel<MapInfo>,
+    on_update: tauri::ipc::Channel<MapReleaseProgress>,
 ) -> Result<MapInfo, String> {
     let send = |page| {
         let _ = on_update.send(page);
@@ -295,7 +295,7 @@ async fn refresh_map_releases_progress(
     map_id: String,
     force: Option<bool>,
     pass_id: Option<String>,
-    on_page: Option<&(dyn Fn(MapInfo) + Sync)>,
+    on_page: Option<&(dyn Fn(MapReleaseProgress) + Sync)>,
 ) -> Result<MapInfo, String> {
     let (selection, mut config, pending) = {
         // Read persisted entries and catalog commit status under the same lock as the save.
@@ -388,19 +388,30 @@ async fn refresh_map_releases_progress(
                         .map_source_registry
                         .begin_map_pages(selection, &config.region, &map_id)
                 });
-                let publish = |page: MapRepositoryConfig| {
+                let publish = |live: Option<MapRepositoryConfig>,
+                               history: Option<MapRepositoryConfig>| {
                     if state.config.data_selection() != selection {
                         return;
                     }
-                    let mut info = regional_info(&page, &config.region);
-                    mark_install_preview(&mut info, &page);
-                    if !info.preview_installable_tags.is_empty()
-                        && let Some(preview) = &preview
-                    {
-                        preview.publish(page);
+                    let map = live.as_ref().map(|page| {
+                        let mut info = regional_info(page, &config.region);
+                        mark_install_preview(&mut info, page);
+                        info
+                    });
+                    if let Some(preview) = &preview {
+                        preview.publish(live.filter(|_| {
+                            map.as_ref()
+                                .is_some_and(|info| !info.preview_installable_tags.is_empty())
+                        }));
                     }
                     if let Some(send) = on_page {
-                        send(info);
+                        let history = history.as_ref().map(|page| {
+                            let mut info = map_history_to_info(page);
+                            info.region_alternative =
+                                !crate::map_sources::map_is_available(page, &config.region);
+                            info
+                        });
+                        send(MapReleaseProgress { map, history });
                     }
                 };
                 let fetched = {
@@ -420,7 +431,8 @@ async fn refresh_map_releases_progress(
                     crate::map_sources::fetch_map_release_pages(
                         &ctx,
                         map,
-                        on_page.map(|_| &publish as &(dyn Fn(MapRepositoryConfig) + Sync)),
+                        on_page
+                            .map(|_| &publish as &crate::map_sources::MapReleasePageObserver<'_>),
                     )
                     .await
                 };
@@ -452,8 +464,6 @@ async fn refresh_map_releases_progress(
                                 let mut failed = map.clone();
                                 failed.cached_releases.clear();
                                 failed.cached_level_names.clear();
-                                failed.releases_cached_at = None;
-                                failed.releases_cache_expires_at = None;
                                 failed.last_error = Some(error.clone());
                                 failed
                             }
@@ -525,8 +535,6 @@ async fn refresh_map_releases_progress(
                         log::error!("地图 Release 刷新失败：地图={}，原因={}", map.name, error);
                         target.cached_releases.clear();
                         target.cached_level_names.clear();
-                        target.releases_cached_at = None;
-                        target.releases_cache_expires_at = None;
                         target.last_error = Some(error.clone());
                         state
                             .config

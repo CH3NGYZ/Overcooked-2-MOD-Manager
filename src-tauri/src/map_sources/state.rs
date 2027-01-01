@@ -1,5 +1,8 @@
-use crate::models::AppConfig;
-use crate::models::MapRepositoryConfig;
+use crate::models::{
+    AppConfig, AssetRule, AssetVersionEntry, Channel, MapRepositoryConfig, NetworkPlanSelection,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// 用新加载的地图列表替换配置里的地图，**保留同 ID 条目的 Release 缓存**。
@@ -86,7 +89,7 @@ pub(crate) fn same_release_binding(
             Some(&right.level_set_name_zh),
             &right.author,
         )
-        && left.network_plan == right.network_plan
+        && release_projection(left) == release_projection(right)
         && left.provider == right.provider
         && left
             .username
@@ -96,16 +99,42 @@ pub(crate) fn same_release_binding(
             .repository
             .trim()
             .eq_ignore_ascii_case(right.repository.trim())
-        && left.channel == right.channel
-        && super::identity::map_tag(left) == super::identity::map_tag(right)
-        && left.max_release_count == right.max_release_count
-        && left.asset_versions == right.asset_versions
-        && left.asset_rules.len() == right.asset_rules.len()
-        && left
-            .asset_rules
-            .iter()
-            .zip(&right.asset_rules)
-            .all(|(a, b)| a.rule_type == b.rule_type && a.value == b.value)
+}
+
+#[derive(PartialEq, Serialize)]
+struct ReleaseProjection<'a> {
+    plan: &'a NetworkPlanSelection,
+    channel: &'a Channel,
+    tag: Option<&'a str>,
+    max: u32,
+    versions: &'a [AssetVersionEntry],
+    rules: &'a [AssetRule],
+}
+
+fn release_projection(map: &MapRepositoryConfig) -> ReleaseProjection<'_> {
+    ReleaseProjection {
+        plan: &map.network_plan,
+        channel: &map.channel,
+        tag: super::identity::map_tag(map),
+        max: map.max_release_count,
+        versions: &map.asset_versions,
+        rules: &map.asset_rules,
+    }
+}
+
+pub(super) fn history_binding(map: &MapRepositoryConfig) -> Option<String> {
+    // A release-tags card obtains its projection from each accepted tag's note.
+    // A static declaration instead needs a stable bind independent of cached rows.
+    (!map.release_derived).then(|| {
+        let inputs = serde_json::to_vec(&(
+            release_projection(map),
+            &map.region,
+            &map.source_regions,
+            &map.platform,
+        ))
+        .expect("release display binding serializes");
+        format!("{:x}", Sha256::digest(inputs))
+    })
 }
 
 /// 一个源在界面上的身份：ID + 昵称（单语言镜像与多语言表）。

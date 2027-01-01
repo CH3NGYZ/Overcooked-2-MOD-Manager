@@ -1,7 +1,12 @@
 use super::error::ReleaseError;
 use super::error::release_error_kind;
 use super::gitcode_webapi::GitcodeWebApi;
-use super::pagination::{PageObserver, RELEASE_PAGE_SIZE};
+use super::pagination::RELEASE_PAGE_SIZE;
+use crate::release_cache::{AcceptedPage, ReleaseApi, ReleasePageReader, ReleasePageUpdate};
+
+type PageObserver<'a> = Option<&'a ReleasePageReader<'a>>;
+type AcceptedObserver<'a> =
+    Option<&'a (dyn Fn(ReleaseApi, AcceptedPage<'_>, &[ReleaseInfo]) + Sync)>;
 use super::transport::api_target_kind;
 use super::transport::{ApiTargets, RepositoryApiRoute, RepositoryApiTarget};
 use super::transport::{fetch_api_with_retries, fetch_release_api_with_retries};
@@ -18,6 +23,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use url::Url;
 
+#[cfg(test)]
 pub(crate) async fn cached_releases_with_expiry(
     cache: &RepoReleaseCache,
     client: &Client,
@@ -28,31 +34,6 @@ pub(crate) async fn cached_releases_with_expiry(
     force: bool,
     previous_tag_times: Option<&crate::release_cache::TagTimes>,
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
-    cached_releases_with_limit(
-        cache,
-        client,
-        repo,
-        region,
-        token,
-        pass_id,
-        force,
-        previous_tag_times,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn cached_releases_with_limit(
-    cache: &RepoReleaseCache,
-    client: &Client,
-    repo: &RepositoryRequest,
-    region: &str,
-    token: Option<&str>,
-    pass_id: Option<&str>,
-    force: bool,
-    previous_tag_times: Option<&crate::release_cache::TagTimes>,
-    max_release: Option<u32>,
-) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     cached_releases_with_pages_limit(
         cache,
         client,
@@ -62,7 +43,8 @@ pub(crate) async fn cached_releases_with_limit(
         pass_id,
         force,
         previous_tag_times,
-        max_release,
+        None,
+        None,
         None,
     )
     .await
@@ -77,6 +59,7 @@ pub(crate) async fn cached_releases_with_pages(
     pass_id: Option<&str>,
     force: bool,
     previous_tag_times: Option<&crate::release_cache::TagTimes>,
+    display_scope: crate::models::DataProvider,
     observer: PageObserver<'_>,
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     cached_releases_with_pages_limit(
@@ -89,6 +72,7 @@ pub(crate) async fn cached_releases_with_pages(
         force,
         previous_tag_times,
         None,
+        Some(display_scope),
         observer,
     )
     .await
@@ -104,6 +88,7 @@ pub(crate) async fn cached_releases_with_pages_limit(
     force: bool,
     previous_tag_times: Option<&crate::release_cache::TagTimes>,
     max_release: Option<u32>,
+    display_scope: Option<crate::models::DataProvider>,
     observer: PageObserver<'_>,
 ) -> Result<(Arc<Vec<ReleaseInfo>>, i64), String> {
     let initial = resolve_release_route(repo, region, token, RELEASE_PAGE_SIZE)
@@ -120,25 +105,56 @@ pub(crate) async fn cached_releases_with_pages_limit(
         use std::fmt::Write;
         let _ = write!(key, ":limit={limit}");
     }
+    let display_scope =
+        display_scope.map(|provider| crate::release_cache::release_display_scope(provider, region));
+    let history_key = display_scope
+        .as_ref()
+        .map(|scope| format!("{scope}/{:?}/{}/{key}", repo.kind, route.is_private()));
     let release_route = &route;
     let (releases, release_expires_at) = cache
-        .list_with_pages(key, pass_id, force, observer, |pages| async move {
-            let web = allow_web_fallback.then(GitcodeWebApi::new).flatten();
-            let publish = |releases: &[ReleaseInfo]| pages.publish(releases);
-            fetch_release_snapshot_with_limit(
-                client,
-                repo,
-                release_route,
-                first,
-                token,
-                web.as_ref(),
-                page_size,
-                Some(&publish),
-                max_release,
-            )
-            .await
-            .map_err(|error| error.to_string())
-        })
+        .list_with_pages(
+            key,
+            pass_id,
+            force,
+            display_scope.as_deref(),
+            observer,
+            |pages| async move {
+                let history = history_key.map(|key| cache.begin_page_history(key));
+                if let Some(previous) = history
+                    .as_ref()
+                    .map(|history| history.initial())
+                    .filter(|rows| !rows.is_empty())
+                {
+                    pages.send(ReleasePageUpdate {
+                        number: 0,
+                        size: 0,
+                        releases: Arc::default(),
+                        history: previous.clone(),
+                    });
+                }
+                let web = allow_web_fallback.then(GitcodeWebApi::new).flatten();
+                let publish = |api, page: AcceptedPage<'_>, releases: &[ReleaseInfo]| {
+                    if let Some(history) = &history {
+                        pages.send(history.update(api, page, releases));
+                    }
+                };
+                fetch_release_snapshot_with_limit(
+                    client,
+                    repo,
+                    release_route,
+                    first,
+                    token,
+                    web.as_ref(),
+                    page_size,
+                    history.as_ref().map(|_| {
+                        &publish as &(dyn Fn(ReleaseApi, AcceptedPage<'_>, &[ReleaseInfo]) + Sync)
+                    }),
+                    max_release,
+                )
+                .await
+                .map_err(|error| error.to_string())
+            },
+        )
         .await?;
     let Some(previous_tag_times) = previous_tag_times else {
         return Ok((releases, release_expires_at));
@@ -463,7 +479,7 @@ async fn fetch_release_snapshot_with_limit(
     token: Option<&str>,
     web: Option<&GitcodeWebApi>,
     page_size: u32,
-    observer: PageObserver<'_>,
+    observer: AcceptedObserver<'_>,
     max_release: Option<u32>,
 ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError> {
     let mut first = Some(first);
@@ -495,7 +511,7 @@ async fn collect_listing<F, Fut>(
     cache_seconds: u32,
     page_size: u32,
     max_release: Option<u32>,
-    observer: PageObserver<'_>,
+    observer: AcceptedObserver<'_>,
     web: Option<&GitcodeWebApi>,
     mut fetch_v5: F,
 ) -> Result<(Vec<ReleaseInfo>, i64), ReleaseError>
@@ -506,6 +522,11 @@ where
     // The two GitCode APIs order and even expose different sets of releases.
     // Without a successful first page we may try an independent WebAPI listing.
     // After any accepted page never switch API families or mask later failures.
+    let publish_provider = |page: AcceptedPage<'_>, releases: &[ReleaseInfo]| {
+        if let Some(publish) = observer {
+            publish(ReleaseApi::Provider, page, releases);
+        }
+    };
     let mut fetched_later_page = false;
     let result = super::pagination::collect_release_window(
         page_size,
@@ -514,7 +535,7 @@ where
             fetched_later_page |= page > 1;
             fetch_v5(page, size)
         },
-        observer,
+        observer.map(|_| &publish_provider as &(dyn Fn(AcceptedPage<'_>, &[ReleaseInfo]) + Sync)),
     )
     .await;
     let (Err(v5_error), Some(web), false) = (&result, web, fetched_later_page) else {
@@ -525,11 +546,20 @@ where
         repo.id,
         release_error_kind(v5_error)
     );
+    let publish_web = |page: AcceptedPage<'_>, releases: &[ReleaseInfo]| {
+        // An empty first WebAPI page is not an accepted listing. A later
+        // empty page of a nonempty WebAPI listing can safely trim history.
+        if (page.number != 1 || !releases.is_empty())
+            && let Some(publish) = observer
+        {
+            publish(ReleaseApi::GitcodeWeb, page, releases);
+        }
+    };
     let fallback = super::pagination::collect_release_window(
         page_size,
         max_release,
         |page, size| web.release_page(repo, page, size, cache_seconds),
-        observer,
+        observer.map(|_| &publish_web as &(dyn Fn(AcceptedPage<'_>, &[ReleaseInfo]) + Sync)),
     )
     .await?;
     // WebAPI has been observed returning an empty listing for populated repos.

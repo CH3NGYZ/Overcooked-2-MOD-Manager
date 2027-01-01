@@ -254,13 +254,25 @@ async fn slow_release_sources_do_not_block_a_known_version_on_another_provider()
             let mut wait = release_slow.subscribe();
             let started = started.clone();
             let cache = &cache;
+            let scope =
+                crate::release_cache::release_display_scope(config.data_provider, &config.region);
             async move {
                 cache
-                    .list(key, Some("schedule-test"), false, || async {
-                        started.send(()).unwrap();
-                        wait.changed().await.unwrap();
-                        Ok(Vec::new())
-                    })
+                    .list_with_pages(
+                        key,
+                        Some("schedule-test"),
+                        false,
+                        Some(&scope),
+                        None,
+                        |_| async {
+                            started.send(()).unwrap();
+                            wait.changed().await.unwrap();
+                            Ok((
+                                Vec::new(),
+                                crate::release_cache::freshness::now_millis() + 60_000,
+                            ))
+                        },
+                    )
                     .await
                     .unwrap();
             }
@@ -335,6 +347,151 @@ async fn slow_release_sources_do_not_block_a_known_version_on_another_provider()
             .maps
             .iter()
             .any(|map| map.source_id.as_deref() == Some("fast"))
+    );
+}
+
+#[tokio::test]
+async fn failed_release_tags_keep_display_history_but_not_download_authority() {
+    let events = Arc::new(Mutex::new(Vec::<MapTreeProgress>::new()));
+    let capture = events.clone();
+    let registry = Arc::new(super::super::progress::SourceRegistry::default());
+    let mut config = crate::config::default_config();
+    config.region = "global".into();
+    let selection = (config.data_provider, 1);
+    let observer = SourceObserver::with_registry(
+        move |event| capture.lock().unwrap().push(event),
+        registry.clone(),
+        "fixture".into(),
+        &config.region,
+    )
+    .with_catalog_downloads(selection);
+    let failed = target("failed", Provider::Github, &observer);
+    let good = target("good", Provider::Github, &observer);
+    let cache = crate::release_cache::RepoReleaseCache::default();
+    cache
+        .list(key(&good, &config), None, false, || async {
+            Ok(release("good-map"))
+        })
+        .await
+        .unwrap();
+    let scope = crate::release_cache::release_display_scope(config.data_provider, &config.region);
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    let producer = cache.list_with_pages(
+        key(&failed, &config),
+        Some("tree-progress"),
+        false,
+        Some(&scope),
+        None,
+        |pages| async move {
+            let releases = Arc::new(release("live-map"));
+            let mut history = releases.as_ref().clone();
+            history.extend(release("old-map"));
+            pages.send(crate::release_cache::ReleasePageUpdate {
+                number: 1,
+                size: 1,
+                releases,
+                history: Arc::new(history),
+            });
+            wait.await.unwrap();
+            Err("page two offline".into())
+        },
+    );
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ctx = MapSourceContext {
+        observer: Some(&observer),
+        cache: &cache,
+        client: &client,
+        config: &config,
+        github_token: None,
+        gitee_token: None,
+        gitcode_token: None,
+        pass_id: Some("tree-progress"),
+        force: false,
+        previous: &[],
+    };
+    // Even if filtering projects no cards, the caller must retire that source's old tail.
+    observer.update_history("empty-page", &[]);
+    let mut collected = Vec::new();
+    let mut producer = std::pin::pin!(producer);
+    std::future::poll_fn(|cx| {
+        assert!(producer.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    {
+        let mut load = std::pin::pin!(load_deferred(
+            vec![failed, good],
+            &mut collected,
+            &ctx,
+            "global"
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(load.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let live_id = {
+            let events = events.lock().unwrap();
+            let page = events
+                .iter()
+                .find(|event| event.history_maps.len() == 2)
+                .unwrap();
+            assert!(page.history_source_ids.iter().any(|id| id == "empty-page"));
+            let live = page
+                .maps
+                .iter()
+                .find(|map| map.level_set_name == "live-map")
+                .unwrap();
+            let old = page
+                .history_maps
+                .iter()
+                .find(|map| map.level_set_name == "old-map")
+                .unwrap();
+            assert!(old.release_history_only);
+            assert!(old.preview_installable_tags.is_empty());
+            assert!(
+                registry
+                    .catalog_download(selection, "global", &old.id)
+                    .is_none()
+            );
+            assert!(
+                registry
+                    .catalog_download(selection, "global", &live.id)
+                    .is_some()
+            );
+            live.id.clone()
+        };
+        finish.send(()).unwrap();
+        assert_eq!(producer.await.unwrap_err(), "page two offline");
+        load.await;
+        assert!(
+            registry
+                .catalog_download(selection, "global", &live_id)
+                .is_none()
+        );
+    }
+    assert_eq!(collected.len(), 1);
+    assert_eq!(collected[0].level_set_name, "good-map");
+    let result = observer.finish(
+        collected
+            .iter()
+            .map(super::super::view::map_to_info)
+            .collect(),
+    );
+    assert_eq!(result.maps.len(), 1);
+    assert_eq!(
+        result
+            .history_maps
+            .iter()
+            .map(|map| map.level_set_name.as_str())
+            .collect::<Vec<_>>(),
+        ["live-map", "old-map"]
+    );
+    assert!(
+        result
+            .nodes
+            .iter()
+            .any(|node| node.id == "failed" && node.status == "error")
     );
 }
 

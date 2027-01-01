@@ -315,6 +315,12 @@ pub(crate) fn default_snapshot_schema_version() -> u32 {
     1
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct MapReleaseProgress {
+    pub map: Option<MapInfo>,
+    pub history: Option<MapInfo>,
+}
+
 /// 一个地图仓库的界面模型。
 ///
 /// 与 `MapRepositoryConfig` 的区别：只带界面要显示的内容（含最新 tag 与缓存
@@ -324,6 +330,12 @@ pub(crate) fn default_snapshot_schema_version() -> u32 {
 /// 由后端 `select_install_asset` 完成，前端只有拿到同一份规则才能镜像结论。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MapInfo {
+    /// Browsing history never serves as evidence for staging or installation.
+    #[serde(default)]
+    pub release_history_only: bool,
+    /// Changes when a static declaration starts selecting different Release rows or assets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_history_binding: Option<String>,
     /// Present on Channel cards whose declaration has not been committed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending_catalog_commit: bool,

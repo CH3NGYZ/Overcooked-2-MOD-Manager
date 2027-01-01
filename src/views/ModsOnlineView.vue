@@ -156,7 +156,8 @@ const INSTALL_LABELS: Record<InstallAction | 'refresh', string> = {
   refresh: 'common.action.refresh',
 }
 function needsReleases(repo: ModRepository) {
-  return repo.download_mode === 'release' && !repo.cached_releases.length && groupOf(repo).members.length > 1
+  return repo.download_mode === 'release' && (repo.release_history_only
+    || (!repo.cached_releases.length && groupOf(repo).members.length > 1))
 }
 function switchingSource(repo: ModRepository) {
   const { installed } = groupOf(repo)
@@ -497,7 +498,9 @@ function repoStatus(repo: ModRepository): RepoStatus {
   if (switchingSource(repo) && !repo.last_error) {
     return { key: 'installed', tone: 'accent', text: 'modsLocal.installed' }
   }
-  return repositoryStatus(repo, mods.value)
+  const trusted = repo.release_history_only
+    ? config.value?.repositories.find(entry => entry.id === repo.id) : repo
+  return repositoryStatus(trusted ?? { ...repo, cached_releases: [], release_prerelease_metadata: {} }, mods.value)
 }
 
 function statusOf(repo: ModRepository): RepoStatus {
@@ -555,7 +558,7 @@ function isRefreshing(repo: ModRepository): boolean {
 /** 收起详情后展示包含根版本与全部影响的共享方案。 */
 function installFromDetail(tag?: string, asset?: string) {
   const repo = detailRepo.value
-  if (!repo || installing.value[repo.id] || isReleaseRefreshing(repo)) return
+  if (!repo || installing.value[repo.id] || isReleaseRefreshing(repo) || repo.release_history_only) return
   closeDetail()
   return previewModRepository(repo, tag, asset)
 }

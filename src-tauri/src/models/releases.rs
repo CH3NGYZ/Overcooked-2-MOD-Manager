@@ -48,7 +48,11 @@ pub struct ModRepositoryReleaseSnapshot {
 pub struct ModRepositoryReleaseProgress {
     pub repository_id: String,
     pub page: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_page: Option<u32>,
     pub releases: Vec<ReleaseInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<Vec<ReleaseInfo>>,
     pub complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

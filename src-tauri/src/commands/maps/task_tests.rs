@@ -3,6 +3,23 @@ use crate::map_sources::progress::MapTreeProgress;
 use std::future::Future;
 use tauri::State;
 
+async fn scoped_map_cache(
+    cache: &crate::release_cache::RepoReleaseCache,
+    scope: &str,
+    key: String,
+    pass: &str,
+    fetch: impl Future<Output = Result<Vec<crate::models::ReleaseInfo>, String>>,
+) -> Result<(std::sync::Arc<Vec<crate::models::ReleaseInfo>>, i64), String> {
+    cache
+        .list_with_pages(key, Some(pass), true, Some(scope), None, |_| async {
+            Ok((
+                fetch.await?,
+                crate::release_cache::freshness::now_millis() + 60_000,
+            ))
+        })
+        .await
+}
+
 #[tokio::test]
 async fn ordinary_channel_declarations_refresh_new_and_rebound_ids_before_catalog_commit() {
     use crate::map_sources::progress::SourceObserver;
@@ -59,14 +76,16 @@ asset_rules = [{{ type = 'exact', value = 'map.zip' }}]
     let key = crate::releases::release_cache_key_for_test(&request, &config.region, None);
     let broken_pass = crate::release_cache::map_action_pass("ordinary-pass");
     assert_eq!(
-        state
-            .release_cache
-            .list(key.clone(), Some(&broken_pass), true, || async {
-                Err("fixture offline".into())
-            })
-            .await
-            .err()
-            .as_deref(),
+        scoped_map_cache(
+            &state.release_cache,
+            &crate::release_cache::release_display_scope(config.data_provider, &config.region),
+            key.clone(),
+            &broken_pass,
+            async { Err("fixture offline".into()) }
+        )
+        .await
+        .err()
+        .as_deref(),
         Some("fixture offline")
     );
     let failure = super::refresh_map_releases_inner(
@@ -99,16 +118,20 @@ asset_rules = [{{ type = 'exact', value = 'map.zip' }}]
     .with_catalog_releases(selection, Some("retry-pass"), None);
     observer.publish("ordinary", "ready", None, &fresh);
     let retry_pass = crate::release_cache::map_action_pass("retry-pass");
-    state
-        .release_cache
-        .list(key, Some(&retry_pass), true, || async {
+    scoped_map_cache(
+        &state.release_cache,
+        &crate::release_cache::release_display_scope(config.data_provider, &config.region),
+        key,
+        &retry_pass,
+        async {
             crate::releases::parse_release_json(&serde_json::json!([{
             "tag_name":"v2", "assets":[{"name":"map.zip", "size":1,
             "browser_download_url":"https://github.com/u/current/releases/download/v2/map.zip"}]
         }]), &crate::models::Provider::Github).map_err(|e|e.to_string())
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     for entry in &fresh {
         let info = super::refresh_map_releases_inner(
             &state,
@@ -236,13 +259,15 @@ async fn ordinary_pending_cache_respects_binding_scope_and_revocation() {
     let key = crate::releases::release_cache_key_for_test(&request, &config.region, None);
     let pass = crate::release_cache::map_action_pass("cache-pass");
     // A poisoned same-pass transport proves the valid persisted TTL avoids all fetches.
-    state
-        .release_cache
-        .list(key, Some(&pass), true, || async {
-            Err("unexpected fetch".into())
-        })
-        .await
-        .unwrap_err();
+    scoped_map_cache(
+        &state.release_cache,
+        &crate::release_cache::release_display_scope(config.data_provider, &config.region),
+        key,
+        &pass,
+        async { Err("unexpected fetch".into()) },
+    )
+    .await
+    .unwrap_err();
     let info = super::refresh_map_releases_inner(
         &state,
         declaration.id.clone(),
@@ -267,6 +292,7 @@ async fn ordinary_pending_cache_respects_binding_scope_and_revocation() {
     for variant in [
         "repository",
         "path",
+        "tag",
         "region",
         "source-region",
         "source",
@@ -276,6 +302,7 @@ async fn ordinary_pending_cache_respects_binding_scope_and_revocation() {
         match variant {
             "repository" => changed.repository = "moved".into(),
             "path" => changed.asset_rules[0].value = "other/map.zip".into(),
+            "tag" => changed.tag = Some("new-tag".into()),
             "region" => changed.region = Some("international".into()),
             "source-region" => changed.source_regions = Some(vec!["international".into()]),
             "source" => changed.source_id = Some("other-source".into()),
@@ -284,6 +311,16 @@ async fn ordinary_pending_cache_respects_binding_scope_and_revocation() {
                     serde_json::from_value(serde_json::json!({"international": "direct"})).unwrap()
             }
             _ => unreachable!(),
+        }
+        if matches!(
+            variant,
+            "path" | "tag" | "region" | "source-region" | "route"
+        ) {
+            assert_ne!(
+                super::regional_info(&old, &config.region).release_history_binding,
+                super::regional_info(&changed, &config.region).release_history_binding,
+                "{variant}"
+            );
         }
         crate::map_sources::inherit_runtime_state(&mut changed, &old);
         assert!(changed.cached_releases.is_empty(), "{variant}");
@@ -306,13 +343,15 @@ async fn ordinary_pending_cache_respects_binding_scope_and_revocation() {
         };
         let request = crate::releases::RepositoryRequest::from(&pending);
         let key = crate::releases::release_cache_key_for_test(&request, &config.region, None);
-        state
-            .release_cache
-            .list(key, Some(&pass), true, || async {
-                Err("unexpected fetch".into())
-            })
-            .await
-            .unwrap_err();
+        scoped_map_cache(
+            &state.release_cache,
+            &crate::release_cache::release_display_scope(config.data_provider, &config.region),
+            key,
+            &pass,
+            async { Err("unexpected fetch".into()) },
+        )
+        .await
+        .unwrap_err();
         let result = super::refresh_map_releases_inner(
             &state,
             changed.id.clone(),
@@ -389,18 +428,18 @@ async fn ordinary_inflight_and_queued_requests_use_committed_persistent_entries(
             &config.region,
             None,
         );
+        let scope =
+            crate::release_cache::release_display_scope(config.data_provider, &config.region);
         tokio::spawn(async move {
             let pass = crate::release_cache::map_action_pass("queued-pass");
-            state
-                .release_cache
-                .list(key, Some(&pass), true, || async {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    entered.notify_one();
-                    release.notified().await;
-                    Ok(ordinary_releases("v2"))
-                })
-                .await
-                .unwrap();
+            scoped_map_cache(&state.release_cache, &scope, key, &pass, async {
+                count.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                Ok(ordinary_releases("v2"))
+            })
+            .await
+            .unwrap();
         })
     };
     entered.notified().await;
@@ -484,7 +523,7 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
     use std::task::Poll;
     use tokio::sync::oneshot;
 
-    for changed in [false, true] {
+    for (changed, failed) in [(false, false), (true, false), (false, true)] {
         let root = tempfile::tempdir().unwrap();
         let state =
             AppState::with_config(crate::config::ConfigService::for_test(root.path().into()));
@@ -492,6 +531,10 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
         config.region = "global".into();
         let mut map = ordinary_map("progressive-map");
         map.relations_declared = true;
+        if failed {
+            map.releases_cached_at = Some(123);
+            map.releases_cache_expires_at = Some(456);
+        }
         config.map_repositories = vec![map.clone()];
         state.config.save(&config).unwrap();
         let selection = state.config.data_selection();
@@ -502,14 +545,28 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
         );
         let pass = crate::release_cache::map_action_pass("progressive");
         let (finish, continuation) = oneshot::channel();
+        let display_scope =
+            crate::release_cache::release_display_scope(config.data_provider, &config.region);
         let mut transport = Box::pin(state.release_cache.list_with_pages(
             key,
             Some(&pass),
             true,
+            Some(&display_scope),
             None,
             |pages| async move {
-                pages.publish(&ordinary_releases("v2"));
+                let releases = std::sync::Arc::new(ordinary_releases("v2"));
+                let mut history = releases.as_ref().clone();
+                history.extend(ordinary_releases("v1"));
+                pages.send(crate::release_cache::ReleasePageUpdate {
+                    number: 1,
+                    size: 1,
+                    releases,
+                    history: std::sync::Arc::new(history),
+                });
                 continuation.await.unwrap();
+                if failed {
+                    return Err("page two offline".into());
+                }
                 let mut full = ordinary_releases("v2");
                 if changed {
                     full[0].assets[0].size += 1;
@@ -540,9 +597,15 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
         {
             let pages = delivered.lock().unwrap();
             assert_eq!(pages.len(), 1);
-            assert!(pages[0].pending_catalog_commit);
-            assert_eq!(pages[0].preview_installable_tags, ["v2"]);
-            assert_eq!(pages[0].cached_release_count, 1);
+            let live = pages[0].map.as_ref().unwrap();
+            assert!(live.pending_catalog_commit);
+            assert_eq!(live.preview_installable_tags, ["v2"]);
+            assert_eq!(live.cached_release_count, 1);
+            let history = pages[0].history.as_ref().unwrap();
+            assert!(history.release_history_only);
+            assert!(history.preview_installable_tags.is_empty());
+            assert!(history.cached_at.is_none());
+            assert_eq!(history.cached_release_count, 2);
         }
         assert!(
             state.config.load().unwrap().map_repositories[0]
@@ -554,6 +617,11 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
                 .map_source_registry
                 .installation_preview(selection, &config.region, &map.id)
                 .unwrap();
+            assert_eq!(
+                map.cached_releases.len(),
+                1,
+                "the old tail cannot authorize staging"
+            );
             MapReleaseClaim {
                 selection,
                 region: config.region.clone(),
@@ -566,11 +634,23 @@ async fn ordinary_map_page_is_visible_before_completion_and_claim_tracks_final_a
         };
         assert!(claim.verify(&state).is_ok());
         finish.send(()).unwrap();
-        transport.await.unwrap();
-        let final_result = command.await.unwrap();
-        assert!(!final_result.pending_catalog_commit);
-        assert_eq!(final_result.cached_release_count, 2);
-        assert_eq!(claim.verify(&state).is_ok(), !changed);
+        let transport = transport.await;
+        let result = command.await;
+        if failed {
+            assert_eq!(transport.unwrap_err(), "page two offline");
+            assert_eq!(result.unwrap_err(), "page two offline");
+            let stored = state.config.load().unwrap().map_repositories.remove(0);
+            assert_eq!(stored.releases_cached_at, Some(123));
+            assert_eq!(stored.releases_cache_expires_at, Some(456));
+            assert!(stored.cached_releases.is_empty());
+        } else {
+            transport.unwrap();
+            let info = result.unwrap();
+            assert!(!info.pending_catalog_commit);
+            assert!(!info.release_history_only);
+            assert_eq!(info.cached_release_count, 2);
+        }
+        assert_eq!(claim.verify(&state).is_ok(), !changed && !failed);
     }
 }
 

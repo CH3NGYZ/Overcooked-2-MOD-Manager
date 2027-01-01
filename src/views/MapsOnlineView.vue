@@ -136,7 +136,8 @@ const { linkToModRepository } = useModRepositoryLink()
  * 忙碌状态也只能有一个真相。
  */
 const {
-  onlineMaps: realMaps, onlineSourceNodes: realSourceNodes, loading, refreshing, queued, preparingSources, refreshingSources, installing, refreshingAll, anyRefreshing,
+  displayMaps: realMaps, onlineMaps: trustedMaps, onlineSourceNodes: realSourceNodes,
+  loading, refreshing, queued, preparingSources, refreshingSources, installing, refreshingAll, anyRefreshing,
   loadMaps, discoverSources, refreshAll, refreshSource, refreshReleases, setFlag,
 } = useMapSources()
 /**
@@ -432,9 +433,9 @@ function downloadCount(map: MapInfo): number | null {
  * 标签与 MOD 页共用展示及 repair 判定，点击后审阅完整变更方案。
  */
 function mapRelationTag(map: MapInfo) {
-  if (!gameProbed.value) return undefined
+  if (!gameProbed.value || map.release_history_only) return undefined
   const set = levelSetForMap(map, sets.value)
-  return set && dependencyTagFor(levelSetRelationStatuses(set, maps.value, mods.value), true)
+  return set && dependencyTagFor(levelSetRelationStatuses(set, withDemoMaps(trustedMaps.value), mods.value), true)
 }
 
 function dependencyRow(status: RelationStatus): DependencyRow {
@@ -486,6 +487,10 @@ function actionOf(map: MapInfo): CardAction {
 /** 单图由用户明确触发，沿用引擎缓存；仅全量刷新强制重拉。 */
 async function refresh(map: MapInfo) {
   if (isRefreshing(map) || isInstalling(map)) return
+  if (map.release_history_only && map.release_derived && map.source_id) {
+    await refreshSource({ id: map.source_id })
+    return
+  }
   const result = await refreshReleases([map], { trigger: 'single' })
   if (result.errors.length) message.error(result.errors[0])
 }
@@ -500,7 +505,7 @@ async function refresh(map: MapInfo) {
  * 落盘后卡片从共享快照得到最新安装状态。
  */
 async function install(map: MapInfo, tag?: string, asset?: string) {
-  if (isInstalling(map)) return
+  if (isInstalling(map) || map.release_history_only) return
   const targetTag = tag ?? map.latest_tag ?? undefined
   setFlag(installing, map.id, true)
   try {

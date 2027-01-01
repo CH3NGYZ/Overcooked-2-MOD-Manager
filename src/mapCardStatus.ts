@@ -17,6 +17,7 @@ export const MAP_CARD_STATE_TONES: Record<MapCardState, LevelSetTone> = {
 }
 export function mapCardState(map: MapInfo, sets: readonly LevelSetInfo[], maps: readonly MapInfo[] = [map]): MapCardState {
   if (map.last_error) return 'cannot_check'
+  if (map.release_history_only) return 'not_refreshed'
   const set = levelSetForMap(map, sets)
   if (!map.latest_tag) return set ? 'installed' : 'not_refreshed'
   if (!set) return 'not_installed'
@@ -35,13 +36,13 @@ export function mapCardStatus(map: MapInfo, sets: readonly LevelSetInfo[], maps:
   return { key, text: MAP_CARD_STATE_TAGS[key], tone: MAP_CARD_STATE_TONES[key] }
 }
 export function mapCardSwitchTarget(map: MapInfo, sets: readonly LevelSetInfo[]): LevelSetInfo | undefined {
-  if (map.enabled === false) return undefined
+  if (map.enabled === false || map.release_history_only) return undefined
   return sets.find(set => !set.error && isMapSourceSwitch(set, map) && exactMapSourceMatches(set, map))
 }
 
 export type MapCardAction = 'install' | 'reinstall' | 'update' | 'refresh'
 export function mapCardAction(map: MapInfo, sets: readonly LevelSetInfo[], maps: readonly MapInfo[] = [map]): MapCardAction {
-  if (map.last_error || !map.latest_tag) return 'refresh'
+  if (map.release_history_only || map.last_error || !map.latest_tag) return 'refresh'
   const state = mapCardState(map, sets, maps)
   return state === 'update_available' ? 'update' : state === 'latest' ? 'reinstall' : 'install'
 }

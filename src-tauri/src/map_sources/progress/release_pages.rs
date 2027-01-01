@@ -79,9 +79,9 @@ impl MapReleasePages {
 }
 
 impl MapPageRefresh {
-    pub(crate) fn publish(&self, map: MapRepositoryConfig) {
+    pub(crate) fn publish(&self, map: Option<MapRepositoryConfig>) {
         if let Ok(mut state) = self.0.state.lock() {
-            *state = PageState::Pending(Some(Box::new(map)));
+            *state = PageState::Pending(map.map(Box::new));
         }
     }
 

@@ -21,7 +21,7 @@ export function useModRepositoryPreview(options: ModRepositoryPreviewOptions = {
   const { mods, modsStatus } = useDashboard()
 
   async function previewModRepository(repo: ModRepository, tag?: string, assetName?: string): Promise<void> {
-    if (options.gameBlocked?.()) return
+    if (repo.release_history_only || options.gameBlocked?.()) return
     const raw = repo.download_mode === 'repository_file'
     const release = raw ? undefined : cachedInstallRelease(repo.cached_releases, tag, repo.pinned_version, repo.asset_rules)
     if (!raw && !release) { message.error(t('source.noInstallableRelease')); return }

@@ -47,7 +47,7 @@ pub use levels::{
 };
 pub use maps::{
     AssetVersionEntry, MapFileConflict, MapInfo, MapRelationSnapshot, MapRelationSnapshots,
-    MapRepositoryConfig, RequiredFramework,
+    MapReleaseProgress, MapRepositoryConfig, RequiredFramework,
 };
 pub use mods::{
     DllPluginInfo, DllRole, InstalledMod, InstalledModStatusLabel, ModNote, ModRecycleEntry,

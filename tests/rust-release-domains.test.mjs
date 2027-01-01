@@ -152,7 +152,7 @@ test('MOD and map download commands consume cached versions without Release API 
     assert.doesNotMatch(read(file), /fetch_releases|cached_releases\(|fetch_map_release_data|refresh_(?:map|repository)_releases/)
   }
   assert.match(read('../commands/maps.rs'), /fetch_map_release_pages\(/)
-  assert.match(read('../commands/maps.rs'), /on_update: tauri::ipc::Channel<MapInfo>/)
+  assert.match(read('../commands/maps.rs'), /on_update: tauri::ipc::Channel<MapReleaseProgress>/)
   assert.match(read('../mods/repository_releases.rs'), /releases::cached_releases_with_pages_limit\(/)
   assert.match(read('../commands/map_install.rs'), /select_map_stage_asset\(map, release, asset_name\.as_deref\(\)\)/)
 })

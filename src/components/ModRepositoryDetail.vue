@@ -79,7 +79,7 @@ const selectedRelease = computed(() => {
   return repo ? cachedInstallRelease(repo.cached_releases, selectedTagOverride.value, repo.pinned_version, repo.asset_rules) ?? null : null
 })
 const selectedTag = computed(() => selectedTagOverride.value ?? selectedRelease.value?.tag_name ?? null)
-const relationSubject = computed(() => props.repo && selectedRelease.value?.tag_name
+const relationSubject = computed(() => props.repo && !props.repo.release_history_only && selectedRelease.value?.tag_name
   ? { repository_id: props.repo.id, tag: selectedRelease.value.tag_name } : undefined)
 useEvaluationSubject(relationSubject)
 const releaseOptions = computed(() =>
@@ -128,7 +128,7 @@ watch([() => props.repo?.id, selectedTag], () => { selectedAssetName.value = nul
  */
 const dependencyRows = computed<DependencyRow[]>(() => {
   const repo = props.repo
-  if (!repo) return []
+  if (!repo || repo.release_history_only) return []
   const installed = modsForRepository(props.mods ?? [], repo).length > 0
   return dependencyRowsFor(relationsForRelease(repo, selectedRelease.value?.tag_name), {
     mods: props.mods,

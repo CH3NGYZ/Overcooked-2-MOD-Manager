@@ -86,7 +86,11 @@ async fn invalid_fast_response_admits_the_sixth_route_and_later_page_starts_afte
     let client = api_test_client();
     let repo = api_test_repository();
     let seen = std::sync::Mutex::new(Vec::new());
-    let publish = |releases: &[ReleaseInfo]| seen.lock().unwrap().push(releases.len());
+    let publish = |page: AcceptedPage<'_>, releases: &[ReleaseInfo]| {
+        seen.lock()
+            .unwrap()
+            .push((page.number, page.size, releases.len()));
+    };
     let (rows, _) = tokio::time::timeout(
         Duration::from_millis(800),
         super::super::pagination::collect_release_window(
@@ -127,7 +131,7 @@ async fn invalid_fast_response_admits_the_sixth_route_and_later_page_starts_afte
         rows.iter().map(|r| r.tag_name.as_str()).collect::<Vec<_>>(),
         ["new", "old", "older"]
     );
-    assert_eq!(*seen.lock().unwrap(), [2, 3]);
+    assert_eq!(*seen.lock().unwrap(), [(1, 2, 2), (2, 2, 3), (3, 2, 3)]);
     assert_eq!(first.requests().len(), 1);
     assert_eq!(reserve.requests().len(), 1);
     assert!(slow.iter().all(|server| server.requests().len() == 1));

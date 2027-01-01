@@ -55,7 +55,7 @@ pub enum AssetRuleType {
     Regex,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AssetRule {
     #[serde(rename = "type")]
     pub rule_type: AssetRuleType,

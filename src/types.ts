@@ -79,7 +79,10 @@ export interface ModRepositoryReleaseSnapshot {
 export interface ModRepositoryReleaseProgress {
   repository_id: string
   page: number
+  per_page?: number
   releases: ReleaseInfo[]
+  /** Channel-filtered display snapshot, including any still-valid cached tail. */
+  history?: ReleaseInfo[]
   complete: boolean
   error?: string
 }
@@ -216,6 +219,8 @@ export interface ModRepository {
   cached_releases: ReleaseInfo[]
   /** Only a successful complete pagination proves this cache exhaustive; legacy absence is unknown. */
   cached_releases_complete?: boolean
+  /** Online view projection only; never use as an installation or dependency candidate. */
+  release_history_only?: boolean
   release_prerelease_metadata?: Record<string, boolean>
   releases_cached_at?: number | null
   etag?: string | null
@@ -881,6 +886,9 @@ export interface LevelName {
  * 不是 `plugin_guid`。共用的是卡片外观与下载流水线。
  */
 export interface MapInfo {
+  /** Display-only Release history, never evidence for installing or comparing versions. */
+  release_history_only?: boolean
+  release_history_binding?: string
   /** This snapshot is still owned by an active source or individual refresh. */
   pending_catalog_commit?: boolean
   /** Exact tags with trusted assets and known relationships before catalog commit. */
@@ -1203,9 +1211,17 @@ export interface SourceNode {
   url?: string; status: 'pending' | 'loading' | 'ready' | 'error'; error?: string | null
 }
 export type MapCatalogIdentity = Pick<MapInfo, 'level_set_name' | 'level_set_name_zh' | 'author'> & { source_id: string }
+export interface MapReleaseProgress {
+  map?: MapInfo | null
+  history?: MapInfo | null
+}
 export interface MapTreeProgress {
+  data_provider?: PublicConfig['data_provider']
   nodes: SourceNode[]
   maps: MapInfo[]
+  /** Whole-tree display history; never part of the committed catalog. */
+  history_maps?: MapInfo[]
+  history_source_ids?: string[]
   /** Empty in progress events; the committed read includes filtered declarations. */
   excluded_map_identities: MapCatalogIdentity[]
 }

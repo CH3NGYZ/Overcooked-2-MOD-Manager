@@ -1,6 +1,13 @@
 use crate::archive::release_download;
 use crate::models::{MapInfo, MapRepositoryConfig, ReleaseInfo, RequiredFramework};
 
+pub(crate) fn map_history_to_info(map: &MapRepositoryConfig) -> MapInfo {
+    let mut info = map_to_info(map);
+    info.release_history_only = true;
+    info.cached_at = None;
+    info
+}
+
 fn package_upload_time(map: &MapRepositoryConfig, release: &ReleaseInfo) -> Option<i64> {
     let primary = super::releases::select_map_stage_asset(map, release, None)?;
     if !primary.name.to_ascii_lowercase().ends_with(".zip") {
@@ -49,6 +56,8 @@ pub(crate) fn map_to_info(map: &MapRepositoryConfig) -> MapInfo {
             })
             .collect();
     MapInfo {
+        release_history_only: false,
+        release_history_binding: super::state::history_binding(map),
         pending_catalog_commit: false,
         preview_installable_tags: Vec::new(),
         region_alternative: false,

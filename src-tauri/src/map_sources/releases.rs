@@ -16,20 +16,25 @@ pub(crate) async fn fetch_map_release_data(
     fetch_map_release_pages(ctx, map, None).await
 }
 
+pub(crate) type MapReleasePageObserver<'a> =
+    dyn Fn(Option<MapRepositoryConfig>, Option<MapRepositoryConfig>) + Sync + 'a;
+
 pub(crate) async fn fetch_map_release_pages(
     ctx: &MapSourceContext<'_>,
     map: &MapRepositoryConfig,
-    observer: Option<&(dyn Fn(MapRepositoryConfig) + Sync)>,
+    observer: Option<&MapReleasePageObserver<'_>>,
 ) -> Result<MapRepositoryConfig, String> {
     let probe = crate::releases::RepositoryRequest::from(map);
     let previous_tag_times =
         crate::releases::tag_times_from_releases(&map.cached_releases, map_tag(map));
-    let publish = |releases: &[ReleaseInfo]| {
-        if let Some(observer) = observer
-            && let Ok(preview) = project_map_snapshot(map, releases, None)
-            && !preview.cached_releases.is_empty()
-        {
-            observer(preview);
+    let publish = |page: &crate::release_cache::ReleasePageUpdate| {
+        if let Some(observer) = observer {
+            let project = |releases: &[ReleaseInfo]| {
+                project_map_snapshot(map, releases, None)
+                    .ok()
+                    .filter(|map| !map.cached_releases.is_empty())
+            };
+            observer(project(&page.releases), project(&page.history));
         }
     };
     let (releases, expires_at) = crate::releases::cached_releases_with_pages(
@@ -41,6 +46,7 @@ pub(crate) async fn fetch_map_release_pages(
         ctx.pass_id,
         ctx.force,
         Some(&previous_tag_times),
+        ctx.config.data_provider,
         observer.map(|_| &publish as &crate::release_cache::ReleasePageReader<'_>),
     )
     .await?;

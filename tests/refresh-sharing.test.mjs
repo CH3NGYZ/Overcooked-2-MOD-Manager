@@ -215,7 +215,7 @@ test('刷新结果有统一结构，两个域都能回传摘要', () => {
 
 test('同一动作共享 pass，只有浮动整批按钮 force', () => {
   assert.match(mapEngine, /function newPassId\(\)/)
-  assert.match(mapEngine, /api\.refreshMapReleases\(item\.id, force, passId, \(map\) =>/)
+  assert.match(mapEngine, /api\.refreshMapReleases\(item\.id, force, passId, \(\{ map, history \}\) =>/)
   assert.match(mapEngine, /api\.refreshMapSources\(passId, force, progress =>/)
   assert.match(mapEngine, /const releaseOptions = \{[^\n]*\bpassId\b/)
   assert.match(mapEngine, /prepareMapSources\(passId, \{[\s\S]*?preserveIds: started,[\s\S]*?onOrdinaryMaps:/)

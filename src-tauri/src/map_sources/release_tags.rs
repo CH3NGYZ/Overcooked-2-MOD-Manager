@@ -42,13 +42,16 @@ pub(super) async fn load_release_tag_maps(
     load_release_tag_maps_with_preview(declaration, label, builtin, origin, ctx, None).await
 }
 
+pub(super) type ReleaseTagPreview<'a> =
+    dyn Fn(Vec<MapRepositoryConfig>, Vec<MapRepositoryConfig>) + Sync + 'a;
+
 pub(super) async fn load_release_tag_maps_with_preview(
     declaration: &MapSourceDeclaration,
     label: &SourceLabel,
     builtin: bool,
     origin: &SourceLocation,
     ctx: &MapSourceContext<'_>,
-    preview: Option<&(dyn Fn(Vec<MapRepositoryConfig>) + Sync)>,
+    preview: Option<&ReleaseTagPreview<'_>>,
 ) -> Result<Vec<MapRepositoryConfig>, String> {
     let probe = declaration_request(declaration);
     let mut previous_tag_times = BTreeMap::new();
@@ -71,18 +74,12 @@ pub(super) async fn load_release_tag_maps_with_preview(
                 .or_insert(time);
         }
     }
-    let publish_page = |releases: &[crate::models::ReleaseInfo]| {
+    let publish_page = |page: &crate::release_cache::ReleasePageUpdate| {
         if let Some(preview) = preview {
-            // Each card has its full Release data; the partial catalog isn't persisted.
-            preview(project_maps(
-                declaration,
-                label,
-                builtin,
-                origin,
-                releases,
-                None,
-                None,
-            ));
+            let project = |releases: &[crate::models::ReleaseInfo]| {
+                project_maps(declaration, label, builtin, origin, releases, None, None)
+            };
+            preview(project(&page.releases), project(&page.history));
         }
     };
     let (releases, expires_at) = crate::releases::cached_releases_with_pages(
@@ -94,7 +91,8 @@ pub(super) async fn load_release_tag_maps_with_preview(
         ctx.pass_id,
         ctx.force,
         Some(&previous_tag_times),
-        Some(&publish_page),
+        ctx.config.data_provider,
+        preview.map(|_| &publish_page as &crate::release_cache::ReleasePageReader<'_>),
     )
     .await
     .inspect_err(|error| {

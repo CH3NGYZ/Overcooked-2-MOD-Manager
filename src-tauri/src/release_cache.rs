@@ -8,9 +8,14 @@
 //! 同一个 pass 中并发读取同一仓库只请求一次；成功完整快照按 API 计划和响应缓存
 //! 头中的最晚有效截止时间复用。
 //!
-//! 只缓存成功结果：失败写进去会让下一次重试直接拿到同一个错误。
+//! 完整缓存只接受成功列表；独立的逐页历史仅供在线页面展示，不参与完整缓存命中。
 
 pub(crate) mod freshness;
+mod pages;
+use pages::ReleasePages;
+pub(crate) use pages::{
+    AcceptedPage, HistoryRefresh, ReleaseApi, ReleasePageReader, ReleasePageUpdate,
+};
 
 use crate::models::ReleaseInfo;
 use std::collections::{BTreeMap, HashMap};
@@ -41,50 +46,15 @@ struct TagEntry {
 #[derive(Default)]
 pub struct RepoReleaseCache {
     entries: Mutex<HashMap<String, Entry>>,
+    history: pages::Histories,
     tag_entries: Mutex<HashMap<String, TagEntry>>,
     /// Ordinary passes share in-flight requests. Map actions can also reuse completed requests.
-    inflight: Mutex<HashMap<(String, String), Inflight>>,
+    inflight: Mutex<HashMap<InflightKey, Inflight>>,
     /// Tags fetches share only while the underlying request is still running.
     tag_inflight: Mutex<HashMap<(String, Option<String>), TagInflight>>,
 }
 
 type FetchResult = Result<(Arc<Vec<ReleaseInfo>>, i64), String>;
-pub(crate) type ReleasePageReader<'a> = dyn Fn(&[ReleaseInfo]) + Sync + 'a;
-type PageSender = tokio::sync::watch::Sender<Option<Arc<Vec<ReleaseInfo>>>>;
-
-#[derive(Clone)]
-pub(crate) struct ReleasePages(PageSender);
-
-impl ReleasePages {
-    pub(crate) fn publish(&self, releases: &[ReleaseInfo]) {
-        // Even when the first caller does not render progress, a subscriber
-        // joining an in-flight request can immediately render the last page.
-        self.0.send_replace(Some(Arc::new(releases.to_vec())));
-    }
-
-    async fn receive(
-        &self,
-        observer: &ReleasePageReader<'_>,
-        work: impl Future<Output = FetchResult>,
-    ) -> FetchResult {
-        let mut pages = self.0.subscribe();
-        if let Some(snapshot) = pages.borrow_and_update().as_ref() {
-            observer(snapshot);
-        }
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-                biased;
-                Ok(()) = pages.changed() => {
-                    if let Some(snapshot) = pages.borrow_and_update().as_ref() {
-                        observer(snapshot);
-                    }
-                }
-                result = &mut work => return result,
-            }
-        }
-    }
-}
 pub(crate) type TagTimes = BTreeMap<String, Option<String>>;
 pub(crate) type CachedTagTimes = (Option<Arc<TagTimes>>, i64);
 type TagFetchResult = CachedTagTimes;
@@ -96,9 +66,11 @@ struct Inflight {
     retain_until: Option<Instant>,
 }
 
+type InflightKey = (String, String, Option<String>);
+
 struct InflightGuard<'a> {
     cache: &'a RepoReleaseCache,
-    key: (String, String),
+    key: InflightKey,
     result: Arc<tokio::sync::OnceCell<FetchResult>>,
 }
 
@@ -157,7 +129,15 @@ pub(crate) fn map_action_pass(pass: &str) -> String {
     format!("{MAP_ACTION_PREFIX}{pass}")
 }
 
+pub(crate) fn release_display_scope(provider: crate::models::DataProvider, region: &str) -> String {
+    format!("{provider:?}/{region}")
+}
+
 impl RepoReleaseCache {
+    pub(crate) fn begin_page_history(&self, scope: String) -> HistoryRefresh {
+        self.history.begin(scope)
+    }
+
     #[cfg(test)]
     pub(crate) fn expire_for_test(&self, key: &str) {
         self.entries
@@ -363,7 +343,7 @@ impl RepoReleaseCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(Vec<ReleaseInfo>, i64), String>>,
     {
-        self.list_with_pages(key, pass_id, force, None, |_| fetch())
+        self.list_with_pages(key, pass_id, force, None, None, |_| fetch())
             .await
     }
 
@@ -372,6 +352,7 @@ impl RepoReleaseCache {
         key: String,
         pass_id: Option<&str>,
         force: bool,
+        display_scope: Option<&str>,
         observer: Option<&ReleasePageReader<'_>>,
         fetch: F,
     ) -> FetchResult
@@ -385,7 +366,11 @@ impl RepoReleaseCache {
             return Ok(hit);
         }
         let previous = if force { self.snapshot(&key) } else { None };
-        let inflight_key = (key.clone(), pass_id.unwrap_or_default().to_owned());
+        let inflight_key = (
+            key.clone(),
+            pass_id.unwrap_or_default().to_owned(),
+            display_scope.map(str::to_owned),
+        );
         let (result_cell, pages) = {
             let mut inflight = self.inflight.lock().unwrap_or_else(|error| {
                 log::warn!("Release 请求合并锁中毒，继续使用：{error}");
@@ -399,7 +384,7 @@ impl RepoReleaseCache {
                 .entry(inflight_key.clone())
                 .or_insert_with(|| Inflight {
                     result: Arc::new(tokio::sync::OnceCell::new()),
-                    pages: ReleasePages(tokio::sync::watch::channel(None).0),
+                    pages: ReleasePages::default(),
                     users: 0,
                     retain_until: inflight_key
                         .1
@@ -420,11 +405,11 @@ impl RepoReleaseCache {
         let work = async {
             result_cell
                 .get_or_init(|| async {
-                    pages.0.send_replace(None);
+                    pages.reset();
                     let result = self
                         .fetch_and_store(&key, || fetch(pages.clone()), previous)
                         .await;
-                    pages.0.send_replace(None);
+                    pages.finish(result.is_err());
                     result
                 })
                 .await

@@ -14,7 +14,8 @@ import { demoActive, isDemoId } from '../tutorial/demo'
 import {
   allowsCrossRegionChoice, modRepositoryIsAvailable, repositoryGroupKey, sourceMatchesRegion,
 } from '../repositoryAvailability'
-import type { ModRepository, ModRepositoryReleaseSnapshot, PublicConfig, RepositorySource } from '../types'
+import type { ModRepository, ModRepositoryReleaseSnapshot, PublicConfig, ReleaseInfo, RepositorySource } from '../types'
+import { modReleaseBinding, releaseDisplayScope } from '../onlineReleaseHistory'
 
 /**
  * 仓库刷新引擎（模块级单例）。
@@ -121,8 +122,24 @@ const hiddenSourceIds = ref<Set<string>>(new Set())
 const hiddenNodeIds = ref<Set<string>>(new Set())
 const visibleSources = computed(() => (dashboardStore.config.value?.repository_sources ?? [])
   .filter(source => !hiddenNodeIds.value.has(source.id)))
+const modHistory = shallowRef(new Map<string, { scope: string; binding: string; releases: ReleaseInfo[] }>())
+const displayScope = () => releaseDisplayScope(state.generation.value, dashboardStore.config.value)
+function historyFor(repo: ModRepository) {
+  const history = modHistory.value.get(repo.id)
+  return history?.scope === displayScope() && history.binding === modReleaseBinding(repo) ? history : undefined
+}
+function clearReleaseHistory(id: string) {
+  if (!modHistory.value.has(id)) return
+  const next = new Map(modHistory.value)
+  next.delete(id)
+  modHistory.value = next
+}
 const visibleRepositories = computed(() => (dashboardStore.config.value?.repositories ?? [])
-  .filter(repo => !repo.source_id || !hiddenSourceIds.value.has(repo.source_id)))
+  .filter(repo => !repo.source_id || !hiddenSourceIds.value.has(repo.source_id))
+  .map(repo => {
+    const history = historyFor(repo)
+    return history ? { ...repo, cached_releases: history.releases, cached_releases_complete: false, release_history_only: true } : repo
+  }))
 watch([anyRefreshing, dashboardStore.modsStatus, dashboardStore.mods, dashboardStore.config],
   ([busy, status]) => {
     dashboardStore.invalidateModUpdates()
@@ -167,12 +184,12 @@ function store() {
 function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchSpec<ModRepository, ModRepositoryReleaseSnapshot> {
   const force = options.force ?? false
   const skipped = new Set<string>()
-  const previous = new Map<string, ModRepositoryReleaseSnapshot>()
-  const currentRepository = (item: ModRepository) => dashboardStore.config.value?.repositories.find(repo =>
-    repo.id === item.id && repo.source_id === item.source_id && repo.repository_group === item.repository_group
-    && repo.provider === item.provider && repo.username === item.username && repo.repository === item.repository
-    && repo.channel === item.channel && repo.download_mode === item.download_mode
-    && repo.max_release_count === item.max_release_count)
+  const scope = displayScope()
+  const currentRepository = (item: ModRepository) => {
+    if (scope !== displayScope()) return undefined
+    const binding = modReleaseBinding(item)
+    return dashboardStore.config.value?.repositories.find(repo => repo.id === item.id && modReleaseBinding(repo) === binding)
+  }
   return {
     fetch: (item) => {
       if (demoActive.value || isDemoId(item.id)) {
@@ -180,40 +197,26 @@ function repositoryReleaseSpec(options: { force?: boolean } = {}): ReleaseFetchS
         return Promise.resolve({ cached_releases: item.cached_releases ?? [], cached_releases_complete: item.cached_releases_complete === true,
           release_prerelease_metadata: item.release_prerelease_metadata ?? {} })
       }
-      const generation = state.generation.value
       let pending = true
       return api.refreshModRepository(item.id, force, page => {
-        if (!pending || page.complete || page.repository_id !== item.id
-          || state.generation.value !== generation) return
-        const current = currentRepository(item)
-        if (!current) return
-        if (!previous.has(item.id)) previous.set(item.id, {
-          cached_releases: current.cached_releases ?? [],
-          cached_releases_complete: current.cached_releases_complete === true,
-          release_prerelease_metadata: current.release_prerelease_metadata ?? {},
-        })
-        patchRepository(item.id, {
-          cached_releases: page.releases,
-          cached_releases_complete: false,
-          release_prerelease_metadata: {},
-        })
+        if (!pending || page.complete || page.repository_id !== item.id || !currentRepository(item)) return
+        const next = new Map(modHistory.value)
+        next.set(item.id, { scope, binding: modReleaseBinding(item), releases: page.history ?? page.releases })
+        modHistory.value = next
       }).finally(() => { pending = false })
     },
     apply: (item, snapshot) => {
-      previous.delete(item.id)
       if (skipped.has(item.id) || !currentRepository(item)) return
+      clearReleaseHistory(item.id)
       patchRepository(item.id, {
         ...snapshot,
         cached_releases_complete: snapshot.cached_releases_complete === true,
         last_error: undefined,
       })
     },
-    // Failure preserves the previous successful platform verdicts. last_error
-    // still controls the unavailable conclusion and prevents fresh cache hits.
+    // The page history stays online; failure never replaces the trusted list.
     fail: (item, message) => {
-      const snapshot = previous.get(item.id)
-      previous.delete(item.id)
-      if (currentRepository(item)) patchRepository(item.id, { ...snapshot, last_error: message })
+      if (currentRepository(item)) patchRepository(item.id, { last_error: message })
     },
     // 原因来自后端，可能是 tag —— 拼进展示串之前必须翻译
     errorText: (item, reason) => `${item.name}: ${backendMessageOf(reason)}`,
@@ -615,7 +618,7 @@ export function useModRepositoryRefresh() {
     outcome: computed(() => demoActive.value ? null : outcome.value), lastErrors, startupRefreshPending,
     refreshOne, refreshInstallDependency, refreshMany, refreshBoundRepositories,
     refreshSource, refreshSourceChain, refreshSourceDocuments, refreshEverything,
-    invalidateRefresh: state.invalidate, whenIdle: state.whenIdle,
+    invalidateRefresh: () => { state.invalidate(); modHistory.value = new Map() }, whenIdle: state.whenIdle,
     requestStartupRefresh, deferStartupRefresh, releaseStartupRefresh,
   }
 }

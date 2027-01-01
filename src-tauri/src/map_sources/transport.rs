@@ -71,7 +71,7 @@ async fn release_integrity(
         network_plan: inherited.clone(),
         source_id: None,
     };
-    let (releases, _) = match crate::releases::cached_releases_with_expiry(
+    let (releases, _) = match crate::releases::cached_releases_with_pages(
         ctx.cache,
         ctx.client,
         &probe,
@@ -79,6 +79,8 @@ async fn release_integrity(
         ctx.token(&probe.provider),
         ctx.pass_id,
         ctx.force,
+        None,
+        ctx.config.data_provider,
         None,
     )
     .await

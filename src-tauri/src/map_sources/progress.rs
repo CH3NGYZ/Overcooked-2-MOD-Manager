@@ -1,6 +1,6 @@
 //! Source declarations survive an empty/failed document so it remains retryable.
 use super::{document::MapSourceDeclaration, state::SourceLabel};
-use crate::models::{MapInfo, MapRepositoryConfig};
+use crate::models::{DataProvider, MapInfo, MapRepositoryConfig};
 use crate::repository_sources::SourceLocation;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -50,8 +50,13 @@ pub struct SourceNode {
 
 #[derive(Clone, Serialize)]
 pub struct MapTreeProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_provider: Option<DataProvider>,
     pub nodes: Vec<SourceNode>,
     pub maps: Vec<MapInfo>,
+    pub history_maps: Vec<MapInfo>,
+    /// Includes sources whose accepted page projected to zero maps.
+    pub history_source_ids: Vec<String>,
     pub excluded_map_identities: Vec<ExcludedMapIdentity>,
 }
 
@@ -67,6 +72,7 @@ pub struct ExcludedMapIdentity {
 
 pub struct SourceObserver {
     nodes: Mutex<Vec<SourceNode>>,
+    history_maps: Mutex<BTreeMap<String, Vec<MapInfo>>>,
     excluded_map_identities: Mutex<Vec<ExcludedMapIdentity>>,
     registry: Arc<SourceRegistry>,
     downloads: Option<Arc<CatalogDownloads>>,
@@ -81,6 +87,7 @@ impl SourceObserver {
     pub fn new(region: &str, send: impl Fn(MapTreeProgress) + Send + Sync + 'static) -> Self {
         Self {
             nodes: Mutex::new(Vec::new()),
+            history_maps: Mutex::default(),
             excluded_map_identities: Mutex::default(),
             registry: Arc::default(),
             downloads: None,
@@ -99,6 +106,7 @@ impl SourceObserver {
     ) -> Self {
         Self {
             nodes: Mutex::new(Vec::new()),
+            history_maps: Mutex::default(),
             excluded_map_identities: Mutex::default(),
             send: Box::new(send),
             registry,
@@ -223,6 +231,29 @@ impl SourceObserver {
             });
     }
 
+    pub(super) fn update_history(&self, id: &str, maps: &[MapRepositoryConfig]) {
+        let mut history = self.history_maps.lock().unwrap_or_else(|e| e.into_inner());
+        history.insert(
+            id.to_owned(),
+            maps.iter()
+                .filter(|map| super::state::map_is_available(map, &self.region))
+                .map(super::view::map_history_to_info)
+                .collect(),
+        );
+    }
+
+    fn history_snapshot(&self) -> (Vec<MapInfo>, Vec<String>) {
+        let (mut maps, sources) = {
+            let history = self.history_maps.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                history.values().flatten().cloned().collect::<Vec<_>>(),
+                history.keys().cloned().collect(),
+            )
+        };
+        self.sort_by_source(&mut maps, |map| map.source_id.as_deref());
+        (maps, sources)
+    }
+
     /// Assemble the authoritative reply after saving, without depending on Channel delivery.
     pub(crate) fn finish(&self, maps: Vec<MapInfo>) -> MapTreeProgress {
         if let Some(downloads) = &self.downloads {
@@ -238,9 +269,16 @@ impl SourceObserver {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
         );
+        let (history_maps, history_source_ids) = self.history_snapshot();
         MapTreeProgress {
+            data_provider: self
+                .downloads
+                .as_ref()
+                .map(|downloads| downloads.selection.0),
             nodes,
             maps,
+            history_maps,
+            history_source_ids,
             excluded_map_identities,
         }
     }
@@ -337,7 +375,12 @@ impl SourceObserver {
         if let Some(releases) = &self.releases {
             releases.update(&maps, &nodes);
         }
+        let (history_maps, history_source_ids) = self.history_snapshot();
         (self.send)(MapTreeProgress {
+            data_provider: self
+                .downloads
+                .as_ref()
+                .map(|downloads| downloads.selection.0),
             nodes,
             maps: maps
                 .into_iter()
@@ -354,6 +397,8 @@ impl SourceObserver {
                     info
                 })
                 .collect(),
+            history_maps,
+            history_source_ids,
             excluded_map_identities: Vec::new(),
         });
     }

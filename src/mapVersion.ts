@@ -60,7 +60,7 @@ export function mapSourcesForInstalledMap(set: LevelSetInfo, maps: readonly MapI
 }
 
 function mapHasDownloadableRelease(map: MapInfo, tag?: string | null): boolean {
-  if (map.enabled === false || map.last_error || !tag) return false
+  if (map.enabled === false || map.release_history_only || map.last_error || !tag) return false
   const release = cachedInstallRelease(map.cached_releases ?? [], tag)
   if (!release || release.draft) return false
   return map.shared_release_notes ? !!release.assets[0]?.download_url
@@ -68,7 +68,7 @@ function mapHasDownloadableRelease(map: MapInfo, tag?: string | null): boolean {
 }
 
 export function mapCatalogSelectionReady(map: MapInfo, tag: string): boolean {
-  return !map.pending_catalog_commit || !!map.preview_installable_tags?.includes(tag)
+  return !map.release_history_only && (!map.pending_catalog_commit || !!map.preview_installable_tags?.includes(tag))
 }
 
 export function mapSourceCanDownload(map: MapInfo, tag = map.latest_tag): boolean {
@@ -214,7 +214,7 @@ function independentReleaseOrder(set: LevelSetInfo, map: MapInfo): MapVersionOrd
 }
 
 export function aggregateLevelSetVersion(set: LevelSetInfo, maps: readonly MapInfo[], refreshing?: MapRefreshHint): LevelSetVersionAggregate {
-  const matching = mapSourcesForInstalledMap(set, maps)
+  const matching = mapSourcesForInstalledMap(set, maps).filter(map => !map.release_history_only)
   const sourceOrder = new Map((refreshing?.sourceOrder ?? []).map((id, i) => [id, i]))
   const ordered = [...matching].sort((left, right) =>
     (sourceOrder.get(left.source_id ?? '') ?? Number.MAX_SAFE_INTEGER) - (sourceOrder.get(right.source_id ?? '') ?? Number.MAX_SAFE_INTEGER)

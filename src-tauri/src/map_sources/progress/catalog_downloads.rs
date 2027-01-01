@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 pub(super) struct CatalogDownloads {
-    selection: (DataProvider, u64),
+    pub(super) selection: (DataProvider, u64),
     region: String,
     maps: Mutex<BTreeMap<String, MapRepositoryConfig>>,
     saved: watch::Sender<bool>,

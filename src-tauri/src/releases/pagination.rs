@@ -1,8 +1,9 @@
+use crate::{models::ReleaseInfo, release_cache::AcceptedPage};
 use std::future::Future;
 
 pub(crate) const RELEASE_PAGE_SIZE: u32 = 100;
 
-pub(super) type PageObserver<'a> = Option<&'a (dyn Fn(&[crate::models::ReleaseInfo]) + Sync)>;
+type WindowObserver<'a> = Option<&'a (dyn Fn(AcceptedPage<'_>, &[ReleaseInfo]) + Sync)>;
 
 /// The raw response count controls pagination, before invalid releases or source
 /// assets are filtered. Errors never turn an incomplete snapshot into success.
@@ -67,11 +68,11 @@ pub(super) async fn collect_release_window<E, F, Fut>(
     per_page: u32,
     limit: Option<u32>,
     mut fetch: F,
-    observer: PageObserver<'_>,
-) -> Result<(Vec<crate::models::ReleaseInfo>, i64), E>
+    observer: WindowObserver<'_>,
+) -> Result<(Vec<ReleaseInfo>, i64), E>
 where
     F: FnMut(u32, u32) -> Fut,
-    Fut: Future<Output = Result<(Vec<crate::models::ReleaseInfo>, usize, i64), E>>,
+    Fut: Future<Output = Result<(Vec<ReleaseInfo>, usize, i64), E>>,
 {
     let mut all = Vec::new();
     let mut tags = std::collections::HashSet::new();
@@ -80,20 +81,29 @@ where
     loop {
         let (number, size) = page_at(offset, per_page, limit);
         let (items, received, page_expiry) = fetch(number, size).await?;
-        let before = all.len();
         all.extend(
             items
-                .into_iter()
-                .filter(|item| tags.insert(item.tag_name.clone())),
+                .iter()
+                .filter(|item| tags.insert(item.tag_name.clone()))
+                .cloned(),
         );
         expiry = expiry.min(page_expiry);
-        if all.len() != before
-            && let Some(publish) = observer
-        {
-            publish(&all);
-        }
         offset += received as u64;
-        if received < size as usize || limit.is_some_and(|cap| offset >= u64::from(cap)) {
+        let terminal =
+            received < size as usize || limit.is_some_and(|cap| offset >= u64::from(cap));
+        if let Some(publish) = observer {
+            // Accepted empty and duplicate-only pages still replace their history window.
+            publish(
+                AcceptedPage {
+                    number,
+                    size,
+                    terminal,
+                    releases: &items,
+                },
+                &all,
+            );
+        }
+        if terminal {
             return Ok((all, expiry));
         }
     }

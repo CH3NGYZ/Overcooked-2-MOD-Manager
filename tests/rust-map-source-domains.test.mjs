@@ -44,8 +44,7 @@ test('map loading shares transport and cache while retaining tag assets and runt
   assert.match(transport, /plan_source_document\(\s*&provider,\s*RepositoryKind::Map,\s*inherited,/)
   assert.doesNotMatch(transport, /plan_remote_download_candidates|legacy_entry/)
   for (const file of ['transport.rs', 'releases.rs']) {
-    const method = file === 'transport.rs' ? 'cached_releases_with_expiry' : 'cached_releases_with_pages'
-    assert.match(read(file), new RegExp(String.raw`crate::releases::${method}\([\s\S]*?ctx\.pass_id,`))
+    assert.match(read(file), /crate::releases::cached_releases_with_pages\([\s\S]*?ctx\.pass_id,[\s\S]*?ctx\.config\.data_provider,/)
     assert.doesNotMatch(read(file), /\.cache\s*\.list\(/)
   }
   assert.match(read('release_tags.rs'), /crate::releases::cached_releases_with_pages\([\s\S]*?ctx\.pass_id,/)
@@ -55,8 +54,9 @@ test('map loading shares transport and cache while retaining tag assets and runt
   assert.match(tags, /load_release_tag_maps\([\s\S]*?Result<Vec<MapRepositoryConfig>, String>/)
   assert.match(tags, /\.inspect_err\([\s\S]*?\}\)\?;/)
   const tree = read('tree.rs')
-  assert.match(tree, /Err\(error\)\s*=>\s*\{\s*maps\.0\.lock\(\)\.unwrap\(\)\.releases\.remove\(&index\);\s*Some\(error\)/)
-  assert.match(tree, /maps\.publish\(\s*observer,\s*id,\s*if error\.is_some\(\) \{ "error" \} else \{ "ready" \},\s*error,/)
+  assert.match(tree, /Err\(error\) => \(None, "error", Some\(error\)\)/)
+  assert.match(tree, /else \{\s*snapshot\.releases\.remove\(&index\);/)
+  assert.match(tree, /maps\.update_and_publish\(observer, id, status, error, settle\)/)
   assert.match(tree, /observer\.publish\(id, status, error, &snapshot\)/)
   assert.doesNotMatch(tags, /return Ok\(previous\)/)
   assert.match(read('community.rs'), /load_release_tag_maps\(&declaration, &label, false, origin, ctx\)/)

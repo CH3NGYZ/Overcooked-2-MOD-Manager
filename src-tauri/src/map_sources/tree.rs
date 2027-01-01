@@ -4,7 +4,7 @@ use super::document::build_declaration_map;
 use super::document::parse_document;
 use super::identity::map_repository_id;
 use super::progress::{SourceNode, SourceObserver, SourceTarget};
-use super::release_tags::load_release_tag_maps_with_preview;
+use super::release_tags::{ReleaseTagPreview, load_release_tag_maps_with_preview};
 use super::state::SourceLabel;
 use super::transport::load_document;
 use crate::config::ConfigError;
@@ -174,7 +174,7 @@ const MAX_MAP_SOURCE_DEPTH: usize = 3;
 ///
 /// 每份文档先发布自身地图及下级标题，再按声明顺序读取子源。
 /// 源状态通过观察器增量发布，进程内声明表供局部分支重试；地图声明仍跟随条目落盘。
-/// 已声明的 Release 派生源与后续文档独立推进，失败源保持空卡片并保留错误。
+/// 已声明的 Release 派生源与后续文档独立推进，失败源只保留浏览历史与错误。
 /// 官方与内置 TOML 都从本次包读取；release-tags 仍沿原 API 链联网。
 pub async fn load_map_tree(
     region: &str,
@@ -627,7 +627,19 @@ impl TreeMaps {
     }
 
     fn publish(&self, observer: &SourceObserver, id: &str, status: &str, error: Option<String>) {
-        let maps = self.0.lock().unwrap();
+        self.update_and_publish(observer, id, status, error, |_| {});
+    }
+
+    fn update_and_publish(
+        &self,
+        observer: &SourceObserver,
+        id: &str,
+        status: &str,
+        error: Option<String>,
+        update: impl FnOnce(&mut TreeSnapshot),
+    ) {
+        let mut maps = self.0.lock().unwrap();
+        update(&mut maps);
         let snapshot = maps
             .committed
             .iter()
@@ -712,10 +724,12 @@ async fn load_release_lane(
         if let Some(observer) = ctx.observer {
             maps.publish(observer, id, "loading", None);
         }
-        let preview = |preview| {
-            maps.0.lock().unwrap().releases.insert(index, preview);
+        let preview = |live, history: Vec<MapRepositoryConfig>| {
             if let Some(observer) = ctx.observer {
-                maps.publish(observer, id, "loading", None);
+                maps.update_and_publish(observer, id, "loading", None, |snapshot| {
+                    snapshot.releases.insert(index, live);
+                    observer.update_history(id, &history);
+                });
             }
         };
         let result = load_release_tag_maps_with_preview(
@@ -724,27 +738,27 @@ async fn load_release_lane(
             target.builtin,
             &target.origin,
             ctx,
-            ctx.observer
-                .map(|_| &preview as &(dyn Fn(Vec<MapRepositoryConfig>) + Sync)),
+            ctx.observer.map(|_| &preview as &ReleaseTagPreview<'_>),
         )
         .await;
-        let error = match result {
-            Ok(loaded) => {
-                maps.0.lock().unwrap().releases.insert(index, loaded);
-                None
-            }
-            Err(error) => {
-                maps.0.lock().unwrap().releases.remove(&index);
-                Some(error)
+        let (loaded, status, error) = match result {
+            Ok(loaded) => (Some(loaded), "ready", None),
+            Err(error) => (None, "error", Some(error)),
+        };
+        let settle = |snapshot: &mut TreeSnapshot| {
+            if let Some(loaded) = loaded {
+                if let Some(observer) = ctx.observer {
+                    observer.update_history(id, &[]);
+                }
+                snapshot.releases.insert(index, loaded);
+            } else {
+                snapshot.releases.remove(&index);
             }
         };
         if let Some(observer) = ctx.observer {
-            maps.publish(
-                observer,
-                id,
-                if error.is_some() { "error" } else { "ready" },
-                error,
-            );
+            maps.update_and_publish(observer, id, status, error, settle);
+        } else {
+            settle(&mut maps.0.lock().unwrap());
         }
     })
     .buffer_unordered(4)

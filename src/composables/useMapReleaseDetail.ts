@@ -36,7 +36,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
   const deferAssessment = computed(() => !!map.value && (map.value.pending_catalog_commit || !options.isInstalled(map.value)))
   useEvaluationSubject(() => {
     const tag = release.value?.tag_name
-    if (!map.value || map.value.pending_catalog_commit || !tag) return undefined
+    if (!map.value || map.value.release_history_only || map.value.pending_catalog_commit || !tag) return undefined
     // On uninstalled maps only grouped declarations need peer-conflict facts.
     if (deferAssessment.value && !mapRelations(map.value, tag).some(rule => rule.group)) return undefined
     return { map_id: map.value.id, tag }
@@ -45,8 +45,8 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
     label: formatVersion(entry.tag_name || entry.version || ''),
     value: entry.tag_name,
   })))
-  const dependencies = computed(() => mapDependencyRows(map.value, {
-    maps: mapList(),
+  const dependencies = computed(() => map.value?.release_history_only ? [] : mapDependencyRows(map.value, {
+    maps: mapList().filter(entry => !entry.release_history_only),
     mods: toValue(options.mods),
     repositories: toValue(options.repositories),
     translate: t,
@@ -77,7 +77,7 @@ export function useMapReleaseDetail(options: UseMapReleaseDetailOptions) {
   )
   const name = computed(() => (map.value ? options.mapName(map.value) : ''))
   const primaryAction = computed<'install' | 'refresh'>(() =>
-    version.value && !map.value?.last_error ? 'install' : 'refresh',
+    version.value && !map.value?.last_error && !map.value?.release_history_only ? 'install' : 'refresh',
   )
 
   watch(activeMapId, () => { selectedTag.value = null })

@@ -75,8 +75,8 @@ const NON_TAG = new Set([
   'resources.assets.resS', 'current.bin', 'old.bin',
   // 源码 ZIP 完整性测试里的非 TOML 成员，仍须检查加密位和校验和。
   'ignored.bin',
-  // 地图事务回归使用的备份归属记录文件名。
-  'backup.ownership',
+  // 地图事务回归的备份归属文件和目录外硬链接夹具，不是错误 tag。
+  'backup.ownership', 'outside.qichi',
   // 安装交接暂存目录中的 MSI 包与签名文件名。
   'update.msi', 'update.signature',
   // 更新目标与迁移测试中须保留的系统文件、WebView 数据目录，以及拒绝的快捷方式路径。
@@ -86,7 +86,7 @@ const NON_TAG = new Set([
   // 拍平测试里的随包资源文件名（作者真的这么命名，不是 tag）
   'shared.assets',
   // 随包插件换版回归中的真实 GUID。
-  'tingyu.hotdog',
+  'tingyu.hotdog', 'liangcheng.oc2.kitchenstyle',
   // 地图源测试里的示例值
   'oc2.pre', 'oc2.legacy', 'oc2.grouped', 'oc2.oc2diylevelruntimewloader',
   'oc2.oc2diylevel.debuglog', 'package.z01', 'another.z01', 'tar.gz',

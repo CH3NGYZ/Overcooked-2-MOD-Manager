@@ -1,9 +1,10 @@
 //! Map ZIPs use the existing installer inside a private game-shaped sandbox.
 //! Only the resulting verified model and explicit transaction endpoints leave it.
 use super::{
+    downloaded_source::MapReleaseReceipt,
     inventory::*,
     model::*,
-    mutations::{InstallBlock, occupied_target},
+    mutations::{InstallBlock, LooseDllClaim, occupied_target},
     session::{MapImport, PlanSession},
     transaction::*,
 };
@@ -16,6 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 mod dependency;
@@ -24,7 +26,8 @@ mod projection;
 pub(super) mod release_refresh;
 mod resources;
 pub(super) use dependency::prepare;
-pub(super) use output::{mutations, verify_external_counterparts};
+pub(super) use output::{mutations, verify_external_commit};
+pub(super) use resources::{overwrite_reviews, resource_backup_prefix};
 
 type MapSource<'metadata, 'source> = (
     &'metadata crate::asset_bundle::LevelSetMetadata,
@@ -39,7 +42,7 @@ pub(crate) struct MapPayload {
 
 impl MapPayload {
     pub(super) fn release_claim(&self) -> Option<&crate::map_sources::progress::MapReleaseClaim> {
-        self.explicit.as_ref()?.release_claim.as_ref()
+        Some(&self.explicit.as_ref()?.map_release.as_ref()?.claim)
     }
 
     pub(super) fn verify_release(&self, state: &AppState) -> Result<(), String> {
@@ -72,12 +75,20 @@ impl MapPayload {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LibraryClaimScope {
+    None,
+    VerifiedRelease,
+    CatalogReplacement,
+}
+
 pub(crate) struct MapBatch {
     pub stage_root: PathBuf,
     pub manifests_root: PathBuf,
     pub source_path: PathBuf,
     pub source_fingerprint: Fingerprint,
-    release_claim: Option<crate::map_sources::progress::MapReleaseClaim>,
+    map_release: Option<Arc<MapReleaseReceipt>>,
+    library_claim_scope: LibraryClaimScope,
     recycle_relative: String,
     downloaded: bool,
     pub node_ids: BTreeSet<String>,
@@ -99,6 +110,10 @@ impl MapBatch {
         solved: &'a Inventory,
     ) -> impl Iterator<Item = (String, PathBuf)> + 'a {
         self.external.iter().filter_map(move |external| {
+            if external.is_registration_only() {
+                // Filename/hash evaluation reads the unchanged live endpoint.
+                return None;
+            }
             let enabled = output::external_enabled(solved, external).ok()?;
             let canonical = crate::mods::canonical_dll_name(&external.target);
             let target = if enabled {
@@ -110,20 +125,48 @@ impl MapBatch {
         })
     }
 
-    pub(super) fn overwrites(
-        &self,
-    ) -> impl Iterator<Item = super::session::UntrackedOverwrite> + '_ {
-        self.external.iter().filter_map(|external| {
-            external
-                .claimed
-                .as_ref()
-                .map(|(path, _)| super::session::UntrackedOverwrite {
-                    node_id: external.node_id.clone(),
-                    path: path.clone(),
-                    unverified_source: false,
-                    backup_path: None,
-                })
+    pub(super) fn overwrites<'a>(
+        &'a self,
+        operation: &'a str,
+    ) -> impl Iterator<Item = super::session::UntrackedOverwrite> + 'a {
+        self.external.iter().filter_map(move |external| {
+            let claim = external.claimed.as_ref()?;
+            if claim.is_registration_only() {
+                return None;
+            }
+            let backup_path = external
+                .backup_target(operation)
+                .map(|target| target.relative);
+            Some(super::session::UntrackedOverwrite {
+                node_id: external.node_id.clone(),
+                path: claim.path.clone(),
+                unverified_source: backup_path.is_some(),
+                backup_path,
+            })
         })
+    }
+
+    pub(super) fn guarded_originals(
+        &self,
+    ) -> impl Iterator<Item = (TransactionPath, crate::file_metadata::FileIdentity)> + '_ {
+        self.external.iter().filter_map(|external| {
+            let claim = external.claimed.as_ref()?;
+            // The journal requires an actual write record for each guarded original.
+            Some((
+                output::game(&claim.path),
+                claim.backup_original_identity()?.clone(),
+            ))
+        })
+    }
+
+    fn library_source(&self, staged: &str, same_map_replacement: bool) -> Option<PathBuf> {
+        match self.library_claim_scope {
+            LibraryClaimScope::VerifiedRelease => Some(self.stage_root.join(staged)),
+            LibraryClaimScope::CatalogReplacement if same_map_replacement => {
+                Some(self.stage_root.join(staged))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn verify_claims(
@@ -147,17 +190,48 @@ impl MapBatch {
                 .filter(|candidate| candidate.id == external.candidate_id)
                 .and_then(|candidate| candidate.provides.first())
                 .ok_or("modChanges.targetChanged")?;
+            let library = expected.library.as_ref().and_then(|_| {
+                self.library_source(&external.stage_path, external.same_map_replacement)
+            });
             let actual = super::mutations::prove_loose_dll(
                 session,
                 roots.clone(),
                 &external.node_id,
                 &external.target,
                 plugin,
+                library.as_deref(),
             )?;
             if &actual != expected {
                 return Err(
-                    InstallBlock::VerificationChanged.report(&external.node_id, &expected.0)
+                    InstallBlock::VerificationChanged.report(&external.node_id, &expected.path)
                 );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_registration_writes(
+        &self,
+        changes: &[super::application_progress::OwnedMutation],
+    ) -> Result<(), String> {
+        for external in self
+            .external
+            .iter()
+            .filter(|external| external.is_registration_only())
+        {
+            let disabled = crate::mods::disabled_dll_file(&external.target);
+            let overlaps = |path: &TransactionPath| {
+                path.root == RootKind::Game
+                    && [&external.target, &disabled]
+                        .iter()
+                        .any(|variant| super::mutations::paths_overlap(variant, &path.relative))
+            };
+            if changes.iter().any(|owned| match &owned.mutation {
+                Mutation::File(change) => overlaps(&change.target),
+                Mutation::Tree(change) => overlaps(&change.target),
+                Mutation::Move(change) => overlaps(&change.from) || overlaps(&change.to),
+            }) {
+                return Err(InstallBlock::PathCollision.report(&external.node_id, &external.target));
             }
         }
         Ok(())
@@ -221,8 +295,26 @@ struct StagedExternal {
     candidate_id: String,
     stage_path: String,
     target: String,
-    claimed: Option<(String, Fingerprint)>,
+    claimed: Option<LooseDllClaim>,
+    same_map_replacement: bool,
     detached_active: bool,
+}
+
+impl StagedExternal {
+    fn is_registration_only(&self) -> bool {
+        self.claimed
+            .as_ref()
+            .is_some_and(LooseDllClaim::is_registration_only)
+    }
+
+    fn backup_target(&self, operation: &str) -> Option<TransactionPath> {
+        let claim = self.claimed.as_ref()?;
+        claim.backup_original_identity()?;
+        Some(super::mutations::data(&format!(
+            "backups/map-reinstall/{operation}/{}",
+            claim.path
+        )))
+    }
 }
 
 pub(crate) fn attach(state: &AppState, session: &mut PlanSession) -> Result<(), String> {
@@ -258,36 +350,64 @@ fn stage(
         crate::http_diagnostics::redact_text(&format!("{:?}", request.origin)),
     );
     let source_fingerprint = Fingerprint::capture(&source)?;
-    let (dependency, inspection, release_claim) =
-        if let Some((id, candidate, inspected)) = dependency {
-            (Some((id, candidate)), Some(inspected), None)
-        } else if let Some(id) = request.download_id {
-            let (inspection, claim) = state
-                .downloaded_sources
-                .verify_with_map_release(
-                    id,
-                    &source,
-                    &source_fingerprint,
-                    &super::downloaded_source::Source::Map(request.origin.clone()),
-                    true,
-                )?
-                .ok_or("modChanges.targetChanged")?;
-            (None, Some(inspection), claim)
-        } else {
-            (None, None, None)
-        };
+    let (dependency, inspection, map_release) = if let Some((id, candidate, inspected)) = dependency
+    {
+        (Some((id, candidate)), Some(inspected), None)
+    } else if let Some(id) = request.download_id {
+        let (inspection, receipt) = state
+            .downloaded_sources
+            .verify_with_map_release(
+                id,
+                &source,
+                &source_fingerprint,
+                &super::downloaded_source::Source::Map(request.origin.clone()),
+                true,
+            )?
+            .ok_or("modChanges.targetChanged")?;
+        (None, Some(inspection), receipt)
+    } else {
+        (None, None, None)
+    };
     let downloaded = inspection.is_some();
-    match &source_fingerprint {
+    let (size, sha256) = match &source_fingerprint {
         Fingerprint::Missing => return Err("mods.fileMissing".into()),
         Fingerprint::Directory { .. } => return Err("modPreview.unsupportedType".into()),
-        Fingerprint::File { size, sha256, .. } => log::info!(
-            "地图 ZIP 指纹 op={} size={size} sha256={sha256}",
-            session.operation_id()
-        ),
-    }
+        Fingerprint::File { size, sha256 } => (*size, sha256),
+    };
+    log::info!(
+        "地图 ZIP 指纹 op={} size={size} sha256={sha256}",
+        session.operation_id()
+    );
     let mut map_config = None;
-    if let Some(claim) = &release_claim {
+    let mut library_claim_scope = LibraryClaimScope::None;
+    if let Some(receipt) = &map_release {
+        let claim = &receipt.claim;
         claim.verify(state)?;
+        let parts = archive::release_download::asset_set(&claim.asset, &claim.release.assets)?;
+        // A missing single-asset digest is not a failed digest or a partial split proof.
+        let scope = match (parts.as_slice(), receipt.split_proof.as_ref()) {
+            ([asset], None) => {
+                let expected_size = (asset.size > 0).then_some(asset.size);
+                archive::validate_download_size(size, expected_size)?;
+                if let Some(digest) = asset.digest.as_deref() {
+                    archive::validate_download_digest(sha256, digest)?;
+                    LibraryClaimScope::VerifiedRelease
+                } else {
+                    LibraryClaimScope::CatalogReplacement
+                }
+            }
+            (parts, Some(proof)) if parts.len() > 1 => {
+                if proof.validate(parts, size, sha256)? {
+                    LibraryClaimScope::VerifiedRelease
+                } else {
+                    LibraryClaimScope::None
+                }
+            }
+            _ => return Err("modChanges.targetChanged".into()),
+        };
+        if !crate::models::is_developer_source(claim.map.source_id.as_deref()) {
+            library_claim_scope = scope;
+        }
         // Only sandbox resolution sees the selected declaration; it is not a catalog update.
         let mut config = session.trusted.config.clone();
         config.map_repositories.retain(|map| map.id != claim.map.id);
@@ -413,7 +533,8 @@ fn stage(
         manifests_root,
         source_path: source,
         source_fingerprint,
-        release_claim,
+        map_release,
+        library_claim_scope,
         recycle_relative: relative(
             &transaction_roots.data_root,
             &state.config.mod_recycle_bin_dir(),

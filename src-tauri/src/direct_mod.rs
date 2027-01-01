@@ -11,7 +11,6 @@ use crate::models::RepositoryKind;
 use crate::network_policy::NetworkPolicy;
 use crate::releases;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, State};
@@ -107,20 +106,7 @@ fn validate_mod_file(
     // Reject HTML, renamed executables, and truncated files before installing a DLL.
     let invalid = || "direct.notDll".to_string();
     let mut file = File::open(path).map_err(|_| invalid())?;
-    let mut dos = [0u8; 64];
-    file.read_exact(&mut dos).map_err(|_| invalid())?;
-    if &dos[..2] != b"MZ" {
-        return Err(invalid());
-    }
-    let offset = u32::from_le_bytes(dos[60..64].try_into().unwrap());
-    if offset < 64 {
-        return Err(invalid());
-    }
-    file.seek(SeekFrom::Start(offset.into()))
-        .map_err(|_| invalid())?;
-    let mut pe = [0u8; 24];
-    file.read_exact(&mut pe).map_err(|_| invalid())?;
-    if &pe[..4] != b"PE\0\0" || u16::from_le_bytes([pe[22], pe[23]]) & 0x2000 == 0 {
+    if !crate::file_metadata::has_pe_dll_header(&mut file).map_err(|_| invalid())? {
         return Err(invalid());
     }
     Ok(())

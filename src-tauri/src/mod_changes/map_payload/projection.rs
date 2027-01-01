@@ -573,12 +573,16 @@ pub(super) fn merge(
             .iter()
             .zip(&imported)
             .filter(|(_, metadata)| entry.owner.matches_install(metadata));
-        let Some((map, _)) = matching_maps.next() else {
+        let Some((map, metadata)) = matching_maps.next() else {
             return Err(InstallBlock::Unrecognized.report(&node.id, &canonical));
         };
         if matching_maps.next().is_some() {
             return Err(InstallBlock::Unrecognized.report(&node.id, &canonical));
         }
+        // Only the owning primary map's unique installed match can authorize a
+        // claim without a publisher digest, not another map in the same ZIP.
+        let same_map_replacement = map.old_path.is_some()
+            && primary.is_some_and(|(main, _)| level_sets::same_level_set(main, metadata));
         let map_enabled = map.enabled;
         files.summary.bundle_parent_node_id = Some(map.node_id.clone());
         if previous_registry.iter().any(|old| {
@@ -610,6 +614,11 @@ pub(super) fn merge(
             .iter()
             .map(|member| (member.key.clone(), member.dll_file.clone()))
             .collect();
+        let physical = if batch.stage_root.join(&canonical).is_file() {
+            canonical.clone()
+        } else {
+            crate::mods::disabled_dll_file(&canonical)
+        };
         let mut claimed = None;
         let id = node.id.clone();
         if session.trusted.files.get(&id).is_some_and(|old| {
@@ -635,12 +644,20 @@ pub(super) fn merge(
             let [plugin] = candidate.provides.as_slice() else {
                 return Err(InstallBlock::Unrecognized.report(&id, &canonical));
             };
+            let library = batch
+                .library_source(&physical, same_map_replacement)
+                .filter(|_| {
+                    session.trusted.toggle_unbound_nodes.contains(owner)
+                        && files.summary.members.first().and_then(|member| member.role)
+                            == Some(DllRole::Dependency)
+                });
             claimed = Some(crate::mod_changes::mutations::prove_loose_dll(
                 session,
                 roots.clone(),
                 owner,
                 &canonical,
                 plugin,
+                library.as_deref(),
             )?);
             let old = session
                 .trusted
@@ -685,6 +702,7 @@ pub(super) fn merge(
         batch
             .member_files
             .insert(candidate.id.clone(), member_files);
+        // A claimed loose DLL inherits its installed switch, not the ZIP's switch.
         let mut enabled = map_enabled;
         if let Some(old) = session
             .trusted
@@ -702,11 +720,6 @@ pub(super) fn merge(
                 member.enabled = enabled;
             }
         }
-        let physical = if batch.stage_root.join(&canonical).is_file() {
-            canonical.clone()
-        } else {
-            crate::mods::disabled_dll_file(&canonical)
-        };
         files.summary.node_id = id.clone();
         let external = StagedExternal {
             node_id: id.clone(),
@@ -714,6 +727,7 @@ pub(super) fn merge(
             stage_path: physical,
             target: canonical,
             claimed,
+            same_map_replacement,
             detached_active: !map_enabled
                 && enabled
                 && candidate.provides.iter().any(|member| member.enabled),

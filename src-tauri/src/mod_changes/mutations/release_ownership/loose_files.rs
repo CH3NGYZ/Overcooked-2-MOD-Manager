@@ -1,7 +1,7 @@
 //! Freeze existing loose endpoints for the selected Release and its final solve.
 use super::claims::ReleaseTargetError;
 use super::*;
-use crate::file_metadata::FileIdentity;
+use crate::file_metadata::{FileIdentity, NativeStamp, Stamp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::mod_changes::mutations) struct LooseFile {
@@ -10,11 +10,12 @@ pub(in crate::mod_changes::mutations) struct LooseFile {
     pub(super) loose_node: Option<String>,
     pub(super) replacement: FileReplacement,
     pub(super) conflict: Option<ConflictBackup>,
+    pub(super) registration: Option<(FileIdentity, NativeStamp)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ConflictBackup {
-    pub(super) core: String,
+    pub(super) missing_core: Option<String>,
     pub(super) original_identity: FileIdentity,
 }
 
@@ -24,12 +25,53 @@ pub(super) enum FileReplacement {
     VerifiedSource,
     UnverifiedSource,
     BackupConflict,
+    BackupCompanion,
+    IdenticalCompanion,
+}
+
+impl FileReplacement {
+    pub(super) fn is_identical(self) -> bool {
+        matches!(self, Self::Identical | Self::IdenticalCompanion)
+    }
+
+    pub(super) fn is_companion(self) -> bool {
+        matches!(self, Self::BackupCompanion | Self::IdenticalCompanion)
+    }
 }
 
 impl LooseFile {
-    pub(in crate::mod_changes::mutations) fn is_identical_at(&self, destination: &str) -> bool {
-        self.replacement == FileReplacement::Identical
-            && inventory::key(&self.relative) == inventory::key(destination)
+    pub(in crate::mod_changes::mutations) fn registered_path(&self) -> Option<&str> {
+        self.registration.as_ref().map(|_| self.relative.as_str())
+    }
+
+    pub(super) fn verify_registration(
+        &self,
+        roots: &TransactionRoots,
+        owner: &str,
+    ) -> Result<(), String> {
+        let Some(stamp) = &self.registration else {
+            return Ok(());
+        };
+        let canonical = mods::canonical_dll_name(&self.relative);
+        if canonical.to_ascii_lowercase().ends_with(".dll") {
+            let counterpart = if canonical == self.relative {
+                mods::disabled_dll_file(&canonical)
+            } else {
+                canonical.clone()
+            };
+            verify_missing_dll_variant(roots, owner, &canonical, &counterpart)?;
+        }
+        let changed = || InstallBlock::VerificationChanged.report(owner, &self.relative);
+        let path = game(&self.relative).resolve(roots)?;
+        let spelled = fs::canonicalize(&path)
+            .ok()
+            .and_then(|path| inventory::relative(&roots.game_root, &path).ok());
+        if spelled.as_deref() != Some(&self.relative)
+            || registration_stamp(&path).as_ref() != Some(stamp)
+        {
+            return Err(changed());
+        }
+        Ok(())
     }
 
     pub(super) fn backup_target(&self, operation: &str) -> Option<TransactionPath> {
@@ -40,6 +82,20 @@ impl LooseFile {
             ))
         })
     }
+}
+
+pub(super) fn companion_enabled(path: &str) -> bool {
+    mods::canonical_dll_name(path) == path
+}
+
+fn registration_stamp(path: &Path) -> Option<(FileIdentity, NativeStamp)> {
+    let stamp = Stamp::for_file(path)?;
+    let file = FileIdentity::open_entry(path).ok()?;
+    let identity = FileIdentity::from_file(&file).ok()?;
+    (has_single_link(&file)
+        && FileIdentity::capture(path).ok().flatten().as_ref() == Some(&identity)
+        && Stamp::for_file(path).as_ref() == Some(&stamp))
+    .then_some((identity, stamp))
 }
 
 #[derive(Clone, Copy)]
@@ -219,6 +275,7 @@ impl Builder<'_> {
                         loose_node: None,
                         replacement: FileReplacement::VerifiedSource,
                         conflict: None,
+                        registration: None,
                     },
                 );
                 continue;
@@ -228,14 +285,22 @@ impl Builder<'_> {
             }
             let target = if is_dll { &canonical } else { source };
             let proof = package.get_or_init(|| self.package_scope(&node.id, payload));
-            if own && proof.is_err() && !loose_switch {
+            if own && !proof.as_ref().is_ok_and(|scope| scope.is_private()) && !loose_switch {
                 // Existing scanned owners still use the ordinary replacement
                 // checks when a scoped claim is unavailable (e.g. no digest).
                 continue;
             }
-            let live = self
-                .live_endpoint(target, is_dll)
-                .map_err(|error| error.report(&node.id))?;
+            let frozen = self
+                .frozen_release_claims
+                .and_then(|claims| claims.get(&node.id, &key))
+                .filter(|file| file.registration.is_some());
+            let live = if let Some(file) = frozen {
+                file.verify_registration(&self.roots, &node.id)?;
+                Some((file.relative.clone(), file.expected.clone()))
+            } else {
+                self.live_endpoint(target, is_dll)
+                    .map_err(|error| error.report(&node.id))?
+            };
             // A manifest still owns a missing file. Keep that path in the
             // conflict check once the endpoint lookup has succeeded.
             let foreign_manifest = !own
@@ -280,7 +345,21 @@ impl Builder<'_> {
                     message: claimed(),
                 });
             }
-            let loose_node = if is_dll {
+            let backup_companion = replacement == FileReplacement::BackupCompanion;
+            let companion = replacement.is_companion();
+            if companion {
+                self.verify_companion(
+                    &node.id,
+                    scope,
+                    payload,
+                    source,
+                    &physical,
+                    frozen.is_none(),
+                )?;
+            }
+            let loose_node = if companion && !self.ownership.contains_key(&key) {
+                None
+            } else if is_dll {
                 let incoming = payload
                     .candidate
                     .provides
@@ -292,11 +371,20 @@ impl Builder<'_> {
                     if original != physical {
                         return Err(report(InstallBlock::AliasesOrLink).into());
                     }
-                    self.verify_member(incoming, &physical).map_err(report)?;
+                    if frozen.is_none() {
+                        self.verify_member(incoming, &physical).map_err(report)?;
+                    }
                     None
                 } else {
                     let loose = self
-                        .loose_owner(&node.id, payload, incoming, &key, &physical, replacement)
+                        .loose_owner(
+                            &node.id,
+                            payload,
+                            frozen.is_none().then_some(incoming),
+                            &key,
+                            &physical,
+                            replacement,
+                        )
                         .map_err(report)?;
                     let after = solved
                         .nodes
@@ -322,23 +410,53 @@ impl Builder<'_> {
                 .map(AllowedClaim::Scanned);
             self.ensure_loose_path_unclaimed(
                 &physical,
-                scope.directory,
+                (!companion).then_some(scope.directory),
                 registered,
                 scan_owner,
                 false,
                 Some(&node.id),
             )
             .map_err(report)?;
-            let conflict = if replacement == FileReplacement::BackupConflict {
-                let PackageProof::Residue {
-                    legacy_diylevel_core: Some(core),
-                } = scope.proof
-                else {
-                    return Err(unknown().into());
+            let registration = if replacement.is_identical() && (companion || loose_switch) {
+                let same_state = !is_dll
+                    || current.provides.iter().any(|member| {
+                        member.member_key.as_deref() == Some(key.as_str())
+                            && (node.enabled && member.enabled) == companion_enabled(&physical)
+                    });
+                if !same_state && companion {
+                    // An unchanged claim cannot authorize an explicit or solver-driven switch.
+                    return Err(report(InstallBlock::Unverified).into());
+                }
+                if let Some(frozen) = frozen {
+                    frozen.registration.clone()
+                } else if same_state {
+                    let path = game(&physical).resolve(&self.roots)?;
+                    let changed = || report(InstallBlock::VerificationChanged);
+                    let stamp = registration_stamp(&path).ok_or_else(changed)?;
+                    // Bind the approved bytes to the same original we will recheck by metadata.
+                    if Fingerprint::capture(&path)? != before
+                        || registration_stamp(&path).as_ref() != Some(&stamp)
+                    {
+                        return Err(changed().into());
+                    }
+                    Some(stamp)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let conflict = if backup_companion || replacement == FileReplacement::BackupConflict {
+                let missing_core = match scope.proof {
+                    PackageProof::Residue {
+                        legacy_diylevel_core: Some(core),
+                    } => Some(core.into()),
+                    PackageProof::Replacement { .. } if backup_companion => None,
+                    _ => return Err(unknown().into()),
                 };
                 let path = game(&physical).resolve(&self.roots)?;
                 Some(ConflictBackup {
-                    core: core.into(),
+                    missing_core,
                     original_identity: FileIdentity::capture(&path)
                         .map_err(|_| report(InstallBlock::Unreadable))?
                         .ok_or_else(|| report(InstallBlock::VerificationChanged))?,
@@ -354,6 +472,7 @@ impl Builder<'_> {
                     loose_node,
                     replacement,
                     conflict,
+                    registration,
                 },
             );
         }
@@ -363,7 +482,7 @@ impl Builder<'_> {
     pub(super) fn ensure_loose_path_unclaimed(
         &self,
         relative: &str,
-        directory: &str,
+        directory: Option<&str>,
         registered: &[crate::level_sets::RegisteredLevelSetPlugin],
         allowed: Option<AllowedClaim<'_>>,
         standalone: bool,
@@ -372,18 +491,17 @@ impl Builder<'_> {
         let resolve = |name: &str| -> Option<PathBuf> {
             fs::canonicalize(game(name).resolve(&self.roots).ok()?).ok()
         };
-        let (Some(real_path), Some(directory), Some(plugins)) = (
-            resolve(relative),
-            resolve(directory),
-            resolve(mods::file_state::PLUGINS_DIR),
-        ) else {
-            return Err(InstallBlock::Unverified);
-        };
-        if (!standalone && directory == plugins)
-            || !directory.starts_with(&plugins)
-            || !real_path.starts_with(&directory)
-        {
-            return Err(InstallBlock::OutsidePackage);
+        let real_path = resolve(relative).ok_or(InstallBlock::Unverified)?;
+        // An exact companion path has already been scoped against the verified ZIP.
+        if let Some(directory) = directory {
+            let directory = resolve(directory).ok_or(InstallBlock::Unverified)?;
+            let plugins = resolve(mods::file_state::PLUGINS_DIR).ok_or(InstallBlock::Unverified)?;
+            if (!standalone && directory == plugins)
+                || !directory.starts_with(&plugins)
+                || !real_path.starts_with(&directory)
+            {
+                return Err(InstallBlock::OutsidePackage);
+            }
         }
         let key = inventory::key(&mods::canonical_dll_name(relative));
         let claims = self
@@ -413,6 +531,34 @@ impl Builder<'_> {
         self.ensure_physically_unclaimed(relative, &real_path, claims, requester)
     }
 
+    pub(super) fn verify_companion(
+        &self,
+        owner: &str,
+        scope: &PackageScope<'_>,
+        payload: &Payload,
+        source: &str,
+        physical: &str,
+        verify_bytes: bool,
+    ) -> Result<(), String> {
+        let report = |block: InstallBlock| block.report(owner, physical);
+        let primary = payload
+            .member_file(scope.primary_key)
+            .ok_or_else(|| report(InstallBlock::Unverified))?;
+        self.live_endpoint(&mods::canonical_dll_name(primary), true)
+            .map_err(|error| error.report(owner))?
+            .ok_or_else(|| report(InstallBlock::VerificationChanged))?;
+        if !verify_bytes {
+            return Ok(());
+        }
+        let live = game(physical).resolve(&self.roots)?;
+        for path in [live, payload.stage_root.join(source)] {
+            if !is_readable_library(&path).map_err(|_| report(InstallBlock::Unreadable))? {
+                return Err(report(InstallBlock::PluginIdentityUnknown));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn verify_member(
         &self,
         incoming: &ProvidedPlugin,
@@ -436,7 +582,7 @@ impl Builder<'_> {
         &self,
         owner: &str,
         payload: &Payload,
-        verified: &ProvidedPlugin,
+        verified: Option<&ProvidedPlugin>,
         key: &str,
         physical: &str,
         replacement: FileReplacement,
@@ -499,9 +645,12 @@ impl Builder<'_> {
         if member.key != key || other_bundle_claim {
             return Err(unknown);
         }
-        let role = self.verify_member(verified, physical)?;
-        if replacement == FileReplacement::BackupConflict
-            && (role != DllRole::Dependency || member.role != Some(DllRole::Dependency))
+        let role = verified
+            .map(|incoming| self.verify_member(incoming, physical))
+            .transpose()?;
+        if (replacement == FileReplacement::BackupConflict || replacement.is_companion())
+            && (role.is_some_and(|role| role != DllRole::Dependency)
+                || member.role != Some(DllRole::Dependency))
         {
             return Err(InstallBlock::PluginIdentityUnknown);
         }

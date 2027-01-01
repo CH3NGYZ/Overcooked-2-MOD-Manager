@@ -2,7 +2,13 @@ import { backendPayloadOf, type BackendErrorPayload } from '../locale/backend.ts
 import { providerLabel } from '../providers.ts'
 import type { ProviderEvidence, ProviderEvidenceRow } from './types.ts'
 
-export interface EvidenceRow { path?: string; locate?: boolean; provider?: ProviderEvidenceRow }
+export interface EvidenceRow {
+  path?: string
+  locate?: boolean
+  provider?: ProviderEvidenceRow
+  note?: string
+  annotation?: { label: string; path?: string }
+}
 
 export function formatEvidenceRepository(repository: NonNullable<ProviderEvidenceRow['repository']>): string {
   return `${providerLabel(repository.provider)} · ${repository.owner}/${repository.repository}`

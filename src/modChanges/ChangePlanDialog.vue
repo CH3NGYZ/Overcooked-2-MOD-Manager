@@ -10,7 +10,7 @@ import { changeReasonText } from './messages'
 import ChangePlanDetails from './ChangePlanDetails.vue'
 import ChangeEvidenceList from './ChangeEvidenceList.vue'
 import ChangeRecoveryPanel from './ChangeRecoveryPanel.vue'
-import { changeErrorEvidence, formatEvidenceRepository, providerEvidenceAdvice, providerRows } from './evidence'
+import { changeErrorEvidence, formatEvidenceRepository, providerEvidenceAdvice, providerRows, type EvidenceRow } from './evidence'
 import PackageReviewDialog from './PackageReviewDialog.vue'
 import { changePlanLabels, preparationCompletion } from './presentation'
 import { activeDownloadProgress } from '../downloadTask'
@@ -54,19 +54,24 @@ const reviewedOverwrites = computed(() => {
   return verified.untracked_overwrites ?? []
 })
 const overwriteGroups = computed(() => {
-  const groups = new Map<string, Set<string>>()
-  for (const { node_id: nodeId, path } of reviewedOverwrites.value) {
-    const paths = groups.get(nodeId) ?? new Set<string>()
-    paths.add(path)
-    groups.set(nodeId, paths)
+  const groups = new Map<string, Map<string, EvidenceRow>>()
+  for (const { node_id: nodeId, path, backup_path: backupPath, unverified_source: unverifiedSource } of reviewedOverwrites.value) {
+    const rows = groups.get(nodeId) ?? new Map<string, EvidenceRow>()
+    const previous = rows.get(path)
+    const backup = backupPath ?? previous?.annotation?.path
+    const label = t(backup ? 'modChanges.overwrite.backupLocation' : 'modChanges.overwrite.noBackup')
+    const note = unverifiedSource ? t('modChanges.overwrite.sourceUnknown') : previous?.note
+    rows.set(path, { path, note, annotation: { label, path: backup } })
+    groups.set(nodeId, rows)
   }
-  return [...groups]
+  return [...groups].map(([nodeId, rows]) => [nodeId, [...rows.values()]] as const)
 })
-const backupPaths = computed(() => [...new Set(reviewedOverwrites.value.flatMap(file => file.backup_path ? [file.backup_path] : []))])
+const hasBackups = computed(() => reviewedOverwrites.value.some(file => !!file.backup_path))
+const replacementsWithoutBackup = computed(() => reviewedOverwrites.value.some(file => !file.backup_path))
 const unverifiedOverwrite = computed(() => reviewedOverwrites.value.some(file => file.unverified_source && !file.backup_path))
 const needsPreparation = computed(() => !applyReview.value && plan.value?.actions.some(isPackageAction))
 const confirmLabel = computed(() => overwriteReview.value ? 'modChanges.manifestOverwrite.confirm'
-  : backupPaths.value.length ? 'modChanges.overwrite.backupAction' : unverifiedOverwrite.value ? 'modChanges.overwrite.action'
+  : hasBackups.value ? 'modChanges.overwrite.backupAction' : unverifiedOverwrite.value ? 'modChanges.overwrite.action'
   : applyReview.value === 'changed' && plan.value?.prepared ? 'modChanges.reconfirm'
   : needsPreparation.value ? 'modChanges.confirmPreparation' : 'modChanges.confirm')
 const names = computed(() => plan.value && changePlanLabels(plan.value, currentProgress.value, pickI18n, locale.value))
@@ -159,23 +164,19 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
       </NAlert>
       <NAlert v-if="overwriteGroups.length" type="warning" :bordered="false"
         :title="t('modChanges.overwrite.title')" data-untracked-overwrites>
-        <template v-if="!backupPaths.length">
+        <template v-if="!hasBackups">
           {{ t(unverifiedOverwrite ? 'modChanges.overwrite.unverifiedSource' : 'modChanges.overwrite.description') }}
         </template>
         <template v-else>
           {{ t('modChanges.overwrite.backupDescription') }}
-          <p v-if="unverifiedOverwrite" class="diagnostic-note">{{ t('modChanges.overwrite.withoutBackup') }}</p>
+          <p v-if="replacementsWithoutBackup" class="diagnostic-note">{{ t('modChanges.overwrite.withoutBackup') }}</p>
         </template>
         <ul class="overwrite-groups" role="list">
-          <li v-for="[nodeId, paths] in overwriteGroups" :key="nodeId">
+          <li v-for="[nodeId, rows] in overwriteGroups" :key="nodeId">
             <strong>{{ names?.nodes.get(nodeId) ?? t('modChanges.unnamedItem') }}</strong>
-            <ChangeEvidenceList :rows="Array.from(paths, path => ({ path }))" />
+            <ChangeEvidenceList :rows="rows" />
           </li>
         </ul>
-        <template v-if="backupPaths.length">
-          <p class="diagnostic-note">{{ t('modChanges.overwrite.backupLocation') }}</p>
-          <ChangeEvidenceList :rows="backupPaths.map(path => ({ path }))" />
-        </template>
       </NAlert>
       <NAlert v-if="plan && plan.status !== 'ready'" type="error" :bordered="false">
         {{ t(plan.status === 'incomplete' ? 'modChanges.incomplete' : 'modChanges.unsatisfiable') }}
@@ -281,7 +282,7 @@ watch([downloadAbove, () => state.value?.phase, () => installNotes.value.length]
             @click="changes.retry">{{ t('modChanges.retry') }}</NButton>
           <TransactionConflictConfirmation v-else-if="recoveryReview && plan && !showTransactionRecovery"
             :plan="plan" @approve="changes.confirmRecovery" />
-          <NButton v-else data-plan-action="confirm" :type="overwriteReview || backupPaths.length || unverifiedOverwrite ? 'warning' : 'primary'" :disabled="working || completedPreparation || plan?.status !== 'ready' || recoveryReview"
+          <NButton v-else data-plan-action="confirm" :type="overwriteReview || hasBackups || unverifiedOverwrite ? 'warning' : 'primary'" :disabled="working || completedPreparation || plan?.status !== 'ready' || recoveryReview"
             @click="changes.confirm">{{ t(confirmLabel) }}</NButton>
         </div>
       </div>

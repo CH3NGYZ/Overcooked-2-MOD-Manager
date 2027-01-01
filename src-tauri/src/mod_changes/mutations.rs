@@ -27,7 +27,7 @@ use records::install_record_path;
 pub(crate) use records::{InstallRecord, InstallRecords};
 pub(super) use release_ownership::LooseReleaseSearch;
 pub(super) use release_ownership::ReleaseTargetClaims;
-pub(super) use release_ownership::{prove_loose_dll, verify_missing_dll_variant};
+pub(super) use release_ownership::{LooseDllClaim, prove_loose_dll, verify_missing_dll_variant};
 pub(super) use release_ownership::{regional_release_source, related_release_source};
 pub(super) use retirements::stage_recycle;
 pub(super) use roots::{final_framework_package, final_package, physical_package};
@@ -40,6 +40,7 @@ pub(super) struct Builder<'a> {
     pub ownership: BTreeMap<String, BTreeSet<String>>,
     ownership_paths: BTreeSet<String>,
     records: InstallRecords,
+    frozen_release_claims: Option<&'a ReleaseTargetClaims>,
     pub protected_maps: Vec<String>,
     pub map_paths: Vec<(String, String)>,
 }
@@ -195,11 +196,9 @@ pub(super) fn assemble(
         &session.plan.retired_mod_copies,
     ));
     if session.selected_map_batches(solved).next().is_some() {
-        result.extend(super::map_payload::mutations(
-            &builder.roots,
-            session,
-            &builder.records,
-        )?);
+        let maps =
+            super::map_payload::mutations(&builder.roots, session, &builder.records, &mut result)?;
+        result.extend(maps);
     }
     let mut ordered = session
         .release_target_claims
@@ -223,6 +222,7 @@ impl Builder<'_> {
             ownership: BTreeMap::new(),
             ownership_paths: BTreeSet::new(),
             records,
+            frozen_release_claims: None,
             protected_maps,
             map_paths: Vec::new(),
         };
@@ -673,15 +673,11 @@ impl Builder<'_> {
                 .session
                 .release_target_claims
                 .get(&node.id, &ownership_key);
-            if let Some(loose) = loose.filter(|loose| loose.is_identical_at(&destination))
-                && self
-                    .session
-                    .trusted
-                    .duplicate_releases
-                    .unrecorded_source_switch(&node.id, &current.id)
-                    .is_some()
-            {
-                final_files.push(loose.relative.clone());
+            if let Some(path) = loose.and_then(|loose| loose.registered_path()) {
+                if inventory::key(path) != inventory::key(&destination) {
+                    return Err(InstallBlock::VerificationChanged.report(&node.id, path));
+                }
+                final_files.push(path.to_owned());
                 continue;
             }
             let claims = &self.session.release_target_claims;

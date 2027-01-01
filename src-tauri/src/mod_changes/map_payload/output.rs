@@ -9,6 +9,7 @@ pub(in crate::mod_changes) fn mutations(
     roots: &TransactionRoots,
     session: &PlanSession,
     records: &InstallRecords,
+    mod_writes: &mut [OwnedMutation],
 ) -> Result<Vec<OwnedMutation>, String> {
     let solved = session.solved.as_ref().ok_or("modChanges.notPrepared")?;
     let batches = session.selected_map_batches(solved).collect::<Vec<_>>();
@@ -88,7 +89,8 @@ pub(in crate::mod_changes) fn mutations(
             }
         }
     }
-    let resources = resources::prepare(&batches, roots, session, records, &mut targets)?;
+    let resources =
+        resources::prepare(&batches, roots, session, records, mod_writes, &mut targets)?;
     for replacement in &replacements {
         let Some((old, expected)) = &replacement.previous else {
             continue;
@@ -243,27 +245,49 @@ pub(in crate::mod_changes) fn mutations(
         let old = external
             .claimed
             .as_ref()
-            .map(|(path, _)| path)
+            .map(|claim| &claim.path)
             .or(scanned_old);
         let target = old
             .filter(|old| key(old) == key(&target))
             .cloned()
             .unwrap_or(target);
         let source = batch.stage_root.join(&external.stage_path);
-        if let Some((path, fingerprint)) = &external.claimed {
-            if path != &target {
-                return Err(InstallBlock::VerificationChanged.report(&external.node_id, path));
+        if let Some(claim) = &external.claimed {
+            if claim.path != target {
+                return Err(
+                    InstallBlock::VerificationChanged.report(&external.node_id, &claim.path)
+                );
             }
-            let target = game(path);
+            let target = game(&claim.path);
             reserve(&mut targets, &target, &external.node_id)?;
-            result.push(OwnedMutation::new(
+            if claim.is_registration_only() {
+                let counterpart = if enabled { &disabled } else { &canonical };
+                reserve(&mut targets, &game(counterpart), &external.node_id)?;
+                continue;
+            }
+            if let Some(backup) = external.backup_target(session.operation_id()) {
+                reserve(&mut targets, &backup, &external.node_id)?;
+                result.push(OwnedMutation::for_node(
+                    Mutation::File(FileChange {
+                        target: backup,
+                        source: Some(StagedFile {
+                            path: target.resolve(roots)?,
+                            fingerprint: claim.fingerprint.clone(),
+                        }),
+                        expected: Fingerprint::Missing,
+                        require_single_link: false,
+                    }),
+                    &external.node_id,
+                ));
+            }
+            result.push(OwnedMutation::for_node(
                 Mutation::File(FileChange {
                     target,
                     source: Some(StagedFile::capture(source)?),
-                    expected: fingerprint.clone(),
+                    expected: claim.fingerprint.clone(),
                     require_single_link: true,
                 }),
-                Some(ItemKey::new(&external.node_id, None)),
+                &external.node_id,
             ));
             continue;
         }
@@ -386,12 +410,16 @@ fn overlay<T: Clone + PartialEq>(
     Ok(())
 }
 
-pub(in crate::mod_changes) fn verify_external_counterparts(
+pub(in crate::mod_changes) fn verify_external_commit(
     batch: &MapBatch,
     roots: &TransactionRoots,
     solved: &Inventory,
 ) -> Result<(), String> {
     for external in &batch.external {
+        // Registration-only paths are absent from the file mutation journal.
+        if let Some(claim) = &external.claimed {
+            claim.verify_registration(roots, &external.node_id)?;
+        }
         let canonical = crate::mods::canonical_dll_name(&external.target);
         let counterpart = if external_enabled(solved, external)? {
             crate::mods::disabled_dll_file(&canonical)

@@ -42,12 +42,18 @@ async function visit(path: string, locate: boolean) {
           <div v-else-if="row.provider && !row.path && row.provider.origin !== 'installed'" class="evidence-path" data-evidence-path-pending>
             {{ t('modChanges.evidence.pendingPath') }}
           </div>
+          <div v-if="row.note" class="evidence-annotation" data-evidence-note>{{ row.note }}</div>
+          <div v-if="row.annotation" class="evidence-annotation" data-evidence-annotation>
+            <span>{{ row.annotation.label }}</span><template v-if="row.annotation.path">: <code data-evidence-path>{{ row.annotation.path }}</code></template>
+          </div>
         </div>
         <div v-if="row.path || row.provider?.projected_path" class="evidence-buttons">
           <HeaderIconAction v-if="row.locate && row.path" :label="t('modChanges.evidence.reveal')" :description="row.path" quaternary
             data-evidence-locate @click="visit(row.path, true)"><FolderOpenOutline width="15" height="15" /></HeaderIconAction>
           <HeaderIconAction :label="t('modChanges.evidence.copyPath')" :description="row.path || row.provider?.projected_path" quaternary
             data-evidence-copy @click="visit((row.path || row.provider?.projected_path)!, false)"><CopyOutline width="15" height="15" /></HeaderIconAction>
+          <HeaderIconAction v-if="row.annotation?.path" :label="t('modChanges.evidence.copyPath')" :description="row.annotation.path" quaternary
+            data-evidence-copy @click="visit(row.annotation.path, false)"><CopyOutline width="15" height="15" /></HeaderIconAction>
         </div>
       </li>
     </ul>
@@ -62,6 +68,7 @@ async function visit(path: string, locate: boolean) {
 .change-evidence li + li { border-top: 1px solid var(--oc2-row-line); }
 .evidence-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .evidence-path { display: block; overflow-wrap: anywhere; white-space: pre-wrap; }
+.evidence-annotation { color: var(--oc2-text-2); font-size: 12px; white-space: pre-wrap; }
 .evidence-guid { margin: 2px 0; overflow-wrap: anywhere; }
 .evidence-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 9px; color: var(--oc2-text-2); font-size: 12px; }
 .evidence-buttons { flex: none; display: flex; }

@@ -482,6 +482,9 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
         let changes = mutations::assemble(session, roots.clone())?;
         let changes = super::map_file_conflicts::stage(state, session, &roots, changes)?;
         let changes = mutations::stage_recycle(state, session, &roots, changes)?;
+        for batch in session.selected_map_batches(solved) {
+            batch.verify_registration_writes(&changes)?;
+        }
         super::file_relations::verify(session, solved, &changes)?;
         changes
     };
@@ -516,9 +519,15 @@ pub(super) fn finish(state: &AppState, session: &mut PlanSession) -> Result<(), 
     }
     let overwrites = session
         .selected_map_batches(session.solved.as_ref().ok_or("modChanges.notPrepared")?)
-        .flat_map(|batch| batch.overwrites())
+        .flat_map(|batch| batch.overwrites(session.operation_id()))
         .collect::<Vec<_>>();
+    let resource_overwrites =
+        super::map_payload::overwrite_reviews(&changes, session.operation_id());
     session.plan.untracked_overwrites.extend(overwrites);
+    session
+        .plan
+        .untracked_overwrites
+        .extend(resource_overwrites);
     let _operation = state
         .operation
         .lock()

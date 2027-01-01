@@ -26,12 +26,21 @@ pub(super) fn for_apply(
                 root.member_key.as_deref()
             });
     }
+    let backup_prefix = super::super::map_payload::resource_backup_prefix(session.operation_id());
+    let mut resource_backups = Vec::new();
     let mut prerequisites = Vec::new();
     let mut metadata = Vec::new();
     let mut targets = Vec::new();
     let mut migrated_records = Vec::new();
     let mut retired_records = Vec::new();
     for owned in mutations {
+        if matches!(&owned.mutation, Mutation::File(change)
+            if change.target.root == RootKind::Data && change.target.relative.starts_with(&backup_prefix))
+        {
+            // The original must be published before its resource or any claim is changed.
+            resource_backups.push(owned);
+            continue;
+        }
         if let Mutation::File(change) = &owned.mutation
             && change.target.root == RootKind::Data
             && let Some(record) = owned
@@ -98,5 +107,6 @@ pub(super) fn for_apply(
     prerequisites.extend(targets);
     prerequisites.extend(migrated_records);
     prerequisites.extend(retired_records);
-    prerequisites
+    resource_backups.extend(prerequisites);
+    resource_backups
 }

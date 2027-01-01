@@ -204,6 +204,7 @@ fn loose_dll_proof_ignores_map_members_but_keeps_mod_and_registered_path_checks(
             "framework",
             path,
             &incoming,
+            None,
         )
     };
     assert!(prove(&fixture).is_ok());

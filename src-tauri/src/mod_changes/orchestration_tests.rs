@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, fs, path::Path};
 
 #[path = "orchestration_tests/apply_order.rs"]
 mod apply_order;
+#[path = "orchestration_tests/companion_backups.rs"]
+mod companion_backups;
 #[path = "orchestration_tests/conflict_repair.rs"]
 mod conflict_repair;
 #[path = "orchestration_tests/declared_mod_bundle.rs"]

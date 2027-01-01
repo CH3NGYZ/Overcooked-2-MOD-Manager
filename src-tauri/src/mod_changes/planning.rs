@@ -876,6 +876,7 @@ fn resolve_inner(
     }
     *step = "load_claim_index";
     let mut releases = super::mutations::LooseReleaseSearch::new(state, session)?;
+    releases.project_companion_defaults(&mut input);
     *step = "solve_graph";
     let (mut result, mut solved) = match super::inventory_maps::runtime_conflict::solve_toggle(
         state,

@@ -1,11 +1,13 @@
 use super::transaction::Fingerprint;
-use crate::level_sets::ImportedLevelSet;
-use crate::{map_sources::progress::MapReleaseClaim, models::MapInstallOrigin};
+use crate::{
+    archive::release_download::SplitZipProof, level_sets::ImportedLevelSet,
+    map_sources::progress::MapReleaseClaim, models::MapInstallOrigin,
+};
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -21,8 +23,13 @@ struct Receipt {
     fingerprint: Fingerprint,
     source: Source,
     inspection: DownloadInspection,
-    map_release: Option<MapReleaseClaim>,
+    map_release: Option<Arc<MapReleaseReceipt>>,
     issued: Instant,
+}
+
+pub(crate) struct MapReleaseReceipt {
+    pub(crate) claim: MapReleaseClaim,
+    pub(crate) split_proof: Option<SplitZipProof>,
 }
 
 #[derive(Clone)]
@@ -73,7 +80,7 @@ impl Downloads {
         fingerprint: Fingerprint,
         source: Source,
         inspection: DownloadInspection,
-        map_release: Option<MapReleaseClaim>,
+        map_release: Option<MapReleaseReceipt>,
     ) -> Result<(), String> {
         if !matches!(fingerprint, Fingerprint::File { .. }) {
             return Err("modChanges.payloadChanged".into());
@@ -88,7 +95,7 @@ impl Downloads {
                 fingerprint,
                 source,
                 inspection,
-                map_release,
+                map_release: map_release.map(Arc::new),
                 issued: Instant::now(),
             },
         );
@@ -128,7 +135,7 @@ impl Downloads {
         fingerprint: &Fingerprint,
         source: &Source,
         required: bool,
-    ) -> Result<Option<(DownloadInspection, Option<MapReleaseClaim>)>, String> {
+    ) -> Result<Option<(DownloadInspection, Option<Arc<MapReleaseReceipt>>)>, String> {
         let receipts = self.0.lock().map_err(|_| "lock.poisoned")?;
         let Some(receipt) = receipts.get(&id) else {
             return if required {

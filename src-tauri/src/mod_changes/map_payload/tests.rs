@@ -46,7 +46,8 @@ fn loose_loader_input_never_escapes_the_graph() {
         manifests_root: stage.clone(),
         source_path: stage.clone(),
         source_fingerprint: Fingerprint::Missing,
-        release_claim: None,
+        map_release: None,
+        library_claim_scope: LibraryClaimScope::None,
         recycle_relative: "recycle-bin".into(),
         downloaded: false,
         node_ids: BTreeSet::new(),
@@ -332,7 +333,8 @@ fn fixture_with_release(origin: Option<MapInstallOrigin>) -> Fixture {
         manifests_root: stage_manifests,
         source_path: zip_path,
         source_fingerprint,
-        release_claim: None,
+        map_release: None,
+        library_claim_scope: LibraryClaimScope::None,
         recycle_relative: "recycle-bin".into(),
         downloaded: false,
         node_ids: BTreeSet::new(),
@@ -439,8 +441,13 @@ fn online_map_update_uses_the_chosen_source_when_a_mirror_has_the_same_identity(
             .iter()
             .any(|owned| owned.relation.guid == "fixture-mirror")
     );
-    let mutations =
-        mutations(&fixture.roots, &fixture.session, &InstallRecords::default()).unwrap();
+    let mutations = mutations(
+        &fixture.roots,
+        &fixture.session,
+        &InstallRecords::default(),
+        &mut [],
+    )
+    .unwrap();
     super::super::transaction::prepare(
         &fixture.roots.data_root.join("transactions"),
         &fixture.roots,
@@ -736,7 +743,13 @@ fn map_tree_endpoint_collisions_and_external_active_disabled_duplicates_block() 
         b"unexpected second variant",
     );
     assert_eq!(
-        mutations(&fixture.roots, &fixture.session, &InstallRecords::default()).unwrap_err(),
+        mutations(
+            &fixture.roots,
+            &fixture.session,
+            &InstallRecords::default(),
+            &mut []
+        )
+        .unwrap_err(),
         "modChanges.installTargetHasBothStates?paths=BepInEx/plugins/External/Fix.dll%0ABepInEx/plugins/External/Fix.dll.disabled"
     );
     let mut result = Vec::new();
@@ -835,7 +848,7 @@ fn external_map_dll_counterpart_during_apply_rolls_back_without_touching_outside
                     fs::read(old_map.with_file_name("NewDirectory").join("new-level")).unwrap(),
                     b"new-level"
                 );
-                verify_external_counterparts(batch, &fixture.roots, solved)
+                verify_external_commit(batch, &fixture.roots, solved)
             },
             |event| {
                 if matches!(event, RecordProgress::Processed(_))
@@ -878,7 +891,7 @@ fn external_map_dll_collision_during_preparation_reports_path_without_writing_li
     let original = fs::read(&disabled).unwrap();
     f.session.trusted.files.remove(&external.node_id).unwrap();
 
-    let error = mutations(&f.roots, &f.session, &InstallRecords::default())
+    let error = mutations(&f.roots, &f.session, &InstallRecords::default(), &mut [])
         .err()
         .expect("an existing unowned file must block preparation");
     assert_eq!(

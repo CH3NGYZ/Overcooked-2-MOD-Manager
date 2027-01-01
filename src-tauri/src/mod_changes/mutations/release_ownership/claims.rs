@@ -91,14 +91,12 @@ impl ReleaseTargetClaims {
     pub fn overwrites(&self, operation: &str) -> Vec<UntrackedOverwrite> {
         self.loose
             .iter()
-            .filter(|(_, file)| file.replacement != FileReplacement::Identical)
+            .filter(|(_, file)| !file.replacement.is_identical())
             .map(|((id, _), file)| UntrackedOverwrite {
                 node_id: id.clone(),
                 path: file.relative.clone(),
-                unverified_source: matches!(
-                    file.replacement,
-                    FileReplacement::UnverifiedSource | FileReplacement::BackupConflict
-                ),
+                unverified_source: file.replacement == FileReplacement::UnverifiedSource
+                    || file.conflict.is_some(),
                 backup_path: file.backup_target(operation).map(|target| target.relative),
             })
             .collect()
@@ -360,7 +358,7 @@ impl ReleaseTargetClaims {
         solved: &Inventory,
     ) -> Result<(), String> {
         let roots = transaction_roots(state, session)?;
-        let actual = Self::collect(session, roots, solved)?;
+        let actual = Self::collect_with_frozen(session, roots, solved, Some(self))?;
         if self != &actual {
             if let Some(((owner, _), file)) = self
                 .loose
@@ -494,10 +492,15 @@ impl ReleaseTargetClaims {
             }
         }
         for ((owner, _), file) in &self.loose {
+            file.verify_registration(roots, owner)?;
             let Some(conflict) = &file.conflict else {
                 continue;
             };
-            for dll in [&conflict.core, &file.relative] {
+            for dll in conflict
+                .missing_core
+                .iter()
+                .chain(std::iter::once(&file.relative))
+            {
                 let canonical = mods::canonical_dll_name(dll);
                 for variant in endpoints(&canonical) {
                     let key = path_key(Path::new(&variant));
@@ -520,6 +523,15 @@ impl ReleaseTargetClaims {
         session: &PlanSession,
         roots: TransactionRoots,
         solved: &Inventory,
+    ) -> Result<Self, ReleaseTargetError> {
+        Self::collect_with_frozen(session, roots, solved, None)
+    }
+
+    fn collect_with_frozen<'a>(
+        session: &'a PlanSession,
+        roots: TransactionRoots,
+        solved: &Inventory,
+        frozen: Option<&'a Self>,
     ) -> Result<Self, ReleaseTargetError> {
         let has_release = solved
             .nodes
@@ -545,6 +557,7 @@ impl ReleaseTargetClaims {
             return Ok(Self::default());
         }
         let mut builder = Builder::indexed(session, roots, map_roots(session, solved)?)?;
+        builder.frozen_release_claims = frozen;
         // A map must prove the old DLL unclaimed against the original records,
         // even if another package is authorized to replace a historical manifest.
         let maps = if projected_dll {

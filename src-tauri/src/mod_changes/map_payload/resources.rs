@@ -5,7 +5,8 @@ use super::{
 use crate::level_sets::map_resources::{MapResource, MapResources};
 use crate::mod_changes::{
     application_progress::{ItemKey, OwnedMutation},
-    mutations::InstallRecords,
+    mutations::{InstallRecords, data, generated},
+    session::UntrackedOverwrite,
     transaction::path_key,
 };
 use std::fs::File;
@@ -67,6 +68,7 @@ pub(super) fn prepare(
     roots: &TransactionRoots,
     session: &PlanSession,
     records: &InstallRecords,
+    mod_writes: &mut [OwnedMutation],
     targets: &mut BTreeSet<String>,
 ) -> Result<ResourceChanges, String> {
     let replacements = batches
@@ -78,26 +80,50 @@ pub(super) fn prepare(
         return Ok(ResourceChanges::default());
     }
     let mut ledger = MapResources::read(roots)?;
+    let game_root = fs::canonicalize(&roots.game_root).map_err(|error| error.to_string())?;
+    let mut incoming = BTreeMap::new();
+    for (batch, relative) in batches
+        .iter()
+        .flat_map(|&batch| batch.extra_files.iter().map(move |file| (batch, file)))
+    {
+        let target = game(relative).resolve(roots)?;
+        let resolved = crate::game::resolve_existing_ancestor(&target)?;
+        let actual = super::relative(&game_root, &resolved)?;
+        if crate::mods::file_state::is_mod_file(Path::new(&actual))
+            || Path::new(&actual).ancestors().skip(1).any(is_map_tree_path)
+        {
+            return Err(InstallBlock::MapProtected.report("map-import", &actual));
+        }
+        if incoming
+            .insert(path_key(&resolved), (batch, relative, actual))
+            .is_some()
+        {
+            return Err(InstallBlock::PathCollision.report("map-import", relative));
+        }
+    }
     let mut changes = ResourceChanges::default();
-    let mut registered = BTreeMap::new();
-    let mut retiring = BTreeMap::new();
+    let mut previous_owners = BTreeMap::new();
+    let mut retiring = Vec::new();
     let mut dropped = BTreeSet::new();
     for (index, entry) in ledger.entries.iter().enumerate() {
-        let compared_path = path_key(Path::new(&entry.path));
-        registered.insert(compared_path.clone(), index);
-        let Some(map) = replacements
+        let owner = replacements
             .iter()
-            .find(|map| belongs_to(entry, map, session))
-        else {
-            continue;
-        };
-        entry.check_available(records)?;
-        if let Some(source) = entry.current(roots)? {
-            let snapshot = changes.previous.entry(map.node_id.clone()).or_default();
-            snapshot.files.push(source.clone());
-            snapshot.entries.push(entry.clone());
-            retiring.insert(compared_path, (&map.node_id, index, source.fingerprint));
+            .find(|map| belongs_to(entry, map, session));
+        let location = claim_location(&game_root, &entry.path);
+        if incoming.contains_key(&location) {
             dropped.insert(index);
+            if let Some(map) = owner {
+                previous_owners.insert(location, (map, &entry.owner));
+            }
+        } else if let Some(map) = owner {
+            entry.check_available(records)?;
+            if let Some(source) = entry.current(roots)? {
+                let snapshot = changes.previous.entry(map.node_id.clone()).or_default();
+                snapshot.files.push(source.clone());
+                snapshot.entries.push(entry.clone());
+                retiring.push((&map.node_id, index, source.fingerprint));
+                dropped.insert(index);
+            }
         }
     }
 
@@ -111,59 +137,83 @@ pub(super) fn prepare(
         &mut changes,
     )?;
 
+    if !incoming.is_empty() {
+        detach_manifest_claims(
+            roots,
+            session,
+            records,
+            mod_writes,
+            &mut changes.writes,
+            |path| incoming.contains_key(&claim_location(&game_root, path)),
+        )?;
+    }
     let mut added = Vec::new();
-    for (batch, relative) in batches
-        .iter()
-        .flat_map(|&batch| batch.extra_files.iter().map(move |file| (batch, file)))
-    {
-        let exclusive = batch
-            .exclusive_resource_owner
-            .as_ref()
-            .zip(batch.maps.first());
-        let compared_path = path_key(Path::new(relative));
-        let prior = registered
-            .get(&compared_path)
-            .map(|&index| (index, &ledger.entries[index]));
-        if let Some((index, entry)) = prior {
-            if !exclusive
-                .is_some_and(|(_, map)| map.old_path.is_some() && belongs_to(entry, map, session))
-            {
-                return Err(InstallBlock::MapProtected.report("map-import", relative));
+    for (location, (batch, relative, actual)) in incoming {
+        let map = batch.maps.first().ok_or("modChanges.targetChanged")?;
+        let owner = &map.node_id;
+        let target = game(&actual);
+        let live = target.resolve(roots)?;
+        let expected = Fingerprint::capture(&live)?;
+        match &expected {
+            Fingerprint::Missing => (),
+            Fingerprint::Directory { .. } => {
+                return Err(InstallBlock::Directory.report(owner, &actual));
             }
-            entry.check_available(records)?;
-            dropped.insert(index);
+            Fingerprint::File { .. } => {
+                let file = File::open(&live)
+                    .map_err(|_| InstallBlock::Unreadable.report(owner, &actual))?;
+                if !has_single_link(&file) {
+                    return Err(InstallBlock::AliasesOrLink.report(owner, &actual));
+                }
+                let original = StagedFile {
+                    path: live,
+                    fingerprint: expected.clone(),
+                };
+                if let Some((old, old_owner)) = previous_owners.get(&location) {
+                    let snapshot = changes.previous.entry(old.node_id.clone()).or_default();
+                    snapshot.entries.push(MapResource::capture(
+                        actual.clone(),
+                        (*old_owner).clone(),
+                        &original,
+                    )?);
+                    snapshot.files.push(original.clone());
+                }
+                let backup = data(&format!(
+                    "{}{actual}",
+                    resource_backup_prefix(session.operation_id())
+                ));
+                reserve(targets, &backup, owner)?;
+                changes.writes.push(OwnedMutation::for_node(
+                    Mutation::File(FileChange {
+                        target: backup,
+                        source: Some(original),
+                        expected: Fingerprint::Missing,
+                        require_single_link: false,
+                    }),
+                    owner,
+                ));
+            }
         }
-        let target = game(prior.map_or(relative.as_str(), |(_, entry)| entry.path.as_str()));
-        let expected = if let Some((_, _, fingerprint)) = retiring.remove(&compared_path) {
-            fingerprint
-        } else {
-            let existing = Fingerprint::capture(&target.resolve(roots)?)?;
-            if existing != Fingerprint::Missing {
-                return Err(occupied_target(&existing).report("map-import", &target.relative));
-            }
-            Fingerprint::Missing
-        };
         let source = StagedFile::capture(batch.stage_root.join(relative))?;
-        let item = if let Some((owner, map)) = exclusive {
-            let entry = MapResource::capture(target.relative.clone(), owner.clone(), &source)?;
-            entry.check_available(records)?;
-            added.push(entry);
-            Some(ItemKey::new(&map.node_id, None))
-        } else {
-            None
-        };
-        reserve(targets, &target, "map-import")?;
-        changes.writes.push(OwnedMutation::new(
+        if let Some(resource_owner) = &batch.exclusive_resource_owner {
+            added.push(MapResource::capture(
+                actual,
+                resource_owner.clone(),
+                &source,
+            )?);
+        }
+        reserve(targets, &target, owner)?;
+        changes.writes.push(OwnedMutation::for_node(
             Mutation::File(FileChange {
                 target,
                 source: Some(source),
                 expected,
-                require_single_link: exclusive.is_some(),
+                require_single_link: true,
             }),
-            item,
+            owner,
         ));
     }
-    for (owner, index, expected) in retiring.into_values() {
+    for (owner, index, expected) in retiring {
         let target = game(&ledger.entries[index].path);
         reserve(targets, &target, owner)?;
         changes.writes.push(OwnedMutation::for_node(
@@ -189,6 +239,111 @@ pub(super) fn prepare(
             .push(OwnedMutation::new(ledger.mutation(&session.staging)?, None));
     }
     Ok(changes)
+}
+
+fn claim_location(game_root: &Path, relative: &str) -> String {
+    let relative = relative.replace('\\', "/");
+    if validate_relative(&relative).is_err() {
+        return String::new();
+    }
+    let path = game_root.join(relative);
+    path_key(&crate::game::resolve_existing_ancestor(&path).unwrap_or(path))
+}
+
+pub(in crate::mod_changes) fn resource_backup_prefix(operation: &str) -> String {
+    format!("backups/map-reinstall/{operation}/resources/")
+}
+
+pub(in crate::mod_changes) fn overwrite_reviews<'a>(
+    changes: &'a [OwnedMutation],
+    operation: &str,
+) -> impl Iterator<Item = UntrackedOverwrite> + use<'a> {
+    let prefix = resource_backup_prefix(operation);
+    changes.iter().filter_map(move |owned| {
+        let Mutation::File(change) = &owned.mutation else {
+            return None;
+        };
+        if change.target.root != RootKind::Data {
+            return None;
+        }
+        Some(UntrackedOverwrite {
+            node_id: owned.items.first()?.node_id.clone(),
+            path: change.target.relative.strip_prefix(&prefix)?.to_owned(),
+            unverified_source: false,
+            backup_path: Some(change.target.relative.clone()),
+        })
+    })
+}
+
+fn detach_manifest_claims(
+    roots: &TransactionRoots,
+    session: &PlanSession,
+    records: &InstallRecords,
+    mod_writes: &mut [OwnedMutation],
+    resource_writes: &mut Vec<OwnedMutation>,
+    transferred: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let trim = |manifest: &mut archive::InstallManifest| {
+        let before = manifest.files.len();
+        manifest.files.retain(|file| !transferred(file));
+        if manifest.files.len() == before {
+            return Ok(None);
+        }
+        manifest
+            .installed_dll_versions
+            .retain(|file, _| !transferred(file));
+        let text = toml::to_string_pretty(manifest).map_err(|error| error.to_string())?;
+        Ok::<_, String>(Some(StagedFile::capture(generated(
+            session,
+            "manifest",
+            text.as_bytes(),
+        )?)?))
+    };
+    // A MOD can update its manifest in this same plan. Trim the final copy
+    // rather than publishing a second, competing write to its manifest.
+    let mut pending = BTreeSet::new();
+    for owned in mod_writes {
+        let Mutation::File(change) = &mut owned.mutation else {
+            continue;
+        };
+        let path = &change.target.relative;
+        if change.target.root != RootKind::Data
+            || !path.starts_with("manifests/")
+            || !Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            continue;
+        }
+        pending.insert(key(path));
+        if let Some(source) = &change.source {
+            let text = fs::read_to_string(&source.path).map_err(|error| error.to_string())?;
+            if Fingerprint::capture(&source.path)? != source.fingerprint {
+                return Err("modChanges.payloadChanged".into());
+            }
+            let mut manifest = toml::from_str(&text).map_err(|error| error.to_string())?;
+            if let Some(source) = trim(&mut manifest)? {
+                change.source = Some(source);
+            }
+        }
+    }
+    for record in records
+        .iter()
+        .filter(|record| !pending.contains(&key(&record.relative)))
+    {
+        if let Some(source) = trim(&mut record.manifest.clone())? {
+            resource_writes.push(OwnedMutation::new(
+                Mutation::File(FileChange {
+                    target: data(&record.relative),
+                    source: Some(source),
+                    expected: record.verified_stamp(roots, &record.owner)?,
+                    require_single_link: true,
+                }),
+                None,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn prepare_plugins(

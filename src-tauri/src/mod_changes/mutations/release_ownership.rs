@@ -1,7 +1,65 @@
-//! A verified Release can claim loose files only inside a proven MOD directory.
+//! Verify ownership and scope before a Release can claim loose files.
 use super::*;
 
 mod historical_manifests;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::mod_changes) struct LooseDllClaim {
+    pub path: String,
+    pub fingerprint: Fingerprint,
+    pub library: Option<LooseLibraryClaim>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::mod_changes) struct LooseLibraryClaim {
+    original_identity: FileIdentity,
+    needs_backup: bool,
+}
+
+impl LooseDllClaim {
+    pub(in crate::mod_changes) fn is_registration_only(&self) -> bool {
+        self.library
+            .as_ref()
+            .is_some_and(|library| !library.needs_backup)
+    }
+
+    pub(in crate::mod_changes) fn backup_original_identity(&self) -> Option<&FileIdentity> {
+        self.library
+            .as_ref()
+            .filter(|library| library.needs_backup)
+            .map(|library| &library.original_identity)
+    }
+
+    pub(in crate::mod_changes) fn verify_registration(
+        &self,
+        roots: &TransactionRoots,
+        owner: &str,
+    ) -> Result<(), String> {
+        let Some(library) = self
+            .library
+            .as_ref()
+            .filter(|library| !library.needs_backup)
+        else {
+            return Ok(());
+        };
+        let changed = || InstallBlock::VerificationChanged.report(owner, &self.path);
+        let path = game(&self.path).resolve(roots).map_err(|_| changed())?;
+        let file = FileIdentity::open_entry(&path).map_err(|_| changed())?;
+        let spelled = fs::canonicalize(&path)
+            .ok()
+            .and_then(|path| inventory::relative(&roots.game_root, &path).ok());
+        if spelled.as_deref() != Some(&self.path)
+            || !has_single_link(&file)
+            || FileIdentity::from_file(&file).ok().as_ref() != Some(&library.original_identity)
+            || Fingerprint::capture(&path).ok().as_ref() != Some(&self.fingerprint)
+            || FileIdentity::capture(&path).ok().flatten().as_ref()
+                != Some(&library.original_identity)
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+}
 
 pub(in crate::mod_changes) fn prove_loose_dll(
     session: &PlanSession,
@@ -9,9 +67,10 @@ pub(in crate::mod_changes) fn prove_loose_dll(
     owner: &str,
     path: &str,
     incoming: &ProvidedPlugin,
-) -> Result<(String, Fingerprint), String> {
+    verified_library: Option<&Path>,
+) -> Result<LooseDllClaim, String> {
     let builder = Builder::indexed(session, roots, installed_map_roots(session)?)?;
-    builder.prove_loose_dll(owner, path, incoming)
+    builder.loose_dll_claim(owner, path, incoming, verified_library)
 }
 
 impl Builder<'_> {
@@ -21,6 +80,17 @@ impl Builder<'_> {
         path: &str,
         incoming: &ProvidedPlugin,
     ) -> Result<(String, Fingerprint), String> {
+        let claim = self.loose_dll_claim(owner, path, incoming, None)?;
+        Ok((claim.path, claim.fingerprint))
+    }
+
+    fn loose_dll_claim(
+        &self,
+        owner: &str,
+        path: &str,
+        incoming: &ProvidedPlugin,
+        verified_library: Option<&Path>,
+    ) -> Result<LooseDllClaim, String> {
         let session = self.session;
         let block = |reason: InstallBlock| reason.report(owner, path);
         let registry = self
@@ -49,51 +119,110 @@ impl Builder<'_> {
         {
             return Err(block(InstallBlock::PathOwned));
         }
-        if incoming.guid.trim().is_empty()
+        let unknown = || block(InstallBlock::PluginIdentityUnknown);
+        let library = if incoming.guid.trim().is_empty()
             || member
                 .guid
                 .as_deref()
                 .is_none_or(|guid| guid.trim().is_empty())
         {
-            return Err(block(InstallBlock::PluginIdentityUnknown));
-        }
-        let mut providers = session
-            .trusted
-            .inventory
-            .nodes
-            .iter()
-            .filter(|node| node.kind == NodeKind::Mod)
-            .filter_map(|node| node.current.as_ref().map(|current| (node, current)))
-            .flat_map(|(node, current)| current.provides.iter().map(move |member| (node, member)))
-            .filter(|(_, member)| same_guid(&member.guid, &incoming.guid));
-        if !providers.next().is_some_and(|(node, member)| {
-            node.id == owner && member.member_key.as_deref() == Some(&key)
-        }) || providers.next().is_some()
-        {
-            return Err(block(InstallBlock::PluginMismatch));
-        }
-        self.verify_member(incoming, &physical).map_err(block)?;
+            let source = verified_library
+                .filter(|_| {
+                    incoming.guid.is_empty()
+                        && incoming.version.is_none()
+                        && member.guid.is_none()
+                        && member.role == Some(DllRole::Dependency)
+                        && files.summary.repository_id.is_none()
+                        && files.summary.package_id.is_none()
+                })
+                .ok_or_else(unknown)?;
+            if mods::canonical_dll_name(&physical) != path {
+                return Err(block(InstallBlock::AliasesOrLink));
+            }
+            if member.enabled != (physical == path) {
+                return Err(block(InstallBlock::VerificationChanged));
+            }
+            let live = game(&physical).resolve(&self.roots)?;
+            let identity = FileIdentity::capture(&live)
+                .map_err(|_| block(InstallBlock::Unreadable))?
+                .ok_or_else(|| block(InstallBlock::VerificationChanged))?;
+            for input in [live.as_path(), source] {
+                if !is_readable_library(input).map_err(|_| block(InstallBlock::Unreadable))? {
+                    return Err(unknown());
+                }
+            }
+            let incoming = StagedFile::capture(source.to_path_buf())?;
+            if Fingerprint::capture(&live)? != fingerprint
+                || FileIdentity::capture(&live).ok().flatten().as_ref() != Some(&identity)
+            {
+                return Err(block(InstallBlock::VerificationChanged));
+            }
+            Some(LooseLibraryClaim {
+                original_identity: identity,
+                needs_backup: !fingerprint.same_content(&incoming.fingerprint),
+            })
+        } else {
+            let mut providers = session
+                .trusted
+                .inventory
+                .nodes
+                .iter()
+                .filter(|node| node.kind == NodeKind::Mod)
+                .filter_map(|node| node.current.as_ref().map(|current| (node, current)))
+                .flat_map(|(node, current)| {
+                    current.provides.iter().map(move |member| (node, member))
+                })
+                .filter(|(_, member)| same_guid(&member.guid, &incoming.guid));
+            if !providers.next().is_some_and(|(node, member)| {
+                node.id == owner && member.member_key.as_deref() == Some(&key)
+            }) || providers.next().is_some()
+            {
+                return Err(block(InstallBlock::PluginMismatch));
+            }
+            self.verify_member(incoming, &physical).map_err(block)?;
+            None
+        };
         let parent = Path::new(path)
             .parent()
             .and_then(Path::to_str)
             .ok_or_else(|| block(InstallBlock::Unverified))?;
         self.ensure_loose_path_unclaimed(
             &physical,
-            parent,
+            Some(parent),
             &registry,
             Some(AllowedClaim::Scanned(owner)),
             true,
             Some(owner),
         )
         .map_err(block)?;
-        Ok((physical, fingerprint))
+        Ok(LooseDllClaim {
+            path: physical,
+            fingerprint,
+            library,
+        })
     }
 }
+
+pub(super) fn is_readable_library(path: &Path) -> std::io::Result<bool> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(mods::MAX_DLL_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    // A read or parse failure must never be interpreted as a dependency.
+    if bytes.len() as u64 > mods::MAX_DLL_BYTES
+        || !crate::file_metadata::has_complete_pe_dll(&bytes)
+    {
+        return Ok(false);
+    }
+    let content = String::from_utf8_lossy(&bytes);
+    Ok(!content.contains("BepInPlugin") && !content.contains("BaseUnityPlugin"))
+}
+
 use crate::file_metadata::FileIdentity;
 use crate::mod_changes::evaluate::same_guid;
 use crate::mod_changes::session::Payload;
 use crate::models::{DllRole, ModRepositoryBinding, ModRepositoryConfig};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 
 mod claims;
 mod endpoints;
@@ -168,6 +297,10 @@ impl From<InstallBlock> for ScopeFailure {
 }
 
 impl PackageScope<'_> {
+    fn is_private(&self) -> bool {
+        inventory::key(self.directory) != inventory::key(mods::file_state::PLUGINS_DIR)
+    }
+
     fn file_replacement(
         &self,
         payload: &Payload,
@@ -182,10 +315,41 @@ impl PackageScope<'_> {
             .as_ref()
             .and_then(|files| files.get(&path_key(Path::new(source))))
             .ok_or(InstallBlock::NeedsVerifiedRelease)?;
+        let changed = !before.same_content(digest);
+        if !own
+            && matches!(
+                self.proof,
+                PackageProof::Replacement {
+                    identical_only: false
+                }
+            )
+            && payload.downloaded
+            && key != self.primary_key
+            && payload.member_roles.get(key) == Some(&DllRole::Dependency)
+            && matches!(before, Fingerprint::File { .. })
+            && mods::canonical_dll_name(source) == mods::canonical_dll_name(physical)
+            && (self.is_private() && within(physical, self.directory)
+                || Path::new(physical)
+                    .parent()
+                    .and_then(Path::to_str)
+                    .is_some_and(|dir| {
+                        [mods::file_state::PLUGINS_DIR, "BepInEx/patchers"]
+                            .iter()
+                            .any(|root| inventory::key(dir) == inventory::key(root))
+                    }))
+        {
+            return Ok(if changed {
+                FileReplacement::BackupCompanion
+            } else {
+                FileReplacement::IdenticalCompanion
+            });
+        }
+        if !self.is_private() {
+            return Err(InstallBlock::Unverified);
+        }
         if !within(physical, self.directory) {
             return Err(InstallBlock::OutsidePackage);
         }
-        let changed = !before.same_content(digest);
         match self.proof {
             PackageProof::Replacement {
                 identical_only: true,
@@ -399,9 +563,7 @@ impl Builder<'_> {
             .and_then(Path::to_str)
             .ok_or(unknown)?;
         let plugins = mods::file_state::PLUGINS_DIR;
-        if !within(directory, plugins)
-            || path_key(Path::new(directory)) == path_key(Path::new(plugins))
-        {
+        if !within(directory, plugins) {
             return Err(unknown.into());
         }
 
@@ -420,6 +582,9 @@ impl Builder<'_> {
             })
             .filter(|(_, _, member)| same_guid(&member.guid, guid));
         let Some((installed_node, candidate, installed_core)) = installed.next() else {
+            if inventory::key(directory) == inventory::key(plugins) {
+                return Err(unknown.into());
+            }
             let legacy_diylevel_core = (payload.downloaded
                 && same_guid(guid, mods::plugin_target::DIYLEVEL_GUID)
                 && path_key(Path::new(directory))

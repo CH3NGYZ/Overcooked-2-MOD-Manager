@@ -92,7 +92,7 @@ fn asset(server: &Server, index: usize, name: &str, bytes: &[u8]) -> ReleaseAsse
 #[tokio::test]
 async fn ordinary_map_receipt_plans_before_catalog_save_and_rejects_changed_asset_on_apply() {
     use crate::map_sources::progress::{MapReleaseClaim, SourceObserver};
-    use crate::mod_changes::downloaded_source::{DownloadInspection, Source};
+    use crate::mod_changes::downloaded_source::{DownloadInspection, MapReleaseReceipt, Source};
     let f = setup(vec![], vec![]);
     let config = f.state.config.load().unwrap();
     let selection = f.state.config.data_selection();
@@ -164,7 +164,10 @@ async fn ordinary_map_receipt_plans_before_catalog_save_and_rejects_changed_asse
                 file_name: "map.zip".into(),
                 maps: Some(sets),
             },
-            Some(claim),
+            Some(MapReleaseReceipt {
+                claim,
+                split_proof: None,
+            }),
         )
         .unwrap();
     assert!(config.map_repositories.is_empty());
@@ -309,6 +312,38 @@ fn enabled_developer_source_with_mapid_can_provide_required_map_candidate() {
         .map(|candidate| candidate.source_id.as_deref())
         .collect::<Vec<_>>();
     assert_eq!(sources, [Some("fixture")]);
+}
+
+#[tokio::test]
+async fn automatic_map_dependency_cannot_replace_a_loose_library() {
+    let path = "BepInEx/plugins/JonnyLevelScripts.dll";
+    let library = include_bytes!("../duplicate_release_target/fastinit_version.pe");
+    let bytes = archive(PARENT, PARENT, CN_NAME, VERSION, &[(path, library)]);
+    let server = Server::new(vec![bytes.clone()], false);
+    let f = setup(vec![], vec![map_requires(PARENT, ">=1")]);
+    write(&f.game.join(path), library);
+    let mut config = f.state.config.load().unwrap();
+    config.map_repositories.push(map_release(
+        "child",
+        PARENT,
+        "",
+        "v1.0.0",
+        VERSION,
+        asset(&server, 0, "map.zip", &bytes),
+        vec![],
+    ));
+    f.state.config.save(&config).unwrap();
+    let before = snapshot(&f);
+    let plan = planning::create(&f.state, import(&f, &[])).unwrap();
+    assert_eq!(plan.result.status, SolveStatus::Ready, "{:?}", plan.result);
+    let failure = prepare(&f, &plan).await;
+    assert_eq!(
+        failure.error.as_deref(),
+        Some(format!("modChanges.installTargetOwned?path={path}").as_str())
+    );
+    assert_eq!(server.request_count(), 1);
+    assert_eq!(snapshot(&f), before);
+    assert!(!f.state.config.backups_dir().exists());
 }
 
 #[tokio::test]

@@ -292,23 +292,31 @@ async fn map_uninstall_recycles_modified_registered_dll_with_map_directory() {
 }
 
 #[tokio::test]
-async fn map_import_rejects_an_unregistered_resource_even_when_its_bytes_match() {
+async fn map_import_discloses_a_backup_even_when_the_resource_bytes_match() {
     let fixture = setup(vec![], vec![]);
     let resource = "BepInEx/plugins/OC2DIYLevel/commonFixture";
     let bytes = b"unregistered asset";
     write(&fixture.game.join(resource), bytes);
     let before = snapshot(&fixture);
     let request = import(&fixture, &[(resource, bytes)]);
-    let error = match planning::create(&fixture.state, request) {
-        Ok(plan) => prepare(&fixture, &plan)
-            .await
-            .error
-            .expect("the existing unregistered path must block install"),
-        Err(error) => error,
+    let plan = planning::create(&fixture.state, request).unwrap();
+    let prepared = ready(prepare(&fixture, &plan).await);
+    let [overwrite] = prepared.untracked_overwrites.as_slice() else {
+        panic!("expected a backup for the occupied resource path");
     };
-    assert!(error.contains(resource), "{error}");
+    assert_eq!(overwrite.path, resource);
+    let backup = fixture
+        .state
+        .config
+        .config_path()
+        .parent()
+        .unwrap()
+        .join(overwrite.backup_path.as_deref().unwrap());
     assert_eq!(snapshot(&fixture), before);
-    assert!(!installed_map(&fixture).exists());
+    assert!(!backup.exists());
+    execution::commit(&fixture.state, &mut take(&fixture, &prepared), |_| {}).unwrap();
+    assert!(installed_map(&fixture).exists());
+    assert_eq!(fs::read(backup).unwrap(), bytes);
     assert_eq!(fs::read(fixture.game.join(resource)).unwrap(), bytes);
 }
 

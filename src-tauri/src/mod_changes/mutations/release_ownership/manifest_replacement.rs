@@ -462,7 +462,7 @@ impl Builder<'_> {
             && parent.is_some_and(|parent| {
                 self.ensure_loose_path_unclaimed(
                     &path,
-                    parent,
+                    Some(parent),
                     registry,
                     Some(AllowedClaim::Scanned(owner)),
                     true,

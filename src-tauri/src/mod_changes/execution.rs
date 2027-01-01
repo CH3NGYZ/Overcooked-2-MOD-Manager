@@ -315,6 +315,11 @@ fn commit_inner(
                     .into_iter()
                     .chain(
                         session
+                            .selected_map_batches(solved)
+                            .flat_map(|batch| batch.guarded_originals()),
+                    )
+                    .chain(
+                        session
                             .plan
                             .retired_mod_copies
                             .values()
@@ -394,7 +399,7 @@ fn commit_inner(
                 let verification_started = Instant::now();
                 let _phase = time_phase(op, "chain_verify_commit_claims");
                 for batch in session.selected_map_batches(solved) {
-                    super::map_payload::verify_external_counterparts(batch, &roots, solved)?;
+                    super::map_payload::verify_external_commit(batch, &roots, solved)?;
                 }
                 session
                     .release_target_claims

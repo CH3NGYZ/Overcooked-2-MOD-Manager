@@ -1,7 +1,165 @@
 #[cfg(not(windows))]
 use std::fs;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
+pub(crate) fn has_pe_dll_header(input: &mut (impl Read + Seek)) -> io::Result<bool> {
+    let mut dos = [0u8; 64];
+    input.read_exact(&mut dos)?;
+    let offset = u32::from_le_bytes(dos[60..64].try_into().unwrap());
+    if &dos[..2] != b"MZ" || offset < 64 {
+        return Ok(false);
+    }
+    input.seek(SeekFrom::Start(offset.into()))?;
+    let mut pe = [0u8; 24];
+    input.read_exact(&mut pe)?;
+    Ok(&pe[..4] == b"PE\0\0" && u16::from_le_bytes([pe[22], pe[23]]) & 0x2000 != 0)
+}
+
+/// Require file-backed PE sections and, for managed DLLs, backed CLR table rows
+/// and their string/blob/GUID references before treating a missing plugin
+/// identity as a dependency rather than damage.
+pub(crate) fn has_complete_pe_dll(bytes: &[u8]) -> bool {
+    complete_pe_dll(bytes).is_some()
+}
+
+fn complete_pe_dll(bytes: &[u8]) -> Option<()> {
+    fn word(bytes: &[u8], offset: usize) -> Option<usize> {
+        Some(
+            u16::from_le_bytes(bytes.get(offset..offset.checked_add(2)?)?.try_into().ok()?)
+                as usize,
+        )
+    }
+    fn dword(bytes: &[u8], offset: usize) -> Option<usize> {
+        Some(
+            u32::from_le_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?)
+                as usize,
+        )
+    }
+    if !has_pe_dll_header(&mut io::Cursor::new(bytes)).ok()? {
+        return None;
+    }
+    let pe = dword(bytes, 60)?;
+    let coff = bytes.get(pe.checked_add(4)?..pe.checked_add(24)?)?;
+    let count = word(coff, 2)?;
+    let optional_start = pe.checked_add(24)?;
+    let sections_start = optional_start.checked_add(word(coff, 16)?)?;
+    let optional = bytes.get(optional_start..sections_start)?;
+    let directories = match word(optional, 0)? {
+        0x10b => 96,
+        0x20b => 112,
+        _ => return None,
+    };
+    let directory_count = dword(optional, directories - 4)?;
+    optional.get(directories..directories.checked_add(directory_count.checked_mul(8)?)?)?;
+    let sections_end = sections_start.checked_add(count.checked_mul(40)?)?;
+    let sections = bytes.get(sections_start..sections_end)?;
+    let headers = dword(optional, 60)?;
+    if count == 0 || headers < sections_end || headers > bytes.len() {
+        return None;
+    }
+    let image_size = dword(optional, 56)?;
+    let mut ranges = Vec::new();
+    for section in sections.chunks_exact(40) {
+        let virtual_address = dword(section, 12)?;
+        let raw_size = dword(section, 16)?;
+        let raw_start = dword(section, 20)?;
+        let virtual_size = dword(section, 8)?.max(raw_size);
+        if virtual_address.checked_add(virtual_size)? > image_size {
+            return None;
+        }
+        if raw_size == 0 {
+            continue;
+        }
+        if raw_start < headers || raw_start.checked_add(raw_size)? > bytes.len() {
+            return None;
+        }
+        ranges.push((virtual_address, raw_start, raw_size));
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    let mapped = |address: usize, size: usize| {
+        ranges.iter().find_map(|&(rva, start, len)| {
+            let offset = address.checked_sub(rva)?;
+            if offset.checked_add(size)? > len {
+                return None;
+            }
+            let from = start.checked_add(offset)?;
+            bytes.get(from..from.checked_add(size)?)
+        })
+    };
+    if directory_count > 14 {
+        let address = dword(optional, directories + 14 * 8)?;
+        let size = dword(optional, directories + 14 * 8 + 4)?;
+        if address != 0 || size != 0 {
+            let clr = mapped(address, size)?;
+            if address == 0 || size < 72 || !(72..=size).contains(&dword(clr, 0)?) {
+                return None;
+            }
+            let metadata = mapped(dword(clr, 8)?, dword(clr, 12)?)?;
+            if metadata.get(..4)? != b"BSJB" {
+                return None;
+            }
+            let version_end = 16_usize.checked_add(dword(metadata, 12)?)?;
+            let flags = version_end.checked_add(3)? & !3;
+            let stream_count = word(metadata, flags.checked_add(2)?)?;
+            let mut cursor = flags.checked_add(4)?;
+            let mut tables = None;
+            let mut strings = None;
+            let mut guids = None;
+            let mut blobs = None;
+            let mut stream_ranges = Vec::new();
+            for _ in 0..stream_count {
+                let offset = dword(metadata, cursor)?;
+                let len = dword(metadata, cursor.checked_add(4)?)?;
+                let name_start = cursor.checked_add(8)?;
+                let name_len = metadata
+                    .get(name_start..)?
+                    .iter()
+                    .take(32)
+                    .position(|&b| b == 0)?;
+                let name = metadata.get(name_start..name_start.checked_add(name_len)?)?;
+                let end = offset.checked_add(len)?;
+                let stream = metadata.get(offset..end)?;
+                if len != 0 {
+                    stream_ranges.push((offset, end));
+                }
+                match name {
+                    b"#~" | b"#-" if tables.is_none() => tables = Some((stream, name == b"#~")),
+                    b"#Strings" if strings.is_none() && len != 0 => strings = Some(stream),
+                    b"#GUID" if guids.is_none() => guids = Some(stream),
+                    b"#Blob" if blobs.is_none() && len != 0 => blobs = Some(stream),
+                    b"#~" | b"#-" | b"#Strings" | b"#GUID" | b"#Blob" | b"#JTD" | b"#Schema" => {
+                        return None;
+                    }
+                    _ => (),
+                }
+                cursor = name_start.checked_add(name_len)?.checked_add(4)? & !3;
+                if cursor > metadata.len() {
+                    return None;
+                }
+            }
+            // A stream cannot borrow bytes from the root header or another stream.
+            stream_ranges.sort_unstable();
+            for (start, end) in stream_ranges {
+                if start < cursor {
+                    return None;
+                }
+                cursor = end;
+            }
+            let (tables, compressed) = tables?;
+            clr_tables::validate(
+                tables,
+                compressed,
+                [strings?, guids.unwrap_or_default(), blobs?],
+            )?;
+        }
+    }
+    Some(())
+}
+
+mod clr_tables;
 mod stamp;
 pub(crate) use stamp::{FileIdentity, NativeStamp, Stamp};
 #[cfg(windows)]

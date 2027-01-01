@@ -371,7 +371,7 @@ impl Builder<'_> {
         };
         self.ensure_loose_path_unclaimed(
             &physical,
-            proof.directory,
+            Some(proof.directory),
             registry,
             proof.allowed,
             false,
@@ -402,6 +402,7 @@ impl Builder<'_> {
             expected,
             loose_node: None,
             conflict: None,
+            registration: None,
         }))
     }
 

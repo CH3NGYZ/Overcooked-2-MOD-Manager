@@ -8,7 +8,7 @@ use crate::level_sets::staging::validate_map_release_sets;
 use crate::level_sets::staging::zip_level_sets;
 use crate::map_sources::progress::MapReleaseClaim;
 use crate::mod_changes::{
-    downloaded_source::{DownloadInspection, Source},
+    downloaded_source::{DownloadInspection, MapReleaseReceipt, Source},
     transaction::Fingerprint,
 };
 use crate::models::{AppConfig, LevelSetImportResult, MapInstallOrigin, StagedMapSource};
@@ -93,7 +93,7 @@ async fn inspect_staged_zip(
     config: AppConfig,
     path: PathBuf,
     downloaded_file_name: Option<String>,
-    release: Option<MapReleaseClaim>,
+    release: Option<MapReleaseReceipt>,
     stage: uuid::Uuid,
 ) -> Result<StagedMapSource, String> {
     let downloaded = downloaded_file_name.is_some();
@@ -121,7 +121,8 @@ async fn inspect_staged_zip(
             &parse_path,
             downloaded_file_name.as_deref(),
         )?;
-        let origin = if let Some(claim) = &release {
+        let origin = if let Some(receipt) = &release {
+            let claim = &receipt.claim;
             let map = &claim.map;
             let tag = &claim.release.tag_name;
             let primary = validate_map_release_sets(&sets, map)?;
@@ -351,7 +352,7 @@ pub async fn stage_map_release(
             },
         };
         claim.verify(state.inner())?;
-        let temp = archive::channel_download_progress(
+        let download = archive::channel_download_progress(
             true,
             on_update,
             download_map_release(
@@ -369,14 +370,19 @@ pub async fn stage_map_release(
         }
         claim.verify(state.inner())?;
         let file_name = asset.name.clone();
-        let temp = temp.into_path();
+        let (download, split_proof) = tauri::async_runtime::spawn_blocking(move || {
+            let split_proof = download.split_proof()?;
+            Ok::<_, String>((download, split_proof))
+        })
+        .await
+        .map_err(|_| "metadataRead.taskFailed")??;
         inspect_staged_zip(
             &app,
             state.inner(),
             config,
-            temp,
+            download.into_path(),
             Some(file_name),
-            Some(claim),
+            Some(MapReleaseReceipt { claim, split_proof }),
             stage,
         )
         .await

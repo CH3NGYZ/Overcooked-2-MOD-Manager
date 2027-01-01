@@ -384,7 +384,7 @@ test('source uncertainty exposes a risk warning and an explicit overwrite action
   assert.deepEqual(fixture.calls, ['cancel', 'confirm'])
 })
 
-test('reinstall offers to back up the exact conflict only after preparation', async t => {
+test('the final review offers to back up a conflict and continue', async t => {
   const root = mounted(t)
   const path = 'BepInEx/plugins/OC2DIYLevel/LevelEditorStub.dll'
   const backupPath = `backups/mod-reinstall/78dac972-0024-4669-a598-3bc59131aa98/${path}`
@@ -393,23 +393,41 @@ test('reinstall offers to back up the exact conflict only after preparation', as
   const button = action => find(root, node => node.props?.['data-plan-action'] === action)[0]
   fixture.state.value = { phase: 'confirming', plan: verified, error: null }
   await nextTick()
-  assert.doesNotMatch(text(root), /备份冲突文件并重装|mod-reinstall/)
+  assert.doesNotMatch(text(root), /备份冲突文件并继续|mod-reinstall/)
   fixture.state.value = { phase: 'reconfirming', applyReview: 'prepared', plan: verified, error: null }
   await nextTick()
-  assert.match(text(root), /无法核对.*来源.*重装前.*备份到管理器数据目录/)
+  assert.match(text(root), /确认后.*标有备份位置.*备份到数据目录.*替换并继续/)
+  assert.match(text(root), /无法核实旧文件来源/)
   assert.doesNotMatch(text(root), /本地修改可能丢失/)
   assert.deepEqual(find(root, node => node.props && Object.hasOwn(node.props, 'data-evidence-path')).map(text), [path, backupPath])
-  assert.equal(text(button('confirm')), '备份冲突文件并重装')
+  assert.equal(text(button('confirm')), '备份冲突文件并继续')
   assert.equal(button('confirm').props.type, 'warning')
   assert.deepEqual(fixture.calls, [])
 
+  const withoutBackup = 'BepInEx/plugins/OC2DIYLevel/common'
+  const secondPath = 'BepInEx/patchers/OC2KitchenStyle.PackFilter.dll'
+  const secondBackup = backupPath.replace(path, secondPath)
   fixture.state.value = { ...fixture.state.value, plan: { ...verified, untracked_overwrites: [conflict,
-    { node_id: 'level', path: 'BepInEx/plugins/OC2DIYLevel/common', unverified_source: true },
+    { node_id: 'level', path: withoutBackup, unverified_source: true },
+    { node_id: 'level', path: secondPath, backup_path: secondBackup },
   ] } }
   await nextTick()
-  assert.match(text(root), /本地修改可能丢失/)
-  assert.ok(text(root).includes(backupPath))
-  assert.equal(text(button('confirm')), '备份冲突文件并重装')
+  assert.match(text(root), /未列出备份位置.*本地修改可能丢失/)
+  const unknownSources = find(root, node => Object.hasOwn(node.props ?? {}, 'data-evidence-note'))
+  assert.deepEqual(unknownSources.map(node => [
+    text(find(node.parent, child => Object.hasOwn(child.props ?? {}, 'data-evidence-path'))[0]), text(node),
+  ]), [[path, '无法核实旧文件来源'], [withoutBackup, '无法核实旧文件来源']])
+  const annotations = find(root, node => Object.hasOwn(node.props ?? {}, 'data-evidence-annotation'))
+  const pairs = annotations.map(node => [
+    text(find(node.parent, child => Object.hasOwn(child.props ?? {}, 'data-evidence-path'))[0]),
+    text(node),
+  ])
+  assert.deepEqual(pairs, [
+    [path, `备份位置（相对于管理器数据目录）: ${backupPath}`],
+    [withoutBackup, '无备份'],
+    [secondPath, `备份位置（相对于管理器数据目录）: ${secondBackup}`],
+  ])
+  assert.equal(text(button('confirm')), '备份冲突文件并继续')
   button('cancel').props.onClick()
   assert.deepEqual(fixture.calls, ['cancel'])
   button('confirm').props.onClick()
